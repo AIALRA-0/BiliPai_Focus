@@ -48,12 +48,24 @@ class CommentThreadDragPolicyTest {
             "feature/dynamic/components/DynamicCommentSheet.kt",
         ).forEach { path ->
             val source = source(path)
-            val overlay = source.substringAfter(".then(threadDrag.containerModifier)")
-                .substringBefore("SubReplyDetailContent(")
+            val isVideoHost = path.startsWith("feature/video/")
+            val overlay = if (isVideoHost) {
+                source.substringAfter("private fun VideoCommentThreadDetailPane(")
+                    .substringBefore("private fun VideoCommentComposerHost(")
+            } else {
+                source.substringAfter(".then(threadDrag.containerModifier)")
+                    .substringBefore("SubReplyDetailContent(")
+            }
             assertTrue(overlay.indexOf(".graphicsLayer") >= 0)
             assertTrue(overlay.indexOf(".background(") > overlay.indexOf(".graphicsLayer"))
-            assertTrue(overlay.contains("translationY = threadDrag.offsetPx.value +"))
-            assertTrue(source.contains("headerDragModifier = threadDrag.headerModifier"))
+            assertTrue(
+                overlay.contains("translationY = threadDragOffsetPx +") ||
+                    overlay.contains("translationY = threadDrag.offsetPx.value +"),
+            )
+            assertTrue(
+                source.contains("threadHeaderDragModifier = threadDrag.headerModifier") ||
+                    source.contains("headerDragModifier = threadDrag.headerModifier"),
+            )
             assertTrue(source.contains("resolveCommentThreadCoveredBlurProgress(maxOf(threadBackProgress, threadDrag.revealProgress))"))
             assertTrue(source.contains("slideInVertically"))
             assertTrue(source.contains("slideOutVertically"))

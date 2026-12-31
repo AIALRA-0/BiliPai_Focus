@@ -1246,26 +1246,11 @@ fun BangumiPlayerScreen(
         }
     }
 
-    //  [修复] 离开番剧页时恢复系统栏：横屏沉浸路径（isFullscreen=true）此前没有
-    //  onDispose，经小窗/深链等非返回手势路径离开会泄漏隐藏的系统栏。
-    if (!view.isInEditMode) {
-        DisposableEffect(Unit) {
-            onDispose {
-                val exitWindow = view.context.findActivity()?.window ?: return@onDispose
-                val exitController = WindowCompat.getInsetsController(exitWindow, view)
-                originalSystemBarIconAppearance?.let { (lightStatusBars, lightNavigationBars) ->
-                    exitController.isAppearanceLightStatusBars = lightStatusBars
-                    exitController.isAppearanceLightNavigationBars = lightNavigationBars
-                }
-                com.android.purebilibili.core.ui.showSystemBarsRespectingGlobalPolicy(
-                    insetsController = exitController,
-                    hideGlobalStatusBar = hideGlobalStatusBar,
-                )
-                setWindowStatusBarColor(exitWindow, Color.Transparent.toArgb())
-                setWindowNavigationBarColor(exitWindow, Color.Transparent.toArgb())
-            }
-        }
-    }
+    BangumiSystemBarsRestoreEffect(
+        view = view,
+        originalIconAppearance = originalSystemBarIconAppearance,
+        hideGlobalStatusBar = hideGlobalStatusBar,
+    )
 
     val groupedBackgroundColor = AppSurfaceTokens.groupedListContainer()
     val isLightGroupedBackground = groupedBackgroundColor.luminance() > 0.5f
@@ -2080,8 +2065,75 @@ fun BangumiPlayerScreen(
         },
     )
 
+    BangumiPlayerSecondarySheets(
+        isInPipMode = isInPipMode,
+        pendingEpisodeShare = pendingEpisodeShare,
+        favoriteFolders = favoriteFolders,
+        completionKeepsakePrompt = completionKeepsakePrompt,
+        coinDialogVisible = coinDialogVisible,
+        currentEpisode = successState?.currentEpisode,
+        currentCoinCount = successState?.coinCount ?: 0,
+        userCoinBalance = userCoinBalance,
+        viewModel = viewModel,
+        onDismissShare = { pendingEpisodeShare = null },
+    )
+
+    BangumiCourseDownloadDialogs(
+        state = successState,
+        showDownloadMenu = showCourseDownloadMenu,
+        showQualityDialog = showCourseQualityDialog,
+        showBatchDialog = showCourseBatchDialog,
+        viewModel = viewModel,
+        onDismissDownloadMenu = { showCourseDownloadMenu = false },
+        onShowQualityDialog = { showCourseQualityDialog = true },
+        onDismissQualityDialog = { showCourseQualityDialog = false },
+        onShowBatchDialog = { showCourseBatchDialog = true },
+        onDismissBatchDialog = { showCourseBatchDialog = false },
+    )
+}
+
+@Composable
+private fun BangumiSystemBarsRestoreEffect(
+    view: android.view.View,
+    originalIconAppearance: Pair<Boolean, Boolean>?,
+    hideGlobalStatusBar: Boolean,
+) {
+    if (!view.isInEditMode) {
+        DisposableEffect(Unit) {
+            onDispose {
+                val exitWindow = view.context.findActivity()?.window ?: return@onDispose
+                val exitController = WindowCompat.getInsetsController(exitWindow, view)
+                originalIconAppearance?.let { (lightStatusBars, lightNavigationBars) ->
+                    exitController.isAppearanceLightStatusBars = lightStatusBars
+                    exitController.isAppearanceLightNavigationBars = lightNavigationBars
+                }
+                com.android.purebilibili.core.ui.showSystemBarsRespectingGlobalPolicy(
+                    insetsController = exitController,
+                    hideGlobalStatusBar = hideGlobalStatusBar,
+                )
+                setWindowStatusBarColor(exitWindow, Color.Transparent.toArgb())
+                setWindowNavigationBarColor(exitWindow, Color.Transparent.toArgb())
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BangumiPlayerSecondarySheets(
+    isInPipMode: Boolean,
+    pendingEpisodeShare: com.android.purebilibili.feature.share.ContentSharePayload?,
+    favoriteFolders: BangumiFavoriteFoldersState?,
+    completionKeepsakePrompt: com.android.purebilibili.feature.personal.CompletionKeepsakePrompt?,
+    coinDialogVisible: Boolean,
+    currentEpisode: com.android.purebilibili.data.model.response.BangumiEpisode?,
+    currentCoinCount: Int,
+    userCoinBalance: Double?,
+    viewModel: BangumiPlayerViewModel,
+    onDismissShare: () -> Unit,
+) {
     if (!isInPipMode) pendingEpisodeShare?.let { payload ->
-        com.android.purebilibili.feature.share.ContentShareSheet(payload, onDismiss = { pendingEpisodeShare = null })
+        com.android.purebilibili.feature.share.ContentShareSheet(payload, onDismiss = onDismissShare)
     }
     favoriteFolders?.let { folders ->
         if (!isInPipMode) {
@@ -2106,69 +2158,79 @@ fun BangumiPlayerScreen(
     }
     CoinDialog(
         visible = coinDialogVisible,
-        contentKey = successState?.currentEpisode,
-        currentCoinCount = successState?.coinCount ?: 0,
+        contentKey = currentEpisode,
+        currentCoinCount = currentCoinCount,
         userBalance = userCoinBalance,
-        onDismiss = { viewModel.closeCoinDialog() },
-        onConfirm = { count, alsoLike ->
-            viewModel.doCoin(count, alsoLike)
-        }
+        onDismiss = viewModel::closeCoinDialog,
+        onConfirm = { count, alsoLike -> viewModel.doCoin(count, alsoLike) },
     )
+}
 
-    if (showCourseDownloadMenu && successState != null) {
-        val isCourseContent = successState.seasonDetail.seasonType == 10
-        val episodes = remember(successState.seasonDetail) {
-            bangumiAllEpisodes(successState.seasonDetail)
+@Composable
+private fun BangumiCourseDownloadDialogs(
+    state: BangumiPlayerState.Success?,
+    showDownloadMenu: Boolean,
+    showQualityDialog: Boolean,
+    showBatchDialog: Boolean,
+    viewModel: BangumiPlayerViewModel,
+    onDismissDownloadMenu: () -> Unit,
+    onShowQualityDialog: () -> Unit,
+    onDismissQualityDialog: () -> Unit,
+    onShowBatchDialog: () -> Unit,
+    onDismissBatchDialog: () -> Unit,
+) {
+    if (showDownloadMenu && state != null) {
+        val isCourseContent = state.seasonDetail.seasonType == 10
+        val episodes = remember(state.seasonDetail) {
+            bangumiAllEpisodes(state.seasonDetail)
         }
         CourseDownloadSheet(
             isCourseContent = isCourseContent,
             episodeCount = episodes.size,
-            onDismiss = { showCourseDownloadMenu = false },
-            onCurrent = { showCourseQualityDialog = true },
-            onBatch = { showCourseBatchDialog = true },
+            onDismiss = onDismissDownloadMenu,
+            onCurrent = onShowQualityDialog,
+            onBatch = onShowBatchDialog,
         )
     }
 
-    if (showCourseQualityDialog && successState != null) {
-        val qualityOptions = remember(successState.acceptQuality, successState.acceptDescription) {
-            successState.acceptQuality
-                .zip(successState.acceptDescription)
+    if (showQualityDialog && state != null) {
+        val qualityOptions = remember(state.acceptQuality, state.acceptDescription) {
+            state.acceptQuality
+                .zip(state.acceptDescription)
                 .distinctBy { it.first }
                 .sortedByDescending { it.first }
-                .ifEmpty { listOf(successState.quality to "${successState.quality}P") }
+                .ifEmpty { listOf(state.quality to "${state.quality}P") }
         }
         DownloadQualityDialog(
-            title = successState.currentEpisode.title.ifBlank { successState.seasonDetail.title },
+            title = state.currentEpisode.title.ifBlank { state.seasonDetail.title },
             qualityOptions = qualityOptions,
-            currentQuality = successState.quality,
+            currentQuality = state.quality,
             vipQualityIds = emptySet(),
             onQualitySelected = { quality, options ->
                 viewModel.downloadEpisodeWithQuality(quality, options)
-                showCourseQualityDialog = false
+                onDismissQualityDialog()
             },
-            onDismiss = { showCourseQualityDialog = false },
+            onDismiss = onDismissQualityDialog,
         )
     }
 
-    if (showCourseBatchDialog && successState != null) {
-        val detail = successState.seasonDetail
-        val episodes = remember(detail) {
-            bangumiAllEpisodes(detail)
-        }
-        val candidates = remember(detail, episodes, successState.currentEpisode.id) {
+    if (showBatchDialog && state != null) {
+        val detail = state.seasonDetail
+        val episodes = remember(detail) { bangumiAllEpisodes(detail) }
+        val candidates = remember(detail, episodes, state.currentEpisode.id) {
             buildBangumiBatchDownloadCandidates(
                 detail = detail,
                 episodes = episodes,
                 isCourse = detail.seasonType == 10,
-                selectedEpisodeId = successState.currentEpisode.id,
+                selectedEpisodeId = state.currentEpisode.id,
             )
         }
-        val qualityOptions = remember(successState.acceptQuality, successState.acceptDescription) {
-            successState.acceptQuality
-                .zip(successState.acceptDescription)
+        val qualityOptions = remember(state.acceptQuality, state.acceptDescription) {
+            state.acceptQuality
+                .zip(state.acceptDescription)
                 .distinctBy { it.first }
                 .sortedByDescending { it.first }
-                .ifEmpty { listOf(successState.quality to "${successState.quality}P") }
+                .ifEmpty { listOf(state.quality to "${state.quality}P") }
         }
         val downloadTasks by DownloadManager.tasks.collectAsStateWithLifecycle()
         val downloadedIds = remember(downloadTasks) {
@@ -2187,14 +2249,14 @@ fun BangumiPlayerScreen(
             title = detail.title,
             candidates = candidates,
             qualityOptions = qualityOptions,
-            currentQuality = successState.quality,
+            currentQuality = state.quality,
             downloadedIds = downloadedIds,
             audioDownloadedIds = audioDownloadedIds,
             onConfirm = { quality, options, selected ->
                 viewModel.downloadEpisodesBatch(quality, options, selected)
-                showCourseBatchDialog = false
+                onDismissBatchDialog()
             },
-            onDismiss = { showCourseBatchDialog = false },
+            onDismiss = onDismissBatchDialog,
         )
     }
 }

@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.settings
 
+import com.android.purebilibili.core.ui.fadeMaskLayer
 import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,9 +33,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -499,7 +498,7 @@ private fun PreviewTopAtmosphere(
                     .then(
                         if (feathered) {
                             Modifier
-                                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                .fadeMaskLayer()
                                 .drawWithContent {
                                     drawContent()
                                     drawRect(

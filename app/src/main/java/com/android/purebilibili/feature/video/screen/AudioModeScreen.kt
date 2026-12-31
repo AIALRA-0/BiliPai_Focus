@@ -611,14 +611,14 @@ internal fun AudioModeSleepTimerDialog(
         com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeOutEnabled(context)
     }.collectAsStateWithLifecycle(
         initialValue = remember(context) {
-            com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeOutEnabledSync(context)
+            com.android.purebilibili.core.store.SettingsManager.playerPreferences(context).sleepTimerFadeOutEnabled
         }
     )
     val fadeDurationSec by remember(context) {
         com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeDurationSec(context)
     }.collectAsStateWithLifecycle(
         initialValue = remember(context) {
-            com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeDurationSecSync(context)
+            com.android.purebilibili.core.store.SettingsManager.playerPreferences(context).sleepTimerFadeDurationSec
         }
     )
     val isLateNight = remember {

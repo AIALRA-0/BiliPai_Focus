@@ -33,7 +33,7 @@ internal class LoudnessAwareRenderersFactory(
 
 @OptIn(UnstableApi::class)
 internal fun createAppAudioRenderersFactory(context: Context): HiResCompatibleRenderersFactory =
-    if (com.android.purebilibili.core.store.SettingsManager.getLoudnessNormalizationEnabledSync(context)) {
+    if (com.android.purebilibili.core.store.SettingsManager.playerPreferences(context).loudnessNormalizationEnabled) {
         LoudnessAwareRenderersFactory(context)
     } else {
         HiResCompatibleRenderersFactory(context)

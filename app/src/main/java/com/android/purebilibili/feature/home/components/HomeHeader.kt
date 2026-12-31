@@ -1,6 +1,7 @@
 // 文件路径: feature/home/components/HomeHeader.kt
 package com.android.purebilibili.feature.home.components
 
+import com.android.purebilibili.core.ui.fadeMaskLayer
 import com.android.purebilibili.core.ui.liquidglass.primitives.withGlassCorners
 import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import androidx.compose.ui.res.stringResource
@@ -3402,9 +3403,7 @@ private fun HomeHeaderSkinBackdrop(
             .then(
                 if (featherSkinHeaderBottom) {
                     Modifier
-                        .graphicsLayer {
-                            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
-                        }
+                        .fadeMaskLayer()
                         .drawWithContent {
                             drawContent()
                             drawRect(

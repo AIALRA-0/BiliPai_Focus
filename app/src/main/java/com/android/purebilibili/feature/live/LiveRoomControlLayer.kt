@@ -115,7 +115,7 @@ internal fun BoxScope.LiveRoomPlayerControls(
 ) {
     val context = LocalContext.current
     val savedBackgroundPlaybackEnabled by remember(context) { SettingsManager.effectiveBackgroundPlayback(context) }
-        .collectAsStateWithLifecycle(initialValue = remember(context) { !SettingsManager.getStopPlaybackOnExitSync(context) && SettingsManager.getBackgroundPlaybackEnabledSync(context) })
+        .collectAsStateWithLifecycle(initialValue = remember(context) { !SettingsManager.playerPreferences(context).exit.stopPlaybackOnExit && SettingsManager.playerPreferences(context).exit.backgroundPlaybackEnabled })
     val selectedBackground by backgroundSession.selection.collectAsStateWithLifecycle()
     val backgroundPlaybackEnabled = selectedBackground ?: savedBackgroundPlaybackEnabled
     val roomInfo = successState?.roomInfo ?: RoomInfo()

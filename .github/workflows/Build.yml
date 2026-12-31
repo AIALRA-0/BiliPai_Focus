@@ -87,10 +87,22 @@ jobs:
             --tests 'com.android.purebilibili.feature.settings.AppVersionPolicyTest' \
             --tests 'com.android.purebilibili.feature.settings.ApkArtifactNamingPolicyTest' \
             --tests 'com.android.purebilibili.core.store.PreferenceKeyUniquenessTest' \
-            --tests 'com.android.purebilibili.core.ui.lint.HardcodedColorLintTest' \
-            --tests 'com.android.purebilibili.core.ui.lint.HardcodedSpacingLintTest' \
-            --tests 'com.android.purebilibili.core.ui.lint.HardcodedTypographyLintTest' \
-            --tests 'com.android.purebilibili.core.ui.lint.MigratedFeatureStyleLintTest' \
+            --tests 'com.android.purebilibili.core.theme.HardcodedColorMigrationGuardTest' \
+            --tests 'com.android.purebilibili.core.ui.lint.StyleLintSupportTest' \
+            --tests 'com.android.purebilibili.core.store.HomeTopTabSettingsMappingPolicyTest' \
+            --tests 'com.android.purebilibili.core.store.FocusSettingsMappingPolicyTest' \
+            --tests 'com.android.purebilibili.core.store.FocusSearchLandingSectionMigrationPolicyTest' \
+            --tests 'com.android.purebilibili.core.store.FocusFollowGroupStorePolicyTest' \
+            --tests 'com.android.purebilibili.feature.home.HomeFollowFocusPolicyTest' \
+            --tests 'com.android.purebilibili.feature.dynamic.DynamicFocusFollowGroupPolicyTest' \
+            --tests 'com.android.purebilibili.feature.dynamic.FocusFollowAssignmentPolicyTest' \
+            --tests 'com.android.purebilibili.feature.list.HistoryClearAllPolicyTest' \
+            --tests 'com.android.purebilibili.feature.settings.FocusSettingsScreenPolicyTest' \
+            --tests 'com.android.purebilibili.feature.settings.FocusTopTabAvailabilityTest' \
+            --tests 'com.android.purebilibili.feature.plugin.CdnPlaybackDataSourceTest' \
+            --tests 'com.android.purebilibili.feature.video.viewmodel.PlaybackStallRecoveryPolicyTest' \
+            --tests 'com.android.purebilibili.feature.video.viewmodel.PlaybackCdnFallbackPolicyTest' \
+            --tests 'com.android.purebilibili.navigation3.BiliPaiProgrammaticBackDispatcherTest' \
             --tests 'com.android.purebilibili.core.ui.lint.StyleLintAllowlistRatchetTest' \
             --tests 'com.android.purebilibili.core.ui.perf.FrameBudgetLintTest' \
             --max-workers=2 \

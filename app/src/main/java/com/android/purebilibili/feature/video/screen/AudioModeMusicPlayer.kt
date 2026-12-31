@@ -115,7 +115,7 @@ private fun minimizeAudioModeToBottomBar(
     }
     AudioNowPlayingSession.markListening()
     miniPlayerManager.exitMiniMode(animate = false)
-    if (!SettingsManager.getAudioNowPlayingBarEnabledSync(context)) {
+    if (!SettingsManager.playerPreferences(context).audioNowPlayingBarEnabled) {
         scope.launch { SettingsManager.setAudioNowPlayingBarEnabled(context, true) }
     }
     onMinimize()

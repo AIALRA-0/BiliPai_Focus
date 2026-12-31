@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.settings.highlights
 
+import com.android.purebilibili.core.ui.fadeMaskLayer
 import android.content.Context
 import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.feature.web.ANNUAL_REPORT_INVITE
@@ -32,7 +33,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.Icons
@@ -458,9 +458,7 @@ internal fun UpdateHighlightsHost(
                     .fillMaxWidth()
                     .weight(1f, fill = false)
                     .heightIn(max = maxScrollHeight)
-                    .graphicsLayer {
-                        compositingStrategy = CompositingStrategy.Offscreen
-                    }
+                    .fadeMaskLayer { showTopFade || showBottomFade }
                     .drawWithCache {
                         val fadeHeightPx = 22.dp.toPx()
                         val topFadeBrush = Brush.verticalGradient(

@@ -28,16 +28,13 @@ import kotlinx.coroutines.withContext
 internal fun ExoPlayer.Builder.applyAppPlaybackDefaults(
     context: Context,
     applyFastSeek: Boolean = true,
-    wakeMode: Int = resolvePlaybackWakeMode(
-        miniPlayerMode = SettingsManager.getMiniPlayerModeSync(context),
-        stopPlaybackOnExit = SettingsManager.getStopPlaybackOnExitSync(context),
-    ),
+    wakeMode: Int = resolvePlaybackWakeMode(SettingsManager.playerPreferences(context).exit),
 ): ExoPlayer.Builder {
     val audioAttributes = AudioAttributes.Builder()
         .setUsage(C.USAGE_MEDIA)
         .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
         .build()
-    val audioFocusEnabled = SettingsManager.getAudioFocusEnabledSync(context)
+    val audioFocusEnabled = SettingsManager.playerPreferences(context).audioFocusEnabled
     if (applyFastSeek) {
         val seekFastEnabled = com.android.purebilibili.core.store.PlayerSettingsCache.isSeekFastEnabled(context)
         setSeekParameters(

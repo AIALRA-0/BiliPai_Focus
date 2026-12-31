@@ -3,6 +3,9 @@ package com.android.purebilibili.feature.video.playback.policy
 import androidx.media3.common.C
 import com.android.purebilibili.core.store.SettingsManager
 
+internal fun resolvePlaybackWakeMode(exit: com.android.purebilibili.core.store.ResolvedPlaybackExitPreferences): Int =
+    resolvePlaybackWakeMode(exit.miniPlayerMode, exit.stopPlaybackOnExit)
+
 internal fun resolvePlaybackWakeMode(
     miniPlayerMode: SettingsManager.MiniPlayerMode,
     stopPlaybackOnExit: Boolean,

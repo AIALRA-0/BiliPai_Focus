@@ -149,18 +149,16 @@ internal fun VideoDetailScreen(
         }
     }
 
+    val initialExit = remember(context) { SettingsManager.playerPreferences(context).exit }
     val miniPlayerMode by remember(context) {
         SettingsManager.getMiniPlayerMode(context)
     }.collectAsStateWithLifecycle(
-        initialValue = remember(context) { SettingsManager.getMiniPlayerModeSync(context) }
+        initialValue = initialExit.miniPlayerMode
     )
     val effectiveBackgroundPlayback by remember(context) {
         SettingsManager.effectiveBackgroundPlayback(context)
     }.collectAsStateWithLifecycle(
-        initialValue = remember(context) {
-            !SettingsManager.getStopPlaybackOnExitSync(context) &&
-                SettingsManager.getBackgroundPlaybackEnabledSync(context)
-        }
+        initialValue = !initialExit.stopPlaybackOnExit && initialExit.backgroundPlaybackEnabled
     )
     val systemPipSupported = remember(context) {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&

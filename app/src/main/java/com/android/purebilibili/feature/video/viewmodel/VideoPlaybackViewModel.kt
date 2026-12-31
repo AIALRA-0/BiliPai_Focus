@@ -402,8 +402,15 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun setPlaybackPreparationAllowed(allowed: Boolean) {
+        val wasAllowed = playbackPreparationAllowed.value
         playbackPreparationAllowed.value = allowed
-        if (!allowed) playbackSourceRecoveryJob?.cancel()
+        if (!allowed) {
+            playbackSourceRecoveryJob?.cancel()
+            playbackCdnFallbackJob?.cancel()
+            cancelPlaybackStallRecovery()
+        } else if (!wasAllowed) {
+            schedulePlaybackStallRecovery()
+        }
     }
 
     fun setPlaybackStartAllowed(allowed: Boolean) {
@@ -1141,7 +1148,12 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             audioProgressJob?.cancel()
             audioProgressJob = null
         }
+        val modeChanged = _isInAudioMode.value != enabled
         _isInAudioMode.value = enabled
+        if (modeChanged) {
+            cancelPlaybackStallRecovery()
+            schedulePlaybackStallRecovery()
+        }
         if (enabled) {
             val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
             updatePlaylist(current.info, current.related)
@@ -2269,11 +2281,12 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     private fun schedulePlaybackStallRecovery() {
         val scheduledPlayer = exoPlayer ?: return
         val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
-        if (current.mediaSourceFailed) return
+        if (!playbackPreparationAllowed.value || current.mediaSourceFailed) return
         if (!shouldSchedulePlaybackStallRecovery(
                 playbackState = scheduledPlayer.playbackState,
                 playWhenReady = scheduledPlayer.playWhenReady,
                 firstFrameRendered = playbackStallRecoveryFirstFrameRendered,
+                audioOnly = _isInAudioMode.value,
             )
         ) return
         val mediaKey = "${current.info.bvid}:${current.info.cid}"
@@ -2284,6 +2297,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         }
         if (playbackStallRecoveryJob?.isActive == true) return
         val ticket = playbackRecoveryGeneration
+        val accountScope = com.android.purebilibili.data.repository.videoPlaybackAccountScope()
 
         playbackStallRecoveryJob = viewModelScope.launch {
             delay(resolvePlaybackStallRecoveryTimeoutMs(playbackStallRecoveryFirstFrameRendered))
@@ -2292,7 +2306,12 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             if (!com.android.purebilibili.feature.video.state.shouldApplyPlaybackRecoveryResult(
                     capturedGeneration = ticket,
                     currentGeneration = playbackRecoveryGeneration,
-                ) || latestPlayer !== scheduledPlayer ||
+                ) || latestPlayer !== scheduledPlayer || !playbackPreparationAllowed.value ||
+                com.android.purebilibili.data.repository.videoPlaybackAccountScope() != accountScope ||
+                !shouldSchedulePlaybackStallRecovery(
+                    latestPlayer.playbackState, latestPlayer.playWhenReady,
+                    playbackStallRecoveryFirstFrameRendered, audioOnly = _isInAudioMode.value,
+                ) ||
                 "${latest.info.bvid}:${latest.info.cid}" != mediaKey
             ) {
                 return@launch
@@ -2315,10 +2334,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             )
             if (fallbackState.usesCdnRewrite) {
                 val reason = if (playbackStallRecoveryFirstFrameRendered) "buffering_timeout" else "first_frame_timeout"
-                if (fallbackFromCdnRewrite(reason)) {
-                    playbackStallRecoveryJob = null
-                    return@launch
-                }
+                // 切源会同步触发新一轮 BUFFERING，不能在回调后清空新任务。
+                if (fallbackFromCdnRewrite(reason)) return@launch
             }
             val nextCdnIndex = decision.nextCdnIndex
             if (nextCdnIndex != null) {
@@ -3958,6 +3975,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                             com.android.purebilibili.feature.video.playback.session.PlaybackFirstFrameTracker
                                 .observe(requireNotNull(provisionalPlayer)).value
                         ) {
+                            playbackStallRecoveryFirstFrameRendered = true
                             logVideoLoadStage(VideoLoadStage.FIRST_FRAME, requestToken)
                         }
                         // prepare 的 BUFFERING 回调可能早于 Success 发布，补齐首次起播保护。
@@ -11265,6 +11283,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     }
 
     private fun markPlaybackCdnReadyIfMediaReady() {
+        // 轨道列表可能先于可播放状态到达，过早撤销超时会让首帧一直等到慢速恢复。
+        if (exoPlayer?.playbackState != Player.STATE_READY) return
         val state = playbackCdnFallbackState
         if (state.usesCdnRewrite && state.selectedAudioUrl != null && !hasSelectedAudioTrack(exoPlayer)) {
             recordCurrentCdnHealthEvent(CdnHealthEvent.AUDIO_TRACK_MISSING)
@@ -11363,6 +11383,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         recordCurrentCdnHealthEvent(event)
         val fallbackVideoUrl = state.fallbackVideoUrl ?: return false
         (_uiState.value as? VideoPlaybackUiState.Success)?.let {
+            // 快速回退与长时间缓冲共用尝试记录，末条线路卡住时不再绕回已失败的首选项。
+            attemptedPlaybackStallRecoveryCdnIndexes += it.currentCdnIndex
             publishPlaybackRecovery(it, w10bStr(R.string.w10b_recovery_switching_backup_line, "播放线路不可用，正在切换备用线路"))
         }
         val currentPos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L

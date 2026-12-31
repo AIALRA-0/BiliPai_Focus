@@ -359,6 +359,7 @@ android {
     // 这些文件只加入 Dev，Release 包不会包含测试 Activity 和媒体。
     sourceSets {
         getByName("dev") {
+            java.srcDir("src/debug/java")
             assets.srcDir("src/debug/assets")
             manifest.srcFile("src/debug/AndroidManifest.xml")
         }

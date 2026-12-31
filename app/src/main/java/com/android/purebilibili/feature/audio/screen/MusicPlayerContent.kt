@@ -2679,64 +2679,13 @@ internal fun MusicPlayerContent(
         }
     }
 
-    if (showAbLoopSheet) {
-        AppModalBottomSheet(
-            onDismissRequest = { showAbLoopSheet = false },
-            containerColor = AppSurfaceTokens.surface(),
-            contentColor = AppContentColors.primaryText(),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = com.android.purebilibili.core.ui.AppSpacingTokens.Large)
-                    .navigationBarsPadding()
-                    .padding(bottom = com.android.purebilibili.core.ui.AppSpacingTokens.Large),
-                verticalArrangement = Arrangement.spacedBy(com.android.purebilibili.core.ui.AppSpacingTokens.Medium),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    AppText(
-                        text = stringResource(R.string.pm_aud_ab_loop_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = AppContentColors.primaryText(),
-                    )
-                    AppText(
-                        text = com.android.purebilibili.feature.video.playback.policy
-                            .formatAbLoopSummary(abLoopController.state),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (abLoopController.state.isActive) AppContentColors.accent() else AppContentColors.secondaryText(),
-                    )
-                }
-                androidx.compose.foundation.layout.FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    com.android.purebilibili.core.ui.components.AppFilterChip(
-                        selected = abLoopController.state.pointAMs != null,
-                        onClick = abLoopController.setPointA,
-                        label = { AppText(stringResource(R.string.pm_aud_set_a)) },
-                    )
-                    com.android.purebilibili.core.ui.components.AppFilterChip(
-                        selected = abLoopController.state.pointBMs != null,
-                        onClick = abLoopController.setPointB,
-                        label = { AppText(stringResource(R.string.pm_aud_set_b)) },
-                    )
-                    if (abLoopController.state.hasAnyPoint) {
-                        com.android.purebilibili.core.ui.components.AppFilterChip(
-                            selected = false,
-                            onClick = abLoopController.clear,
-                            label = { AppText(stringResource(R.string.common_clear)) },
-                        )
-                    }
-                }
-            }
-        }
-    }
+    MusicAbLoopSheet(
+        state = abLoopController.state.takeIf { showAbLoopSheet },
+        onDismiss = { showAbLoopSheet = false },
+        onSetPointA = abLoopController.setPointA,
+        onSetPointB = abLoopController.setPointB,
+        onClear = abLoopController.clear,
+    )
 
     if (showLyricsOffsetSettings) {
         AppModalBottomSheet(
@@ -2771,6 +2720,74 @@ internal fun MusicPlayerContent(
             )
         }
     }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MusicAbLoopSheet(
+    state: com.android.purebilibili.feature.video.playback.policy.VideoAbLoopState?,
+    onDismiss: () -> Unit,
+    onSetPointA: () -> Unit,
+    onSetPointB: () -> Unit,
+    onClear: () -> Unit,
+) {
+    if (state == null) return
+
+    AppModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = AppSurfaceTokens.surface(),
+        contentColor = AppContentColors.primaryText(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = com.android.purebilibili.core.ui.AppSpacingTokens.Large)
+                .navigationBarsPadding()
+                .padding(bottom = com.android.purebilibili.core.ui.AppSpacingTokens.Large),
+            verticalArrangement = Arrangement.spacedBy(com.android.purebilibili.core.ui.AppSpacingTokens.Medium),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AppText(
+                    text = stringResource(R.string.pm_aud_ab_loop_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppContentColors.primaryText(),
+                )
+                AppText(
+                    text = com.android.purebilibili.feature.video.playback.policy.formatAbLoopSummary(state),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (state.isActive) AppContentColors.accent() else AppContentColors.secondaryText(),
+                )
+            }
+            androidx.compose.foundation.layout.FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                com.android.purebilibili.core.ui.components.AppFilterChip(
+                    selected = state.pointAMs != null,
+                    onClick = onSetPointA,
+                    label = { AppText(stringResource(R.string.pm_aud_set_a)) },
+                )
+                com.android.purebilibili.core.ui.components.AppFilterChip(
+                    selected = state.pointBMs != null,
+                    onClick = onSetPointB,
+                    label = { AppText(stringResource(R.string.pm_aud_set_b)) },
+                )
+                if (state.hasAnyPoint) {
+                    com.android.purebilibili.core.ui.components.AppFilterChip(
+                        selected = false,
+                        onClick = onClear,
+                        label = { AppText(stringResource(R.string.common_clear)) },
+                    )
+                }
+            }
+        }
     }
 }
 

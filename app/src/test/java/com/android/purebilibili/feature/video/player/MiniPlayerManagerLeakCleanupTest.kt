@@ -153,8 +153,11 @@ class MiniPlayerManagerLeakCleanupTest {
         mockkStatic(ContextCompat::class)
         every { ContextCompat.registerReceiver(any(), any(), any(), any()) } returns null
         mockkObject(SettingsManager)
-        every { SettingsManager.getMiniPlayerModeSync(any()) } returns SettingsManager.MiniPlayerMode.OFF
-        every { SettingsManager.getStopPlaybackOnExitSync(any()) } returns true
+        every { SettingsManager.playerPreferences(any()) } returns mockk(relaxed = true) {
+            every { exit } returns com.android.purebilibili.core.store.ResolvedPlaybackExitPreferences(
+                SettingsManager.MiniPlayerMode.OFF, stopPlaybackOnExit = true, backgroundPlaybackEnabled = false
+            )
+        }
         mockkStatic(Looper::class)
         every { Looper.getMainLooper() } returns mockk(relaxed = true)
         mockkConstructor(Handler::class)
@@ -326,8 +329,11 @@ class MiniPlayerManagerLeakCleanupTest {
         mockkStatic(ContextCompat::class)
         every { ContextCompat.registerReceiver(any(), any(), any(), any()) } returns null
         mockkObject(SettingsManager)
-        every { SettingsManager.getMiniPlayerModeSync(any()) } returns SettingsManager.MiniPlayerMode.OFF
-        every { SettingsManager.getStopPlaybackOnExitSync(any()) } returns true
+        every { SettingsManager.playerPreferences(any()) } returns mockk(relaxed = true) {
+            every { exit } returns com.android.purebilibili.core.store.ResolvedPlaybackExitPreferences(
+                SettingsManager.MiniPlayerMode.OFF, stopPlaybackOnExit = true, backgroundPlaybackEnabled = false
+            )
+        }
 
         val callerThread = Thread.currentThread()
         val ipcThreads = java.util.Collections.synchronizedList(mutableListOf<Thread>())

@@ -30,7 +30,7 @@ Focus 在这次合并前停在 5eab24b93，源码已到 0.7.9-beta.9.focus.3，�
 | 用户从哪里进入 | 如何保存和使用 | 合并后应当验证什么 |
 | --- | --- | --- |
 | 设置首页和设置搜索中的「Focus 专属」 | FocusSettingsScreen、SettingsSearchPolicy、AppNavigationSettingsDestinations 和 Nav3 的 FocusSettings 路由 | 手机和大屏均可打开，返回后仍位于原来的设置页 |
-| 首页关注流、动态页和分组面板 | FocusFollowGroupStore、HomeFollowFocusPolicy、DynamicFocusFollowGroupPolicy、FocusFollowGroupSheet。关注关系沿用上游的账号会话标识 | 切换账号时不串数据，关闭过滤仍保留分组和归属，排序和过滤后补页仍生效 |
+| 首页关注流、动态页和分组面板 | FocusFollowGroupStore、HomeFollowFocusPolicy、DynamicFocusFollowGroupPolicy、FocusFollowGroupSheet。关注关系沿用上游的账号会话标识 | 分组配置沿用设备级存储，切换账号后复用同一份分组。关注关系须按当前账号加载，关闭过滤仍保留分组和归属，排序和过滤后补页仍生效 |
 | 观看历史中的清空操作 | FocusSettingsStore 保存开关，HistoryClearAllPolicy 决定菜单入口，执行仍用上游确认框 | 空列表、批量操作时不出现，关闭入口不删除历史 |
 | 导航设置中的顶部标签 | HomeTopTabSettingsStore 单次迁移旧开关和顺序。HomeTopCategoryPolicy 依据窗口和订阅来源解析显示列表 | 新用户默认关注。未启用订阅时不占名额，旧配置只有订阅时临时显示关注。切回宽窗口保留完整顺序 |
 | 播放设置中的相关推荐 | SettingsManager 优先读取 show_detail_related_videos，再读旧 Focus 值。显式保存后移除旧值 | 新安装默认关闭，窄屏和大屏都遵循同一选择。平板切换后不得沿用失效的侧栏页码 |

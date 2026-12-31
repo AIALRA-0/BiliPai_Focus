@@ -1008,133 +1008,213 @@ fun VideoCommentSheetHost(
                                 )
                             }
                         }
-                        AnimatedVisibility(
+                        VideoCommentThreadDetailPane(
                             visible = hostContent == VideoCommentSheetHostContent.THREAD_DETAIL,
                             enter = motionSpec.contentEnter,
-                            exit = if (threadBackCompleted) androidx.compose.animation.ExitTransition.None else motionSpec.contentExit,
-                        ) {
-                            val rootReply = subReplyState.rootReply
-                            if (rootReply != null || subReplyState.items.isNotEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .then(threadDrag.containerModifier)
-                                        .graphicsLayer {
-                                            translationY = threadDrag.offsetPx.value + resolveCommentThreadPredictiveBackOffsetY(
-                                                progress = threadBackProgress.value,
-                                                heightPx = size.height,
-                                            )
-                                        }
-                                        .background(appearance.panelColor),
-                                ) {
-                                    SubReplyDetailContent(
-                                        statusBarScrollEnabled = threadOwnsScrollToTop,
-                                        listModifier = threadListModifier,
-                                        headerDragModifier = threadDrag.headerModifier,
-                                        rootReply = rootReply,
-                                        subReplies = subReplyState.items,
-                                        sortMode = subReplyState.sortMode,
-                                        error = subReplyState.error,
-                                        onSortModeChange = commentViewModel::setSubReplySortMode,
-                                        remoteReplyCount = subReplyState.totalCount,
-                                        isLoading = subReplyState.isLoading,
-                                        isEnd = subReplyState.isEnd,
-                                        paginationPage = subReplyState.page,
-                                        emoteMap = emoteMap,
-                                        onLoadMore = { commentViewModel.loadMoreSubReplies() },
-                                        onRefresh = commentViewModel::refreshSubReplies,
-                                        isRefreshing = subReplyState.isRefreshing,
-                                        onDismiss = { commentViewModel.closeSubReply() },
-                                        applyStatusBarPadding = applyThreadStatusBarPadding,
-                                        onRootCommentClick = effectiveOnRootCommentClick,
-                                        onTimestampClick = onTimestampClick,
-                                        upMid = subReplyState.upMid,
-                                        showUpFlag = commentState.showUpFlag,
-                                        showIdentityDecorations = commentMemberDecorationsEnabled,
-                                        onImagePreview = previewCallback,
-                                        onReplyClick = effectiveOnReplyClick,
-                                        onConversationClick = commentViewModel::openSubReplyConversation,
-                                        onConversationBack = commentViewModel::closeSubReplyConversation,
-                                        isConversationMode = subReplyState.conversationAnchor != null,
-                                        conversationAnchorId = subReplyState.conversationAnchor?.rpid ?: 0L,
-                                        dissolvingIds = subReplyState.dissolvingIds,
-                                        currentMid = commentState.currentMid,
-                                        onDissolveStart = { rpid -> commentViewModel.startSubDissolve(rpid) },
-                                        onDeleteComment = { rpid -> commentViewModel.deleteSubComment(rpid) },
-                                        onCheckCommentFraud = commentViewModel::checkCommentFraud,
-                                        onCommentLike = rememberCommentLikeAction(commentViewModel::likeComment),
-                                        onCommentHate = commentViewModel::hateComment,
-                                        onReportComment = commentViewModel::reportComment,
-                                        onToggleTopComment = commentViewModel::toggleTopComment,
-                                        pinnedReplyIds = commentState.pinnedReplyIds,
-                                        menuCallbacks = menuCallbacks,
-                                        likedComments = commentState.likedComments,
-                                        hatedComments = commentState.hatedComments,
-                                        onUrlClick = openCommentUrl,
-                                        onAvatarClick = { mid ->
-                                            mid.toLongOrNull()?.let(onUserClick)
-                                        },
-                                        maxTimestampMs = maxTimestampMs,
-                                        targetReplyId = subReplyState.targetReplyId
-                                    )
-                                }
-                            } else {
-                                SubReplyInitialContent(
-                                    isLoading = subReplyState.isLoading,
-                                    error = subReplyState.error,
-                                    onRetry = commentViewModel::refreshSubReplies,
-                                    onDismiss = commentViewModel::closeSubReply,
-                                )
-                            }
-                        }
+                            exit = if (threadBackCompleted) {
+                                androidx.compose.animation.ExitTransition.None
+                            } else motionSpec.contentExit,
+                            threadBackProgress = threadBackProgress.value,
+                            threadDragModifier = threadDrag.containerModifier,
+                            threadDragOffsetPx = threadDrag.offsetPx.value,
+                            panelColor = appearance.panelColor,
+                            threadListModifier = threadListModifier,
+                            threadHeaderDragModifier = threadDrag.headerModifier,
+                            subReplyState = subReplyState,
+                            commentState = commentState,
+                            commentViewModel = commentViewModel,
+                            emoteMap = emoteMap,
+                            applyStatusBarPadding = applyThreadStatusBarPadding,
+                            threadOwnsScrollToTop = threadOwnsScrollToTop,
+                            onRootCommentClick = effectiveOnRootCommentClick,
+                            onTimestampClick = onTimestampClick,
+                            showIdentityDecorations = commentMemberDecorationsEnabled,
+                            onImagePreview = previewCallback,
+                            onReplyClick = effectiveOnReplyClick,
+                            menuCallbacks = menuCallbacks,
+                            onUrlClick = openCommentUrl,
+                            onUserClick = onUserClick,
+                            maxTimestampMs = maxTimestampMs,
+                        )
                     }
                 }
             }
         }
     }
 
-    if (useBuiltInComposer) {
-        val composerSessionId = commentState.composerDrafts.sessionId
-        val composerReplyRpid = commentState.replyTarget?.rpid
-        val composerDraft = commentState.composerDrafts.drafts[commentComposerDraftKey(composerReplyRpid)]
-        val composerKey = remember(aid, commentType, composerReplyRpid, composerSessionId) {
-            "sheet:$aid:$commentType:$composerReplyRpid:$composerSessionId"
+    VideoCommentComposerHost(
+        enabled = useBuiltInComposer,
+        visible = showBuiltInComposer,
+        commentState = commentState,
+        commentViewModel = commentViewModel,
+        aid = aid,
+        commentType = commentType,
+        emotePackages = builtInEmotePackages,
+        bpxVideoContextProvider = bpxVideoContextProvider,
+        onHide = { showBuiltInComposer = false },
+    )
+}
+
+@Composable
+private fun VideoCommentThreadDetailPane(
+    visible: Boolean,
+    enter: androidx.compose.animation.EnterTransition,
+    exit: androidx.compose.animation.ExitTransition,
+    threadBackProgress: Float,
+    threadDragModifier: Modifier,
+    threadDragOffsetPx: Float,
+    panelColor: Color,
+    threadListModifier: Modifier,
+    threadHeaderDragModifier: Modifier,
+    subReplyState: com.android.purebilibili.feature.video.viewmodel.SubReplyUiState,
+    commentState: com.android.purebilibili.feature.video.viewmodel.CommentUiState,
+    commentViewModel: VideoCommentViewModel,
+    emoteMap: Map<String, String>,
+    applyStatusBarPadding: Boolean,
+    threadOwnsScrollToTop: Boolean,
+    onRootCommentClick: () -> Unit,
+    onTimestampClick: ((Long) -> Unit)?,
+    showIdentityDecorations: Boolean,
+    onImagePreview: (List<String>, Int, ImagePreviewSourceAnchor?, ImagePreviewTextContent?) -> Unit,
+    onReplyClick: (ReplyItem) -> Unit,
+    menuCallbacks: ReplyMenuCallbacks,
+    onUrlClick: (String) -> Unit,
+    onUserClick: (Long) -> Unit,
+    maxTimestampMs: Long?,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = enter,
+        exit = exit,
+    ) {
+        val rootReply = subReplyState.rootReply
+        if (rootReply != null || subReplyState.items.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(threadDragModifier)
+                    .graphicsLayer {
+                        translationY = threadDragOffsetPx + resolveCommentThreadPredictiveBackOffsetY(
+                            progress = threadBackProgress,
+                            heightPx = size.height,
+                        )
+                    }
+                    .background(panelColor),
+            ) {
+                SubReplyDetailContent(
+                    statusBarScrollEnabled = threadOwnsScrollToTop,
+                    listModifier = threadListModifier,
+                    headerDragModifier = threadHeaderDragModifier,
+                    rootReply = rootReply,
+                    subReplies = subReplyState.items,
+                    sortMode = subReplyState.sortMode,
+                    error = subReplyState.error,
+                    onSortModeChange = commentViewModel::setSubReplySortMode,
+                    remoteReplyCount = subReplyState.totalCount,
+                    isLoading = subReplyState.isLoading,
+                    isEnd = subReplyState.isEnd,
+                    paginationPage = subReplyState.page,
+                    emoteMap = emoteMap,
+                    onLoadMore = { commentViewModel.loadMoreSubReplies() },
+                    onRefresh = commentViewModel::refreshSubReplies,
+                    isRefreshing = subReplyState.isRefreshing,
+                    onDismiss = { commentViewModel.closeSubReply() },
+                    applyStatusBarPadding = applyStatusBarPadding,
+                    onRootCommentClick = onRootCommentClick,
+                    onTimestampClick = onTimestampClick,
+                    upMid = subReplyState.upMid,
+                    showUpFlag = commentState.showUpFlag,
+                    showIdentityDecorations = showIdentityDecorations,
+                    onImagePreview = onImagePreview,
+                    onReplyClick = onReplyClick,
+                    onConversationClick = commentViewModel::openSubReplyConversation,
+                    onConversationBack = commentViewModel::closeSubReplyConversation,
+                    isConversationMode = subReplyState.conversationAnchor != null,
+                    conversationAnchorId = subReplyState.conversationAnchor?.rpid ?: 0L,
+                    dissolvingIds = subReplyState.dissolvingIds,
+                    currentMid = commentState.currentMid,
+                    onDissolveStart = { rpid -> commentViewModel.startSubDissolve(rpid) },
+                    onDeleteComment = { rpid -> commentViewModel.deleteSubComment(rpid) },
+                    onCheckCommentFraud = commentViewModel::checkCommentFraud,
+                    onCommentLike = rememberCommentLikeAction(commentViewModel::likeComment),
+                    onCommentHate = commentViewModel::hateComment,
+                    onReportComment = commentViewModel::reportComment,
+                    onToggleTopComment = commentViewModel::toggleTopComment,
+                    pinnedReplyIds = commentState.pinnedReplyIds,
+                    menuCallbacks = menuCallbacks,
+                    likedComments = commentState.likedComments,
+                    hatedComments = commentState.hatedComments,
+                    onUrlClick = onUrlClick,
+                    onAvatarClick = { mid -> mid.toLongOrNull()?.let(onUserClick) },
+                    maxTimestampMs = maxTimestampMs,
+                    targetReplyId = subReplyState.targetReplyId,
+                )
+            }
+        } else {
+            SubReplyInitialContent(
+                isLoading = subReplyState.isLoading,
+                error = subReplyState.error,
+                onRetry = commentViewModel::refreshSubReplies,
+                onDismiss = commentViewModel::closeSubReply,
+            )
         }
-        CommentInputDialog(
-            visible = showBuiltInComposer,
-            draftKey = composerKey,
-            onDismiss = {
-                if (commentViewModel.commentState.value.composerDrafts.sessionId == composerSessionId) {
-                    showBuiltInComposer = false
-                    commentViewModel.cancelReply()
-                }
-            },
-            onSend = { text, images, sync ->
-                val latest = commentViewModel.commentState.value
-                if (showBuiltInComposer &&
-                    latest.composerDrafts.sessionId == composerSessionId &&
-                    latest.composerDrafts.completedSessionId != composerSessionId &&
-                    latest.replyTarget?.rpid == composerReplyRpid &&
-                    !latest.isSending
-                ) {
-                    commentViewModel.sendComment(text, images, sync)
-                }
-            },
-            isSending = commentState.isSending,
-            replyToName = commentState.replyTarget?.member?.uname,
-            inputHint = if (commentState.replyTarget == null) commentState.rootInputHint else commentState.childInputHint,
-            canInputComment = commentState.canInputComment,
-            emotePackages = builtInEmotePackages,
-            initialText = composerDraft?.text.orEmpty(),
-            initialMentions = composerDraft?.mentions.orEmpty(),
-            initialImageUris = composerDraft?.imageUris.orEmpty(),
-            initialSyncToDynamic = composerDraft?.syncToDynamic ?: false,
-            onDraftChange = { text, images, sync, mentions ->
-                commentViewModel.updateCommentDraft(composerSessionId, composerReplyRpid, text, images, sync, mentions)
-            },
-            bpxVideoContextProvider = bpxVideoContextProvider,
-        )
     }
+}
+
+@Composable
+private fun VideoCommentComposerHost(
+    enabled: Boolean,
+    visible: Boolean,
+    commentState: com.android.purebilibili.feature.video.viewmodel.CommentUiState,
+    commentViewModel: VideoCommentViewModel,
+    aid: Long,
+    commentType: Int,
+    emotePackages: List<com.android.purebilibili.data.model.response.EmotePackage>,
+    bpxVideoContextProvider: (() -> com.android.purebilibili.core.plugin.bpx.BpxComposerVideoContext?)?,
+    onHide: () -> Unit,
+) {
+    if (!enabled) return
+
+    val composerSessionId = commentState.composerDrafts.sessionId
+    val composerReplyRpid = commentState.replyTarget?.rpid
+    val composerDraft = commentState.composerDrafts.drafts[commentComposerDraftKey(composerReplyRpid)]
+    val composerKey = remember(aid, commentType, composerReplyRpid, composerSessionId) {
+        "sheet:$aid:$commentType:$composerReplyRpid:$composerSessionId"
+    }
+    CommentInputDialog(
+        visible = visible,
+        draftKey = composerKey,
+        onDismiss = {
+            if (commentViewModel.commentState.value.composerDrafts.sessionId == composerSessionId) {
+                onHide()
+                commentViewModel.cancelReply()
+            }
+        },
+        onSend = { text, images, sync ->
+            val latest = commentViewModel.commentState.value
+            if (visible &&
+                latest.composerDrafts.sessionId == composerSessionId &&
+                latest.composerDrafts.completedSessionId != composerSessionId &&
+                latest.replyTarget?.rpid == composerReplyRpid &&
+                !latest.isSending
+            ) {
+                commentViewModel.sendComment(text, images, sync)
+            }
+        },
+        isSending = commentState.isSending,
+        replyToName = commentState.replyTarget?.member?.uname,
+        inputHint = if (commentState.replyTarget == null) commentState.rootInputHint else commentState.childInputHint,
+        canInputComment = commentState.canInputComment,
+        emotePackages = emotePackages,
+        initialText = composerDraft?.text.orEmpty(),
+        initialMentions = composerDraft?.mentions.orEmpty(),
+        initialImageUris = composerDraft?.imageUris.orEmpty(),
+        initialSyncToDynamic = composerDraft?.syncToDynamic ?: false,
+        onDraftChange = { text, images, sync, mentions ->
+            commentViewModel.updateCommentDraft(composerSessionId, composerReplyRpid, text, images, sync, mentions)
+        },
+        bpxVideoContextProvider = bpxVideoContextProvider,
+    )
 }
 
 @Composable

@@ -42,10 +42,11 @@ internal fun shouldSchedulePlaybackStallRecovery(
     playbackState: Int,
     playWhenReady: Boolean,
     firstFrameRendered: Boolean,
+    audioOnly: Boolean = false,
 ): Boolean {
     if (!playWhenReady) return false
     return playbackState == Player.STATE_BUFFERING ||
-        (playbackState == Player.STATE_READY && !firstFrameRendered)
+        (playbackState == Player.STATE_READY && !audioOnly && !firstFrameRendered)
 }
 
 /** 官方客户端把「剩最后 5 秒」也算看完（TfCode.MOBILE_TF_RULES_NO_MATCH_VALUE）。 */

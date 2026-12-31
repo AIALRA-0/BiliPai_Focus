@@ -14,7 +14,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.purebilibili.R
 import com.android.purebilibili.core.store.FocusSettings
 import com.android.purebilibili.core.store.SettingsManager
-import com.android.purebilibili.core.ui.components.AppPreferenceDivider
 import com.android.purebilibili.core.ui.components.AppPreferenceGroup
 import com.android.purebilibili.core.ui.components.AppPreferenceSectionTitle
 import com.android.purebilibili.core.ui.components.AppSwitchPreference
@@ -39,7 +38,7 @@ fun FocusSettingsScreen(
         lazyListContent = {
             item {
                 Text(
-                    text = "在这里管理关注分组和历史记录清空入口。在播放设置中可以开关相关推荐，在「导航与标签」中可以调整首页标签和搜索页内容。新安装默认只显示「关注」。启用订阅插件后才能显示订阅标签。",
+                    text = "在这里管理关注分组和历史记录清空入口。在播放设置中可以开关相关推荐，在「导航设置」中可以调整首页标签和搜索页内容。新安装默认只显示「关注」。启用订阅插件后才能显示订阅标签。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 22.sp,
@@ -53,7 +52,7 @@ fun FocusSettingsScreen(
                 FocusSettingsSection(title = "关注") {
                     AppSwitchPreference(
                         icon = rememberSettingsSemanticIcon(SettingsIconRole.FOLLOW_BUTTON),
-                        title = "启用关注过滤",
+                        title = "启用关注分组过滤",
                         subtitle = "关闭后保留分组和归属，但动态与首页关注不再按分组隐藏内容",
                         checked = settings.enableFollowGroupFiltering,
                         onCheckedChange = { enabled ->

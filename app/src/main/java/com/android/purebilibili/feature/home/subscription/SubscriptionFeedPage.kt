@@ -2092,7 +2092,6 @@ private fun SubscriptionArticleScreen(
             customDimPercent = wallpaperDimPercent,
         )
     }
-    var actionsExpanded by remember { mutableStateOf(false) }
     var fontScale by remember { mutableIntStateOf(1) }
     var articleWallpaperPickerVisible by remember { mutableStateOf(false) }
     val openArticleWallpaperPicker = { articleWallpaperPickerVisible = true }
@@ -2279,125 +2278,48 @@ private fun SubscriptionArticleScreen(
                     }) {
                         AppIcon(Icons.Default.Share, contentDescription = stringResource(R.string.w8h_sub_share_article))
                     }
-                    com.android.purebilibili.core.ui.components.AppGlassMenuAnchor(onOpen = { actionsExpanded = true }) {
-                        AppIconButton(onClick = { actionsExpanded = true }) {
-                            AppIcon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.w8h_sub_reading_options))
-                        }
-                        AppDropdownMenu(
-                            expanded = actionsExpanded,
-                            onDismissRequest = { actionsExpanded = false },
-                        ) {
-                            AppDropdownMenuItem(
-                                text = { AppText(stringResource(if (pureReading) R.string.w8h_sub_pure_exit else R.string.w8h_sub_pure_enter)) },
-                                onClick = {
-                                    pureReading = !pureReading
-                                    readerControlsVisible = !pureReading
-                                    if (pureReading) {
-                                        AppStatusPillBus.showOrToast(
-                                            context,
-                                            context.getString(R.string.w8h_sub_pure_toast)
-                                        )
-                                    }
-                                    actionsExpanded = false
-                                },
-                            )
-                            AppDropdownMenuItem(
-                                text = {
-                                    AppText(
-                                        stringResource(
-                                            if (wallpaperUri.isBlank()) R.string.w8h_sub_wp_need_home
-                                            else if (wallpaperEnabled) R.string.w8h_sub_wp_on else R.string.w8h_sub_wp_off
-                                        )
-                                    )
-                                },
-                                enabled = wallpaperUri.isNotBlank(),
-                                onClick = {
-                                    articleScope.launch {
-                                        SettingsManager.setSubscriptionArticleWallpaperEnabled(context, !wallpaperEnabled)
-                                    }
-                                    actionsExpanded = false
-                                },
-                            )
-                            AppDropdownMenuItem(
-                                text = {
-                                    AppText(
-                                        stringResource(
-                                            if (customArticleWallpaperUri.isBlank()) R.string.w8h_sub_pick_custom_wp
-                                            else R.string.w8h_sub_change_custom_wp
-                                        )
-                                    )
-                                },
-                                onClick = {
-                                    actionsExpanded = false
-                                    openArticleWallpaperPicker()
-                                },
-                            )
-                            if (customArticleWallpaperUri.isNotBlank()) {
-                                AppDropdownMenuItem(
-                                    text = { AppText(stringResource(R.string.w8h_sub_reset_wp)) },
-                                    onClick = {
-                                        articleScope.launch {
-                                            SettingsManager.setSubscriptionArticleWallpaperUri(context, "")
-                                        }
-                                        actionsExpanded = false
-                                    },
-                                )
+                    SubscriptionArticleMoreActionsMenu(
+                        pureReading = pureReading,
+                        excerptMode = excerptMode,
+                        isReadLater = isReadLater,
+                        isFavorite = isFavorite,
+                        isRead = isRead,
+                        wallpaperUri = wallpaperUri,
+                        wallpaperEnabled = wallpaperEnabled,
+                        customWallpaperUri = customArticleWallpaperUri,
+                        loadingBody = loadingBody,
+                        hasHttpSource = isHttpFeedUrl(item.link),
+                        onTogglePureReading = {
+                            pureReading = !pureReading
+                            readerControlsVisible = !pureReading
+                            if (pureReading) {
+                                AppStatusPillBus.showOrToast(context, context.getString(R.string.w8h_sub_pure_toast))
                             }
-                            AppDropdownMenuItem(
-                                text = { AppText(stringResource(if (excerptMode) R.string.w8h_sub_excerpt_exit else R.string.w8h_sub_excerpt_enter)) },
-                                onClick = {
-                                    excerptMode = !excerptMode
-                                    if (!excerptMode) pendingExcerpts.clear()
-                                    actionsExpanded = false
-                                },
-                            )
-                            AppDropdownMenuItem(
-                                text = { AppText(stringResource(if (isReadLater) R.string.w8h_sub_remove_rl else R.string.w8h_sub_add_rl)) },
-                                onClick = {
-                                    onToggleReadLater()
-                                    actionsExpanded = false
-                                },
-                            )
-                            AppDropdownMenuItem(
-                                text = { AppText(stringResource(if (isFavorite) R.string.w8h_unfavorite else R.string.w8h_sub_fav_article)) },
-                                onClick = {
-                                    onToggleFavorite()
-                                    actionsExpanded = false
-                                },
-                            )
-                            AppDropdownMenuItem(
-                                text = { AppText(stringResource(if (isRead) R.string.w8h_sub_mark_unread_short else R.string.w8h_sub_mark_read_short)) },
-                                onClick = {
-                                    onReadChange(!isRead)
-                                    actionsExpanded = false
-                                },
-                            )
-                            AppDropdownMenuItem(
-                                text = { AppText(stringResource(R.string.w8h_sub_copy_body)) },
-                                onClick = {
-                                    copyFeedText(context, feedBlocksPlainText(readingBlocks).ifBlank { item.title })
-                                    actionsExpanded = false
-                                },
-                            )
-                            if (isHttpFeedUrl(item.link)) {
-                                AppDropdownMenuItem(
-                                    text = { AppText(stringResource(R.string.w8h_sub_reload_body)) },
-                                    enabled = !loadingBody,
-                                    onClick = {
-                                        retryToken += 1
-                                        actionsExpanded = false
-                                    },
-                                )
-                                AppDropdownMenuItem(
-                                    text = { AppText(stringResource(R.string.w8h_sub_open_source)) },
-                                    onClick = {
-                                        onOpenUrl(item.link)
-                                        actionsExpanded = false
-                                    },
-                                )
+                        },
+                        onToggleWallpaper = {
+                            articleScope.launch {
+                                SettingsManager.setSubscriptionArticleWallpaperEnabled(context, !wallpaperEnabled)
                             }
-                        }
-                    }
+                        },
+                        onPickWallpaper = openArticleWallpaperPicker,
+                        onResetWallpaper = {
+                            articleScope.launch {
+                                SettingsManager.setSubscriptionArticleWallpaperUri(context, "")
+                            }
+                        },
+                        onToggleExcerpt = {
+                            excerptMode = !excerptMode
+                            if (!excerptMode) pendingExcerpts.clear()
+                        },
+                        onToggleReadLater = onToggleReadLater,
+                        onToggleFavorite = onToggleFavorite,
+                        onReadChange = onReadChange,
+                        onCopyBody = {
+                            copyFeedText(context, feedBlocksPlainText(readingBlocks).ifBlank { item.title })
+                        },
+                        onReloadBody = { retryToken += 1 },
+                        onOpenSource = { onOpenUrl(item.link) },
+                    )
                 }
                 if (glassReaderChrome) {
                     Row(
@@ -2801,6 +2723,140 @@ private fun SubscriptionArticleScreen(
                     }
                 }
             )
+        }
+    }
+}
+
+@Composable
+private fun SubscriptionArticleMoreActionsMenu(
+    pureReading: Boolean,
+    excerptMode: Boolean,
+    isReadLater: Boolean,
+    isFavorite: Boolean,
+    isRead: Boolean,
+    wallpaperUri: String,
+    wallpaperEnabled: Boolean,
+    customWallpaperUri: String,
+    loadingBody: Boolean,
+    hasHttpSource: Boolean,
+    onTogglePureReading: () -> Unit,
+    onToggleWallpaper: () -> Unit,
+    onPickWallpaper: () -> Unit,
+    onResetWallpaper: () -> Unit,
+    onToggleExcerpt: () -> Unit,
+    onToggleReadLater: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onReadChange: (Boolean) -> Unit,
+    onCopyBody: () -> Unit,
+    onReloadBody: () -> Unit,
+    onOpenSource: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    com.android.purebilibili.core.ui.components.AppGlassMenuAnchor(onOpen = { expanded = true }) {
+        AppIconButton(onClick = { expanded = true }) {
+            AppIcon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.w8h_sub_reading_options))
+        }
+        AppDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            AppDropdownMenuItem(
+                text = { AppText(stringResource(if (pureReading) R.string.w8h_sub_pure_exit else R.string.w8h_sub_pure_enter)) },
+                onClick = {
+                    onTogglePureReading()
+                    expanded = false
+                },
+            )
+            AppDropdownMenuItem(
+                text = {
+                    AppText(
+                        stringResource(
+                            if (wallpaperUri.isBlank()) R.string.w8h_sub_wp_need_home
+                            else if (wallpaperEnabled) R.string.w8h_sub_wp_on else R.string.w8h_sub_wp_off
+                        )
+                    )
+                },
+                enabled = wallpaperUri.isNotBlank(),
+                onClick = {
+                    onToggleWallpaper()
+                    expanded = false
+                },
+            )
+            AppDropdownMenuItem(
+                text = {
+                    AppText(
+                        stringResource(
+                            if (customWallpaperUri.isBlank()) R.string.w8h_sub_pick_custom_wp
+                            else R.string.w8h_sub_change_custom_wp
+                        )
+                    )
+                },
+                onClick = {
+                    expanded = false
+                    onPickWallpaper()
+                },
+            )
+            if (customWallpaperUri.isNotBlank()) {
+                AppDropdownMenuItem(
+                    text = { AppText(stringResource(R.string.w8h_sub_reset_wp)) },
+                    onClick = {
+                        onResetWallpaper()
+                        expanded = false
+                    },
+                )
+            }
+            AppDropdownMenuItem(
+                text = { AppText(stringResource(if (excerptMode) R.string.w8h_sub_excerpt_exit else R.string.w8h_sub_excerpt_enter)) },
+                onClick = {
+                    onToggleExcerpt()
+                    expanded = false
+                },
+            )
+            AppDropdownMenuItem(
+                text = { AppText(stringResource(if (isReadLater) R.string.w8h_sub_remove_rl else R.string.w8h_sub_add_rl)) },
+                onClick = {
+                    onToggleReadLater()
+                    expanded = false
+                },
+            )
+            AppDropdownMenuItem(
+                text = { AppText(stringResource(if (isFavorite) R.string.w8h_unfavorite else R.string.w8h_sub_fav_article)) },
+                onClick = {
+                    onToggleFavorite()
+                    expanded = false
+                },
+            )
+            AppDropdownMenuItem(
+                text = { AppText(stringResource(if (isRead) R.string.w8h_sub_mark_unread_short else R.string.w8h_sub_mark_read_short)) },
+                onClick = {
+                    onReadChange(!isRead)
+                    expanded = false
+                },
+            )
+            AppDropdownMenuItem(
+                text = { AppText(stringResource(R.string.w8h_sub_copy_body)) },
+                onClick = {
+                    onCopyBody()
+                    expanded = false
+                },
+            )
+            if (hasHttpSource) {
+                AppDropdownMenuItem(
+                    text = { AppText(stringResource(R.string.w8h_sub_reload_body)) },
+                    enabled = !loadingBody,
+                    onClick = {
+                        onReloadBody()
+                        expanded = false
+                    },
+                )
+                AppDropdownMenuItem(
+                    text = { AppText(stringResource(R.string.w8h_sub_open_source)) },
+                    onClick = {
+                        onOpenSource()
+                        expanded = false
+                    },
+                )
+            }
         }
     }
 }

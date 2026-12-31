@@ -7,6 +7,14 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class PlaybackStallRecoveryPolicyTest {
+    @Test
+    fun audioModeDoesNotWaitForVideoFramesAndStillRecoversFromStarvation() {
+        assertFalse(shouldSchedulePlaybackStallRecovery(Player.STATE_READY, true, false, audioOnly = true))
+        assertTrue(shouldSchedulePlaybackStallRecovery(Player.STATE_BUFFERING, true, false, audioOnly = true))
+        assertFalse(shouldSchedulePlaybackStallRecovery(Player.STATE_BUFFERING, false, false, audioOnly = true))
+        assertTrue(shouldSchedulePlaybackStallRecovery(Player.STATE_READY, true, false, audioOnly = false))
+    }
+
 
     @Test
     fun `startup and stalled CDN recovery wait ten seconds while rewritten URL timeout stays short`() {

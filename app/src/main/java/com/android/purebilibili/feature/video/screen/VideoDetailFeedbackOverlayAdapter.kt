@@ -236,14 +236,12 @@ internal fun BoxScope.VideoDetailFeedbackOverlayAdapter(
     val feedbackHintScale by com.android.purebilibili.core.store.SettingsManager
         .getLongPressSpeedHintScale(feedbackContext)
         .collectAsStateWithLifecycle(
-            initialValue = com.android.purebilibili.core.store.SettingsManager
-                .getLongPressSpeedHintScaleSync(feedbackContext)
+            initialValue = com.android.purebilibili.core.store.SettingsManager.playerPreferences(feedbackContext).longPressSpeedHintScale
         )
     val feedbackHintAlpha by com.android.purebilibili.core.store.SettingsManager
         .getLongPressSpeedHintAlpha(feedbackContext)
         .collectAsStateWithLifecycle(
-            initialValue = com.android.purebilibili.core.store.SettingsManager
-                .getLongPressSpeedHintAlphaSync(feedbackContext)
+            initialValue = com.android.purebilibili.core.store.SettingsManager.playerPreferences(feedbackContext).longPressSpeedHintAlpha
         )
     VideoActionFeedbackHost(
         message = popupMessage?.message,

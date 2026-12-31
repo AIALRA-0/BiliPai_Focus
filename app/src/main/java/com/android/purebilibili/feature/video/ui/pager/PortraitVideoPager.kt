@@ -527,12 +527,13 @@ fun PortraitVideoPager(
         SettingsManager.getPortraitPlayerSettings(context)
     }.collectAsStateWithLifecycle(
         initialValue = remember(context) {
+            val preferences = SettingsManager.playerPreferences(context)
             SettingsManager.PortraitPlayerSettings(
-                longPressSpeedHintCloseEnabled = SettingsManager.getLongPressSpeedHintCloseEnabledSync(context),
-                longPressSpeedHintHidden = SettingsManager.getLongPressSpeedHintHiddenSync(context),
-                longPressSpeedHintStyle = SettingsManager.getLongPressSpeedHintStyleSync(context),
-                longPressSpeedHintScale = SettingsManager.getLongPressSpeedHintScaleSync(context),
-                longPressSpeedHintAlpha = SettingsManager.getLongPressSpeedHintAlphaSync(context),
+                longPressSpeedHintCloseEnabled = preferences.longPressSpeedHintCloseEnabled,
+                longPressSpeedHintHidden = preferences.longPressSpeedHintHidden,
+                longPressSpeedHintStyle = preferences.longPressSpeedHintStyle,
+                longPressSpeedHintScale = preferences.longPressSpeedHintScale,
+                longPressSpeedHintAlpha = preferences.longPressSpeedHintAlpha,
                 letterboxAmbientHazeEnabled = SettingsManager.getPortraitLetterboxAmbientHazeSync(context),
             )
         },
@@ -5193,50 +5194,35 @@ private fun VideoPageItem(
                 },
             )
         // 竖屏与横屏共用功能组件，玻璃材质在控制栏内部适配。
-        if (isCurrentPage && !portraitCleanScreen) {
-            val portraitOverlayMotion =
-                com.android.purebilibili.feature.video.screen.LocalPortraitInWindowFullscreenMotion.current
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        alpha = portraitOverlayMotion?.enterChromeAlpha() ?: 1f
-                    },
-            ) {
-                com.android.purebilibili.feature.video.ui.overlay.VideoPlayerOverlay(
-                    state = portraitOverlayState,
-                    actions = portraitOverlayActions,
-                )
-            }
-            PortraitPlaybackWarnings(
-                exoPlayer, bvid, snapshotCid, selectedQualityId, portraitOverlayState.qualityOptions,
-                portraitScreenLocked, playerGlassEnabled, seekSliderMoving, onQualitySelected, onReloadPlayback,
-            )
-        }
+        PortraitVideoPageControlOverlay(
+            visible = isCurrentPage && !portraitCleanScreen,
+            state = portraitOverlayState,
+            actions = portraitOverlayActions,
+            exoPlayer = exoPlayer,
+            bvid = bvid,
+            snapshotCid = snapshotCid,
+            selectedQualityId = selectedQualityId,
+            portraitScreenLocked = portraitScreenLocked,
+            playerGlassEnabled = playerGlassEnabled,
+            seekSliderMoving = seekSliderMoving,
+            onQualitySelected = onQualitySelected,
+            onReloadPlayback = onReloadPlayback,
+        )
     }
 
     }
 
-        if (showPortraitExternalPlaylist && isCurrentPage && !isInPipMode) {
-            com.android.purebilibili.feature.video.ui.components.PlayerSelectionPopup(
-                title = stringResource(R.string.w10v_playlist),
-                onDismissRequest = { showPortraitExternalPlaylist = false },
-                maxHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.6f).dp,
-                minWidth = 220.dp,
-                maxWidth = 360.dp,
-            ) {
-                portraitExternalPlaylist.forEach { entry ->
-                    com.android.purebilibili.feature.video.ui.components.PlayerSelectionItem(
-                        text = entry.title,
-                        selected = entry.bvid == bvid && (entry.cid == snapshotCid || entry.cid <= 0L),
-                        onClick = {
-                            showPortraitExternalPlaylist = false
-                            onRequestCollectionItem(entry.bvid, entry.cid, null)
-                        },
-                    )
-                }
-            }
-        }
+        PortraitExternalPlaylistPopup(
+            visible = showPortraitExternalPlaylist && isCurrentPage && !isInPipMode,
+            entries = portraitExternalPlaylist,
+            bvid = bvid,
+            snapshotCid = snapshotCid,
+            onDismiss = { showPortraitExternalPlaylist = false },
+            onRequestCollectionItem = { targetBvid, targetCid ->
+                showPortraitExternalPlaylist = false
+                onRequestCollectionItem(targetBvid, targetCid, null)
+            },
+        )
 
         val pageCidForSubtitle = snapshotCid.takeIf { it > 0L }
             ?: portraitDetailInfo?.cid
@@ -5318,35 +5304,28 @@ private fun VideoPageItem(
             )
         }
 
-        if (isCurrentPage) {
-            PortraitCommentComposer(
-                viewModel, commentViewModel, activeAid, portraitCommentStateHandle, exoPlayer,
-            )
-        }
-        
-        PortraitDetailSheet(
-            visible = isCurrentPage && showDetailSheet,
-            modifier = Modifier.fillMaxSize(),
-            onActiveChange = { detailSheetTransitionActive = it },
-            onDismiss = {
-                showDetailSheet = false
-            },
-            info = portraitDetailInfo,
-            tags = currentSuccess?.takeIf { it.info.bvid == portraitDetailInfo?.bvid }?.videoTags.orEmpty(),
-            currentCid = currentPlayingCid.takeIf { isCurrentPage } ?: portraitDetailInfo?.cid ?: 0L,
+        PortraitVideoPageDetailOverlays(
+            isCurrentPage = isCurrentPage,
+            showDetailSheet = showDetailSheet,
+            showUpPreview = showUpPreview,
+            detailInfo = portraitDetailInfo,
+            currentSuccess = currentSuccess,
+            currentPlayingCid = currentPlayingCid,
             recommendationTitle = detailVideoList.title,
             recommendations = detailVideoList.videos,
+            upPreviewSeedVideos = upPreviewSeedVideos,
+            isFollowing = isFollowing,
+            followStatusKnown = followStatusKnown,
+            danmakuEnabled = danmakuEnabled,
+            onDetailActiveChange = { detailSheetTransitionActive = it },
+            onDismissDetail = { showDetailSheet = false },
             onRecommendationClick = { targetBvid ->
                 showDetailSheet = false
                 onRequestVideoChange(targetBvid)
             },
             onCollectionItemClick = { targetBvid, targetCid ->
                 showDetailSheet = false
-                onRequestCollectionItem(
-                    targetBvid,
-                    targetCid,
-                    portraitDetailInfo?.ugc_season,
-                )
+                onRequestCollectionItem(targetBvid, targetCid, portraitDetailInfo?.ugc_season)
             },
             onAuthorClick = { mid ->
                 showDetailSheet = false
@@ -5354,59 +5333,198 @@ private fun VideoPageItem(
                 onUserClick(mid)
             },
             onOpenLiveRoom = onOpenBilibiliLink,
-            danmakuEnabled = danmakuEnabled,
-            onDanmakuToggle = toggleDanmaku
+            onDanmakuToggle = toggleDanmaku,
+            onDismissUpPreview = { showUpPreview = false },
+            onFollowClick = {
+                if (canHandlePortraitInteraction) pageEngagementSession.toggleFollow()
+            },
+            onEnterSpace = { mid ->
+                showUpPreview = false
+                onUpPreviewActiveChange(false)
+                onExitSnapshot(bvid, exoPlayer.currentPosition, snapshotCid, cover)
+                onUserClick(mid)
+            },
+            onPreviewVideoClick = { targetBvid ->
+                showUpPreview = false
+                onUpPreviewActiveChange(false)
+                onRequestVideoChange(targetBvid)
+            },
+            onUpPreviewVisibilityProgressChange = { progress ->
+                upPreviewVisibilityProgressState.floatValue = progress
+            },
         )
+        PortraitVideoPageFooterOverlays(
+            isCurrentPage = isCurrentPage,
+            viewModel = viewModel,
+            commentViewModel = commentViewModel,
+            activeAid = activeAid,
+            commentState = portraitCommentStateHandle,
+            exoPlayer = exoPlayer,
+            favoriteSnackbarHostState = favoriteSnackbarHostState,
+            portraitSnackbarHostState = portraitSnackbarHostState,
+            longPressSpeedHintAlpha = longPressSpeedHintAlpha,
+        )
+    }
+}
 
-        portraitDetailInfo?.takeIf { it.owner.mid > 0L }?.let { info ->
-            val ownerStats = currentSuccess?.takeIf { it.info.owner.mid == info.owner.mid }
-            UpPreviewSheet(
-                visible = isCurrentPage && showUpPreview,
-                owner = info.owner,
-                isFollowing = isFollowing,
-                followStatusKnown = followStatusKnown,
-                followerCount = ownerStats?.ownerFollowerCount,
-                videoCount = ownerStats?.ownerVideoCount,
-                seedVideos = upPreviewSeedVideos,
-                onDismiss = {
-                    showUpPreview = false
-                },
-                onFollowClick = {
-                    if (canHandlePortraitInteraction) pageEngagementSession.toggleFollow()
-                },
-                onEnterSpace = { mid ->
-                    showUpPreview = false
-                    onUpPreviewActiveChange(false)
-                    onExitSnapshot(bvid, exoPlayer.currentPosition, snapshotCid, cover)
-                    onUserClick(mid)
-                },
-                onVideoClick = { targetBvid, _ ->
-                    showUpPreview = false
-                    onUpPreviewActiveChange(false)
-                    onRequestVideoChange(targetBvid)
-                },
-                onVisibilityProgressChange = { progress ->
-                    upPreviewVisibilityProgressState.floatValue = progress
-                },
-            )
-        }
-        if (isCurrentPage) {
-            com.android.purebilibili.core.ui.components.AppSnackbarHost(
-                hostState = favoriteSnackbarHostState,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 24.dp),
-            )
-        }
-        com.android.purebilibili.feature.video.ui.section.PlayerFeedbackSnackbarHost(
-            hostState = portraitSnackbarHostState,
-            hintAlpha = longPressSpeedHintAlpha,
+@Composable
+private fun BoxScope.PortraitVideoPageFooterOverlays(
+    isCurrentPage: Boolean,
+    viewModel: VideoPlaybackViewModel,
+    commentViewModel: VideoCommentViewModel,
+    activeAid: Long,
+    commentState: androidx.compose.runtime.State<com.android.purebilibili.feature.video.viewmodel.CommentUiState>,
+    exoPlayer: ExoPlayer,
+    favoriteSnackbarHostState: androidx.compose.material3.SnackbarHostState,
+    portraitSnackbarHostState: androidx.compose.material3.SnackbarHostState,
+    longPressSpeedHintAlpha: Float,
+) {
+    if (isCurrentPage) {
+        PortraitCommentComposer(viewModel, commentViewModel, activeAid, commentState, exoPlayer)
+        com.android.purebilibili.core.ui.components.AppSnackbarHost(
+            hostState = favoriteSnackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(bottom = 24.dp),
         )
+    }
+    com.android.purebilibili.feature.video.ui.section.PlayerFeedbackSnackbarHost(
+        hostState = portraitSnackbarHostState,
+        hintAlpha = longPressSpeedHintAlpha,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(bottom = 24.dp),
+    )
+}
+
+@Composable
+private fun PortraitVideoPageDetailOverlays(
+    isCurrentPage: Boolean,
+    showDetailSheet: Boolean,
+    showUpPreview: Boolean,
+    detailInfo: ViewInfo?,
+    currentSuccess: VideoPlaybackUiState.Success?,
+    currentPlayingCid: Long,
+    recommendationTitle: String,
+    recommendations: List<RelatedVideo>,
+    upPreviewSeedVideos: List<RelatedVideo>,
+    isFollowing: Boolean,
+    followStatusKnown: Boolean,
+    danmakuEnabled: Boolean,
+    onDetailActiveChange: (Boolean) -> Unit,
+    onDismissDetail: () -> Unit,
+    onRecommendationClick: (String) -> Unit,
+    onCollectionItemClick: (String, Long) -> Unit,
+    onAuthorClick: (Long) -> Unit,
+    onOpenLiveRoom: ((String) -> Unit)?,
+    onDanmakuToggle: () -> Unit,
+    onDismissUpPreview: () -> Unit,
+    onFollowClick: () -> Unit,
+    onEnterSpace: (Long) -> Unit,
+    onPreviewVideoClick: (String) -> Unit,
+    onUpPreviewVisibilityProgressChange: (Float) -> Unit,
+) {
+    PortraitDetailSheet(
+        visible = isCurrentPage && showDetailSheet,
+        modifier = Modifier.fillMaxSize(),
+        onActiveChange = onDetailActiveChange,
+        onDismiss = onDismissDetail,
+        info = detailInfo,
+        tags = currentSuccess?.takeIf { it.info.bvid == detailInfo?.bvid }?.videoTags.orEmpty(),
+        currentCid = currentPlayingCid.takeIf { isCurrentPage } ?: detailInfo?.cid ?: 0L,
+        recommendationTitle = recommendationTitle,
+        recommendations = recommendations,
+        onRecommendationClick = onRecommendationClick,
+        onCollectionItemClick = onCollectionItemClick,
+        onAuthorClick = onAuthorClick,
+        onOpenLiveRoom = onOpenLiveRoom,
+        danmakuEnabled = danmakuEnabled,
+        onDanmakuToggle = onDanmakuToggle,
+    )
+
+    detailInfo?.takeIf { it.owner.mid > 0L }?.let { info ->
+        val ownerStats = currentSuccess?.takeIf { it.info.owner.mid == info.owner.mid }
+        UpPreviewSheet(
+            visible = isCurrentPage && showUpPreview,
+            owner = info.owner,
+            isFollowing = isFollowing,
+            followStatusKnown = followStatusKnown,
+            followerCount = ownerStats?.ownerFollowerCount,
+            videoCount = ownerStats?.ownerVideoCount,
+            seedVideos = upPreviewSeedVideos,
+            onDismiss = onDismissUpPreview,
+            onFollowClick = onFollowClick,
+            onEnterSpace = onEnterSpace,
+            onVideoClick = { targetBvid, _ -> onPreviewVideoClick(targetBvid) },
+            onVisibilityProgressChange = onUpPreviewVisibilityProgressChange,
+        )
+    }
+}
+
+@Composable
+private fun PortraitVideoPageControlOverlay(
+    visible: Boolean,
+    state: com.android.purebilibili.feature.video.ui.overlay.VideoPlayerOverlayState,
+    actions: com.android.purebilibili.feature.video.ui.overlay.VideoPlayerOverlayActions,
+    exoPlayer: ExoPlayer,
+    bvid: String,
+    snapshotCid: Long,
+    selectedQualityId: Int,
+    portraitScreenLocked: Boolean,
+    playerGlassEnabled: Boolean,
+    seekSliderMoving: Boolean,
+    onQualitySelected: (Int) -> Unit,
+    onReloadPlayback: () -> Unit,
+) {
+    if (!visible) return
+
+    val portraitOverlayMotion =
+        com.android.purebilibili.feature.video.screen.LocalPortraitInWindowFullscreenMotion.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                alpha = portraitOverlayMotion?.enterChromeAlpha() ?: 1f
+            },
+    ) {
+        com.android.purebilibili.feature.video.ui.overlay.VideoPlayerOverlay(
+            state = state,
+            actions = actions,
+        )
+    }
+    PortraitPlaybackWarnings(
+        exoPlayer, bvid, snapshotCid, selectedQualityId, state.qualityOptions,
+        portraitScreenLocked, playerGlassEnabled, seekSliderMoving, onQualitySelected, onReloadPlayback,
+    )
+}
+
+@Composable
+private fun PortraitExternalPlaylistPopup(
+    visible: Boolean,
+    entries: List<com.android.purebilibili.feature.video.player.PlaylistItem>,
+    bvid: String,
+    snapshotCid: Long,
+    onDismiss: () -> Unit,
+    onRequestCollectionItem: (bvid: String, cid: Long) -> Unit,
+) {
+    if (!visible) return
+
+    com.android.purebilibili.feature.video.ui.components.PlayerSelectionPopup(
+        title = stringResource(R.string.w10v_playlist),
+        onDismissRequest = onDismiss,
+        maxHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.6f).dp,
+        minWidth = 220.dp,
+        maxWidth = 360.dp,
+    ) {
+        entries.forEach { entry ->
+            com.android.purebilibili.feature.video.ui.components.PlayerSelectionItem(
+                text = entry.title,
+                selected = entry.bvid == bvid && (entry.cid == snapshotCid || entry.cid <= 0L),
+                onClick = { onRequestCollectionItem(entry.bvid, entry.cid) },
+            )
+        }
     }
 }
 

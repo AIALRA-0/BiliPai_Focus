@@ -1,6 +1,7 @@
 // 文件路径: feature/partition/PartitionScreen.kt
 package com.android.purebilibili.feature.partition
 
+import com.android.purebilibili.core.ui.fadeMaskLayer
 import com.android.purebilibili.core.ui.liquidglass.primitives.GlassCapsuleShape
 import com.android.purebilibili.app.StatusBarScrollToTopHandler
 import com.android.purebilibili.feature.home.collectAsHomeFeedState
@@ -110,7 +111,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -1485,7 +1485,7 @@ internal fun PartitionSideRail(
                         if (liquidGlassIndicatorEnabled) {
                             Modifier
                                 .clip(railIndicatorShape)
-                                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                .fadeMaskLayer { listState.canScrollBackward || listState.canScrollForward }
                                 .drawWithContent {
                                     drawContent()
                                     val fadePx = 16.dp.toPx().coerceAtMost(size.height * 0.25f)

@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.settings
 
+import com.android.purebilibili.core.ui.fadeMaskLayer
 import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -252,7 +253,7 @@ private fun FeaturePreviewScene(
                         PreviewScrollingCards(progress, accent, Modifier
                             .fillMaxWidth()
                             .height(180.dp)
-                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                            .fadeMaskLayer()
                             .drawWithContent {
                                 drawContent()
                                 drawRect(Brush.verticalGradient(listOf(Color.Black, Color.Transparent), endY = 64.dp.toPx()), blendMode = BlendMode.DstIn)

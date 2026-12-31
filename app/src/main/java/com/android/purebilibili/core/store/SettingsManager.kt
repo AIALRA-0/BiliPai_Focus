@@ -987,14 +987,14 @@ object SettingsManager {
     internal const val CACHE_KEY_LONG_PRESS_SPEED_LOCK_ENABLED = "long_press_speed_lock_enabled"
     internal const val CACHE_KEY_LONG_PRESS_SPEED_LOCK_FEEDBACK_ENABLED =
         "long_press_speed_lock_feedback_enabled"
-    private const val CACHE_KEY_LONG_PRESS_SPEED_LOCK_HINT_SHOWN = "long_press_speed_lock_hint_shown"
-    private const val CACHE_KEY_LONG_PRESS_SPEED_SLIDE_HINT_SHOWN = "long_press_speed_slide_hint_shown"
-    private const val CACHE_KEY_LONG_PRESS_SPEED_HINT_CLOSE_ENABLED =
+    internal const val CACHE_KEY_LONG_PRESS_SPEED_LOCK_HINT_SHOWN = "long_press_speed_lock_hint_shown"
+    internal const val CACHE_KEY_LONG_PRESS_SPEED_SLIDE_HINT_SHOWN = "long_press_speed_slide_hint_shown"
+    internal const val CACHE_KEY_LONG_PRESS_SPEED_HINT_CLOSE_ENABLED =
         "long_press_speed_hint_close_enabled"
     internal const val CACHE_KEY_LONG_PRESS_SPEED_HINT_HIDDEN = "long_press_speed_hint_hidden"
     internal const val CACHE_KEY_LONG_PRESS_SPEED_HINT_STYLE = "long_press_speed_hint_style"
-    private const val CACHE_KEY_LONG_PRESS_SPEED_HINT_SCALE = "long_press_speed_hint_scale"
-    private const val CACHE_KEY_LONG_PRESS_SPEED_HINT_ALPHA = "long_press_speed_hint_alpha"
+    internal const val CACHE_KEY_LONG_PRESS_SPEED_HINT_SCALE = "long_press_speed_hint_scale"
+    internal const val CACHE_KEY_LONG_PRESS_SPEED_HINT_ALPHA = "long_press_speed_hint_alpha"
     internal const val VIDEO_PAGE_STATUS_BAR_CACHE_PREFS = "video_page_status_bar_cache"
     internal const val CACHE_KEY_HIDE_VIDEO_PAGE_STATUS_BAR = "hide_video_page_status_bar"
 
@@ -2237,11 +2237,6 @@ object SettingsManager {
             .apply()
     }
 
-    fun getLongPressSpeedLockEnabledSync(context: Context): Boolean {
-        return context.getSharedPreferences(LONG_PRESS_SPEED_LOCK_CACHE_PREFS, Context.MODE_PRIVATE)
-            .getBoolean(CACHE_KEY_LONG_PRESS_SPEED_LOCK_ENABLED, false)
-    }
-
     fun getLongPressSpeedLockFeedbackEnabled(context: Context): Flow<Boolean> =
         context.settingsDataStore.data
             .map { preferences -> preferences[KEY_LONG_PRESS_SPEED_LOCK_FEEDBACK_ENABLED] ?: true }.distinctUntilChanged()
@@ -2254,11 +2249,6 @@ object SettingsManager {
             .edit()
             .putBoolean(CACHE_KEY_LONG_PRESS_SPEED_LOCK_FEEDBACK_ENABLED, enabled)
             .apply()
-    }
-
-    fun getLongPressSpeedLockFeedbackEnabledSync(context: Context): Boolean {
-        return context.getSharedPreferences(LONG_PRESS_SPEED_LOCK_CACHE_PREFS, Context.MODE_PRIVATE)
-            .getBoolean(CACHE_KEY_LONG_PRESS_SPEED_LOCK_FEEDBACK_ENABLED, true)
     }
 
     fun getLongPressSpeedLockHintShown(context: Context): Flow<Boolean> =
@@ -2275,11 +2265,6 @@ object SettingsManager {
         }
     }
 
-    fun getLongPressSpeedLockHintShownSync(context: Context): Boolean {
-        return context.getSharedPreferences(LONG_PRESS_SPEED_LOCK_CACHE_PREFS, Context.MODE_PRIVATE)
-            .getBoolean(CACHE_KEY_LONG_PRESS_SPEED_LOCK_HINT_SHOWN, false)
-    }
-
     suspend fun setLongPressSpeedSlideHintShown(context: Context, shown: Boolean) {
         context.getSharedPreferences(LONG_PRESS_SPEED_LOCK_CACHE_PREFS, Context.MODE_PRIVATE)
             .edit()
@@ -2288,11 +2273,6 @@ object SettingsManager {
         context.settingsDataStore.edit { preferences ->
             preferences[KEY_LONG_PRESS_SPEED_SLIDE_HINT_SHOWN] = shown
         }
-    }
-
-    fun getLongPressSpeedSlideHintShownSync(context: Context): Boolean {
-        return context.getSharedPreferences(LONG_PRESS_SPEED_LOCK_CACHE_PREFS, Context.MODE_PRIVATE)
-            .getBoolean(CACHE_KEY_LONG_PRESS_SPEED_SLIDE_HINT_SHOWN, false)
     }
 
     /** 隐藏开关：是否在长按倍速浮层显示 ×。默认 false。不进入设置 UI。 */
@@ -2310,11 +2290,6 @@ object SettingsManager {
             .apply()
     }
 
-    fun getLongPressSpeedHintCloseEnabledSync(context: Context): Boolean {
-        return context.getSharedPreferences(LONG_PRESS_SPEED_LOCK_CACHE_PREFS, Context.MODE_PRIVATE)
-            .getBoolean(CACHE_KEY_LONG_PRESS_SPEED_HINT_CLOSE_ENABLED, false)
-    }
-
     fun getLongPressSpeedHintHidden(context: Context): Flow<Boolean> =
         context.settingsDataStore.data
             .map { preferences -> preferences[KEY_LONG_PRESS_SPEED_HINT_HIDDEN] ?: false }.distinctUntilChanged()
@@ -2328,10 +2303,6 @@ object SettingsManager {
             .putBoolean(CACHE_KEY_LONG_PRESS_SPEED_HINT_HIDDEN, hidden)
             .apply()
     }
-
-    fun getLongPressSpeedHintHiddenSync(context: Context): Boolean =
-        context.getSharedPreferences(LONG_PRESS_SPEED_LOCK_CACHE_PREFS, Context.MODE_PRIVATE)
-            .getBoolean(CACHE_KEY_LONG_PRESS_SPEED_HINT_HIDDEN, false)
 
     fun getLongPressSpeedHintStyle(context: Context): Flow<LongPressSpeedHintStyle> =
         context.settingsDataStore.data
@@ -2348,12 +2319,6 @@ object SettingsManager {
             .putString(CACHE_KEY_LONG_PRESS_SPEED_HINT_STYLE, style.storageValue)
             .apply()
     }
-
-    fun getLongPressSpeedHintStyleSync(context: Context): LongPressSpeedHintStyle =
-        LongPressSpeedHintStyle.fromStorageValue(
-            context.getSharedPreferences(LONG_PRESS_SPEED_LOCK_CACHE_PREFS, Context.MODE_PRIVATE)
-                .getString(CACHE_KEY_LONG_PRESS_SPEED_HINT_STYLE, null)
-        )
 
     fun getLongPressSpeedHintScale(context: Context): Flow<Float> = context.settingsDataStore.data
         .map { preferences ->
@@ -2372,11 +2337,6 @@ object SettingsManager {
             .apply()
     }
 
-    fun getLongPressSpeedHintScaleSync(context: Context): Float =
-        context.getSharedPreferences(LONG_PRESS_SPEED_LOCK_CACHE_PREFS, Context.MODE_PRIVATE)
-            .getFloat(CACHE_KEY_LONG_PRESS_SPEED_HINT_SCALE, LONG_PRESS_SPEED_HINT_DEFAULT_SCALE)
-            .let(::normalizeLongPressSpeedHintScale)
-
     fun getLongPressSpeedHintAlpha(context: Context): Flow<Float> = context.settingsDataStore.data
         .map { preferences ->
             normalizeLongPressSpeedHintAlpha(
@@ -2393,11 +2353,6 @@ object SettingsManager {
             .putFloat(CACHE_KEY_LONG_PRESS_SPEED_HINT_ALPHA, normalizeLongPressSpeedHintAlpha(alpha))
             .apply()
     }
-
-    fun getLongPressSpeedHintAlphaSync(context: Context): Float =
-        context.getSharedPreferences(LONG_PRESS_SPEED_LOCK_CACHE_PREFS, Context.MODE_PRIVATE)
-            .getFloat(CACHE_KEY_LONG_PRESS_SPEED_HINT_ALPHA, LONG_PRESS_SPEED_HINT_DEFAULT_ALPHA)
-            .let(::normalizeLongPressSpeedHintAlpha)
 
     fun getSubtitleVerticalOffsetFraction(context: Context): Flow<Float> = context.settingsDataStore.data
         .map { preferences ->
@@ -6513,14 +6468,10 @@ object SettingsManager {
             rawBackgroundPlaybackEnabled = preferences[KEY_BACKGROUND_PLAYBACK_ENABLED],
         )
 
-    private fun resolvePlaybackExitPreferencesSync(context: Context): ResolvedPlaybackExitPreferences {
-        val prefs = context.getSharedPreferences("mini_player", Context.MODE_PRIVATE)
-        return resolveStoredPlaybackExitPreferences(
-            rawMiniPlayerMode = if (prefs.contains("mode")) prefs.getInt("mode", MiniPlayerMode.OFF.value) else null,
-            rawStopPlaybackOnExit = if (prefs.contains("stop_playback_on_exit")) prefs.getBoolean("stop_playback_on_exit", true) else null,
-            rawBackgroundPlaybackEnabled = if (prefs.contains("background_playback_enabled")) prefs.getBoolean("background_playback_enabled", false) else null,
-        )
-    }
+    @Volatile private var warmedPlayerPreferences: PlayerPreferenceReader? = null
+
+    internal fun playerPreferences(context: Context): PlayerPreferenceReader =
+        warmedPlayerPreferences ?: PlayerPreferenceReader(context)
 
     internal fun mapPlaybackPreferencesSettings(preferences: Preferences): PlaybackPreferencesSettings {
         val exitPreferences = resolvePlaybackExitPreferences(preferences)
@@ -6602,12 +6553,6 @@ object SettingsManager {
     }
     
     //  同步读取小窗模式（用于 MiniPlayerManager）
-    fun getMiniPlayerModeSync(context: Context): MiniPlayerMode {
-        val value = context.getSharedPreferences("mini_player", Context.MODE_PRIVATE)
-            .getInt("mode", MiniPlayerMode.OFF.value)
-        return MiniPlayerMode.fromValue(value)
-    }
-
     /**
      * 离开播放页后停止播放（优先级高于后台播放模式）
      * - true: 离开播放页立即停止，不进入小窗/画中画/后台播放（默认）
@@ -6624,10 +6569,6 @@ object SettingsManager {
         // 同步到 SharedPreferences，供 MiniPlayerManager 同步读取
         context.getSharedPreferences("mini_player", Context.MODE_PRIVATE)
             .edit().putBoolean("stop_playback_on_exit", value).apply()
-    }
-
-    fun getStopPlaybackOnExitSync(context: Context): Boolean {
-        return resolvePlaybackExitPreferencesSync(context).stopPlaybackOnExit
     }
 
     fun getBackgroundPlaybackEnabled(context: Context): Flow<Boolean> = context.settingsDataStore.data
@@ -6653,10 +6594,6 @@ object SettingsManager {
         editor.apply()
     }
 
-    fun getBackgroundPlaybackEnabledSync(context: Context): Boolean {
-        return resolvePlaybackExitPreferencesSync(context).backgroundPlaybackEnabled
-    }
-
     fun getSuperIslandMediaShareEnabled(context: Context): Flow<Boolean> = context.settingsDataStore.data
         .map { preferences -> preferences[KEY_SUPER_ISLAND_MEDIA_SHARE_ENABLED] ?: true }
         .distinctUntilChanged()
@@ -6678,11 +6615,6 @@ object SettingsManager {
             .edit().putBoolean("audio_focus_enabled", value).apply()
     }
 
-    fun getAudioFocusEnabledSync(context: Context): Boolean {
-        return context.getSharedPreferences("mini_player", Context.MODE_PRIVATE)
-            .getBoolean("audio_focus_enabled", true)
-    }
-
     /** 响度均衡（播放端 AGC 增益跟随），切换后需重建播放会话生效。 */
     fun getLoudnessNormalizationEnabled(context: Context): Flow<Boolean> =
         context.settingsDataStore.data.map { preferences ->
@@ -6699,11 +6631,6 @@ object SettingsManager {
             .edit().putBoolean("loudness_normalization_enabled", value).apply()
     }
 
-    fun getLoudnessNormalizationEnabledSync(context: Context): Boolean {
-        return context.getSharedPreferences("mini_player", Context.MODE_PRIVATE)
-            .getBoolean("loudness_normalization_enabled", false)
-    }
-
     /** 定时关闭结束前平滑渐弱淡出音量（默认开启）。 */
     fun getSleepTimerFadeOutEnabled(context: Context): Flow<Boolean> =
         context.settingsDataStore.data.map { preferences ->
@@ -6716,11 +6643,6 @@ object SettingsManager {
         }
         context.getSharedPreferences("mini_player", Context.MODE_PRIVATE)
             .edit().putBoolean("sleep_timer_fade_out_enabled", value).apply()
-    }
-
-    fun getSleepTimerFadeOutEnabledSync(context: Context): Boolean {
-        return context.getSharedPreferences("mini_player", Context.MODE_PRIVATE)
-            .getBoolean("sleep_timer_fade_out_enabled", true)
     }
 
     /** 定时关闭渐弱淡出时长（秒），范围 3..120，默认 12 秒。 */
@@ -6738,15 +6660,6 @@ object SettingsManager {
         }
         context.getSharedPreferences("mini_player", Context.MODE_PRIVATE)
             .edit().putInt("sleep_timer_fade_duration_sec", safe).apply()
-    }
-
-    fun getSleepTimerFadeDurationSecSync(context: Context): Int {
-        val raw = context.getSharedPreferences("mini_player", Context.MODE_PRIVATE)
-            .getInt(
-                "sleep_timer_fade_duration_sec",
-                com.android.purebilibili.feature.audio.player.SLEEP_TIMER_FADE_DURATION_DEFAULT_SEC,
-            )
-        return com.android.purebilibili.feature.audio.player.normalizeSleepTimerFadeDurationSec(raw)
     }
 
     /** 首页深夜睡眠提醒配置。 */
@@ -6819,11 +6732,6 @@ object SettingsManager {
             .edit().putBoolean("audio_spectrum_enabled", value).apply()
     }
 
-    fun getAudioSpectrumEnabledSync(context: Context): Boolean {
-        return context.getSharedPreferences("mini_player", Context.MODE_PRIVATE)
-            .getBoolean("audio_spectrum_enabled", false)
-    }
-
     /** 冷启动后进入播放场景时自动续播上一次会话。 */
     fun getStartupAutoPlayEnabled(context: Context): Flow<Boolean> =
         context.settingsDataStore.data.map { preferences ->
@@ -6879,11 +6787,6 @@ object SettingsManager {
             .edit().putBoolean("audio_mode_auto_pip_enabled", value).apply()
     }
 
-    fun getAudioModeAutoPipEnabledSync(context: Context): Boolean {
-        return context.getSharedPreferences("mini_player", Context.MODE_PRIVATE)
-            .getBoolean("audio_mode_auto_pip_enabled", false)
-    }
-
     fun getAudioNowPlayingBarEnabled(context: Context): Flow<Boolean> = context.settingsDataStore.data
         .map { preferences -> preferences[KEY_AUDIO_NOW_PLAYING_BAR_ENABLED] ?: true }
         .distinctUntilChanged()
@@ -6904,11 +6807,6 @@ object SettingsManager {
             .edit()
             .putBoolean("audio_now_playing_bar_enabled", value)
             .apply()
-    }
-
-    fun getAudioNowPlayingBarEnabledSync(context: Context): Boolean {
-        return context.getSharedPreferences("mini_player", Context.MODE_PRIVATE)
-            .getBoolean("audio_now_playing_bar_enabled", true)
     }
 
     fun getAudioNowPlayingBarDeleteButton(context: Context): Flow<Boolean> =
@@ -7984,6 +7882,7 @@ object SettingsManager {
         for (prefsName in HOT_SYNC_CACHE_PREFS_NAMES) {
             appContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         }
+        warmedPlayerPreferences = PlayerPreferenceReader(appContext)
     }
 
     fun getHideGlobalStatusBar(context: Context): Flow<Boolean> = context.settingsDataStore.data

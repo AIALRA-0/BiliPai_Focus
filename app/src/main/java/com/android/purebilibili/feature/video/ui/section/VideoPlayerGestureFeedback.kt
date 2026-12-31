@@ -767,8 +767,7 @@ internal fun LongPressSlideGestureHintCaption(
     val context = androidx.compose.ui.platform.LocalContext.current
     var hintConsumed by remember(context) {
         mutableStateOf(
-            com.android.purebilibili.core.store.SettingsManager
-                .getLongPressSpeedSlideHintShownSync(context)
+            com.android.purebilibili.core.store.SettingsManager.playerPreferences(context).longPressSpeedSlideHintShown
         )
     }
     var activeInCurrentHold by remember { mutableStateOf(false) }

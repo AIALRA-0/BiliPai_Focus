@@ -50,6 +50,16 @@ class FrameBudgetLintTest {
     }
 
     @Test
+    fun sharedEffectAndPreferenceCallsDoNotGrow() {
+        val callers = mainSources().filterNot { it.invariantPath.contains("/core/store/") }
+        val masks = Regex("""\.(?:fadeMaskLayer|fadeScrollableBottom)\b""")
+        val readers = Regex("""\bSettingsManager\s*\.\s*playerPreferences\s*\(""")
+        // 两个扩展声明、一个内部调用和十个页面。检查真实调用点，避免只数共享函数。
+        assertTrue(callers.sumOf { it.readText().countOf(masks) } in 1..13)
+        assertTrue(callers.sumOf { readers.findAll(it.readText().withoutCommentLines()).count() } in 1..66)
+    }
+
+    @Test
     fun hazeSourceInventoryMatchesReviewedSites() {
         val actual = mainSources()
             .mapNotNull { file ->
@@ -61,7 +71,7 @@ class FrameBudgetLintTest {
         assertEquals(
             EXPECTED_HAZE_SOURCE_COUNTS,
             actual,
-            "当前源码有35处 hazeSourceCompat，按文件逐处登记。每处都会在消费者工作时记录子树；" +
+            "当前源码有33处 hazeSourceCompat，按文件逐处登记。每处都会在消费者工作时记录子树；" +
                 "新增时要说明页面和启用条件，消费者不工作时应条件挂载。",
         )
     }
@@ -225,7 +235,7 @@ class FrameBudgetLintTest {
         val RUN_BLOCKING = Regex("""\brunBlocking\s*[({]""")
         val BLUR_EFFECT = Regex("""createBlurEffect\s*\(""")
         val RADIUS_GUARD = Regex(
-            """(?:last\w*(?:Blur)?Radius|cached\w*Radius|\b\w*Radius(?:Px)?\s*!=\s*\w+|effects\.getOrPut\(radiusKey\)|effectsByRadius\.getOrPut\(|(?i:\w*renderEffectCache\.resolve\()|blurEffects\s*=\s*remember\(blurOnChange,\s*density\.density\))""",
+            """(?:last\w*(?:Blur)?Radius|cached\w*Radius|\b\w*Radius(?:Px)?\s*!=\s*\w+|effects\.getOrPut\((?:radiusKey|cacheKey)\)|effectsByRadius\.getOrPut\(|(?i:\w*renderEffectCache\.resolve\()|blurEffects\s*=\s*remember\(blurOnChange,\s*(?:motionEnabled,\s*)?density\.density\)|glowEffect\s*=\s*remember\(density,\s*blurEnabled\))""",
         )
         val INFINITE_TRANSITION = Regex("""rememberInfiniteTransition\s*\(""")
 
@@ -239,9 +249,9 @@ class FrameBudgetLintTest {
         // 保留这个实测基线，后续仍需迁移或证明新增实现的必要性。
         const val MAX_COMPOSED = 24
 
-        // code389 检查点已有7处，code390 的 LiquidGlassScenePreference 加入第8处。
+        // 共享渐隐遮罩后剩下 7 个实现点。另查调用数，防止每个页面都常驻离屏层。
         // 这些调用用于转场快照、反射或 DstIn 渐隐遮罩；上限继续阻止其他代码随意增加离屏层。
-        const val MAX_OFFSCREEN = 8
+        const val MAX_OFFSCREEN = 7
         const val MAX_RUN_BLOCKING_IN_STORE = 1
 
         // code390 当前的35处 haze source 按文件登记。新增页面源或增加同文件分支时，
@@ -256,18 +266,17 @@ class FrameBudgetLintTest {
             "feature/home/HomeScreen.kt" to 1,
             "feature/home/WeeklySeriesScreen.kt" to 1,
             "feature/list/CommonListScreen.kt" to 1,
-            "feature/live/LivePlayerScreen.kt" to 1,
             "feature/message/ChatScreen.kt" to 1,
             "feature/profile/ProfileScreen.kt" to 3,
             "feature/search/SearchResultPageContent.kt" to 8,
             "feature/search/SearchScreen.kt" to 1,
-            "feature/settings/screen/SettingsScreen.kt" to 1,
+            // 两个开发者页布局只在 HUD 需要背景采样且已有 hazeState 时挂载。
+            "feature/settings/ui/AboutDevelopersHoneycomb.kt" to 2,
             "feature/settings/screen/SettingsTabletShell.kt" to 1,
             "feature/settings/ui/SettingsPageScaffold.kt" to 1,
             "feature/space/SpaceScreen.kt" to 1,
             "feature/video/screen/VideoDetailPhoneContent.kt" to 1,
             "feature/video/ui/overlay/FullscreenPlayerOverlay.kt" to 1,
-            "feature/video/ui/overlay/ImmersiveStatusBarBackdrop.kt" to 2,
             "feature/video/ui/section/VideoPlayerSection.kt" to 1,
             "feature/watchlater/WatchLaterScreen.kt" to 1,
             "navigation/AppNavigation.kt" to 1,
@@ -282,13 +291,13 @@ class FrameBudgetLintTest {
         // 页面共用），与既有 skeleton 增量同类；收敛 skeleton 时一并调小。
         const val MAX_INFINITE_TRANSITION = 17
 
-        // code389 检查点统计到113处；code390 移除了 VideoCard.kt 的1处，当前为112处。
+        // 播放器共用预热的偏好文件后，其余同步读取收紧到 105 处。
         // 统计范围包含 service、启动和界面代码；调用点总数不代表每处都会阻塞主线程。
-        const val MAX_SETTINGS_SYNC_CALL_SITES = 112
+        const val MAX_SETTINGS_SYNC_CALL_SITES = 105
 
         // 半径比较、按半径缓存和 remember 写法都会复用 RenderEffect，因此不计为无守卫文件。
-        // 当前无守卫项仍不超过3个；AmbientGpuBlurPolicy 的固定半径效果按 GPU 模糊作业创建。
-        const val MAX_UNGUARDED_BLUR_EFFECT_FILES = 3
+        // 当前无守卫项仅剩 1 个；AmbientGpuBlurPolicy 的固定半径效果按 GPU 模糊作业创建。
+        const val MAX_UNGUARDED_BLUR_EFFECT_FILES = 1
 
         private fun hasRadiusGuard(text: String): Boolean = RADIUS_GUARD.containsMatchIn(text)
 

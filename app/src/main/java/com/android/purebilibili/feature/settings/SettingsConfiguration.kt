@@ -55,11 +55,12 @@ internal fun rememberSettingsPlayerConfiguration(): PlayerInteractionSettings {
     val context = LocalContext.current
     // 独立设置入口沿用倍速提示已有的同步缓存种子，不先覆盖为默认显示状态。
     val initialSettings = remember(context) {
+        val preferences = SettingsManager.playerPreferences(context)
         PlayerInteractionSettings(
-            longPressSpeedHintHidden = SettingsManager.getLongPressSpeedHintHiddenSync(context),
-            longPressSpeedHintStyle = SettingsManager.getLongPressSpeedHintStyleSync(context),
-            longPressSpeedHintScale = SettingsManager.getLongPressSpeedHintScaleSync(context),
-            longPressSpeedHintAlpha = SettingsManager.getLongPressSpeedHintAlphaSync(context),
+            longPressSpeedHintHidden = preferences.longPressSpeedHintHidden,
+            longPressSpeedHintStyle = preferences.longPressSpeedHintStyle,
+            longPressSpeedHintScale = preferences.longPressSpeedHintScale,
+            longPressSpeedHintAlpha = preferences.longPressSpeedHintAlpha,
         )
     }
     val settings by remember(context) { SettingsManager.getPlayerInteractionSettings(context) }

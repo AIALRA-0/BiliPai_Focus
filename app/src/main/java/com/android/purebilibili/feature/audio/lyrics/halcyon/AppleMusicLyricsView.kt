@@ -1,4 +1,5 @@
 package com.android.purebilibili.feature.audio.lyrics.halcyon
+import com.android.purebilibili.core.ui.fadeMaskLayer
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -33,8 +34,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
@@ -447,7 +446,7 @@ internal fun AppleMusicLyricsView(
                 .then(
                     if (arcPerspectiveEnabled) {
                         Modifier
-                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                            .fadeMaskLayer()
                             .drawWithCache {
                                 val topFadePx = minOf(84.dp.toPx(), size.height * 0.24f)
                                 val bottomFadePx = minOf(72.dp.toPx(), size.height * 0.20f)

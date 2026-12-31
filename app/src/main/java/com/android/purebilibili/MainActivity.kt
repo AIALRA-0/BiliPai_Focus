@@ -1594,7 +1594,7 @@ class MainActivity : AppCompatActivity() {
                             LaunchedEffect(isInPipMode, miniPlayerManager.isPlaying, miniPlayerManager.videoAspectRatio) {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPipMode) {
                                     val audioModeAutoPipEnabled =
-                                        SettingsManager.getAudioModeAutoPipEnabledSync(this@MainActivity)
+                                        SettingsManager.playerPreferences(this@MainActivity).audioModeAutoPipEnabled
                                     val pipParams = PictureInPictureParams.Builder()
                                         .setAspectRatio(
                                             resolveSafeAndroidPipRational(
@@ -2743,7 +2743,7 @@ class MainActivity : AppCompatActivity() {
         miniPlayerManager.refreshMediaSessionBinding()
         
         miniPlayerManager.updatePlaybackRoutePipRequest(false)
-        val audioModeAutoPipEnabled = SettingsManager.getAudioModeAutoPipEnabledSync(this)
+        val audioModeAutoPipEnabled = SettingsManager.playerPreferences(this).audioModeAutoPipEnabled
         //  [重构] 使用新的模式判断方法
         val shouldEnterPip = miniPlayerManager.shouldEnterPip()
         val currentMode = miniPlayerManager.getCurrentMode()
@@ -2776,7 +2776,7 @@ class MainActivity : AppCompatActivity() {
         if (isInPictureInPictureMode) return
         if (!miniPlayerManager.shouldEnterPip() || miniPlayerManager.player?.isPlaying != true) return
         try {
-            val audioModeAutoPipEnabled = SettingsManager.getAudioModeAutoPipEnabledSync(this)
+            val audioModeAutoPipEnabled = SettingsManager.playerPreferences(this).audioModeAutoPipEnabled
             val pipAspectRatio = if (isInAudioModeRoute) {
                 android.util.Rational(1, 1)
             } else {

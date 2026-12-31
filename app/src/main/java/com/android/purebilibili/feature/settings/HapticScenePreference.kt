@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.settings
 
+import com.android.purebilibili.core.ui.fadeScrollableBottom
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Arrangement
@@ -29,12 +30,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -131,22 +127,7 @@ internal fun HapticScenePreference(enabled: Boolean) {
         // 标题、列表和完成按钮共用滚动内容，避免固定页脚截断最后一行。
         Column(
             Modifier.fillMaxWidth().heightIn(max = maxHeight)
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
-                    // 只在仍可向下滚动时柔化视口边缘，不遮盖真正的列表末尾。
-                    if (scrollState.canScrollForward && size.height > 0f) {
-                        val fadeHeight = 24.dp.toPx().coerceAtMost(size.height)
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(Color.Black, Color.Transparent),
-                                startY = size.height - fadeHeight,
-                                endY = size.height,
-                            ),
-                            blendMode = BlendMode.DstIn,
-                        )
-                    }
-                }
+                .fadeScrollableBottom(scrollState)
                 .verticalScroll(scrollState),
         ) {
             AppText(

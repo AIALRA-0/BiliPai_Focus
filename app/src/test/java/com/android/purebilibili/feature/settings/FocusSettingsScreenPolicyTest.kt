@@ -10,12 +10,14 @@ import com.android.purebilibili.navigation3.BiliPaiNavKey
 class FocusSettingsScreenPolicyTest {
 
     @Test
-    fun `search landing visibility is managed in upstream privacy settings`() {
+    fun `search landing visibility is managed in upstream navigation settings`() {
         val source = loadSource("app/src/main/java/com/android/purebilibili/feature/settings/screen/FocusSettingsScreen.kt")
             .replace(Regex("\\s+"), " ")
         val upstreamSettings = loadSource("app/src/main/java/com/android/purebilibili/feature/settings/ui/SettingsSections.kt")
             .replace(Regex("\\s+"), " ")
 
+        val navigation = loadSource("app/src/main/java/com/android/purebilibili/feature/settings/screen/BottomBarSettingsScreen.kt")
+        assertTrue(navigation.contains("SearchLandingPreferencesSection()"))
         assertFalse(source.contains("settings.showSearchHotSection"))
         assertFalse(source.contains("settings.showSearchDiscoverSection"))
         assertFalse(source.contains("settings.showSearchHistorySection"))
@@ -34,7 +36,7 @@ class FocusSettingsScreenPolicyTest {
     }
 
     @Test
-    fun `focus settings remains reachable from the upstream home category`() {
+    fun `focus settings remains reachable from the root list without a duplicate home entry`() {
         val sections = loadSource("app/src/main/java/com/android/purebilibili/feature/settings/ui/SettingsSections.kt")
         val settingsScreen = loadSource("app/src/main/java/com/android/purebilibili/feature/settings/screen/SettingsScreen.kt")
             .replace(Regex("\\s+"), " ")
@@ -71,7 +73,9 @@ class FocusSettingsScreenPolicyTest {
         val playback = loadSource("app/src/main/java/com/android/purebilibili/feature/settings/screen/PlaybackSettingsScreen.kt")
         assertTrue(playback.contains("SettingsManager.setShowDetailRelatedVideos"))
         assertTrue(source.contains("显示一键清空"))
-        assertTrue(source.contains("首页标签与搜索首页各区块都在现有设置中管理"))
+        assertTrue(source.contains("「导航设置」中可以调整首页标签和搜索页内容"))
+        assertTrue(source.contains("新安装默认只显示「关注」"))
+        assertEquals(2, source.split("AppSwitchPreference(").size - 1)
         assertTrue(source.contains("SettingsManager.setFocusHistoryClearAllActionEnabled"))
     }
 

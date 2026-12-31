@@ -289,14 +289,17 @@ fun OfflineVideoPlayerScreen(
     val playerInteractionSettings by SettingsManager
         .getPlayerInteractionSettings(context)
         .collectAsStateWithLifecycle(
-            initialValue = com.android.purebilibili.core.store.PlayerInteractionSettings(
-                longPressSpeedLockEnabled = SettingsManager.getLongPressSpeedLockEnabledSync(context),
-                longPressSpeedLockFeedbackEnabled = SettingsManager.getLongPressSpeedLockFeedbackEnabledSync(context),
-                longPressSpeedHintHidden = SettingsManager.getLongPressSpeedHintHiddenSync(context),
-                longPressSpeedHintStyle = SettingsManager.getLongPressSpeedHintStyleSync(context),
-                longPressSpeedHintScale = SettingsManager.getLongPressSpeedHintScaleSync(context),
-                longPressSpeedHintAlpha = SettingsManager.getLongPressSpeedHintAlphaSync(context),
-            )
+            initialValue = remember(context) {
+                val preferences = SettingsManager.playerPreferences(context)
+                com.android.purebilibili.core.store.PlayerInteractionSettings(
+                    longPressSpeedLockEnabled = preferences.longPressSpeedLockEnabled,
+                    longPressSpeedLockFeedbackEnabled = preferences.longPressSpeedLockFeedbackEnabled,
+                    longPressSpeedHintHidden = preferences.longPressSpeedHintHidden,
+                    longPressSpeedHintStyle = preferences.longPressSpeedHintStyle,
+                    longPressSpeedHintScale = preferences.longPressSpeedHintScale,
+                    longPressSpeedHintAlpha = preferences.longPressSpeedHintAlpha,
+                )
+            },
         )
     val offlineSnackbarHostState = remember { SnackbarHostState() }
     val feedbackScope = rememberCoroutineScope()
@@ -520,7 +523,7 @@ fun OfflineVideoPlayerScreen(
             .experimentalSetDynamicSchedulingEnabled(true)
             .applyAppPlaybackDefaults(
                 context = context,
-                wakeMode = if (SettingsManager.getStopPlaybackOnExitSync(context)) C.WAKE_MODE_NONE else C.WAKE_MODE_LOCAL,
+                wakeMode = if (SettingsManager.playerPreferences(context).exit.stopPlaybackOnExit) C.WAKE_MODE_NONE else C.WAKE_MODE_LOCAL,
             )
             .build()
             .withAppVideoDecoderDiagnostics(context)

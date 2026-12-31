@@ -1008,8 +1008,8 @@ class MiniPlayerManager private constructor(private val context: Context) :
                     ),
                 )
             }
-            putBoolean("fade_enabled", SettingsManager.getSleepTimerFadeOutEnabledSync(context))
-            putInt("fade_duration_sec", SettingsManager.getSleepTimerFadeDurationSecSync(context))
+            putBoolean("fade_enabled", SettingsManager.playerPreferences(context).sleepTimerFadeOutEnabled)
+            putInt("fade_duration_sec", SettingsManager.playerPreferences(context).sleepTimerFadeDurationSec)
         }
         controller.sendCustomCommand(
             androidx.media3.session.SessionCommand(
@@ -1157,8 +1157,8 @@ class MiniPlayerManager private constructor(private val context: Context) :
                 }
                 scope.launch {
                     val remainingBeforeFade = (timer.deadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-                    val fadeEnabled = SettingsManager.getSleepTimerFadeOutEnabledSync(context)
-                    val configuredFadeMs = SettingsManager.getSleepTimerFadeDurationSecSync(context) * 1_000L
+                    val fadeEnabled = SettingsManager.playerPreferences(context).sleepTimerFadeOutEnabled
+                    val configuredFadeMs = SettingsManager.playerPreferences(context).sleepTimerFadeDurationSec * 1_000L
                     val fadeWindowMs = com.android.purebilibili.feature.audio.player.resolveSleepTimerFadeWindowMs(
                         remainingMs = remainingBeforeFade,
                         fadeEnabled = fadeEnabled,
@@ -1170,8 +1170,8 @@ class MiniPlayerManager private constructor(private val context: Context) :
                     var remainingNow = (timer.deadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
                     var actualFadeMs = com.android.purebilibili.feature.audio.player.resolveSleepTimerFadeWindowMs(
                         remainingMs = remainingNow,
-                        fadeEnabled = SettingsManager.getSleepTimerFadeOutEnabledSync(context),
-                        configuredFadeMs = SettingsManager.getSleepTimerFadeDurationSecSync(context) * 1_000L,
+                        fadeEnabled = SettingsManager.playerPreferences(context).sleepTimerFadeOutEnabled,
+                        configuredFadeMs = SettingsManager.playerPreferences(context).sleepTimerFadeDurationSec * 1_000L,
                     )
                     val extraWaitMs = com.android.purebilibili.feature.audio.player.resolveSleepTimerPostWakeDelayMs(
                         remainingMs = remainingNow,
@@ -1183,8 +1183,8 @@ class MiniPlayerManager private constructor(private val context: Context) :
                         remainingNow = (timer.deadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
                         actualFadeMs = com.android.purebilibili.feature.audio.player.resolveSleepTimerFadeWindowMs(
                             remainingMs = remainingNow,
-                            fadeEnabled = SettingsManager.getSleepTimerFadeOutEnabledSync(context),
-                            configuredFadeMs = SettingsManager.getSleepTimerFadeDurationSecSync(context) * 1_000L,
+                            fadeEnabled = SettingsManager.playerPreferences(context).sleepTimerFadeOutEnabled,
+                            configuredFadeMs = SettingsManager.playerPreferences(context).sleepTimerFadeDurationSec * 1_000L,
                         )
                     }
                     sleepLiveUpdateJob?.cancel()
@@ -1372,15 +1372,15 @@ class MiniPlayerManager private constructor(private val context: Context) :
             audioLanguage = state.currentAudioLang,
             volume = sleepVolumeFadeController.originalVolumeFor(local)
                 ?: resumeVolumeFadeController.originalVolumeFor(local)
-                ?: local.volume, handleAudioFocus = SettingsManager.getAudioFocusEnabledSync(context),
+                ?: local.volume, handleAudioFocus = SettingsManager.playerPreferences(context).audioFocusEnabled,
             reportHistory = !SettingsManager.isPrivacyModeEnabledSync(context),
             savedPlayMode = PlaylistManager.savedTransport.value.playMode,
             savedShuffle = PlaylistManager.savedTransport.value.shuffleEnabled,
             backgroundPlaybackOverride = PlayerBackgroundPlaybackSessions.selection(local, "video:$currentBvid"),
             backgroundOverrideBvid = currentBvid,
             sleepTimer = sleepTimerFor(local),
-            sleepTimerFadeEnabled = SettingsManager.getSleepTimerFadeOutEnabledSync(context),
-            sleepTimerFadeDurationSec = SettingsManager.getSleepTimerFadeDurationSecSync(context),
+            sleepTimerFadeEnabled = SettingsManager.playerPreferences(context).sleepTimerFadeOutEnabled,
+            sleepTimerFadeDurationSec = SettingsManager.playerPreferences(context).sleepTimerFadeDurationSec,
         )
         if (!com.android.purebilibili.feature.audio.player.canTransferBackgroundAudio(
                 listening = AudioNowPlayingSession.active.value,
@@ -1841,10 +1841,7 @@ class MiniPlayerManager private constructor(private val context: Context) :
         if (didApplyIdlePlaybackRelease && owner === player && owner is ExoPlayer) {
             runCatching {
                 owner.setWakeMode(
-                    resolvePlaybackWakeMode(
-                        miniPlayerMode = SettingsManager.getMiniPlayerModeSync(context),
-                        stopPlaybackOnExit = SettingsManager.getStopPlaybackOnExitSync(context),
-                    )
+                    resolvePlaybackWakeMode(SettingsManager.playerPreferences(context).exit)
                 )
             }
         }
@@ -2124,10 +2121,7 @@ class MiniPlayerManager private constructor(private val context: Context) :
         }
         if (appliedIdleRelease && currentPlayer is ExoPlayer) {
             currentPlayer.setWakeMode(
-                resolvePlaybackWakeMode(
-                    miniPlayerMode = SettingsManager.getMiniPlayerModeSync(context),
-                    stopPlaybackOnExit = SettingsManager.getStopPlaybackOnExitSync(context),
-                )
+                resolvePlaybackWakeMode(SettingsManager.playerPreferences(context).exit)
             )
         }
         didApplyHeavyBackgroundVideoOptimization = false
@@ -3201,26 +3195,27 @@ class MiniPlayerManager private constructor(private val context: Context) :
      * 获取当前小窗模式设置
      */
     fun getCurrentMode(): com.android.purebilibili.core.store.SettingsManager.MiniPlayerMode {
-        return com.android.purebilibili.core.store.SettingsManager.getMiniPlayerModeSync(context)
+        return com.android.purebilibili.core.store.SettingsManager.playerPreferences(context).exit.miniPlayerMode
     }
     
     /**
      * 判断是否应该显示应用内小窗（返回首页时）
      *  只有 IN_APP_ONLY 模式才显示应用内悬浮小窗
      */
-    private fun resolveEffectiveBackgroundPlaybackEnabled(): Boolean {
+    private fun resolveEffectiveBackgroundPlaybackEnabled(enabled: Boolean): Boolean {
         val backgroundKey = if (isLiveMode) "live:$currentRoomId" else currentBvid?.takeIf { it.isNotBlank() }?.let { "video:$it" }
         return remoteBackgroundOverride?.takeIf {
             remoteAudio.active && it.first == currentBvid
         }?.second ?: PlayerBackgroundPlaybackSessions.effective(
-            player, backgroundKey, SettingsManager.getBackgroundPlaybackEnabledSync(context),
+            player, backgroundKey, enabled,
         )
     }
 
     fun shouldShowInAppMiniPlayer(): Boolean {
-        val mode = getCurrentMode()
-        val stopPlaybackOnExit = SettingsManager.getStopPlaybackOnExitSync(context)
-        val backgroundPlaybackEnabled = resolveEffectiveBackgroundPlaybackEnabled()
+        val exit = SettingsManager.playerPreferences(context).exit
+        val mode = exit.miniPlayerMode
+        val stopPlaybackOnExit = exit.stopPlaybackOnExit
+        val backgroundPlaybackEnabled = resolveEffectiveBackgroundPlaybackEnabled(exit.backgroundPlaybackEnabled)
         val result = shouldShowInAppMiniPlayerByPolicy(
             mode = mode,
             isActive = isActive && !isPageOwnedSession,
@@ -3240,13 +3235,14 @@ class MiniPlayerManager private constructor(private val context: Context) :
     private var lastPipPolicyLogFingerprint: String? = null
 
     fun shouldEnterPip(): Boolean {
-        val mode = getCurrentMode()
-        val stopPlaybackOnExit = SettingsManager.getStopPlaybackOnExitSync(context)
+        val exit = SettingsManager.playerPreferences(context).exit
+        val mode = exit.miniPlayerMode
+        val stopPlaybackOnExit = exit.stopPlaybackOnExit
         val backgroundKey = if (isLiveMode) "live:$currentRoomId" else currentBvid?.takeIf { it.isNotBlank() }?.let { "video:$it" }
         val sessionOverride = remoteBackgroundOverride?.takeIf {
             remoteAudio.active && it.first == currentBvid
         }?.second ?: PlayerBackgroundPlaybackSessions.selection(player, backgroundKey)
-        val backgroundPlaybackEnabled = SettingsManager.getBackgroundPlaybackEnabledSync(context)
+        val backgroundPlaybackEnabled = exit.backgroundPlaybackEnabled
         val result = shouldEnterPipByPolicy(
             mode = mode,
             isActive = isActive && !isPageOwnedSession,
@@ -3274,14 +3270,15 @@ class MiniPlayerManager private constructor(private val context: Context) :
      * - 通过返回按钮离开视频页 → 停止播放
      */
     fun shouldContinueBackgroundAudio(): Boolean {
-        val mode = getCurrentMode()
+        val exit = SettingsManager.playerPreferences(context).exit
+        val mode = exit.miniPlayerMode
         val backgroundKey = if (isLiveMode) "live:$currentRoomId" else currentBvid?.takeIf { it.isNotBlank() }?.let { "video:$it" }
         val sessionOverride = remoteBackgroundOverride?.takeIf {
             remoteAudio.active && it.first == currentBvid
         }?.second ?: PlayerBackgroundPlaybackSessions.selection(player, backgroundKey)
-        val stopPlaybackOnExit = SettingsManager.getStopPlaybackOnExitSync(context)
+        val stopPlaybackOnExit = exit.stopPlaybackOnExit
         return shouldContinueBackgroundAudioByPolicy(
-            backgroundPlaybackEnabled = SettingsManager.getBackgroundPlaybackEnabledSync(context),
+            backgroundPlaybackEnabled = exit.backgroundPlaybackEnabled,
             sessionOverride = sessionOverride,
             mode = mode,
             isActive = isActive,
@@ -3290,7 +3287,7 @@ class MiniPlayerManager private constructor(private val context: Context) :
             shouldKeepPlaybackForPipTransition = shouldKeepPlaybackForPipTransition(),
             keepForAudioNowPlaying = shouldKeepPlaybackForAudioNowPlayingBar(
                 sessionActive = AudioNowPlayingSession.active.value,
-                barEnabled = SettingsManager.getAudioNowPlayingBarEnabledSync(context),
+                barEnabled = SettingsManager.playerPreferences(context).audioNowPlayingBarEnabled,
                 isAudioModeHostActive = isAudioModeHostActive,
             ),
             isAudioModeHostActive = isAudioModeHostActive,
@@ -3462,15 +3459,17 @@ class MiniPlayerManager private constructor(private val context: Context) :
     internal fun canPrepareAudioNowPlayingForNavigationExit(expectedBvid: String?): Boolean {
         if (!isActive || player == null) return false
         if (!shouldHandleNavigationLeaveForBvid(expectedBvid, currentBvid)) return false
+        val preferences = SettingsManager.playerPreferences(context)
+        val exit = preferences.exit
         return shouldActivateAudioBarOnVideoExit(
-            barEnabled = SettingsManager.getAudioNowPlayingBarEnabledSync(context),
+            barEnabled = preferences.audioNowPlayingBarEnabled,
             hasVideoIdentity = !currentBvid.isNullOrBlank() && currentCid > 0L,
             isLive = isLiveMode,
             isMiniOrPip = isMiniMode || isSystemPipActive,
             isNavigatingToVideo = isNavigatingToVideo,
             // Explicit video-window settings take priority over the audio entry handoff.
-            inAppMiniPlayerEnabled = getCurrentMode().supportsInAppMiniPlayer,
-            stopPlaybackOnExit = SettingsManager.getStopPlaybackOnExitSync(context),
+            inAppMiniPlayerEnabled = exit.miniPlayerMode.supportsInAppMiniPlayer,
+            stopPlaybackOnExit = exit.stopPlaybackOnExit,
         )
     }
 
@@ -3529,12 +3528,13 @@ class MiniPlayerManager private constructor(private val context: Context) :
             Logger.d(TAG, "🎬 defer playback stop for shared return morph")
             return
         }
-        val mode = getCurrentMode()
-        val stopPlaybackOnExit = SettingsManager.getStopPlaybackOnExitSync(context)
+        val exit = SettingsManager.playerPreferences(context).exit
+        val mode = exit.miniPlayerMode
+        val stopPlaybackOnExit = exit.stopPlaybackOnExit
         val keepForAudioNowPlaying = !forceStop &&
             shouldKeepPlaybackForAudioNowPlayingBar(
                 sessionActive = AudioNowPlayingSession.active.value,
-                barEnabled = SettingsManager.getAudioNowPlayingBarEnabledSync(context),
+                barEnabled = SettingsManager.playerPreferences(context).audioNowPlayingBarEnabled,
             )
         if (
             forceStop ||
@@ -3799,7 +3799,7 @@ class MiniPlayerManager private constructor(private val context: Context) :
                 isMatchingLiveRoom = isLiveMode && roomId > 0L && currentRoomId == roomId,
                 playWhenReady = currentPlayer.playWhenReady,
                 playbackState = currentPlayer.playbackState,
-                stopPlaybackOnExit = SettingsManager.getStopPlaybackOnExitSync(context),
+                stopPlaybackOnExit = SettingsManager.playerPreferences(context).exit.stopPlaybackOnExit,
             )
         ) return false
         // 直播独立偏好允许应用内接管，不依赖普通视频选择的小窗模式。
@@ -3889,10 +3889,7 @@ class MiniPlayerManager private constructor(private val context: Context) :
         pageOwnedUsesManagedQueue = useManagedQueue
         pageOwnership.retain(incomingPlayer)
         incomingPlayer.setWakeMode(
-            resolvePlaybackWakeMode(
-                miniPlayerMode = getCurrentMode(),
-                stopPlaybackOnExit = SettingsManager.getStopPlaybackOnExitSync(context),
-            )
+            resolvePlaybackWakeMode(SettingsManager.playerPreferences(context).exit)
         )
         replaceExternalPlayer(incomingPlayer)
         updateMediaSession(incomingPlayer)

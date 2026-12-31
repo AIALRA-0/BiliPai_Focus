@@ -1197,101 +1197,30 @@ private fun MiniPlayerSessionOverlay(
                     }
                 }
 
-                // 控制层 - 播放按钮等（居中播放控件 + 底部渐变与时间角标）
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = chrome.showCenterControls && controlLayout.showBottomTransport,
+                MiniPlayerTransportOverlay(
+                    chrome = chrome,
+                    controlLayout = controlLayout,
                     enter = chromeFadeEnter,
                     exit = chromeFadeExit,
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        // 底部渐变
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(layoutPolicy.controlsGradientHeightDp.dp)
-                                .align(Alignment.BottomCenter)
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f))
-                                    )
-                                )
-                        )
-
-                        // 居中主播控区；窄竖屏小窗只保留播放键，避免与关闭、展开等按钮互相遮挡。
-                        Row(
-                            modifier = Modifier.align(Alignment.Center),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (controlLayout.showSeekButtons) {
-                                AppIconButton(onClick = {
-                                    lastInteractionTime = System.currentTimeMillis()
-                                    player?.let { seekPlayerFromUserAction(it, (it.currentPosition - 10_000L).coerceAtLeast(0L)) }
-                                }, modifier = Modifier.size(44.dp)) {
-                                    AppIcon(Icons.Filled.Replay10, stringResource(R.string.w9v_mini_back_10s), tint = Color.White, modifier = Modifier.size(24.dp))
-                                }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.38f))
-                                    .appDirectionalHairlineBorder(CircleShape, darkTheme = true),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                AppIconButton(onClick = ::toggleMiniPlayback, modifier = Modifier.size(44.dp)) {
-                                    AppIcon(
-                                        imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                        contentDescription = stringResource(if (isPlaying) R.string.w9v_pause else R.string.w9v_play),
-                                        tint = Color.White,
-                                        modifier = Modifier.size(28.dp),
-                                    )
-                                }
-                            }
-                            if (controlLayout.showSeekButtons) {
-                                AppIconButton(onClick = {
-                                    lastInteractionTime = System.currentTimeMillis()
-                                    player?.let { seekPlayerFromUserAction(it, (it.currentPosition + 10_000L).coerceAtMost(duration)) }
-                                }, modifier = Modifier.size(44.dp)) {
-                                    AppIcon(Icons.Filled.Forward10, stringResource(R.string.w9v_mini_forward_10s), tint = Color.White, modifier = Modifier.size(24.dp))
-                                }
-                            }
-                        }
-
-                        if (miniPlayerWidthDpEffective >= 184f) {
-                            MiniPlayerTimeBadge(
-                                isLiveMode = miniPlayerManager.isLiveMode,
-                                positionMsProvider = { currentPositionMs },
-                                durationMsProvider = { duration },
-                                accentColor = accentColor,
-                                bottomPaddingDp = layoutPolicy.progressBarHeightDp + 6,
-                                modifier = Modifier.align(Alignment.BottomStart),
-                            )
-                        }
-                    }
-                }
-
-
-                // 进度条 - 仅视频模式显示（直播没有进度）
-                if (!miniPlayerManager.isLiveMode && chrome.showProgressBar) {
-                AppLinearProgressIndicator(
-                    progress = { currentProgress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(layoutPolicy.progressBarHeightDp.dp)
-                        .align(Alignment.BottomCenter)
-                        .alpha(chrome.progressBarAlpha)
-                        .clip(
-                            RoundedCornerShape(
-                                bottomStart = shellVisual.cardCornerRadiusDp.dp,
-                                bottomEnd = shellVisual.cardCornerRadiusDp.dp
-                            )
-                        ),
-                    color = accentColor,
-                    trackColor = Color.White.copy(alpha = 0.3f)
+                    layoutPolicy = layoutPolicy,
+                    cardCornerRadiusDp = shellVisual.cardCornerRadiusDp,
+                    widthDp = miniPlayerWidthDpEffective,
+                    isLiveMode = miniPlayerManager.isLiveMode,
+                    isPlaying = isPlaying,
+                    currentProgress = currentProgress,
+                    currentPositionMs = currentPositionMs,
+                    durationMs = duration,
+                    accentColor = accentColor,
+                    onTogglePlayback = ::toggleMiniPlayback,
+                    onSeekBackward = {
+                        lastInteractionTime = System.currentTimeMillis()
+                        player?.let { seekPlayerFromUserAction(it, (it.currentPosition - 10_000L).coerceAtLeast(0L)) }
+                    },
+                    onSeekForward = {
+                        lastInteractionTime = System.currentTimeMillis()
+                        player?.let { seekPlayerFromUserAction(it, (it.currentPosition + 10_000L).coerceAtMost(duration)) }
+                    },
                 )
-                }
 
 
             }
@@ -1301,6 +1230,119 @@ private fun MiniPlayerSessionOverlay(
 }
 
 /** Non-interactive edge preview shares the collapsed handle's silhouette. */
+@Composable
+private fun BoxScope.MiniPlayerTransportOverlay(
+    chrome: MiniPlayerOverlayChrome,
+    controlLayout: MiniPlayerControlLayout,
+    enter: EnterTransition,
+    exit: ExitTransition,
+    layoutPolicy: MiniPlayerOverlayLayoutPolicy,
+    cardCornerRadiusDp: Int,
+    widthDp: Float,
+    isLiveMode: Boolean,
+    isPlaying: Boolean,
+    currentProgress: Float,
+    currentPositionMs: Long,
+    durationMs: Long,
+    accentColor: Color,
+    onTogglePlayback: () -> Unit,
+    onSeekBackward: () -> Unit,
+    onSeekForward: () -> Unit,
+) {
+    androidx.compose.animation.AnimatedVisibility(
+        visible = chrome.showCenterControls && controlLayout.showBottomTransport,
+        enter = enter,
+        exit = exit,
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(layoutPolicy.controlsGradientHeightDp.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f)),
+                        ),
+                    ),
+            )
+            Row(
+                modifier = Modifier.align(Alignment.Center),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (controlLayout.showSeekButtons) {
+                    AppIconButton(onClick = onSeekBackward, modifier = Modifier.size(44.dp)) {
+                        AppIcon(
+                            Icons.Filled.Replay10,
+                            stringResource(R.string.w9v_mini_back_10s),
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.38f))
+                        .appDirectionalHairlineBorder(CircleShape, darkTheme = true),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AppIconButton(onClick = onTogglePlayback, modifier = Modifier.size(44.dp)) {
+                        AppIcon(
+                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = stringResource(if (isPlaying) R.string.w9v_pause else R.string.w9v_play),
+                            tint = Color.White,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
+                }
+                if (controlLayout.showSeekButtons) {
+                    AppIconButton(onClick = onSeekForward, modifier = Modifier.size(44.dp)) {
+                        AppIcon(
+                            Icons.Filled.Forward10,
+                            stringResource(R.string.w9v_mini_forward_10s),
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+            }
+            if (widthDp >= 184f) {
+                MiniPlayerTimeBadge(
+                    isLiveMode = isLiveMode,
+                    positionMsProvider = { currentPositionMs },
+                    durationMsProvider = { durationMs },
+                    accentColor = accentColor,
+                    bottomPaddingDp = layoutPolicy.progressBarHeightDp + 6,
+                    modifier = Modifier.align(Alignment.BottomStart),
+                )
+            }
+        }
+    }
+
+    if (!isLiveMode && chrome.showProgressBar) {
+        AppLinearProgressIndicator(
+            progress = { currentProgress },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(layoutPolicy.progressBarHeightDp.dp)
+                .align(Alignment.BottomCenter)
+                .alpha(chrome.progressBarAlpha)
+                .clip(
+                    RoundedCornerShape(
+                        bottomStart = cardCornerRadiusDp.dp,
+                        bottomEnd = cardCornerRadiusDp.dp,
+                    ),
+                ),
+            color = accentColor,
+            trackColor = Color.White.copy(alpha = 0.3f),
+        )
+    }
+}
+
 @Composable
 private fun MiniPlayerEdgeStashPreviewOverlay(
     isDraggingPosition: Boolean,

@@ -1672,42 +1672,31 @@ fun FloatingBottomBar(
                     shellOverlay = shellOverlay,
                 )
             }
-            Row(
-                Modifier
-                    // 原生文字位于指示器之上，避免选中文字被填色遮住。
-                    .zIndex(if (isLiquidGlassMode) 0f else 1f)
-                    // Observe visible-row touches without giving the optical copy a hit target.
-                    .then(if (isLiquidGlassMode) interactiveHighlight?.gestureModifier ?: Modifier else Modifier)
-                    .onGloballyPositioned { coords ->
-                        totalWidthPx = coords.size.width.toFloat()
-                        dragHitTest.dockWindowLeftPx = coords.positionInWindow().x
-                        tabWidthPx = resolveFloatingDockSlotWidthPx(
-                            containerWidthPx = totalWidthPx,
-                            horizontalPaddingPx = with(density) { horizontalPadding.toPx() },
-                            itemCount = safeTabsCount,
-                        )
-                    }
-                    .graphicsLayer {
-                        translationX = panelOffsetProvider()
-                        translationY = dockDragTranslationY()
-                        if (allowOverflow) {
-                            clip = false
-                        }
-                    }
-                    .clipFloatingDockScrollableLabelRow(
-                        dragScrollState = dragScrollState,
-                        viewportWidthPx = { dragScrollViewportWidthLatest.value() },
-                        leadingInsetPx = { dragScrollShellLeadingInsetLatest.value() },
-                        trailingInsetPx = { dragScrollShellTrailingInsetLatest.value() },
-                        shellHeightPx = with(density) { shellHeight.toPx() },
-                        borderInsetPx = with(density) { horizontalPadding.toPx() },
-                        isLiquidGlassMode = isLiquidGlassMode,
-                        isLtr = isLtr,
+            FloatingBottomBarBaseRow(
+                isLiquidGlassMode = isLiquidGlassMode,
+                rowGestureModifier = if (isLiquidGlassMode) {
+                    interactiveHighlight?.gestureModifier ?: Modifier
+                } else Modifier,
+                onMeasured = { coords ->
+                    totalWidthPx = coords.size.width.toFloat()
+                    dragHitTest.dockWindowLeftPx = coords.positionInWindow().x
+                    tabWidthPx = resolveFloatingDockSlotWidthPx(
+                        containerWidthPx = totalWidthPx,
+                        horizontalPaddingPx = with(density) { horizontalPadding.toPx() },
+                        itemCount = safeTabsCount,
                     )
-                    .height(shellHeight)
-                    .padding(horizontal = horizontalPadding),
-                verticalAlignment = Alignment.CenterVertically,
-                content = { content(this) }
+                },
+                panelOffsetProvider = panelOffsetProvider,
+                dockDragTranslationY = dockDragTranslationY,
+                allowOverflow = allowOverflow,
+                dragScrollState = dragScrollState,
+                dragScrollViewportWidthProvider = { dragScrollViewportWidthLatest.value() },
+                dragScrollLeadingInsetProvider = { dragScrollShellLeadingInsetLatest.value() },
+                dragScrollTrailingInsetProvider = { dragScrollShellTrailingInsetLatest.value() },
+                shellHeight = shellHeight,
+                horizontalPadding = horizontalPadding,
+                isLtr = isLtr,
+                content = content,
             )
         }
 
@@ -1807,6 +1796,51 @@ fun FloatingBottomBar(
         }
         }
     }
+}
+
+@Composable
+private fun FloatingBottomBarBaseRow(
+    isLiquidGlassMode: Boolean,
+    rowGestureModifier: Modifier,
+    onMeasured: (androidx.compose.ui.layout.LayoutCoordinates) -> Unit,
+    panelOffsetProvider: () -> Float,
+    dockDragTranslationY: () -> Float,
+    allowOverflow: Boolean,
+    dragScrollState: ScrollState?,
+    dragScrollViewportWidthProvider: () -> Float,
+    dragScrollLeadingInsetProvider: () -> Float,
+    dragScrollTrailingInsetProvider: () -> Float,
+    shellHeight: Dp,
+    horizontalPadding: Dp,
+    isLtr: Boolean,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val density = LocalDensity.current
+    Row(
+        Modifier
+            .zIndex(if (isLiquidGlassMode) 0f else 1f)
+            .then(rowGestureModifier)
+            .onGloballyPositioned(onMeasured)
+            .graphicsLayer {
+                translationX = panelOffsetProvider()
+                translationY = dockDragTranslationY()
+                if (allowOverflow) clip = false
+            }
+            .clipFloatingDockScrollableLabelRow(
+                dragScrollState = dragScrollState,
+                viewportWidthPx = dragScrollViewportWidthProvider,
+                leadingInsetPx = dragScrollLeadingInsetProvider,
+                trailingInsetPx = dragScrollTrailingInsetProvider,
+                shellHeightPx = with(density) { shellHeight.toPx() },
+                borderInsetPx = with(density) { horizontalPadding.toPx() },
+                isLiquidGlassMode = isLiquidGlassMode,
+                isLtr = isLtr,
+            )
+            .height(shellHeight)
+            .padding(horizontal = horizontalPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
 }
 
 @Composable

@@ -7188,8 +7188,7 @@ private fun rememberVideoPlayerTransientUiState(
     val hasShownHiResCompatHint = hiResCompatHintShownPersisted || hasShownHiResCompatHintLocallyState.value
     val hasShownLongPressSpeedLockHintLocallyState = remember {
         mutableStateOf(
-            com.android.purebilibili.core.store.SettingsManager
-                .getLongPressSpeedLockHintShownSync(context)
+            com.android.purebilibili.core.store.SettingsManager.playerPreferences(context).longPressSpeedLockHintShown
         )
     }
     val showLongPressSpeedLockHintState = remember { mutableStateOf(false) }
@@ -7487,24 +7486,17 @@ private fun rememberSectionInteractionSettings(
     lifecycleOwner: LifecycleOwner,
 ): State<PlayerInteractionSettings> {
     val initialPlayerInteractionSettings = remember(context) {
+        val preferences = SettingsManager.playerPreferences(context)
         com.android.purebilibili.core.store.PlayerInteractionSettings(
             videoPageStoryEnabled = false,
-            longPressSpeedLockEnabled = com.android.purebilibili.core.store.SettingsManager
-                .getLongPressSpeedLockEnabledSync(context),
-            longPressSpeedLockFeedbackEnabled = com.android.purebilibili.core.store.SettingsManager
-                .getLongPressSpeedLockFeedbackEnabledSync(context),
-            longPressSpeedLockHintShown = com.android.purebilibili.core.store.SettingsManager
-                .getLongPressSpeedLockHintShownSync(context),
-            longPressSpeedHintCloseEnabled = com.android.purebilibili.core.store.SettingsManager
-                .getLongPressSpeedHintCloseEnabledSync(context),
-            longPressSpeedHintHidden = com.android.purebilibili.core.store.SettingsManager
-                .getLongPressSpeedHintHiddenSync(context),
-            longPressSpeedHintStyle = com.android.purebilibili.core.store.SettingsManager
-                .getLongPressSpeedHintStyleSync(context),
-            longPressSpeedHintScale = com.android.purebilibili.core.store.SettingsManager
-                .getLongPressSpeedHintScaleSync(context),
-            longPressSpeedHintAlpha = com.android.purebilibili.core.store.SettingsManager
-                .getLongPressSpeedHintAlphaSync(context),
+            longPressSpeedLockEnabled = preferences.longPressSpeedLockEnabled,
+            longPressSpeedLockFeedbackEnabled = preferences.longPressSpeedLockFeedbackEnabled,
+            longPressSpeedLockHintShown = preferences.longPressSpeedLockHintShown,
+            longPressSpeedHintCloseEnabled = preferences.longPressSpeedHintCloseEnabled,
+            longPressSpeedHintHidden = preferences.longPressSpeedHintHidden,
+            longPressSpeedHintStyle = preferences.longPressSpeedHintStyle,
+            longPressSpeedHintScale = preferences.longPressSpeedHintScale,
+            longPressSpeedHintAlpha = preferences.longPressSpeedHintAlpha,
             hiResLongPressCompatHintShown = com.android.purebilibili.core.store.SettingsManager
                 .getHiResLongPressCompatHintShownSync(context)
         )

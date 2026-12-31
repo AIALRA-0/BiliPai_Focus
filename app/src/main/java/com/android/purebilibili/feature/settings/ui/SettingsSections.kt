@@ -239,21 +239,21 @@ internal fun SettingsRootCategoryListSection(
         com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeOutEnabled(context)
     }.collectAsStateWithLifecycle(
         initialValue = remember(context) {
-            com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeOutEnabledSync(context)
+            com.android.purebilibili.core.store.SettingsManager.playerPreferences(context).sleepTimerFadeOutEnabled
         }
     )
     val sleepFadeDurationSec by remember(context) {
         com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeDurationSec(context)
     }.collectAsStateWithLifecycle(
         initialValue = remember(context) {
-            com.android.purebilibili.core.store.SettingsManager.getSleepTimerFadeDurationSecSync(context)
+            com.android.purebilibili.core.store.SettingsManager.playerPreferences(context).sleepTimerFadeDurationSec
         }
     )
     val loudnessEnabled by remember(context) {
         com.android.purebilibili.core.store.SettingsManager.getLoudnessNormalizationEnabled(context)
     }.collectAsStateWithLifecycle(
         initialValue = remember(context) {
-            com.android.purebilibili.core.store.SettingsManager.getLoudnessNormalizationEnabledSync(context)
+            com.android.purebilibili.core.store.SettingsManager.playerPreferences(context).loudnessNormalizationEnabled
         }
     )
     val autoPlayEnabled by remember(context) {
@@ -1459,9 +1459,9 @@ internal fun SearchLandingPreferencesSection() {
     val searchSuggestionCompactStyleEnabled by remember(context) {
         com.android.purebilibili.core.store.SearchSuggestionCompactStyleStore.isEnabled(context)
     }.collectAsStateWithLifecycle(initialValue = false)
-    val showHotControl by SettingsManager.getSearchLandingSectionVisible(context, 0).collectAsStateWithLifecycle(initialValue = true)
-    val showHistoryControl by SettingsManager.getSearchLandingSectionVisible(context, 1).collectAsStateWithLifecycle(initialValue = true)
-    val showDiscoverControl by SettingsManager.getSearchLandingSectionVisible(context, 2).collectAsStateWithLifecycle(initialValue = true)
+    val showHotControl by SettingsManager.getSearchLandingSectionVisible(context, 0).collectAsStateWithLifecycle(initialValue = false)
+    val showHistoryControl by SettingsManager.getSearchLandingSectionVisible(context, 1).collectAsStateWithLifecycle(initialValue = false)
+    val showDiscoverControl by SettingsManager.getSearchLandingSectionVisible(context, 2).collectAsStateWithLifecycle(initialValue = false)
     val searchRecommendationIcon = rememberSettingsSemanticIcon(SettingsIconRole.PRIVACY_SEARCH_RECOMMENDATION)
 
     SettingsCardGroup {

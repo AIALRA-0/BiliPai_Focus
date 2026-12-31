@@ -39,11 +39,11 @@ internal fun PlayerSleepTimerSettings(
     val scope = rememberCoroutineScope()
     val fadeOutEnabled by remember(context) { SettingsManager.getSleepTimerFadeOutEnabled(context) }
         .collectAsStateWithLifecycle(
-            initialValue = remember(context) { SettingsManager.getSleepTimerFadeOutEnabledSync(context) }
+            initialValue = remember(context) { SettingsManager.playerPreferences(context).sleepTimerFadeOutEnabled }
         )
     val fadeDurationSec by remember(context) { SettingsManager.getSleepTimerFadeDurationSec(context) }
         .collectAsStateWithLifecycle(
-            initialValue = remember(context) { SettingsManager.getSleepTimerFadeDurationSecSync(context) }
+            initialValue = remember(context) { SettingsManager.playerPreferences(context).sleepTimerFadeDurationSec }
         )
     val isLateNight = remember { isCurrentlyLateNightForSleepSuggestion() }
     var custom by remember { mutableStateOf(false) }

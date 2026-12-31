@@ -538,7 +538,7 @@ SettingsSingleChoicePreference(
                         val longPressSpeedLockEnabled by remember(context) {
                             SettingsManager.getLongPressSpeedLockEnabled(context)
                         }.collectAsStateWithLifecycle(
-                            initialValue = remember(context) { SettingsManager.getLongPressSpeedLockEnabledSync(context) }
+                            initialValue = remember(context) { SettingsManager.playerPreferences(context).longPressSpeedLockEnabled }
                         )
                         val longPressSpeedSlideMode by remember(context) {
                             SettingsManager.getLongPressSpeedSlideMode(context)
@@ -609,7 +609,7 @@ SettingsSingleChoicePreference(
                         val longPressSpeedLockFeedbackEnabled by remember(context) {
                             SettingsManager.getLongPressSpeedLockFeedbackEnabled(context)
                         }.collectAsStateWithLifecycle(
-                            initialValue = remember(context) { SettingsManager.getLongPressSpeedLockFeedbackEnabledSync(context) }
+                            initialValue = remember(context) { SettingsManager.playerPreferences(context).longPressSpeedLockFeedbackEnabled }
                         )
                         SettingsItemAnchor("playback.long_press_speed_lock_feedback_enabled") {
                             AppSwitchPreference(
@@ -1057,12 +1057,12 @@ SettingsSingleChoicePreference(
                 val sleepTimerFadeOutEnabled by remember(context) {
                     SettingsManager.getSleepTimerFadeOutEnabled(context)
                 }.collectAsStateWithLifecycle(
-                    initialValue = remember(context) { SettingsManager.getSleepTimerFadeOutEnabledSync(context) }
+                    initialValue = remember(context) { SettingsManager.playerPreferences(context).sleepTimerFadeOutEnabled }
                 )
                 val sleepTimerFadeDurationSec by remember(context) {
                     SettingsManager.getSleepTimerFadeDurationSec(context)
                 }.collectAsStateWithLifecycle(
-                    initialValue = remember(context) { SettingsManager.getSleepTimerFadeDurationSecSync(context) }
+                    initialValue = remember(context) { SettingsManager.playerPreferences(context).sleepTimerFadeDurationSec }
                 )
                 SettingsItemAnchor("playback.sleep_timer_fade_out_enabled") {
                     AppSwitchPreference(

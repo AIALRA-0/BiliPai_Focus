@@ -280,13 +280,17 @@ internal fun VerticalPhoneDock(
         if (collapseForPlayback && latestPhase != LinkedDockPhase.Search) latestUpdatePhase(LinkedDockPhase.Playback)
     }
 
-    LocalNavigationBackHandler(
-        enabled = interactive && shouldEnableLinkedDockBackHandler(phase, isTopLevelDestination),
-    ) { dismissSearch() }
-    LocalNavigationBackHandler(enabled = interactive && isTopLevelDestination && expanded) {
-        val restingPhase = resolveLinkedDockRestingPhase(true, hasPlayback, searchMergeEnabled)
-        if (restingPhase == LinkedDockPhase.Expanded) compactNavigation = true else updatePhase(restingPhase)
-    }
+    VerticalDockBackHandlers(
+        interactive = interactive,
+        isTopLevelDestination = isTopLevelDestination,
+        expanded = expanded,
+        phase = phase,
+        hasPlayback = hasPlayback,
+        searchMergeEnabled = searchMergeEnabled,
+        onDismissSearch = { dismissSearch() },
+        onCompactNavigation = { compactNavigation = true },
+        onPhaseChange = ::updatePhase,
+    )
 
     val scroll = LocalHomeScrollOffset.current
     val scrolling = LocalHomeFeedScrollInProgress.current
@@ -952,6 +956,28 @@ internal fun VerticalPhoneDock(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun VerticalDockBackHandlers(
+    interactive: Boolean,
+    isTopLevelDestination: Boolean,
+    expanded: Boolean,
+    phase: LinkedDockPhase,
+    hasPlayback: Boolean,
+    searchMergeEnabled: Boolean,
+    onDismissSearch: () -> Unit,
+    onCompactNavigation: () -> Unit,
+    onPhaseChange: (LinkedDockPhase) -> Unit,
+) {
+    LocalNavigationBackHandler(
+        enabled = interactive && shouldEnableLinkedDockBackHandler(phase, isTopLevelDestination),
+        onBackCompleted = onDismissSearch,
+    )
+    LocalNavigationBackHandler(enabled = interactive && isTopLevelDestination && expanded) {
+        val restingPhase = resolveLinkedDockRestingPhase(true, hasPlayback, searchMergeEnabled)
+        if (restingPhase == LinkedDockPhase.Expanded) onCompactNavigation() else onPhaseChange(restingPhase)
     }
 }
 

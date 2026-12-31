@@ -64,16 +64,16 @@ internal class PiliPlayerSleepTimer private constructor(player: Player, context:
         val deadline = SystemClock.elapsedRealtime() + duration * 60_000L
         job = scope.launch {
             val remainingBeforeFade = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-            val fadeEnabled = SettingsManager.getSleepTimerFadeOutEnabledSync(appContext)
-            val configuredFadeMs = SettingsManager.getSleepTimerFadeDurationSecSync(appContext) * 1_000L
+            val fadeEnabled = SettingsManager.playerPreferences(appContext).sleepTimerFadeOutEnabled
+            val configuredFadeMs = SettingsManager.playerPreferences(appContext).sleepTimerFadeDurationSec * 1_000L
             val fadeWindowMs = resolveSleepTimerFadeWindowMs(remainingBeforeFade, fadeEnabled, configuredFadeMs)
             val waitMs = (remainingBeforeFade - fadeWindowMs).coerceAtLeast(0L)
             if (waitMs > 0L) delay(waitMs)
             var remainingNow = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
             var actualFadeMs = resolveSleepTimerFadeWindowMs(
                 remainingMs = remainingNow,
-                fadeEnabled = SettingsManager.getSleepTimerFadeOutEnabledSync(appContext),
-                configuredFadeMs = SettingsManager.getSleepTimerFadeDurationSecSync(appContext) * 1_000L,
+                fadeEnabled = SettingsManager.playerPreferences(appContext).sleepTimerFadeOutEnabled,
+                configuredFadeMs = SettingsManager.playerPreferences(appContext).sleepTimerFadeDurationSec * 1_000L,
             )
             val extraWaitMs = resolveSleepTimerPostWakeDelayMs(remainingNow, actualFadeMs)
             if (extraWaitMs > 0L) {
@@ -81,8 +81,8 @@ internal class PiliPlayerSleepTimer private constructor(player: Player, context:
                 remainingNow = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
                 actualFadeMs = resolveSleepTimerFadeWindowMs(
                     remainingMs = remainingNow,
-                    fadeEnabled = SettingsManager.getSleepTimerFadeOutEnabledSync(appContext),
-                    configuredFadeMs = SettingsManager.getSleepTimerFadeDurationSecSync(appContext) * 1_000L,
+                    fadeEnabled = SettingsManager.playerPreferences(appContext).sleepTimerFadeOutEnabled,
+                    configuredFadeMs = SettingsManager.playerPreferences(appContext).sleepTimerFadeDurationSec * 1_000L,
                 )
             }
             val activePlayer = playerRef.get()
