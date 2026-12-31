@@ -5,6 +5,43 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class AppBuildVerificationPolicyTest {
+    @Test
+    fun anotherReleaseMustNotSupplyTheInstalledApkDigestOrProvenance() {
+        val state = resolveAppBuildVerificationState(
+            currentVersion = "0.16.1.focus.1",
+            localBuildCommitSha = "local",
+            localWorkflowRunId = "",
+            localWorkflowRunUrl = "",
+            localReleaseTag = "",
+            localApkSha256 = "feedbeef",
+            remoteRelease = AppUpdateCheckResult(
+                isUpdateAvailable = false,
+                currentVersion = "0.16.1.focus.1",
+                latestVersion = "0.7.9-beta.7.focus.1",
+                releaseUrl = "https://example.com/release",
+                releaseNotes = "",
+                publishedAt = null,
+                assets = listOf(AppUpdateAsset(
+                    name = "BiliPai-Focus-0.7.9-beta.7.focus.1.apk",
+                    downloadUrl = "https://example.com/app.apk",
+                    sizeBytes = 100,
+                    contentType = "application/vnd.android.package-archive",
+                    digest = "sha256:abcd1234",
+                )),
+                message = "",
+                buildMetadata = AppReleaseBuildMetadata(gitCommitSha = "other", workflowRunId = "100"),
+                verificationMetadata = AppReleaseVerificationMetadata(attestationUrl = "https://example.com/proof"),
+            ),
+        )
+        assertEquals(AppBuildVerificationStatus.UNVERIFIED, state.status)
+        assertEquals("feedbeef", state.localApkSha256)
+        assertEquals(null, state.remoteApkSha256)
+        assertEquals(null, state.sourceCommitSha)
+        assertEquals(null, state.workflowRunId)
+        assertEquals(null, state.releaseTag)
+        assertEquals(false, state.hasAttestation)
+    }
+
 
     @Test
     fun `resolveAppBuildVerificationState returns verified when immutable release digest matches local apk`() {
@@ -49,7 +86,7 @@ class AppBuildVerificationPolicyTest {
         assertEquals("已验证", resolveAppBuildVerificationLabel(state.status))
         assertEquals(true, state.hasAttestation)
         assertTrue(state.summary.contains("SHA-256"))
-        assertTrue(state.summary.contains("Release 已锁定"))
+        assertTrue(state.summary.contains("发布已锁定"))
     }
 
     @Test
@@ -104,7 +141,7 @@ class AppBuildVerificationPolicyTest {
         )
 
         assertEquals(AppBuildVerificationStatus.UNVERIFIED, state.status)
-        assertTrue(state.summary.contains("还可被修改"))
+        assertTrue(state.summary.contains("发布内容仍可修改"))
     }
 
     @Test
@@ -189,7 +226,7 @@ class AppBuildVerificationPolicyTest {
         assertEquals(AppBuildVerificationStatus.LIKELY_VERIFIED, state.status)
         assertEquals("v7.4.0", state.releaseTag)
         assertTrue(state.summary.contains("SHA-256"))
-        assertTrue(state.summary.contains("还可被修改"))
+        assertTrue(state.summary.contains("发布内容仍可修改"))
     }
 
     @Test
@@ -218,7 +255,7 @@ class AppBuildVerificationPolicyTest {
             hasAttestation = true
         )
 
-        assertEquals("SHA-256 与 GitHub Release 一致；发布已锁定，并有 provenance。", subtitle)
+        assertEquals("SHA-256与GitHub Release一致；发布已锁定，并有provenance。", subtitle)
     }
 
     @Test
@@ -252,13 +289,13 @@ class AppBuildVerificationPolicyTest {
         val content = resolveBuildFingerprintDialogContent(
             value = "49a40f9149e3",
             fullValue = "49a40f9149e31234567890abcdef1234567890abcdef1234567890abcdef1234",
-            subtitle = "与当前 Release SHA-256 一致，但该 Release 还可被修改。"
+            subtitle = "与当前 Release SHA-256 一致，但该 Release 发布内容仍可修改。"
         )
 
         assertEquals("SHA-256", content.title)
         assertEquals("49a40f9149e3", content.value)
         assertTrue(content.body.contains("49a40f9149e31234567890abcdef1234567890abcdef1234567890abcdef1234"))
-        assertTrue(content.body.contains("与当前 Release SHA-256 一致，但该 Release 还可被修改。"))
+        assertTrue(content.body.contains("与当前 Release SHA-256 一致，但该 Release 发布内容仍可修改。"))
         assertEquals("查看证明", content.actionLabel)
     }
 }

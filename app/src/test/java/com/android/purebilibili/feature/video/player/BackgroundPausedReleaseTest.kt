@@ -24,6 +24,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertFalse
 
@@ -122,12 +123,19 @@ class BackgroundPausedReleaseTest {
     }
 
     @Test
-    fun audioFocusPauseDoesNotScheduleUserIdleRelease() = runTest {
+    fun audioFocusPauseReleasesPausedVideoAfterGracePeriod() = runTest {
         withManager { fixture ->
             fixture.listener.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)
-            advanceTimeBy(BACKGROUND_PAUSED_RELEASE_DELAY_MS)
+            runCurrent()
+            advanceTimeBy(BACKGROUND_PAUSED_RELEASE_DELAY_MS - 1)
             runCurrent()
             verify(exactly = 0) { fixture.player.stop() }
+            advanceTimeBy(1)
+            runCurrent()
+            verify(exactly = 1) { fixture.player.stop() }
+            verify(atLeast = 1) { fixture.player.clearVideoSurface() }
+            verify(exactly = 0) { fixture.player.clearMediaItems() }
+            verify(exactly = 0) { fixture.player.play() }
         }
     }
 
@@ -145,6 +153,9 @@ class BackgroundPausedReleaseTest {
         mockkObject(BackgroundManager)
         every { BackgroundManager.isInBackground } returns true
         val context = mockk<Context>(relaxed = true)
+        val isolatedDataStoreDir = Files.createTempDirectory("background-paused-release").toFile()
+        every { context.applicationContext } returns context
+        every { context.filesDir } returns isolatedDataStoreDir
         every { context.getSystemService(Context.NOTIFICATION_SERVICE) } returns mockk<NotificationManager>(relaxed = true)
         every { context.startService(any()) } returns ComponentName("com.android.purebilibili", "PlaybackService")
         val constructor = MiniPlayerManager::class.java.getDeclaredConstructor(Context::class.java)
@@ -170,6 +181,7 @@ class BackgroundPausedReleaseTest {
             BackgroundManager.removeListener(manager)
             unmockkAll()
             Dispatchers.resetMain()
+            isolatedDataStoreDir.deleteRecursively()
         }
     }
 

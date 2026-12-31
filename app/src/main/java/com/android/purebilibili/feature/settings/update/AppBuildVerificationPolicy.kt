@@ -50,21 +50,22 @@ internal fun resolveAppBuildVerificationState(
         !localBuildCommitSha.equals("local", ignoreCase = true) &&
         localWorkflowRunId.isNotBlank()
 
-    val preferredRemoteAsset = remoteRelease?.assets?.let(::selectPreferredAppUpdateAsset)
+    // 检查更新返回的是最新发行版。只有同一版本的安装包才能用来核对本机摘要和构建来源。
+    val matchingRelease = remoteRelease?.takeIf { it.latestVersion == normalizedCurrentVersion }
+    val preferredRemoteAsset = matchingRelease?.assets?.let(::selectPreferredAppUpdateAsset)
     val remoteDigest = preferredRemoteAsset?.sha256Digest
-        ?: remoteRelease?.buildMetadata?.artifacts
+        ?: matchingRelease?.buildMetadata?.artifacts
             ?.firstOrNull { artifact -> preferredRemoteAsset?.name == artifact.name }
             ?.sha256
-    val remoteCommit = remoteRelease?.buildMetadata?.gitCommitSha?.takeIf { it.isNotBlank() }
-    val remoteRunId = remoteRelease?.buildMetadata?.workflowRunId?.takeIf { it.isNotBlank() }
-    val remoteRunUrl = remoteRelease?.buildMetadata?.workflowRunUrl?.takeIf { it.isNotBlank() }
-    val remoteTag = remoteRelease?.buildMetadata?.releaseTag?.takeIf { it.isNotBlank() }
-        ?: remoteRelease?.latestVersion?.takeIf { it.isNotBlank() }?.let { "v$it" }
-    val hasAttestation = remoteRelease?.verificationMetadata?.attestationUrl?.isNotBlank() == true
-    val remoteMatchesCurrentVersion = remoteRelease?.latestVersion == normalizedCurrentVersion
+    val remoteCommit = matchingRelease?.buildMetadata?.gitCommitSha?.takeIf { it.isNotBlank() }
+    val remoteRunId = matchingRelease?.buildMetadata?.workflowRunId?.takeIf { it.isNotBlank() }
+    val remoteRunUrl = matchingRelease?.buildMetadata?.workflowRunUrl?.takeIf { it.isNotBlank() }
+    val remoteTag = matchingRelease?.buildMetadata?.releaseTag?.takeIf { it.isNotBlank() }
+        ?: matchingRelease?.latestVersion?.takeIf { it.isNotBlank() }?.let { "v$it" }
+    val hasAttestation = matchingRelease?.verificationMetadata?.attestationUrl?.isNotBlank() == true
     val digestMatches = localApkSha256 != null && remoteDigest != null &&
         localApkSha256.equals(remoteDigest, ignoreCase = true)
-    val metadataMatchesLocalBuild = if (remoteRelease?.buildMetadata != null) {
+    val metadataMatchesLocalBuild = if (matchingRelease?.buildMetadata != null) {
         remoteCommit == localBuildCommitSha &&
             remoteRunId == localWorkflowRunId &&
             AppUpdateChecker.normalizeVersion(remoteTag.orEmpty()) == normalizedLocalTag
@@ -74,9 +75,8 @@ internal fun resolveAppBuildVerificationState(
 
     if (
         hasEmbeddedProvenance &&
-        remoteRelease != null &&
-        !remoteRelease.releaseIsImmutable &&
-        remoteMatchesCurrentVersion &&
+        matchingRelease != null &&
+        !matchingRelease.releaseIsImmutable &&
         metadataMatchesLocalBuild
     ) {
         return AppBuildVerificationState(
@@ -98,9 +98,8 @@ internal fun resolveAppBuildVerificationState(
     }
 
     if (
-        remoteRelease != null &&
-        !remoteRelease.releaseIsImmutable &&
-        remoteMatchesCurrentVersion &&
+        matchingRelease != null &&
+        !matchingRelease.releaseIsImmutable &&
         digestMatches
     ) {
         return AppBuildVerificationState(
@@ -123,9 +122,8 @@ internal fun resolveAppBuildVerificationState(
 
     if (
         hasEmbeddedProvenance &&
-        remoteRelease != null &&
-        remoteRelease.releaseIsImmutable &&
-        remoteMatchesCurrentVersion &&
+        matchingRelease != null &&
+        matchingRelease.releaseIsImmutable &&
         digestMatches &&
         metadataMatchesLocalBuild
     ) {
@@ -148,9 +146,8 @@ internal fun resolveAppBuildVerificationState(
     }
 
     if (
-        remoteRelease != null &&
-        remoteRelease.releaseIsImmutable &&
-        remoteMatchesCurrentVersion &&
+        matchingRelease != null &&
+        matchingRelease.releaseIsImmutable &&
         digestMatches
     ) {
         return AppBuildVerificationState(
@@ -172,7 +169,7 @@ internal fun resolveAppBuildVerificationState(
     }
 
     if (hasEmbeddedProvenance) {
-        val likelySummary = if (remoteRelease?.releaseIsImmutable == false) {
+        val likelySummary = if (matchingRelease?.releaseIsImmutable == false) {
             if (hasAttestation) {
                 localizedString(R.string.w16a_ver_src_prov_mut, "已找到版本来源和provenance，但GitHub Release仍可修改，暂不能确认。")
             } else {
@@ -194,7 +191,7 @@ internal fun resolveAppBuildVerificationState(
             releaseTag = remoteTag ?: localReleaseTag,
             localApkSha256 = localApkSha256,
             remoteApkSha256 = remoteDigest,
-            releaseIsImmutable = remoteRelease?.releaseIsImmutable,
+            releaseIsImmutable = matchingRelease?.releaseIsImmutable,
             hasAttestation = hasAttestation
         )
     }
@@ -212,7 +209,7 @@ internal fun resolveAppBuildVerificationState(
         releaseTag = remoteTag,
         localApkSha256 = localApkSha256,
         remoteApkSha256 = remoteDigest,
-        releaseIsImmutable = remoteRelease?.releaseIsImmutable,
+        releaseIsImmutable = matchingRelease?.releaseIsImmutable,
         hasAttestation = hasAttestation
     )
 }
