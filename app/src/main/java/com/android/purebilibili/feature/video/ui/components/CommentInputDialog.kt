@@ -863,578 +863,170 @@ fun CommentInputDialog(
                                 )
                             }
 
-                            if (allowImageAttachment && selectedImageUris.isNotEmpty()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    AppText(
-                                        text = stringResource(R.string.w10v_selected_images_fmt, selectedImageUris.size),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = AppContentColors.secondaryText()
+                            CommentInputDialogSelectedImages(
+                                allowImageAttachment = allowImageAttachment,
+                                selectedImageUris = selectedImageUris,
+                                onRemoveImage = { uri ->
+                                    selectedImageUris = selectedImageUris.filterNot { it == uri }
+                                    onDraftChange(
+                                        textFieldValue.text,
+                                        selectedImageUris,
+                                        isForwardToDynamic,
+                                        mentions,
                                     )
-                                }
-                                LazyRow(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    items(selectedImageUris, key = { it.toString() }) { uri ->
-                                        Box(
-                                            modifier = Modifier
-                                                .size(64.dp)
-                                                .clip(AppShapes.container(ContainerLevel.Chip))
-                                                .border(
-                                                    width = 1.dp,
-                                                    color = MaterialTheme.colorScheme.outlineVariant,
-                                                    shape = AppShapes.container(ContainerLevel.Chip)
-                                                )
-                                        ) {
-                                            PageAwareAsyncImage(
-                                                model = uri,
-                                                contentDescription = stringResource(R.string.w10v_selected_image_cd),
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                            AppSurface(
-                                                shape = AppShapes.container(ContainerLevel.Pill),
-                                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .padding(3.dp)
-                                                    .clickable {
-                                                        selectedImageUris = selectedImageUris.filterNot { it == uri }
-                                                        onDraftChange(
-                                                            textFieldValue.text,
-                                                            selectedImageUris,
-                                                            isForwardToDynamic, mentions
-                                                        )
-                                                    }
-                                            ) {
-                                                AppIcon(
-                                                    imageVector = Icons.Outlined.Close,
-                                                    contentDescription = stringResource(R.string.w10v_remove),
-                                                    modifier = Modifier
-                                                        .size(14.dp)
-                                                        .padding(1.dp),
-                                                    tint = AppContentColors.primaryText()
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 2. 底部工具栏
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = COMMENT_INPUT_TOOLBAR_TOP_GAP_DP.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .horizontalScroll(rememberScrollState()),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(layoutPolicy.toolbarToolSpacingDp.dp)
-                                ) {
-                                    // 转发到动态
-                                    if (showSyncToDynamic) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier
-                                                .clip(AppShapes.container(ContainerLevel.Tag))
-                                                .clickable(enabled = canInputComment && !isSending) {
-                                                    isForwardToDynamic = !isForwardToDynamic
-                                                    onDraftChange(
-                                                        textFieldValue.text,
-                                                        selectedImageUris,
-                                                        isForwardToDynamic, mentions
-                                                    )
-                                                }
-                                                .padding(horizontal = 4.dp, vertical = 4.dp)
-                                        ) {
-                                            // 模拟 RadioButton/Checkbox
-                                            AppIcon(
-                                                imageVector = if (isForwardToDynamic) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
-                                                contentDescription = null,
-                                                tint = if (isForwardToDynamic) AppContentColors.accent() else AppContentColors.secondaryText(),
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            AppText(
-                                                text = stringResource(R.string.w10v_repost_to_dynamic),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = AppContentColors.secondaryText(),
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-
-                                    // 图标栏: 表情 @ 图片
-                                    AppIconButton(
-                                        onClick = {
-                                            if (!showEmojiPanel) {
-                                                selectedBpxComposerKey = null
-                                                imeHandoff.clearHandoff()
-                                                focusManager.clearFocus(force = true)
-                                                keyboardController?.hide()
-                                                showMentionPanel = false
-                                                showEmojiPanel = true
-                                            } else if (selectedBpxComposerKey != null) {
-                                                selectedBpxComposerKey = null
-                                                stickerError = null
-                                                composerStatusMessage = null
-                                                pendingScriptPreview = null
-                                                pendingScriptChoices = null
-                                            } else {
-                                                closeEmojiPanelForKeyboard()
-                                            }
-                                        },
-                                        enabled = canInputComment && !isSending,
-                                        modifier = Modifier.size(layoutPolicy.toolbarToolButtonSizeDp.dp)
-                                    ) {
-                                        AppIcon(
-                                            imageVector = Icons.Filled.Face,
-                                            contentDescription = stringResource(R.string.w10v_emoji),
-                                            tint = if (showEmojiPanel && selectedBpxComposerKey == null) {
-                                                AppContentColors.accent()
-                                            } else {
-                                                AppContentColors.secondaryText()
-                                            },
-                                            modifier = Modifier.size(26.dp)
-                                        )
-                                    }
-
-                                    AppIconButton(
-                                        onClick = {
-                                            insertTextAtCursor("@")
-                                            closeEmojiPanelForKeyboard()
-                                            showMentionPanel = true
-                                            mentionSearchText = ""
-                                            onMentionSearchQueryChange?.invoke("")
-                                        },
-                                        enabled = canInputComment && !isSending,
-                                        modifier = Modifier.size(layoutPolicy.toolbarToolButtonSizeDp.dp)
-                                    ) {
-                                        AppIcon(
-                                            imageVector = Icons.Outlined.AlternateEmail,
-                                            contentDescription = stringResource(R.string.w10v_mention_user),
-                                            tint = AppContentColors.secondaryText(),
-                                            modifier = Modifier.size(26.dp)
-                                        )
-                                    }
-
-                                    if (showProgressInsert) {
-                                        AppIconButton(
-                                            onClick = {
-                                                insertTextAtCursor(resolveCommentProgressInsertText(currentVideoPositionMsProvider()))
-                                                closeEmojiPanelForKeyboard()
-                                                showMentionPanel = false
-                                            },
-                                            enabled = canInputComment && !isSending,
-                                            modifier = Modifier.size(layoutPolicy.toolbarToolButtonSizeDp.dp)
-                                        ) {
-                                            AppIcon(
-                                                imageVector = Icons.Outlined.Schedule,
-                                                contentDescription = stringResource(R.string.w10v_insert_timestamp),
-                                                tint = AppContentColors.secondaryText(),
-                                                modifier = Modifier.size(26.dp)
-                                            )
-                                        }
-                                    }
-
-                                    if (allowImageAttachment) {
-                                        AppIconButton(
-                                            onClick = {
-                                                imagePickerDraftKey = draftKey
-                                                imagePickerLauncher.launch(
-                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                                )
-                                            },
-                                            enabled = canInputComment && !isSending,
-                                            modifier = Modifier.size(layoutPolicy.toolbarToolButtonSizeDp.dp)
-                                        ) {
-                                            AppIcon(
-                                                imageVector = Icons.Outlined.Image,
-                                                contentDescription = stringResource(R.string.w10v_image),
-                                                tint = AppContentColors.secondaryText(),
-                                                modifier = Modifier.size(26.dp)
-                                            )
-                                        }
-                                    }
-                                }
-
-                                if (bpxComposerTabs.isNotEmpty()) {
-                                    val composerOpen = showEmojiPanel && selectedBpxComposerKey != null
-                                    AppIconButton(
-                                        onClick = {
-                                            if (!composerOpen) {
-                                                selectedBpxComposerKey = selectedBpxComposerKey
-                                                    ?.takeIf { key -> bpxComposerTabs.any { it.stableKey == key } }
-                                                    ?: bpxComposerTabs.first().stableKey
-                                                stickerError = null
-                                                composerStatusMessage = null
-                                                pendingScriptPreview = null
-                                                pendingScriptChoices = null
-                                                imeHandoff.clearHandoff()
-                                                focusManager.clearFocus(force = true)
-                                                keyboardController?.hide()
-                                                showMentionPanel = false
-                                                showEmojiPanel = true
-                                            } else {
-                                                closeEmojiPanelForKeyboard()
-                                            }
-                                        },
-                                        enabled = canInputComment && !isSending,
-                                        modifier = Modifier.size(layoutPolicy.toolbarToolButtonSizeDp.dp),
-                                    ) {
-                                        AppIcon(
-                                            imageVector = com.android.purebilibili.feature.settings.rememberSettingsVector(
-                                                if (composerOpen) R.drawable.ph_puzzle_piece_fill_24 else R.drawable.ph_puzzle_piece_24,
-                                                if (composerOpen) R.drawable.ms_extension_fill_24 else R.drawable.ms_extension_24,
-                                            ),
-                                            contentDescription = "扩展键盘",
-                                            tint = if (composerOpen) AppContentColors.accent() else AppContentColors.secondaryText(),
-                                            modifier = Modifier.size(24.dp),
-                                        )
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.width(8.dp))
-
-                                // 发送按钮
-                                AppButton(
-                                    onClick = {
-                                        if (canSendDraft()) {
-                                            val message = textFieldValue.text.trim()
-                                            val images = if (latestAllowImages) selectedImageUris else emptyList()
-                                            val sync = latestAllowSync && isForwardToDynamic
-                                            keyboardController?.hide()
-                                            focusManager.clearFocus(force = true)
-                                            // 恢复出的输入可能比宿主草稿更新。相同时保留原实例，供发送回执精确清理。
-                                            if (initialText != textFieldValue.text || initialMentions != mentions ||
-                                                initialImageUris != images || initialSyncToDynamic != sync
-                                            ) {
-                                                onDraftChange(textFieldValue.text, images, sync, mentions)
-                                            }
-                                            latestSend(message, images, sync)
-                                        }
-                                    },
-                                    enabled = canSendDraft(),
-                                    shape = AppShapes.container(ContainerLevel.Floating),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = resolveFilledButtonContainerColor(MaterialTheme.colorScheme),
-
-                                        contentColor = resolveFilledButtonContentColor(MaterialTheme.colorScheme), // 应该是粉色
-                                        disabledContainerColor = AppContentColors.accent().copy(alpha = 0.3f)
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = layoutPolicy.sendButtonHorizontalPaddingDp.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(36.dp)
-                                ) {
-                                    if (isSending) {
-                                        AppCircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            strokeWidth = 2.dp,
-                                            color = AppContentColors.onAccent()
-                                        )
-                                    } else {
-                                        AppText(
-                                            text = stringResource(R.string.w10v_publish),
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (!canInputComment) {
-                                AppText(
-                                    text = stringResource(R.string.w10v_comments_disabled_notice),
-                                    color = AppContentColors.secondaryText(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(top = 6.dp)
-                                )
-                            }
-
-                            // 3. 表情面板區域
-                            if (showEmojiPanel) {
-                                val activeBpxComposerTab = bpxComposerTabs.firstOrNull {
-                                    it.stableKey == selectedBpxComposerKey
-                                }
-                                val apiKaomojiPackage = remember(emotePackages) {
-                                    emotePackages.firstOrNull { it.text == "颜文字" }
-                                }
-                                val selectedEmotePackage = if (activeBpxComposerTab != null) {
-                                    null
-                                } else when {
-                                    currentTab == -1L -> apiKaomojiPackage
-                                    currentTab == -2L && skinEmojiImages.isNotEmpty() -> null
-                                    else -> emotePackages.firstOrNull { it.id == currentTab }
-                                        ?: emotePackages.firstOrNull { it.id == 1L }
-                                        ?: emotePackages.firstOrNull()
-                                }
-                                val selectedEmoteTabKey = activeBpxComposerTab?.stableKey
-                                    ?: selectedEmotePackage?.let { "pkg:${it.id}" }
-                                    ?: if (currentTab == -2L && skinEmojiImages.isNotEmpty()) "skin" else "kaomoji"
-                                val showingKaomojis = activeBpxComposerTab == null && (
-                                    selectedEmoteTabKey == "kaomoji" ||
-                                        selectedEmotePackage?.text == "颜文字"
+                                },
+                            )
+                            CommentInputDialogComposerControls(
+                                layoutPolicy = layoutPolicy,
+                                showSyncToDynamic = showSyncToDynamic,
+                                canInputComment = canInputComment,
+                                isSending = isSending,
+                                isForwardToDynamic = isForwardToDynamic,
+                                showEmojiPanel = showEmojiPanel,
+                                selectedBpxComposerKey = selectedBpxComposerKey,
+                                showProgressInsert = showProgressInsert,
+                                allowImageAttachment = allowImageAttachment,
+                                bpxComposerTabs = bpxComposerTabs,
+                                bottomSlotHeightDp = bottomSlotHeightDp,
+                                emotePackages = emotePackages,
+                                currentTab = currentTab,
+                                skinEmojiImages = skinEmojiImages,
+                                loadingStickerUrl = loadingStickerUrl,
+                                runningScriptLabel = runningScriptLabel,
+                                composerStatusMessage = composerStatusMessage,
+                                stickerError = stickerError,
+                                pendingScriptPreview = pendingScriptPreview,
+                                pendingScriptChoices = pendingScriptChoices,
+                                canUndo = composerUndoStack.isNotEmpty(),
+                                sendEnabled = canSendDraft(),
+                                onToggleForwardToDynamic = {
+                                    isForwardToDynamic = !isForwardToDynamic
+                                    onDraftChange(textFieldValue.text, selectedImageUris, isForwardToDynamic, mentions)
+                                },
+                                onEmojiClick = {
+                                    if (!showEmojiPanel) {
+                                        selectedBpxComposerKey = null
+                                        imeHandoff.clearHandoff()
+                                        focusManager.clearFocus(force = true)
+                                        keyboardController?.hide()
+                                        showMentionPanel = false
+                                        showEmojiPanel = true
+                                    } else if (selectedBpxComposerKey != null) {
+                                        selectedBpxComposerKey = null
+                                        stickerError = null
+                                        composerStatusMessage = null
+                                        pendingScriptPreview = null
+                                        pendingScriptChoices = null
+                                    } else closeEmojiPanelForKeyboard()
+                                },
+                                onMentionClick = {
+                                    insertTextAtCursor("@")
+                                    closeEmojiPanelForKeyboard()
+                                    showMentionPanel = true
+                                    mentionSearchText = ""
+                                    onMentionSearchQueryChange?.invoke("")
+                                },
+                                onProgressClick = {
+                                    insertTextAtCursor(resolveCommentProgressInsertText(currentVideoPositionMsProvider()))
+                                    closeEmojiPanelForKeyboard()
+                                    showMentionPanel = false
+                                },
+                                onImagePickerClick = {
+                                    imagePickerDraftKey = draftKey
+                                    imagePickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                     )
-                                val lfmtEmoteCtx = LocalContext.current
-                                val emoteTabOptions = remember(
-                                    emotePackages,
-                                    skinEmojiImages.isNotEmpty(),
-                                    bpxComposerTabs,
-                                    lfmtEmoteCtx,
-                                ) {
-                                    buildList {
-                                        val native = buildList {
-                                            emotePackages.forEach { pkg ->
-                                                val label = when (pkg.id) {
-                                                    2L -> lfmtEmoteCtx.getString(R.string.w10v_emote_tv)
-                                                    53L -> lfmtEmoteCtx.getString(R.string.w10v_emote_hotwords)
-                                                    else -> pkg.text
-                                                }
-                                                add(AppSegmentOption("pkg:${pkg.id}", label) to commentEmoteTabPriority(pkg.id))
-                                            }
-                                            if (apiKaomojiPackage == null) {
-                                                add(AppSegmentOption("kaomoji", lfmtEmoteCtx.getString(R.string.w10v_emote_kaomoji)) to commentEmoteTabPriority(-1L))
-                                            }
-                                            if (skinEmojiImages.isNotEmpty()) {
-                                                add(AppSegmentOption("skin", lfmtEmoteCtx.getString(R.string.w10v_emote_skins)) to commentEmoteTabPriority(-2L))
-                                            }
-                                        }.sortedBy { it.second }.map { it.first }
-                                        addAll(native)
-                                        bpxComposerTabs.forEach { extTab ->
-                                            add(AppSegmentOption(extTab.stableKey, extTab.tab.title))
+                                },
+                                onBpxKeyboardClick = {
+                                    if (!(showEmojiPanel && selectedBpxComposerKey != null)) {
+                                        selectedBpxComposerKey = selectedBpxComposerKey
+                                            ?.takeIf { key -> bpxComposerTabs.any { it.stableKey == key } }
+                                            ?: bpxComposerTabs.first().stableKey
+                                        stickerError = null
+                                        composerStatusMessage = null
+                                        pendingScriptPreview = null
+                                        pendingScriptChoices = null
+                                        imeHandoff.clearHandoff()
+                                        focusManager.clearFocus(force = true)
+                                        keyboardController?.hide()
+                                        showMentionPanel = false
+                                        showEmojiPanel = true
+                                    } else closeEmojiPanelForKeyboard()
+                                },
+                                onSendClick = {
+                                    if (canSendDraft()) {
+                                        val message = textFieldValue.text.trim()
+                                        val images = if (latestAllowImages) selectedImageUris else emptyList()
+                                        val sync = latestAllowSync && isForwardToDynamic
+                                        keyboardController?.hide()
+                                        focusManager.clearFocus(force = true)
+                                        if (initialText != textFieldValue.text || initialMentions != mentions ||
+                                            initialImageUris != images || initialSyncToDynamic != sync
+                                        ) onDraftChange(textFieldValue.text, images, sync, mentions)
+                                        latestSend(message, images, sync)
+                                    }
+                                },
+                                onSelectEmoteTab = { key ->
+                                    stickerError = null
+                                    composerStatusMessage = null
+                                    pendingScriptPreview = null
+                                    pendingScriptChoices = null
+                                    when {
+                                        key.startsWith("bpx:") -> selectedBpxComposerKey = key
+                                        key == "kaomoji" -> {
+                                            selectedBpxComposerKey = null
+                                            currentTab = -1L
+                                        }
+                                        key == "skin" -> {
+                                            selectedBpxComposerKey = null
+                                            currentTab = -2L
+                                        }
+                                        key.startsWith("pkg:") -> {
+                                            selectedBpxComposerKey = null
+                                            currentTab = key.removePrefix("pkg:").toLongOrNull() ?: 1L
                                         }
                                     }
-                                }
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(bottomSlotHeightDp.dp)
-                                        .testTag("comment_emote_panel")
-                                        .padding(top = 8.dp)
-                                ) {
-                                    DisableSelection {
-                                        AppThemeAdaptiveTabRow(
-                                            role = AppTabRowRole.SECONDARY,
-                                            centerContent = false,
-                                            options = emoteTabOptions,
-                                            selectedValue = selectedEmoteTabKey,
-                                            onSelectionChange = { key ->
-                                                stickerError = null
-                                                composerStatusMessage = null
-                                                pendingScriptPreview = null
-                                                pendingScriptChoices = null
-                                                when {
-                                                    key.startsWith("bpx:") -> selectedBpxComposerKey = key
-                                                    key == "kaomoji" -> {
-                                                        selectedBpxComposerKey = null
-                                                        currentTab = -1L
-                                                    }
-                                                    key == "skin" -> {
-                                                        selectedBpxComposerKey = null
-                                                        currentTab = -2L
-                                                    }
-                                                    key.startsWith("pkg:") -> {
-                                                        selectedBpxComposerKey = null
-                                                        currentTab = key.removePrefix("pkg:").toLongOrNull() ?: 1L
-                                                    }
-                                                }
-                                            },
-                                            height = 48.dp,
-                                            scrollable = true,
-                                            liquidGlassAllowHorizontalOverflow = false,
-                                            dragSelectionEnabled = true,
+                                },
+                                onApplyComposerKey = ::applyComposerKey,
+                                onAttachComposerSticker = ::attachComposerSticker,
+                                onApplyPreview = {
+                                    val pending = pendingScriptPreview
+                                    if (pending != null) {
+                                        pendingScriptPreview = null
+                                        if (pending.replacementText.length <= BpxComposerPolicy.MAX_COMMENT_LENGTH) {
+                                            composerUndoStack = (composerUndoStack + (textFieldValue to mentions))
+                                                .takeLast(BpxComposerPolicy.MAX_UNDO_STEPS)
+                                            updateTextFieldValue(commentDraftTextFieldValue(pending.replacementText))
+                                        }
+                                    }
+                                },
+                                onDismissPreview = { pendingScriptPreview = null },
+                                onSelectChoice = { tab, choice ->
+                                    pendingScriptChoices = null
+                                    when {
+                                        !choice.imageUrl.isNullOrBlank() -> attachComposerSticker(
+                                            tab,
+                                            BpxComposerKey(label = choice.label, imageUrl = choice.imageUrl),
+                                        )
+                                        choice.replaceText != null -> {
+                                            if (choice.replaceText.length > BpxComposerPolicy.MAX_COMMENT_LENGTH) {
+                                                stickerError = "建议改写结果超过 ${BpxComposerPolicy.MAX_COMMENT_LENGTH} 字上限"
+                                            } else {
+                                                pendingScriptPreview = BpxComposerPendingPreview(
+                                                    sourceLabel = choice.label,
+                                                    replacementText = choice.replaceText,
+                                                )
+                                            }
+                                        }
+                                        choice.insertText != null -> applyComposerKey(
+                                            tab,
+                                            BpxComposerKey(label = choice.label, insert = choice.insertText),
                                         )
                                     }
-
-                                    // 内容区域
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .weight(1f)
-                                            .testTag("comment_emote_content")
-                                            .padding(horizontal = 8.dp, vertical = 8.dp)
-                                    ) {
-                                        if (activeBpxComposerTab != null) {
-                                                BpxComposerPanelContent(
-                                                resolvedTab = activeBpxComposerTab,
-                                                enabled = canInputComment && !isSending,
-                                                allowImageAttachment = allowImageAttachment,
-                                                loadingStickerUrl = loadingStickerUrl,
-                                                runningScriptLabel = runningScriptLabel,
-                                                statusMessage = composerStatusMessage,
-                                                stickerError = stickerError,
-                                                pendingPreview = pendingScriptPreview,
-                                                pendingChoices = pendingScriptChoices,
-                                                canUndo = composerUndoStack.isNotEmpty(),
-                                                onKeyClick = ::applyComposerKey,
-                                                onStickerClick = ::attachComposerSticker,
-                                                onApplyPreview = {
-                                                    val pending = pendingScriptPreview ?: return@BpxComposerPanelContent
-                                                    pendingScriptPreview = null
-                                                    if (pending.replacementText.length <= BpxComposerPolicy.MAX_COMMENT_LENGTH) {
-                                                        composerUndoStack = (composerUndoStack + (textFieldValue to mentions))
-                                                            .takeLast(BpxComposerPolicy.MAX_UNDO_STEPS)
-                                                        updateTextFieldValue(commentDraftTextFieldValue(pending.replacementText))
-                                                    }
-                                                },
-                                                onDismissPreview = { pendingScriptPreview = null },
-                                                onSelectChoice = { tab: ResolvedBpxComposerTab, choice: BpxComposerChoice ->
-                                                    pendingScriptChoices = null
-                                                    when {
-                                                        !choice.imageUrl.isNullOrBlank() -> {
-                                                            attachComposerSticker(
-                                                                tab,
-                                                                BpxComposerKey(label = choice.label, imageUrl = choice.imageUrl),
-                                                            )
-                                                        }
-                                                        choice.replaceText != null -> {
-                                                            if (choice.replaceText.length > BpxComposerPolicy.MAX_COMMENT_LENGTH) {
-                                                                stickerError = "建议改写结果超过 ${BpxComposerPolicy.MAX_COMMENT_LENGTH} 字上限"
-                                                            } else {
-                                                                pendingScriptPreview = BpxComposerPendingPreview(
-                                                                    sourceLabel = choice.label,
-                                                                    replacementText = choice.replaceText,
-                                                                )
-                                                            }
-                                                        }
-                                                        choice.insertText != null -> {
-                                                            applyComposerKey(
-                                                                tab,
-                                                                BpxComposerKey(label = choice.label, insert = choice.insertText),
-                                                            )
-                                                        }
-                                                    }
-                                                },
-                                                onDismissChoices = { pendingScriptChoices = null },
-                                            )
-                                        } else if (showingKaomojis) {
-                                            CommentKaomojiGrid(
-                                                emotes = selectedEmotePackage?.let { it.emote.orEmpty() },
-                                                enabled = canInputComment && !isSending,
-                                                onChoose = ::insertTextAtCursor,
-                                            )
-                                        } else if (selectedEmoteTabKey == "skin" && skinEmojiImages.isNotEmpty()) {
-                                            val emotes = skinEmojiImages.toList()
-                                            com.android.purebilibili.core.ui.components.AppLazyVerticalGrid(
-                                                columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(60.dp),
-                                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                            ) {
-                                                items(emotes.size, key = { emotes[it].first }) { index ->
-                                                    val (emoteText, imagePath) = emotes[index]
-                                                    Column(
-                                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                                        modifier = Modifier.clickable {
-                                                            insertTextAtCursor(emoteText)
-                                                        },
-                                                    ) {
-                                                        PageAwareAsyncImage(
-                                                            model = File(imagePath),
-                                                            contentDescription = emoteText,
-                                                            modifier = Modifier.size(50.dp),
-                                                        )
-                                                        AppText(
-                                                            text = emoteText.removePrefix("[").removeSuffix("]"),
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = AppContentColors.secondaryText(),
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        } else {
-                                            val pkg = selectedEmotePackage
-                                            if (pkg == null) {
-                                                Box(
-                                                    modifier = Modifier.fillMaxSize(),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    AppText(
-                                                        text = stringResource(R.string.w10v_no_emote_packages),
-                                                        color = AppContentColors.secondaryText(),
-                                                    )
-                                                }
-                                            } else {
-                                                val emotes = pkg.emote.orEmpty()
-                                                val compactEmotes = when (pkg.text) {
-                                                    "小黄脸", "小电视", "tv_小电视" -> true
-                                                    else -> false
-                                                }
-                                                val showEmoteLabels = pkg.id != 53L && !pkg.text.startsWith("热词系列")
-                                                com.android.purebilibili.core.ui.components.AppLazyVerticalGrid(
-                                                    columns = if (compactEmotes) {
-                                                        androidx.compose.foundation.lazy.grid.GridCells.Fixed(8)
-                                                    } else {
-                                                        androidx.compose.foundation.lazy.grid.GridCells.Adaptive(60.dp)
-                                                    },
-                                                    verticalArrangement = Arrangement.spacedBy(if (compactEmotes) 8.dp else 12.dp),
-                                                    horizontalArrangement = Arrangement.spacedBy(if (compactEmotes) 4.dp else 12.dp),
-                                                ) {
-                                                    items(emotes.size, key = { emotes[it].id }) { i ->
-                                                        val emote = emotes[i]
-                                                        if (compactEmotes) {
-                                                            Box(
-                                                                modifier = Modifier
-                                                                    .fillMaxWidth()
-                                                                    .aspectRatio(1f)
-                                                                    .appDesktopFocusableItemVisuals()
-                                                                    .clickable(role = Role.Button) {
-                                                                        insertTextAtCursor(emote.text)
-                                                                    },
-                                                                contentAlignment = Alignment.Center,
-                                                            ) {
-                                                                PageAwareAsyncImage(
-                                                                    model = emote.url,
-                                                                    contentDescription = emote.text,
-                                                                    modifier = Modifier.size(32.dp),
-                                                                )
-                                                            }
-                                                        } else {
-                                                            Column(
-                                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                                modifier = Modifier.clickable {
-                                                                    insertTextAtCursor(emote.text)
-                                                                },
-                                                            ) {
-                                                                PageAwareAsyncImage(
-                                                                    model = emote.url,
-                                                                    contentDescription = emote.text,
-                                                                    modifier = Modifier.size(50.dp),
-                                                                )
-                                                                if (showEmoteLabels) {
-                                                                    AppText(
-                                                                        text = emote.text.removePrefix("[").removeSuffix("]"),
-                                                                        style = MaterialTheme.typography.labelSmall,
-                                                                        color = AppContentColors.secondaryText(),
-                                                                        maxLines = 1,
-                                                                        overflow = TextOverflow.Ellipsis,
-                                                                    )
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            } else if (bottomSlotHeightDp > 0) {
-                                Spacer(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(bottomSlotHeightDp.dp)
-                                )
-                            }
+                                },
+                                onDismissChoices = { pendingScriptChoices = null },
+                                onInsertTextAtCursor = ::insertTextAtCursor,
+                            )
                         }
                         // 浮层兄弟节点：绘制在内容之上，40dp 触控区不参与 Column 的宽高测量。
                         AppIconButton(
@@ -1667,6 +1259,495 @@ private fun CommentMentionSearchPanel(
                 Spacer(Modifier.weight(1f))
                 AppTextButton(onClick = { insertionError = !onConfirm(selected) }, enabled = selected.isNotEmpty()) {
                     AppText(stringResource(R.string.w10v_insert_mentions_fmt, selected.size))
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun CommentInputDialogComposerControls(
+    layoutPolicy: CommentInputDialogLayoutPolicy,
+    showSyncToDynamic: Boolean,
+    canInputComment: Boolean,
+    isSending: Boolean,
+    isForwardToDynamic: Boolean,
+    showEmojiPanel: Boolean,
+    selectedBpxComposerKey: String?,
+    showProgressInsert: Boolean,
+    allowImageAttachment: Boolean,
+    bpxComposerTabs: List<ResolvedBpxComposerTab>,
+    bottomSlotHeightDp: Int,
+    emotePackages: List<com.android.purebilibili.data.model.response.EmotePackage>,
+    currentTab: Long,
+    skinEmojiImages: Map<String, String>,
+    loadingStickerUrl: String?,
+    runningScriptLabel: String?,
+    composerStatusMessage: String?,
+    stickerError: String?,
+    pendingScriptPreview: BpxComposerPendingPreview?,
+    pendingScriptChoices: BpxComposerPendingChoices?,
+    canUndo: Boolean,
+    sendEnabled: Boolean,
+    onToggleForwardToDynamic: () -> Unit,
+    onEmojiClick: () -> Unit,
+    onMentionClick: () -> Unit,
+    onProgressClick: () -> Unit,
+    onImagePickerClick: () -> Unit,
+    onBpxKeyboardClick: () -> Unit,
+    onSendClick: () -> Unit,
+    onSelectEmoteTab: (String) -> Unit,
+    onApplyComposerKey: (ResolvedBpxComposerTab, BpxComposerKey) -> Unit,
+    onAttachComposerSticker: (ResolvedBpxComposerTab, BpxComposerKey) -> Unit,
+    onApplyPreview: () -> Unit,
+    onDismissPreview: () -> Unit,
+    onSelectChoice: (ResolvedBpxComposerTab, BpxComposerChoice) -> Unit,
+    onDismissChoices: () -> Unit,
+    onInsertTextAtCursor: (String) -> Unit,
+) {
+    // 2. 底部工具栏
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = COMMENT_INPUT_TOOLBAR_TOP_GAP_DP.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(layoutPolicy.toolbarToolSpacingDp.dp)
+        ) {
+            // 转发到动态
+            if (showSyncToDynamic) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(AppShapes.container(ContainerLevel.Tag))
+                        .clickable(enabled = canInputComment && !isSending) { onToggleForwardToDynamic() }
+                ) {
+                    // 模拟 RadioButton/Checkbox
+                    AppIcon(
+                        imageVector = if (isForwardToDynamic) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                        contentDescription = null,
+                        tint = if (isForwardToDynamic) AppContentColors.accent() else AppContentColors.secondaryText(),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    AppText(
+                        text = stringResource(R.string.w10v_repost_to_dynamic),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppContentColors.secondaryText(),
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // 图标栏: 表情 @ 图片
+            AppIconButton(
+                onClick = onEmojiClick,
+                enabled = canInputComment && !isSending,
+                modifier = Modifier.size(layoutPolicy.toolbarToolButtonSizeDp.dp)
+            ) {
+                AppIcon(
+                    imageVector = Icons.Filled.Face,
+                    contentDescription = stringResource(R.string.w10v_emoji),
+                    tint = if (showEmojiPanel && selectedBpxComposerKey == null) {
+                        AppContentColors.accent()
+                    } else {
+                        AppContentColors.secondaryText()
+                    },
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+
+            AppIconButton(
+                onClick = onMentionClick,
+                enabled = canInputComment && !isSending,
+                modifier = Modifier.size(layoutPolicy.toolbarToolButtonSizeDp.dp)
+            ) {
+                AppIcon(
+                    imageVector = Icons.Outlined.AlternateEmail,
+                    contentDescription = stringResource(R.string.w10v_mention_user),
+                    tint = AppContentColors.secondaryText(),
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+
+            if (showProgressInsert) {
+                AppIconButton(
+                    onClick = onProgressClick,
+                enabled = canInputComment && !isSending,
+                    modifier = Modifier.size(layoutPolicy.toolbarToolButtonSizeDp.dp)
+                ) {
+                    AppIcon(
+                        imageVector = Icons.Outlined.Schedule,
+                        contentDescription = stringResource(R.string.w10v_insert_timestamp),
+                        tint = AppContentColors.secondaryText(),
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            }
+
+            if (allowImageAttachment) {
+                AppIconButton(
+                    onClick = onImagePickerClick,
+                enabled = canInputComment && !isSending,
+                    modifier = Modifier.size(layoutPolicy.toolbarToolButtonSizeDp.dp)
+                ) {
+                    AppIcon(
+                        imageVector = Icons.Outlined.Image,
+                        contentDescription = stringResource(R.string.w10v_image),
+                        tint = AppContentColors.secondaryText(),
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            }
+        }
+
+        if (bpxComposerTabs.isNotEmpty()) {
+            val composerOpen = showEmojiPanel && selectedBpxComposerKey != null
+            AppIconButton(
+                onClick = onBpxKeyboardClick,
+                enabled = canInputComment && !isSending,
+                modifier = Modifier.size(layoutPolicy.toolbarToolButtonSizeDp.dp),
+            ) {
+                AppIcon(
+                    imageVector = com.android.purebilibili.feature.settings.rememberSettingsVector(
+                        if (composerOpen) R.drawable.ph_puzzle_piece_fill_24 else R.drawable.ph_puzzle_piece_24,
+                        if (composerOpen) R.drawable.ms_extension_fill_24 else R.drawable.ms_extension_24,
+                    ),
+                    contentDescription = "扩展键盘",
+                    tint = if (composerOpen) AppContentColors.accent() else AppContentColors.secondaryText(),
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        // 发送按钮
+        AppButton(
+            onClick = onSendClick,
+                enabled = sendEnabled,
+            shape = AppShapes.container(ContainerLevel.Floating),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = resolveFilledButtonContainerColor(MaterialTheme.colorScheme),
+
+                contentColor = resolveFilledButtonContentColor(MaterialTheme.colorScheme), // 应该是粉色
+                disabledContainerColor = AppContentColors.accent().copy(alpha = 0.3f)
+            ),
+            contentPadding = PaddingValues(horizontal = layoutPolicy.sendButtonHorizontalPaddingDp.dp, vertical = 0.dp),
+            modifier = Modifier.height(36.dp)
+        ) {
+            if (isSending) {
+                AppCircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = AppContentColors.onAccent()
+                )
+            } else {
+                AppText(
+                    text = stringResource(R.string.w10v_publish),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+
+    if (!canInputComment) {
+        AppText(
+            text = stringResource(R.string.w10v_comments_disabled_notice),
+            color = AppContentColors.secondaryText(),
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 6.dp)
+        )
+    }
+
+    // 3. 表情面板區域
+    if (showEmojiPanel) {
+        val activeBpxComposerTab = bpxComposerTabs.firstOrNull {
+            it.stableKey == selectedBpxComposerKey
+        }
+        val apiKaomojiPackage = remember(emotePackages) {
+            emotePackages.firstOrNull { it.text == "颜文字" }
+        }
+        val selectedEmotePackage = if (activeBpxComposerTab != null) {
+            null
+        } else when {
+            currentTab == -1L -> apiKaomojiPackage
+            currentTab == -2L && skinEmojiImages.isNotEmpty() -> null
+            else -> emotePackages.firstOrNull { it.id == currentTab }
+                ?: emotePackages.firstOrNull { it.id == 1L }
+                ?: emotePackages.firstOrNull()
+        }
+        val selectedEmoteTabKey = activeBpxComposerTab?.stableKey
+            ?: selectedEmotePackage?.let { "pkg:${it.id}" }
+            ?: if (currentTab == -2L && skinEmojiImages.isNotEmpty()) "skin" else "kaomoji"
+        val showingKaomojis = activeBpxComposerTab == null && (
+            selectedEmoteTabKey == "kaomoji" ||
+                selectedEmotePackage?.text == "颜文字"
+            )
+        val lfmtEmoteCtx = LocalContext.current
+        val emoteTabOptions = remember(
+            emotePackages,
+            skinEmojiImages.isNotEmpty(),
+            bpxComposerTabs,
+            lfmtEmoteCtx,
+        ) {
+            buildList {
+                val native = buildList {
+                    emotePackages.forEach { pkg ->
+                        val label = when (pkg.id) {
+                            2L -> lfmtEmoteCtx.getString(R.string.w10v_emote_tv)
+                            53L -> lfmtEmoteCtx.getString(R.string.w10v_emote_hotwords)
+                            else -> pkg.text
+                        }
+                        add(AppSegmentOption("pkg:${pkg.id}", label) to commentEmoteTabPriority(pkg.id))
+                    }
+                    if (apiKaomojiPackage == null) {
+                        add(AppSegmentOption("kaomoji", lfmtEmoteCtx.getString(R.string.w10v_emote_kaomoji)) to commentEmoteTabPriority(-1L))
+                    }
+                    if (skinEmojiImages.isNotEmpty()) {
+                        add(AppSegmentOption("skin", lfmtEmoteCtx.getString(R.string.w10v_emote_skins)) to commentEmoteTabPriority(-2L))
+                    }
+                }.sortedBy { it.second }.map { it.first }
+                addAll(native)
+                bpxComposerTabs.forEach { extTab ->
+                    add(AppSegmentOption(extTab.stableKey, extTab.tab.title))
+                }
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(bottomSlotHeightDp.dp)
+                .testTag("comment_emote_panel")
+                .padding(top = 8.dp)
+        ) {
+            DisableSelection {
+                AppThemeAdaptiveTabRow(
+                    role = AppTabRowRole.SECONDARY,
+                    centerContent = false,
+                    options = emoteTabOptions,
+                    selectedValue = selectedEmoteTabKey,
+                    onSelectionChange = onSelectEmoteTab,
+                    height = 48.dp,
+                    scrollable = true,
+                    liquidGlassAllowHorizontalOverflow = false,
+                    dragSelectionEnabled = true,
+                )
+            }
+
+            // 内容区域
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .testTag("comment_emote_content")
+                    .padding(horizontal = 8.dp, vertical = 8.dp)
+            ) {
+                if (activeBpxComposerTab != null) {
+                        BpxComposerPanelContent(
+                        resolvedTab = activeBpxComposerTab,
+                        enabled = canInputComment && !isSending,
+                        allowImageAttachment = allowImageAttachment,
+                        loadingStickerUrl = loadingStickerUrl,
+                        runningScriptLabel = runningScriptLabel,
+                        statusMessage = composerStatusMessage,
+                        stickerError = stickerError,
+                        pendingPreview = pendingScriptPreview,
+                        pendingChoices = pendingScriptChoices,
+                        canUndo = canUndo,
+                        onKeyClick = onApplyComposerKey,
+                        onStickerClick = onAttachComposerSticker,
+                        onApplyPreview = onApplyPreview,
+                        onDismissPreview = onDismissPreview,
+                        onSelectChoice = onSelectChoice,
+                        onDismissChoices = onDismissChoices,
+                    )
+                } else if (showingKaomojis) {
+                    CommentKaomojiGrid(
+                        emotes = selectedEmotePackage?.let { it.emote.orEmpty() },
+                        enabled = canInputComment && !isSending,
+                        onChoose = onInsertTextAtCursor,
+                    )
+                } else if (selectedEmoteTabKey == "skin" && skinEmojiImages.isNotEmpty()) {
+                    val emotes = skinEmojiImages.toList()
+                    com.android.purebilibili.core.ui.components.AppLazyVerticalGrid(
+                        columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(60.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(emotes.size, key = { emotes[it].first }) { index ->
+                            val (emoteText, imagePath) = emotes[index]
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.clickable {
+                                    onInsertTextAtCursor(emoteText)
+                                },
+                            ) {
+                                PageAwareAsyncImage(
+                                    model = File(imagePath),
+                                    contentDescription = emoteText,
+                                    modifier = Modifier.size(50.dp),
+                                )
+                                AppText(
+                                    text = emoteText.removePrefix("[").removeSuffix("]"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AppContentColors.secondaryText(),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val pkg = selectedEmotePackage
+                    if (pkg == null) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AppText(
+                                text = stringResource(R.string.w10v_no_emote_packages),
+                                color = AppContentColors.secondaryText(),
+                            )
+                        }
+                    } else {
+                        val emotes = pkg.emote.orEmpty()
+                        val compactEmotes = when (pkg.text) {
+                            "小黄脸", "小电视", "tv_小电视" -> true
+                            else -> false
+                        }
+                        val showEmoteLabels = pkg.id != 53L && !pkg.text.startsWith("热词系列")
+                        com.android.purebilibili.core.ui.components.AppLazyVerticalGrid(
+                            columns = if (compactEmotes) {
+                                androidx.compose.foundation.lazy.grid.GridCells.Fixed(8)
+                            } else {
+                                androidx.compose.foundation.lazy.grid.GridCells.Adaptive(60.dp)
+                            },
+                            verticalArrangement = Arrangement.spacedBy(if (compactEmotes) 8.dp else 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (compactEmotes) 4.dp else 12.dp),
+                        ) {
+                            items(emotes.size, key = { emotes[it].id }) { i ->
+                                val emote = emotes[i]
+                                if (compactEmotes) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f)
+                                            .appDesktopFocusableItemVisuals()
+                                            .clickable(role = Role.Button) {
+                                                onInsertTextAtCursor(emote.text)
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        PageAwareAsyncImage(
+                                            model = emote.url,
+                                            contentDescription = emote.text,
+                                            modifier = Modifier.size(32.dp),
+                                        )
+                                    }
+                                } else {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier.clickable {
+                                            onInsertTextAtCursor(emote.text)
+                                        },
+                                    ) {
+                                        PageAwareAsyncImage(
+                                            model = emote.url,
+                                            contentDescription = emote.text,
+                                            modifier = Modifier.size(50.dp),
+                                        )
+                                        if (showEmoteLabels) {
+                                            AppText(
+                                                text = emote.text.removePrefix("[").removeSuffix("]"),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = AppContentColors.secondaryText(),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else if (bottomSlotHeightDp > 0) {
+        Spacer(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(bottomSlotHeightDp.dp)
+        )
+    }
+}
+
+@Composable
+private fun CommentInputDialogSelectedImages(
+    allowImageAttachment: Boolean,
+    selectedImageUris: List<Uri>,
+    onRemoveImage: (Uri) -> Unit,
+) {
+    if (allowImageAttachment && selectedImageUris.isNotEmpty()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AppText(
+                text = stringResource(R.string.w10v_selected_images_fmt, selectedImageUris.size),
+                style = MaterialTheme.typography.labelMedium,
+                color = AppContentColors.secondaryText()
+            )
+        }
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(selectedImageUris, key = { it.toString() }) { uri ->
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(AppShapes.container(ContainerLevel.Chip))
+                        .border(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            shape = AppShapes.container(ContainerLevel.Chip)
+                        )
+                ) {
+                    PageAwareAsyncImage(
+                        model = uri,
+                        contentDescription = stringResource(R.string.w10v_selected_image_cd),
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    AppSurface(
+                        shape = AppShapes.container(ContainerLevel.Pill),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(3.dp)
+                            .clickable { onRemoveImage(uri) }
+                    ) {
+                        AppIcon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = stringResource(R.string.w10v_remove),
+                            modifier = Modifier
+                                .size(14.dp)
+                                .padding(1.dp),
+                            tint = AppContentColors.primaryText()
+                        )
+                    }
                 }
             }
         }

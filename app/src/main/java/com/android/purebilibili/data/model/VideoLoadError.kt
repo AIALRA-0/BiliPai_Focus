@@ -67,7 +67,11 @@ sealed class VideoLoadError {
         is BangumiRedirect -> localizedString(R.string.w17_err_bangumi_redir, "正在打开番剧详情")
         is VipRequired -> localizedString(R.string.w17_err_vip_req, "该视频需要大会员才能观看")
         is CidNotFound -> localizedString(R.string.w17_err_cid_fail, "视频信息加载失败，请重试")
-        is ApiError -> localizedString(R.string.w17_err_api_code_fmt, "加载失败: $message (错误码: $code)", message, code)
+        is ApiError -> {
+            val detail = message.trim().takeUnless { it.isBlank() || it.toIntOrNull() == code }
+                ?: localizedString(R.string.sm_dl_retry_later, "请稍后重试")
+            localizedString(R.string.w17_err_api_code_fmt, "加载失败: $detail (错误码: $code)", detail, code)
+        }
         is UnknownError -> localizedString(R.string.w17_err_msg_fmt, "加载失败: ${throwable.message ?: "未知错误"}", throwable.message ?: localizedString(R.string.w10v_unknown_error, "未知错误"))
         //  风控冷却相关
         is RateLimited -> if (remainingMinutes > 0) {

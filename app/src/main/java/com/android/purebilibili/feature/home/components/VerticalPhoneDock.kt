@@ -857,104 +857,188 @@ internal fun VerticalPhoneDock(
         val showDetachedSearch by remember(searchEnabled, inlineSearch, collapse) {
             derivedStateOf { searchEnabled && (!inlineSearch || audioCollapseProgress() > 0.08f) }
         }
-        if (showDetachedSearch) {
-            if (searchAnchor != null) {
-                DisposableEffect(searchAnchor) {
-                    onDispose { searchAnchor.value = null }
-                }
+        VerticalDockDetachedSearch(
+            visible = showDetachedSearch,
+            searchAnchor = searchAnchor,
+            interactive = interactive,
+            isTopLevelDestination = isTopLevelDestination,
+            inlineSearch = inlineSearch,
+            expanded = expanded,
+            searchExpanded = searchExpanded,
+            useDirectHomeSearch = useDirectHomeSearch,
+            onLeft = onLeft,
+            edgeAlignment = edgeAlignment,
+            currentDockWidth = ::currentDockWidth,
+            searchDiameter = ::searchDiameter,
+            searchWidth = ::searchWidth,
+            searchVisibility = ::searchVisibility,
+            direction = direction,
+            dragShift = dragShift,
+            animate = animate,
+            glassBackdrop = glassBackdrop,
+            blurActive = blurActive,
+            containerColor = containerColor,
+            shellShape = shellShape,
+            hazeState = hazeState,
+            motionTier = motionTier,
+            forceLowBlurBudget = forceLowBlurBudget,
+            liquidGlassTuning = liquidGlassTuning,
+            iconStyle = iconStyle,
+            unselectedColor = unselectedColor,
+            query = query,
+            onQueryChange = { query = it },
+            expandSearchField = expandSearchField,
+            searchFieldProgress = searchFieldProgress,
+            requestSearchIme = requestSearchIme,
+            onImeRequestConsumed = { requestSearchIme = false },
+            onBeginSearch = {
+                phaseBeforeSearch = phase
+                requestSearchIme = true
+                updatePhase(LinkedDockPhase.Search)
+            },
+            onDismissSearch = { dismissSearch() },
+            haptic = haptic,
+            onSearchClick = onSearchClick,
+            onSearchKeywordSubmit = onSearchKeywordSubmit,
+        )
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.VerticalDockDetachedSearch(
+    visible: Boolean,
+    searchAnchor: MutableState<SideDockSearchAnchor?>?,
+    interactive: Boolean,
+    isTopLevelDestination: Boolean,
+    inlineSearch: Boolean,
+    expanded: Boolean,
+    searchExpanded: Boolean,
+    useDirectHomeSearch: Boolean,
+    onLeft: Boolean,
+    edgeAlignment: Alignment,
+    currentDockWidth: () -> Dp,
+    searchDiameter: () -> Dp,
+    searchWidth: () -> Dp,
+    searchVisibility: () -> Float,
+    direction: Int,
+    dragShift: Modifier,
+    animate: Boolean,
+    glassBackdrop: Backdrop?,
+    blurActive: Boolean,
+    containerColor: Color,
+    shellShape: Shape,
+    hazeState: HazeState?,
+    motionTier: MotionTier,
+    forceLowBlurBudget: Boolean,
+    liquidGlassTuning: LiquidGlassTuning,
+    iconStyle: SharedFloatingBottomBarIconStyle,
+    unselectedColor: Color,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    expandSearchField: Boolean,
+    searchFieldProgress: () -> Float,
+    requestSearchIme: Boolean,
+    onImeRequestConsumed: () -> Unit,
+    onBeginSearch: () -> Unit,
+    onDismissSearch: () -> Unit,
+    haptic: (HapticType) -> Unit,
+    onSearchClick: () -> Unit,
+    onSearchKeywordSubmit: (String) -> Unit,
+) {
+    if (!visible) return
+    if (searchAnchor != null) {
+        DisposableEffect(searchAnchor) {
+            onDispose { searchAnchor.value = null }
+        }
+    }
+    val searchInteractive = interactive && isTopLevelDestination && (!inlineSearch || !expanded)
+    val searchElastic = rememberAppElasticPressState(feedbackStrength = APP_SEARCH_ELASTIC_FEEDBACK_STRENGTH)
+    val searchGlassMotion = glassBackdrop != null && animate
+    Box(
+        modifier = Modifier
+            .align(edgeAlignment)
+            .then(dragShift)
+            .absoluteOffset {
+                val inset = if (useDirectHomeSearch) (currentDockWidth() - searchDiameter()) / 2
+                else 0.dp
+                IntOffset(direction * inset.roundToPx(), 0)
             }
-            val searchInteractive = interactive && isTopLevelDestination && (!inlineSearch || !expanded)
-            val searchElastic = rememberAppElasticPressState(feedbackStrength = APP_SEARCH_ELASTIC_FEEDBACK_STRENGTH)
-            val searchGlassMotion = glassBackdrop != null && animate
-            Box(
-                modifier = Modifier
-                    .align(edgeAlignment)
-                    .then(dragShift)
-                    .absoluteOffset {
-                        val inset = if (useDirectHomeSearch) (currentDockWidth() - searchDiameter()) / 2
-                        else 0.dp
-                        IntOffset(direction * inset.roundToPx(), 0)
-                    }
-                    .layout { measurable, constraints ->
-                        val diameter = searchDiameter()
-                        val width = searchWidth().roundToPx().coerceAtMost(constraints.maxWidth)
-                        val height = diameter.roundToPx().coerceAtMost(constraints.maxHeight)
-                        val placeable = measurable.measure(Constraints.fixed(width, height))
-                        layout(width, height) { placeable.placeRelative(0, 0) }
-                    }
-                    .then(
-                        if (searchAnchor != null) Modifier.onGloballyPositioned { coordinates ->
-                            val diameter = coordinates.size.height
-                            val left = coordinates.positionInRoot().x
-                            val centerX = if (onLeft) left + diameter / 2f
-                            else left + coordinates.size.width - diameter / 2f
-                            searchAnchor.value = SideDockSearchAnchor(centerX, diameter)
-                        } else Modifier,
-                    )
-                    .graphicsLayer { alpha = searchVisibility() }
-                    .appElasticPress(
-                        enabled = searchInteractive && !searchExpanded && animate,
-                        state = searchElastic,
-                        transformInBackdrop = searchGlassMotion,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    Modifier.matchParentSize().biliPaiFloatingDockShell(
-                        backdrop = glassBackdrop,
-                        containerColor = containerColor,
-                        pressProgress = 0f,
-                        shape = shellShape,
-                        enabled = glassBackdrop != null,
-                        blurEnabled = blurActive,
-                        hazeState = hazeState,
-                        motionTier = motionTier,
-                        forceLowBlurBudget = forceLowBlurBudget,
-                        liquidGlassTuning = liquidGlassTuning,
-                        interactionLayerBlock = searchElastic.layerBlock.takeIf { searchGlassMotion },
-                        interactionState = searchElastic.takeIf { searchGlassMotion },
-                    )
+            .layout { measurable, constraints ->
+                val diameter = searchDiameter()
+                val width = searchWidth().roundToPx().coerceAtMost(constraints.maxWidth)
+                val height = diameter.roundToPx().coerceAtMost(constraints.maxHeight)
+                val placeable = measurable.measure(Constraints.fixed(width, height))
+                layout(width, height) { placeable.placeRelative(0, 0) }
+            }
+            .then(
+                if (searchAnchor != null) Modifier.onGloballyPositioned { coordinates ->
+                    val diameter = coordinates.size.height
+                    val left = coordinates.positionInRoot().x
+                    val centerX = if (onLeft) left + diameter / 2f
+                    else left + coordinates.size.width - diameter / 2f
+                    searchAnchor.value = SideDockSearchAnchor(centerX, diameter)
+                } else Modifier,
+            )
+            .graphicsLayer { alpha = searchVisibility() }
+            .appElasticPress(
+                enabled = searchInteractive && !searchExpanded && animate,
+                state = searchElastic,
+                transformInBackdrop = searchGlassMotion,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.matchParentSize().biliPaiFloatingDockShell(
+                backdrop = glassBackdrop,
+                containerColor = containerColor,
+                pressProgress = 0f,
+                shape = shellShape,
+                enabled = glassBackdrop != null,
+                blurEnabled = blurActive,
+                hazeState = hazeState,
+                motionTier = motionTier,
+                forceLowBlurBudget = forceLowBlurBudget,
+                liquidGlassTuning = liquidGlassTuning,
+                interactionLayerBlock = searchElastic.layerBlock.takeIf { searchGlassMotion },
+                interactionState = searchElastic.takeIf { searchGlassMotion },
+            )
+        )
+        Box(
+            Modifier.matchParentSize()
+                .then(if (searchGlassMotion) Modifier.graphicsLayer(searchElastic.layerBlock) else Modifier)
+                .clip(shellShape)
+                .then(
+                    if (searchInteractive && !searchExpanded) {
+                        Modifier.clickable(role = Role.Button) {
+                            haptic(HapticType.LIGHT)
+                            if (inlineSearch || useDirectHomeSearch) {
+                                onSearchClick()
+                            } else {
+                                onBeginSearch()
+                            }
+                        }
+                    } else Modifier,
                 )
-                Box(
-                    Modifier.matchParentSize()
-                        .then(if (searchGlassMotion) Modifier.graphicsLayer(searchElastic.layerBlock) else Modifier)
-                        .clip(shellShape)
-                        .then(
-                            if (searchInteractive && !searchExpanded) {
-                                Modifier.clickable(role = Role.Button) {
-                                    haptic(HapticType.LIGHT)
-                                    if (inlineSearch || useDirectHomeSearch) {
-                                        onSearchClick()
-                                    } else {
-                                        phaseBeforeSearch = phase
-                                        requestSearchIme = true
-                                        updatePhase(LinkedDockPhase.Search)
-                                    }
-                                }
-                            } else Modifier,
-                        )
-                ) {
-                    BiliPaiBottomBarSearchVisualContent(
-                        expanded = expandSearchField,
-                        query = query,
-                        onQueryChange = { query = it },
-                        onSubmit = {
-                            val keyword = query.trim()
-                            dismissSearch()
-                            if (keyword.isEmpty()) onSearchClick() else onSearchKeywordSubmit(keyword)
-                        },
-                        contentColor = unselectedColor,
-                        accentColor = AppContentColors.selectionAccent(glassBackdrop != null),
-                        iconScale = { 1f },
-                        fieldAlpha = searchFieldProgress,
-                        interactive = searchInteractive && searchExpanded,
-                        iconStyle = iconStyle,
-                        glassSearchVisuals = glassBackdrop != null,
-                        pendingUserImeRequest = requestSearchIme,
-                        onUserImeRequestConsumed = { requestSearchIme = false },
-                    )
-                }
-            }
+        ) {
+            BiliPaiBottomBarSearchVisualContent(
+                expanded = expandSearchField,
+                query = query,
+                onQueryChange = onQueryChange,
+                onSubmit = {
+                    val keyword = query.trim()
+                    onDismissSearch()
+                    if (keyword.isEmpty()) onSearchClick() else onSearchKeywordSubmit(keyword)
+                },
+                contentColor = unselectedColor,
+                accentColor = AppContentColors.selectionAccent(glassBackdrop != null),
+                iconScale = { 1f },
+                fieldAlpha = searchFieldProgress,
+                interactive = searchInteractive && searchExpanded,
+                iconStyle = iconStyle,
+                glassSearchVisuals = glassBackdrop != null,
+                pendingUserImeRequest = requestSearchIme,
+                onUserImeRequestConsumed = onImeRequestConsumed,
+            )
         }
     }
 }

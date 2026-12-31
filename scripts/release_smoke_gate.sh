@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export MSYS_NO_PATHCONV=1
 
-PACKAGE="com.android.purebilibili"
-MAIN_ACTIVITY="com.android.purebilibili/.MainActivity"
-REPORT_FILE="docs/releases/6.0.0-regression-smoke.md"
-RAW_DIR="docs/releases/raw"
+PACKAGE="${FOCUS_PACKAGE:-com.android.purebilibili.focus}"
+MAIN_ACTIVITY="$PACKAGE/com.android.purebilibili.MainActivity"
+REPORT_FILE=".local/focus-smoke.md"
+RAW_DIR=".local/focus-smoke"
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
-VIDEO_URL="https://www.bilibili.com/video/BV1xx411c7mD"
+VIDEO_URL="https://www.bilibili.com/video/BV1fs411N7nE"
 
 mkdir -p "$RAW_DIR"
 
@@ -65,11 +66,11 @@ if [[ "$skip_unit" -eq 0 ]]; then
   if ./gradlew :app:testDebugUnitTest \
       --tests com.android.purebilibili.feature.video.player.BackgroundPlaybackPolicyTest \
       --tests com.android.purebilibili.ShortcutDeepLinkRouteTest \
-      --tests com.android.purebilibili.core.util.BilibiliUrlParserRegressionTest >/tmp/release-smoke-unit-${TIMESTAMP}.log 2>&1; then
+      --tests com.android.purebilibili.core.util.BilibiliUrlParserRegressionTest >"$RAW_DIR"/release-smoke-unit-${TIMESTAMP}.log 2>&1; then
     unit_detail="Background/PiP policy + shortcut/deeplink parser unit tests passed"
   else
     unit_status="FAIL"
-    unit_detail="Unit tests failed. See /tmp/release-smoke-unit-${TIMESTAMP}.log"
+    unit_detail="Unit tests failed. See $RAW_DIR/release-smoke-unit-${TIMESTAMP}.log"
   fi
 else
   unit_status="SKIP"
@@ -82,10 +83,10 @@ if [[ "$unit_status" == "FAIL" ]]; then
 fi
 
 {
-  echo "# 6.0.0 功能回归 Smoke 报告"
+  echo "# BiliPai Focus 功能回归报告"
   echo
   echo "> 时间: $(date '+%Y-%m-%d %H:%M:%S')"
-  echo "> 任务: Task 5 回归覆盖 + 崩溃簇门禁"
+  echo "> 检查包名 $PACKAGE"
   echo
   echo "## 单测门禁"
   echo
@@ -102,20 +103,25 @@ fi
 run_intent() {
   local device="$1"
   shift
-  adb -s "$device" shell am start -W "$@" >/tmp/release-smoke-${device}-${TIMESTAMP}.intent.log 2>&1 || true
+  adb -s "$device" shell am start -W "$@" >"$RAW_DIR"/release-smoke-${device_label}-${TIMESTAMP}.intent.log 2>&1 || true
 }
 
 dump_ui_contains() {
   local device="$1"
   local label="$2"
   local pattern="$3"
-  local local_xml="$RAW_DIR/${device}-${TIMESTAMP}-${label}-uidump.xml"
-  adb -s "$device" shell uiautomator dump /sdcard/window_dump.xml >/tmp/release-smoke-${device}-${label}-${TIMESTAMP}.dump.log 2>&1 || true
-  adb -s "$device" pull /sdcard/window_dump.xml "$local_xml" >/tmp/release-smoke-${device}-${label}-${TIMESTAMP}.pull.log 2>&1 || true
+  local remote_xml="/sdcard/focus-smoke-${TIMESTAMP}-$label.xml"
+  local local_xml="$RAW_DIR/${device_label}-${TIMESTAMP}-${label}-uidump.xml"
+  adb -s "$device" shell uiautomator dump "$remote_xml" >"$RAW_DIR"/release-smoke-${device_label}-${label}-${TIMESTAMP}.dump.log 2>&1 || true
+  adb -s "$device" pull "$remote_xml" "$local_xml" >"$RAW_DIR"/release-smoke-${device_label}-${label}-${TIMESTAMP}.pull.log 2>&1 || true
+  adb -s "$device" shell rm -f "$remote_xml" >/dev/null 2>&1 || true
   if [[ ! -f "$local_xml" ]]; then
     return 1
   fi
-  rg -q "$pattern" "$local_xml"
+  local found=1
+  rg -q "$pattern" "$local_xml" && found=0
+  rm -f -- "$local_xml"
+  return "$found"
 }
 
 logcat_contains() {
@@ -124,7 +130,14 @@ logcat_contains() {
   rg -q "$pattern" "$log_file"
 }
 
+device_index=0
 for device in "${devices[@]}"; do
+  device_index=$((device_index + 1))
+  device_label="device-$device_index"
+  adb -s "$device" shell pm path "$PACKAGE" | grep -q '^package:' || {
+    echo "Focus is missing on $device_label" >&2
+    exit 1
+  }
   login_status="FAIL"
   playback_status="FAIL"
   bg_pip_status="FAIL"
@@ -135,8 +148,8 @@ for device in "${devices[@]}"; do
   playback_ui_ok=0
   plugin_ui_ok=0
 
-  adb -s "$device" logcat -c
-  adb -s "$device" shell am force-stop "$PACKAGE" || true
+  since="$(adb -s "$device" shell 'date "+%m-%d %H:%M:%S.000"' | tr -d '\r')"
+  adb -s "$device" shell am force-stop "$PACKAGE"
 
   run_intent "$device" -n "$MAIN_ACTIVITY"
   sleep 2
@@ -168,8 +181,12 @@ for device in "${devices[@]}"; do
   run_intent "$device" -a android.intent.action.VIEW -d "bilipai://search" "$PACKAGE"
   sleep 1
 
-  log_file="$RAW_DIR/${device}-${TIMESTAMP}-logcat.txt"
-  adb -s "$device" logcat -d > "$log_file"
+  log_file="$RAW_DIR/${device_label}-${TIMESTAMP}-logcat.txt"
+  app_uid="$(adb -s "$device" shell pm list packages -U "$PACKAGE" | tr -d '\r' | awk -v p="package:$PACKAGE" '$1==p {sub(/^uid:/,"",$2); print $2; exit}')"
+  [[ "$app_uid" =~ ^[0-9]+$ ]] || { echo "Cannot determine Focus UID" >&2; exit 1; }
+  adb -s "$device" logcat --uid="$app_uid" -T "$since" -d '*:V' \
+    | rg -o '导航到快捷入口: (login|plugins|playback)|从 Deep Link 提取到视频|导航到视频|收到分享文本|onUserLeaveHint|shouldTriggerPip|PiP 模式变化|FATAL EXCEPTION:|Process: [[:alnum:]_.:]+' \
+    > "$log_file" || true
 
   if [[ "$login_ui_ok" -eq 1 ]] || logcat_contains "$log_file" "导航到快捷入口: login"; then
     login_status="PASS"
@@ -191,7 +208,7 @@ for device in "${devices[@]}"; do
     bg_pip_status="PASS"
   fi
 
-  if rg -Pzo "FATAL EXCEPTION:[\\s\\S]*?Process:\s+${PACKAGE}" "$log_file" >/dev/null; then
+  if [[ ! -s "$log_file" ]] || grep -Fxq "Process: $PACKAGE" "$log_file"; then
     crash_status="FAIL"
   else
     crash_status="PASS"
@@ -201,7 +218,7 @@ for device in "${devices[@]}"; do
     overall_status="FAIL"
   fi
 
-  echo "| ${device} | ${login_status} | ${playback_status} | ${bg_pip_status} | ${deeplink_status} | ${plugin_status} | ${crash_status} | ${log_file} |" >> "$REPORT_FILE"
+  echo "| ${device_label} | ${login_status} | ${playback_status} | ${bg_pip_status} | ${deeplink_status} | ${plugin_status} | ${crash_status} | ${log_file} |" >> "$REPORT_FILE"
 done
 
 {
@@ -214,4 +231,4 @@ done
 } >> "$REPORT_FILE"
 
 echo "Smoke report written to ${REPORT_FILE}"
-exit 0
+[[ "$overall_status" == "PASS" ]]

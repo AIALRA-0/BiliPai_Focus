@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PKG="com.android.purebilibili"
+PKG="${FOCUS_PACKAGE:-com.android.purebilibili.focus}"
 ACTIVITY="com.android.purebilibili.MainActivity"
 DEVICE=""
 WARMUP_SECONDS=8
@@ -15,7 +15,7 @@ Usage:
 
 Notes:
   1) Script returns to launcher, opens Home, then swipes feed with fixed gestures.
-  2) Output raw files are written to docs/perf/raw.
+  2) Output raw files are written to .local/perf/raw.
 EOF
 }
 
@@ -55,7 +55,7 @@ if ! command -v adb >/dev/null 2>&1; then
 fi
 
 if [[ -z "$DEVICE" ]]; then
-  DEVICE="$(adb devices | awk 'NR>1 && $2=="device"{print $1; exit}')"
+  DEVICE="$(adb devices | awk '$2=="device"{serial=$1; count++} END{if(count==1)print serial}')"
 fi
 
 if [[ -z "$DEVICE" ]]; then
@@ -67,18 +67,19 @@ adb_cmd() {
   adb -s "$DEVICE" "$@"
 }
 
+adb_cmd shell pm path "$PKG" | grep -q '^package:' || { echo "Focus is missing" >&2; exit 1; }
 TIMESTAMP="$(date '+%Y-%m-%d %H:%M:%S')"
 SAFE_TIMESTAMP="$(date '+%Y%m%d-%H%M%S')"
-RAW_DIR="docs/perf/raw"
+RAW_DIR=".local/perf/raw"
 mkdir -p "$RAW_DIR"
 
-echo "[mobile-perf] device=$DEVICE warmup=${WARMUP_SECONDS}s loops=$LOOPS"
+echo "[mobile-perf] package=$PKG warmup=${WARMUP_SECONDS}s loops=$LOOPS"
 echo "[mobile-perf] launching app and collecting feed swipe metrics..."
 adb_cmd shell input keyevent 3 >/dev/null
-adb_cmd shell am start -W -n "$PKG/$ACTIVITY" >/dev/null
+adb_cmd shell am start -W -n "$PKG/$ACTIVITY" | grep -q 'Status: ok'
 sleep "$WARMUP_SECONDS"
 
-SIZE_LINE="$(adb_cmd shell wm size | tr -d '\r' | head -n1)"
+SIZE_LINE="$(adb_cmd shell wm size | tr -d '\r' | tail -n1)"
 SIZE="${SIZE_LINE##*: }"
 WIDTH="${SIZE%x*}"
 HEIGHT="${SIZE#*x}"
@@ -87,6 +88,11 @@ if [[ -z "$WIDTH" || -z "$HEIGHT" || "$WIDTH" == "$SIZE" ]]; then
   HEIGHT=2400
 fi
 
+# wm size 使用自然方向，平板横放时需要按当前窗口调整滑动轨迹。
+rotation="$(adb_cmd shell dumpsys input | tr -d '\r' | awk '/SurfaceOrientation:/{print $2; exit}')"
+if [[ "$rotation" == "1" || "$rotation" == "3" ]]; then
+  read -r WIDTH HEIGHT <<< "$HEIGHT $WIDTH"
+fi
 X=$((WIDTH / 2))
 Y_START=$((HEIGHT * 7 / 10))
 Y_END=$((HEIGHT * 3 / 10))
@@ -100,8 +106,8 @@ done
 
 sleep 2
 
-GFX_FILE="$RAW_DIR/mobile-${DEVICE}-${SAFE_TIMESTAMP}-gfxinfo.txt"
-MEM_FILE="$RAW_DIR/mobile-${DEVICE}-${SAFE_TIMESTAMP}-meminfo.txt"
+GFX_FILE="$RAW_DIR/mobile-${SAFE_TIMESTAMP}-gfxinfo.txt"
+MEM_FILE="$RAW_DIR/mobile-${SAFE_TIMESTAMP}-meminfo.txt"
 adb_cmd shell dumpsys gfxinfo "$PKG" > "$GFX_FILE"
 adb_cmd shell dumpsys meminfo "$PKG" > "$MEM_FILE"
 
@@ -118,10 +124,10 @@ JANKY_PERCENT="${JANKY_PERCENT:-N/A}"
 TOTAL_PSS_KB="${TOTAL_PSS_KB:-N/A}"
 ROOT_VISIBILITY="${ROOT_VISIBILITY:-N/A}"
 
-if [[ "$TOTAL_FRAMES" == "0" && "$ROOT_VISIBILITY" == "8" ]]; then
+if [[ "$TOTAL_FRAMES" == "0" || "$ROOT_VISIBILITY" == "8" ]]; then
   SAMPLE_VALID="no"
 fi
-if [[ "$TOTAL_FRAMES" == "N/A" || "$JANKY_PERCENT" == "N/A" ]]; then
+if [[ "$TOTAL_FRAMES" == "N/A" || "$TOTAL_PSS_KB" == "N/A" || "$JANKY_PERCENT" == "N/A" ]]; then
   SAMPLE_VALID="no"
 fi
 
@@ -133,3 +139,4 @@ echo "[mobile-perf] raw: $GFX_FILE"
 echo "[mobile-perf] raw: $MEM_FILE"
 echo "[mobile-perf] timestamp: $TIMESTAMP"
 echo "[mobile-perf] sample_valid: $SAMPLE_VALID"
+[[ "$SAMPLE_VALID" == "yes" ]]

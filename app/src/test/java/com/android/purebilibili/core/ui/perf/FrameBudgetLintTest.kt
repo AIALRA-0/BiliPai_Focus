@@ -52,10 +52,11 @@ class FrameBudgetLintTest {
     @Test
     fun sharedEffectAndPreferenceCallsDoNotGrow() {
         val callers = mainSources().filterNot { it.invariantPath.contains("/core/store/") }
-        val masks = Regex("""\.(?:fadeMaskLayer|fadeScrollableBottom)\b""")
+        val masks = Regex("""\.(?:fadeMaskLayer|fadeScrollableBottom)\s*[(\{]""")
         val readers = Regex("""\bSettingsManager\s*\.\s*playerPreferences\s*\(""")
-        // 两个扩展声明、一个内部调用和十个页面。检查真实调用点，避免只数共享函数。
-        assertTrue(callers.sumOf { it.readText().countOf(masks) } in 1..13)
+        // 只数十个页面的调用，不计导入和共享函数自身。
+        val maskCalls = callers.filterNot { it.name == "FadeMask.kt" }.sumOf { it.readText().countOf(masks) }
+        assertTrue(maskCalls in 1..10, "Expected at most ten fade mask call sites, got $maskCalls")
         assertTrue(callers.sumOf { readers.findAll(it.readText().withoutCommentLines()).count() } in 1..66)
     }
 

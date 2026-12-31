@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PKG="com.android.purebilibili"
+PKG="${FOCUS_PACKAGE:-com.android.purebilibili.focus}"
 ACTIVITY="com.android.purebilibili.MainActivity"
 DEVICE=""
 WARMUP_SECONDS=8
@@ -15,7 +15,7 @@ Usage:
 
 Notes:
   1) Script collects startup + scroll jank + PSS on tablet device/emulator.
-  2) Raw files are written to docs/perf/raw and summary table to docs/perf/6.0.0-tablet-benchmark.md.
+  2) Raw files are written to .local/perf/raw and summary table to .local/perf/focus-tablet-benchmark.md.
   3) If --device is omitted, it auto-selects the first online emulator whose product includes "gphone".
 EOF
 }
@@ -56,11 +56,7 @@ if ! command -v adb >/dev/null 2>&1; then
 fi
 
 if [[ -z "$DEVICE" ]]; then
-  DEVICE="$(adb devices -l | awk '/device product:sdk_gphone/{print $1; exit}')"
-fi
-
-if [[ -z "$DEVICE" ]]; then
-  DEVICE="$(adb devices | awk 'NR>1 && $2=="device"{print $1; exit}')"
+  DEVICE="$(adb devices | awk '$2=="device"{serial=$1; count++} END{if(count==1)print serial}')"
 fi
 
 if [[ -z "$DEVICE" ]]; then
@@ -72,24 +68,26 @@ adb_cmd() {
   adb -s "$DEVICE" "$@"
 }
 
+adb_cmd shell pm path "$PKG" | grep -q '^package:' || { echo "Focus is missing" >&2; exit 1; }
 TIMESTAMP="$(date '+%Y-%m-%d %H:%M:%S')"
 SAFE_TIMESTAMP="$(date '+%Y%m%d-%H%M%S')"
-RAW_DIR="docs/perf/raw"
-REPORT_FILE="docs/perf/6.0.0-tablet-benchmark.md"
+RAW_DIR=".local/perf/raw"
+REPORT_FILE=".local/perf/focus-tablet-benchmark.md"
 mkdir -p "$RAW_DIR"
-mkdir -p "docs/perf"
+mkdir -p ".local/perf"
 
-echo "[tablet-perf] device=$DEVICE warmup=${WARMUP_SECONDS}s loops=$LOOPS"
+echo "[tablet-perf] package=$PKG warmup=${WARMUP_SECONDS}s loops=$LOOPS"
 echo "[tablet-perf] launching app and collecting feed swipe metrics..."
 adb_cmd shell input keyevent 3 >/dev/null
 adb_cmd shell am force-stop "$PKG" || true
 adb_cmd shell dumpsys gfxinfo "$PKG" reset >/dev/null 2>&1 || true
 
-START_FILE="$RAW_DIR/tablet-${DEVICE}-${SAFE_TIMESTAMP}-start.txt"
+START_FILE="$RAW_DIR/tablet-${SAFE_TIMESTAMP}-start.txt"
 adb_cmd shell am start -W -n "$PKG/$ACTIVITY" | tee "$START_FILE" >/dev/null
+grep -q "Status: ok" "$START_FILE"
 sleep "$WARMUP_SECONDS"
 
-SIZE_LINE="$(adb_cmd shell wm size | tr -d '\r' | head -n1)"
+SIZE_LINE="$(adb_cmd shell wm size | tr -d '\r' | tail -n1)"
 SIZE="${SIZE_LINE##*: }"
 WIDTH="${SIZE%x*}"
 HEIGHT="${SIZE#*x}"
@@ -98,6 +96,11 @@ if [[ -z "$WIDTH" || -z "$HEIGHT" || "$WIDTH" == "$SIZE" ]]; then
   HEIGHT=1600
 fi
 
+# wm size 使用自然方向，平板横放时需要按当前窗口调整滑动轨迹。
+rotation="$(adb_cmd shell dumpsys input | tr -d '\r' | awk '/SurfaceOrientation:/{print $2; exit}')"
+if [[ "$rotation" == "1" || "$rotation" == "3" ]]; then
+  read -r WIDTH HEIGHT <<< "$HEIGHT $WIDTH"
+fi
 X=$((WIDTH / 2))
 Y_START=$((HEIGHT * 7 / 10))
 Y_END=$((HEIGHT * 3 / 10))
@@ -109,8 +112,8 @@ done
 
 sleep 2
 
-GFX_FILE="$RAW_DIR/tablet-${DEVICE}-${SAFE_TIMESTAMP}-gfxinfo.txt"
-MEM_FILE="$RAW_DIR/tablet-${DEVICE}-${SAFE_TIMESTAMP}-meminfo.txt"
+GFX_FILE="$RAW_DIR/tablet-${SAFE_TIMESTAMP}-gfxinfo.txt"
+MEM_FILE="$RAW_DIR/tablet-${SAFE_TIMESTAMP}-meminfo.txt"
 adb_cmd shell dumpsys gfxinfo "$PKG" > "$GFX_FILE"
 adb_cmd shell dumpsys meminfo "$PKG" > "$MEM_FILE"
 
@@ -130,21 +133,21 @@ JANKY_PERCENT="${JANKY_PERCENT:-N/A}"
 TOTAL_PSS_KB="${TOTAL_PSS_KB:-N/A}"
 TOTAL_TIME_MS="${TOTAL_TIME_MS:-N/A}"
 if [[ -z "${THIS_TIME_MS:-}" ]]; then
-  THIS_TIME_MS="${WAIT_TIME_MS:-$TOTAL_TIME_MS}"
+  THIS_TIME_MS="$TOTAL_TIME_MS"
 fi
 THIS_TIME_MS="${THIS_TIME_MS:-N/A}"
 ROOT_VISIBILITY="${ROOT_VISIBILITY:-N/A}"
 
-if [[ "$TOTAL_FRAMES" == "0" && "$ROOT_VISIBILITY" == "8" ]]; then
+if [[ "$TOTAL_FRAMES" == "0" || "$ROOT_VISIBILITY" == "8" ]]; then
   SAMPLE_VALID="no"
 fi
-if [[ "$TOTAL_FRAMES" == "N/A" || "$JANKY_PERCENT" == "N/A" || "$THIS_TIME_MS" == "N/A" ]]; then
+if [[ "$TOTAL_FRAMES" == "N/A" || "$TOTAL_PSS_KB" == "N/A" || "$JANKY_PERCENT" == "N/A" || "$THIS_TIME_MS" == "N/A" ]]; then
   SAMPLE_VALID="no"
 fi
 
 if [[ ! -f "$REPORT_FILE" ]]; then
   cat > "$REPORT_FILE" <<'EOF'
-# 6.0.0 平板性能 Benchmark 记录
+# Focus 平板性能记录
 
 > 目的：跟踪平板端（尤其 600-839dp 中屏策略）在启动、滚动与内存上的稳定性。
 
@@ -152,11 +155,11 @@ if [[ ! -f "$REPORT_FILE" ]]; then
 
 - 命令：`./scripts/tablet_perf_collect.sh --device <tablet-serial>`
 - 场景：启动 App 后固定轨迹上/下滑 feed
-- 原始数据：`docs/perf/raw/`
+- 原始数据：`.local/perf/raw/`
 
 ## 结果表
 
-| 时间 | 设备 | ThisTime(ms) | TotalTime(ms) | Total Frames | Janky Frames | Janky % | TOTAL PSS (KB) | 原始数据 |
+| 时间 | 应用 | ThisTime(ms) | TotalTime(ms) | Total Frames | Janky Frames | Janky % | TOTAL PSS (KB) | 原始数据 |
 |---|---|---:|---:|---:|---:|---:|---:|---|
 EOF
 fi
@@ -164,7 +167,7 @@ fi
 START_BASENAME="$(basename "$START_FILE")"
 GFX_BASENAME="$(basename "$GFX_FILE")"
 MEM_BASENAME="$(basename "$MEM_FILE")"
-ROW="| $TIMESTAMP | $DEVICE | $THIS_TIME_MS | $TOTAL_TIME_MS | $TOTAL_FRAMES | $JANKY_COUNT | $JANKY_PERCENT | $TOTAL_PSS_KB | $START_BASENAME / $GFX_BASENAME / $MEM_BASENAME |"
+ROW="| $TIMESTAMP | $PKG | $THIS_TIME_MS | $TOTAL_TIME_MS | $TOTAL_FRAMES | $JANKY_COUNT | $JANKY_PERCENT | $TOTAL_PSS_KB | $START_BASENAME / $GFX_BASENAME / $MEM_BASENAME |"
 echo "$ROW" >> "$REPORT_FILE"
 
 echo "[tablet-perf] result: startup=${THIS_TIME_MS}/${TOTAL_TIME_MS}ms frames=$TOTAL_FRAMES jank=$JANKY_COUNT (${JANKY_PERCENT}%) pss=${TOTAL_PSS_KB}KB"
@@ -176,3 +179,4 @@ echo "[tablet-perf] raw: $START_FILE"
 echo "[tablet-perf] raw: $GFX_FILE"
 echo "[tablet-perf] raw: $MEM_FILE"
 echo "[tablet-perf] sample_valid: $SAMPLE_VALID"
+[[ "$SAMPLE_VALID" == "yes" ]]

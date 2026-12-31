@@ -8,6 +8,19 @@ import kotlin.test.assertFalse
 
 class VideoLoadErrorTest {
     @Test
+    fun numericApiResponsesKeepTheCodeOnlyOnceAndOfferNextSteps() {
+        for (message in listOf(" 62012 ", "")) {
+            val error = VideoLoadError.fromApiCode(62012, message)
+            assertEquals("加载失败: 请稍后重试 (错误码: 62012)", error.toUserMessage())
+            assertFalse(error.isRetryable())
+        }
+        assertEquals(
+            "加载失败: 正在审核 (错误码: 62012)",
+            VideoLoadError.fromApiCode(62012, "正在审核").toUserMessage()
+        )
+    }
+
+    @Test
     fun `detail errors retain their api classification and retry policy`() {
         val cases = listOf(
             ContentRequestException(-404, "啥都木有") to VideoLoadError.VideoNotFound,

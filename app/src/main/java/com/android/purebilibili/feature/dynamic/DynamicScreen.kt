@@ -571,6 +571,115 @@ private fun DynamicAuthorSearchDialogHost(
     )
 }
 
+@Composable
+private fun rememberDynamicPageEffectivelyActive(
+    viewModel: DynamicViewModel,
+    isCurrentPage: Boolean,
+    onPageInactive: () -> Unit,
+): Boolean {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var isHostStarted by remember(lifecycleOwner) {
+        mutableStateOf(
+            lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+        )
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { source, _ ->
+            isHostStarted = source.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val isPageEffectivelyActive = isCurrentPage && isHostStarted
+    LaunchedEffect(viewModel, isPageEffectivelyActive) {
+        viewModel.setPageActive(isPageEffectivelyActive)
+        if (!isPageEffectivelyActive) onPageInactive()
+    }
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.setPageActive(false) }
+    }
+    return isPageEffectivelyActive
+}
+
+@Composable
+private fun DynamicAuthorSearchEffects(
+    channel: Channel<String>?,
+    latestRequestAuthorSearch: androidx.compose.runtime.State<(String) -> Unit>,
+    glassMenuBusy: Boolean,
+    latestGlassMenuBusy: androidx.compose.runtime.State<Boolean>,
+    pendingAuthorSearchOpen: Boolean,
+    pendingAuthorQuery: String,
+    authorSearchOpenAttempt: Int,
+    isAuthorSearchOpenPending: () -> Boolean,
+    currentPendingAuthorQuery: () -> String,
+    currentAuthorSearchOpenAttempt: () -> Int,
+    followedUserCount: () -> Int,
+    onRetryLimit: () -> Unit,
+    onOpenAfterIdle: () -> Unit,
+    onCancelTimeout: () -> Unit,
+) {
+    LaunchedEffect(channel) {
+        Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+            "stage=collectStart, channelNull=${channel == null}"
+        }
+        channel?.receiveAsFlow()?.collect { query ->
+            latestRequestAuthorSearch.value(resolveDynamicAuthorSearchPrefill(query))
+            // 只记录长度与计数，禁止把用户关键词写进日志。
+            Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+                "stage=collect, qLen=${query.trim().length}, followedSize=${followedUserCount()}"
+            }
+        }
+    }
+    // 宿主关闭底栏联想后才真正打开面板；否则玻璃 show 会被拒绝并触发 dismiss 回调。
+    LaunchedEffect(glassMenuBusy, pendingAuthorSearchOpen, pendingAuthorQuery) {
+        if (!pendingAuthorSearchOpen || glassMenuBusy) return@LaunchedEffect
+        androidx.compose.runtime.withFrameNanos { }
+        if (!isAuthorSearchOpenPending() || latestGlassMenuBusy.value) return@LaunchedEffect
+        val currentAttempt = currentAuthorSearchOpenAttempt()
+        val currentQueryLength = currentPendingAuthorQuery().length
+        if (currentAttempt >= 3) {
+            onRetryLimit()
+            Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+                "stage=rejectAfterIdle, reason=retryLimit, prefLen=$currentQueryLength"
+            }
+            return@LaunchedEffect
+        }
+        onOpenAfterIdle()
+        Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+            "stage=openAfterIdle, attempt=${currentAttempt + 1}, " +
+                "prefLen=$currentQueryLength, hostBusy=false"
+        }
+    }
+    // 挂起意图不能无限存在：用户可能已经按返回，或宿主一直没有空闲。
+    LaunchedEffect(pendingAuthorSearchOpen, pendingAuthorQuery) {
+        if (!pendingAuthorSearchOpen) return@LaunchedEffect
+        kotlinx.coroutines.delay(1000)
+        if (isAuthorSearchOpenPending()) {
+            onCancelTimeout()
+            Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+                "stage=deferCancelled, reason=timeout, prefLen=${currentPendingAuthorQuery().length}"
+            }
+        }
+    }
+}
+
+@Composable
+private fun DynamicAuthorSearchPanelLogEffect(
+    showAuthorSearch: Boolean,
+    pendingAuthorQuery: String,
+    authorSearchGlassHandled: Boolean,
+    followedUserCount: () -> Int,
+) {
+    LaunchedEffect(showAuthorSearch, pendingAuthorQuery, authorSearchGlassHandled) {
+        if (showAuthorSearch) {
+            Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+                "stage=panel, prefLen=${pendingAuthorQuery.length}, " +
+                    "followedSize=${followedUserCount()}, glassHandled=$authorSearchGlassHandled"
+            }
+        }
+    }
+}
+
 /**
  *  动态页面 - 支持两种布局模式
  *
@@ -1031,24 +1140,10 @@ fun DynamicScreen(
         }
     }
 
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    var isHostStarted by remember(lifecycleOwner) {
-        mutableStateOf(
-            lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
-        )
-    }
-    DisposableEffect(lifecycleOwner) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { source, _ ->
-            isHostStarted = source.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    val isPageEffectivelyActive = isCurrentPage && isHostStarted
-
-    LaunchedEffect(viewModel, isPageEffectivelyActive) {
-        viewModel.setPageActive(isPageEffectivelyActive)
-        if (!isPageEffectivelyActive) {
+    val isPageEffectivelyActive = rememberDynamicPageEffectivelyActive(
+        viewModel = viewModel,
+        isCurrentPage = isCurrentPage,
+        onPageInactive = {
             pendingAuthorSearchOpen = false
             authorSearchAwaitingContent = false
             authorSearchOpenAttempt = 0
@@ -1057,11 +1152,8 @@ fun DynamicScreen(
             Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
                 "stage=deferCancelled, reason=leave"
             }
-        }
-    }
-    DisposableEffect(viewModel) {
-        onDispose { viewModel.setPageActive(false) }
-    }
+        },
+    )
 
     val density = LocalDensity.current
     val statusBarHeight = WindowInsets.statusBars
@@ -1136,54 +1228,35 @@ fun DynamicScreen(
     }
 
     // 底栏页内搜索：关键词预填作者搜索框；关注 UP 联想点击直接走同一套页内筛选。
-    LaunchedEffect(listScopedSearchChannel) {
-        Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
-            "stage=collectStart, channelNull=${listScopedSearchChannel == null}"
-        }
-        listScopedSearchChannel?.receiveAsFlow()?.collect { query ->
-            latestRequestAuthorSearch.value(resolveDynamicAuthorSearchPrefill(query))
-            // 只记录长度与计数，禁止把用户关键词写进日志。
-            Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
-                "stage=collect, qLen=${query.trim().length}, followedSize=${viewModel.followedUsers.value.size}"
-            }
-        }
-    }
-    // 宿主关闭底栏联想后才真正打开面板；否则玻璃 show 会被拒绝并触发 dismiss 回调。
-    LaunchedEffect(glassMenuBusy, pendingAuthorSearchOpen, pendingAuthorQuery) {
-        if (!pendingAuthorSearchOpen || glassMenuBusy) return@LaunchedEffect
-        androidx.compose.runtime.withFrameNanos { }
-        if (!pendingAuthorSearchOpen || latestGlassMenuBusy.value) return@LaunchedEffect
-        if (authorSearchOpenAttempt >= 3) {
+    DynamicAuthorSearchEffects(
+        channel = listScopedSearchChannel,
+        latestRequestAuthorSearch = latestRequestAuthorSearch,
+        glassMenuBusy = glassMenuBusy,
+        latestGlassMenuBusy = latestGlassMenuBusy,
+        pendingAuthorSearchOpen = pendingAuthorSearchOpen,
+        pendingAuthorQuery = pendingAuthorQuery,
+        authorSearchOpenAttempt = authorSearchOpenAttempt,
+        isAuthorSearchOpenPending = { pendingAuthorSearchOpen },
+        currentPendingAuthorQuery = { pendingAuthorQuery },
+        currentAuthorSearchOpenAttempt = { authorSearchOpenAttempt },
+        followedUserCount = { viewModel.followedUsers.value.size },
+        onRetryLimit = {
             pendingAuthorSearchOpen = false
             authorSearchAwaitingContent = false
             authorSearchOpenAttempt = 0
-            Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
-                "stage=rejectAfterIdle, reason=retryLimit, prefLen=${pendingAuthorQuery.length}"
-            }
-            return@LaunchedEffect
-        }
-        authorSearchOpenAttempt += 1
-        pendingAuthorSearchOpen = false
-        authorSearchAwaitingContent = true
-        showAuthorSearch = true
-        Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
-            "stage=openAfterIdle, attempt=$authorSearchOpenAttempt, " +
-                "prefLen=${pendingAuthorQuery.length}, hostBusy=false"
-        }
-    }
-    // 挂起意图不能无限存在：用户可能已经按返回，或宿主一直没有空闲。
-    LaunchedEffect(pendingAuthorSearchOpen, pendingAuthorQuery) {
-        if (!pendingAuthorSearchOpen) return@LaunchedEffect
-        kotlinx.coroutines.delay(1000)
-        if (pendingAuthorSearchOpen) {
+        },
+        onOpenAfterIdle = {
+            authorSearchOpenAttempt += 1
+            pendingAuthorSearchOpen = false
+            authorSearchAwaitingContent = true
+            showAuthorSearch = true
+        },
+        onCancelTimeout = {
             pendingAuthorSearchOpen = false
             authorSearchAwaitingContent = false
             authorSearchOpenAttempt = 0
-            Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
-                "stage=deferCancelled, reason=timeout, prefLen=${pendingAuthorQuery.length}"
-            }
-        }
-    }
+        },
+    )
     // channel 是稳定 key，LaunchedEffect 内部不会自动更新捕获的 lambda；
     // 必须走 rememberUpdatedState，否则选完 uid1 后 selectedUserId 变化仍回调旧闭包，
     // 再次点击同一 UP 无法取消筛选。
@@ -2140,14 +2213,12 @@ fun DynamicScreen(
         onAuthorSelected = handleUserSelection,
         onCloseSearch = { showAuthorSearch = false },
     )
-    LaunchedEffect(showAuthorSearch, pendingAuthorQuery, authorSearchGlassHandled) {
-        if (showAuthorSearch) {
-            Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
-                "stage=panel, prefLen=${pendingAuthorQuery.length}, " +
-                    "followedSize=${viewModel.followedUsers.value.size}, glassHandled=$authorSearchGlassHandled"
-            }
-        }
-    }
+    DynamicAuthorSearchPanelLogEffect(
+        showAuthorSearch = showAuthorSearch,
+        pendingAuthorQuery = pendingAuthorQuery,
+        authorSearchGlassHandled = authorSearchGlassHandled,
+        followedUserCount = { viewModel.followedUsers.value.size },
+    )
     DynamicUpUpdateWindowSheetHost(
         visible = showUpUpdateWindowSheet,
         state = state,

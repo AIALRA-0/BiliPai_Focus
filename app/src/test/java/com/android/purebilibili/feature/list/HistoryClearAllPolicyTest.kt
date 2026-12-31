@@ -55,9 +55,14 @@ class HistoryClearAllPolicyTest {
         ).first { it.exists() }.readText().replace(Regex("\\s+"), " ")
 
         assertTrue(source.contains("getFocusHistoryClearAllActionEnabled(context)"))
-        assertTrue(source.contains("if ( shouldShowHistoryClearAllAction("))
+        assertTrue(source.contains("showClearAll = shouldShowHistoryClearAllAction("))
         assertTrue(source.contains("settingEnabled = focusHistoryClearAllActionEnabled"))
-        assertTrue(source.contains("label = \"清空历史\""))
-        assertTrue(source.contains("onClick = { showHistoryClearConfirm = true }"))
+        assertTrue(source.contains("label = \"清空观看记录\""))
+        assertTrue(source.contains("if (showClearAll) { add( AppWindowAction("))
+        assertTrue(source.contains("enabled = hasItems && !isManagementBusy"))
+        assertTrue(source.contains("onClick = onRequestClearAll"))
+        assertTrue(source.contains("onRequestClearAll = { showHistoryClearConfirm = true }"))
+        assertTrue(source.contains("if (showHistoryClearConfirm && historyViewModel != null) { CommonListConfirmationDialog("))
+        assertTrue(source.contains("onConfirm = { historyViewModel.clearAllHistory()"))
     }
 }

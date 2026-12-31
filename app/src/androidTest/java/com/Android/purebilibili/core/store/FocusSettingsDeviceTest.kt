@@ -104,7 +104,18 @@ class FocusSettingsDeviceTest {
         KEY_FOCUS_HOME_TECH_TAB_VISIBLE, KEY_FOCUS_HOME_PARTITION_BUTTON_VISIBLE,
         SettingsManager.KEY_SHOW_DETAIL_RELATED_VIDEOS, KEY_FOCUS_VIDEO_RELATED_VIDEOS_SECTION_VISIBLE,
     ) {
-        assertEquals(setOf("FOLLOW"), SettingsManager.getTopTabVisibleTabs(context).first())
+        val visible = SettingsManager.getTopTabVisibleTabs(context).first()
+        val order = SettingsManager.getTopTabOrder(context).first()
+        assertEquals(setOf("FOLLOW", "SUBSCRIPTIONS"), visible)
+        fun displayedTabs(subscriptionsEnabled: Boolean) =
+            com.android.purebilibili.feature.home.resolveHomeTopTabsForWindow(
+                order,
+                visible,
+                subscriptionsEnabled,
+                com.android.purebilibili.core.util.WindowWidthSizeClass.Compact,
+            ).map { it.id }
+        assertEquals(listOf("FOLLOW"), displayedTabs(false))
+        assertEquals(listOf("FOLLOW", "SUBSCRIPTIONS"), displayedTabs(true))
         assertFalse(SettingsManager.getShowDetailRelatedVideos(context).first())
         context.settingsDataStore.edit { it[KEY_FOCUS_VIDEO_RELATED_VIDEOS_SECTION_VISIBLE] = true }
         assertTrue(SettingsManager.getShowDetailRelatedVideos(context).first())
