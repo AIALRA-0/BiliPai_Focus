@@ -220,7 +220,7 @@ internal fun shouldShowSearchHotSection(
 internal fun shouldShowSearchHotHeader(
     hotItemCount: Int,
     hotSearchEnabled: Boolean
-): Boolean = hotItemCount > 0
+): Boolean = shouldShowSearchHotSection(hotItemCount, hotSearchEnabled)
 
 internal data class SearchTopBarLayoutSpec(
     val showInlineHotToggle: Boolean,

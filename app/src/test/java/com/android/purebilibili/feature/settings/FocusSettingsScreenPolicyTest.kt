@@ -55,6 +55,23 @@ class FocusSettingsScreenPolicyTest {
     }
 
     @Test
+    fun focusShortcutOpensItsOwnTabletDetailPaneFromSettingsAndSearch() {
+        val key = com.android.purebilibili.navigation3.BiliPaiNavKey.FocusSettings
+        assertTrue(isSettingsSubtreeNavKey(key))
+        assertTrue(isSettingsNavHierarchyTransition("settings", key.routeBase))
+        assertTrue(isSettingsNavHierarchyTransition("settings_search", key.routeBase))
+        assertTrue(resolveSettingsNavParentRoute(key.routeBase) == "settings")
+        assertTrue(resolveSettingsNavDepth(key.routeBase) == 1)
+        val folder = "app/src/main/java/com/android/purebilibili/feature/settings/screen/"
+        val menu = loadSource(folder + "SettingsTabletShell.kt")
+        val route = loadSource(folder + "SettingsTabletRouteShell.kt")
+        assertTrue(menu.contains("if (!isFocusActive) onFocusSettingsClick()"))
+        assertTrue(menu.contains("val isDetailActive = isFocusActive ||"))
+        assertTrue(route.contains("onPushKey(BiliPaiNavKey.FocusSettings)"))
+        assertTrue(route.contains("isFocusActive = key == BiliPaiNavKey.FocusSettings"))
+    }
+
+    @Test
     fun `focus screen uses adaptive controls only for Focus-owned behavior`() {
         val source = loadSource("app/src/main/java/com/android/purebilibili/feature/settings/screen/FocusSettingsScreen.kt")
             .replace(Regex("\\s+"), " ")

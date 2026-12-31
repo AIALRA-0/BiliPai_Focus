@@ -170,7 +170,7 @@ internal fun UpdateHighlightsHost(
         if (!manualOpen) {
             try {
                 val existing = withContext(Dispatchers.IO) { isExistingInstallation(context) }
-                UpdateHighlightsStore.prepare(context, BuildConfig.VERSION_CODE, existing)
+                UpdateHighlightsStore.prepare(context, BuildConfig.UPSTREAM_VERSION_CODE, existing)
                 initialized = true
             } catch (_: IOException) {
                 // Leave history untouched; the next entry can retry without repeated sheets.
@@ -183,7 +183,7 @@ internal fun UpdateHighlightsHost(
             emptyList()
         } else {
             resolveAutomaticReleaseHighlights(
-                versionCode = BuildConfig.VERSION_CODE,
+                versionCode = BuildConfig.UPSTREAM_VERSION_CODE,
                 pendingIds = history.pendingIds,
                 settings = currentSettings,
             )
@@ -245,10 +245,10 @@ internal fun UpdateHighlightsHost(
         }
     }
     val features = if (manualOpen) {
-        latestReleaseHighlights(BuildConfig.VERSION_CODE)
+        latestReleaseHighlights(BuildConfig.UPSTREAM_VERSION_CODE)
     } else {
         val ids = automaticIds.split(',').filter { it.isNotBlank() }.toSet()
-        latestReleaseHighlights(BuildConfig.VERSION_CODE).filter { it.id in ids }
+        latestReleaseHighlights(BuildConfig.UPSTREAM_VERSION_CODE).filter { it.id in ids }
     }
     LaunchedEffect(manualOpen, features.map { it.id }) {
         if (manualOpen && features.isNotEmpty()) {

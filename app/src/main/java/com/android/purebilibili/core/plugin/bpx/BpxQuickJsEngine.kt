@@ -529,7 +529,7 @@ internal class BpxQuickJsEngine(
           };
           globalThis.BiliPai = Object.freeze({
             bpxVersion: ${BpxCompatibility.CURRENT},
-            appVersionCode: ${com.android.purebilibili.BuildConfig.VERSION_CODE},
+            appVersionCode: ${com.android.purebilibili.BuildConfig.UPSTREAM_VERSION_CODE},
             http: Object.freeze({
               get: async (url, headers) => JSON.parse(await __BpxHost.httpGet(String(url), JSON.stringify(headers || {}))),
               post: async (url, body, headers) => JSON.parse(await __BpxHost.httpPost(String(url), String(body == null ? '' : body), JSON.stringify(headers || {}))),

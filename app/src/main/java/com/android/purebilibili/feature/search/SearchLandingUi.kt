@@ -494,13 +494,9 @@ fun SearchLandingContent(
                 end = layoutPolicy.resultHorizontalPaddingDp.dp
             ),
         ) {
-            val visibleSections = sectionOrder.filter { section ->
-                when (section) {
-                    SearchLandingSection.TRENDING -> showHotSection
-                    SearchLandingSection.HISTORY -> showHistorySection
-                    SearchLandingSection.DISCOVER -> showDiscoverSection
-                }
-            }
+            val visibleSections = resolveVisibleSearchLandingSectionOrder(
+                sectionOrder, showHotSection, showHistorySection, showDiscoverSection
+            )
             visibleSections.forEachIndexed { index, section ->
                 if (index > 0) {
                     item(key = "spacing:${section.name}") { Spacer(Modifier.height(16.dp)) }

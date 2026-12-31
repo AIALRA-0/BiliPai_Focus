@@ -18,6 +18,8 @@ MAJOR.MINOR.PATCH
 | `MINOR` | 新功能 | 第二位 +1，`PATCH` 归零 |
 | `PATCH` | 修 bug / 小改进 | 第三位 +1 |
 
+每次合并上游时，同时核对上游的 Android 版本码和 Focus 的安装序号。上游 0.16.1 对应 708，用于 BPX 扩展的兼容性判断和上游更新要点。它保存在 `app/build.gradle.kts` 的 `UPSTREAM_VERSION_CODE` 中。Focus 的安装包、校验文件和客户端更新使用独立的 `versionCode`，本次为 394。
+
 Focus 在上游版本后追加 `.focus.N`，用于区分同一上游版本基础上的 Focus 更新。当前源码版本为 `0.16.1.focus.1` / `versionCode 394`，基于上游 `0.16.1` 的 `5c77d2098` 提交。Focus 与上游分别维护更新渠道。
 
 安装包是否已发布，以 [Focus 最新稳定版页面](https://github.com/AIALRA-0/BiliPai_Focus/releases/latest)列出的资产为准。只有页面出现对应 APK 后，读者才能从该页面下载。

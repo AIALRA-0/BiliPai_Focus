@@ -183,7 +183,7 @@ internal fun BpxManagedAiBlock(
                         lease = lease,
                         runtime = BpxManagedAiRuntimeState(
                             hostManagedAiEnabled = !PluginSafety.paused.value,
-                            hostAppVersionCode = BuildConfig.VERSION_CODE,
+                            hostAppVersionCode = BuildConfig.UPSTREAM_VERSION_CODE,
                             installedRecord = liveRecord,
                             accountIdentity = TokenManager.accountIdentity.value,
                             consentGranted = activeAuth.granted && AiSessionRuntime.keyClearEpoch.value == startEpoch,

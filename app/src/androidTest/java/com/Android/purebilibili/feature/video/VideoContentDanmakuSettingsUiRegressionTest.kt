@@ -1,6 +1,7 @@
 package com.Android.purebilibili.feature.video
 
 import android.os.Bundle
+import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -8,15 +9,19 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.android.purebilibili.data.model.response.Owner
@@ -36,6 +41,7 @@ import com.android.purebilibili.feature.video.screen.VideoContentPrimaryActions
 import com.android.purebilibili.feature.video.screen.VideoContentSection
 import com.android.purebilibili.feature.video.screen.VideoContentUiActions
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -53,6 +59,13 @@ class VideoContentDanmakuSettingsUiRegressionTest {
         var clickedBundle: Bundle? = null
 
         composeTestRule.setContent {
+            val phoneConfiguration = Configuration(LocalConfiguration.current).apply {
+                screenWidthDp = 390
+                screenHeightDp = 844
+                smallestScreenWidthDp = 390
+                orientation = Configuration.ORIENTATION_PORTRAIT
+            }
+            CompositionLocalProvider(LocalConfiguration provides phoneConfiguration) {
             MaterialTheme {
                 Box(
                     modifier = Modifier
@@ -196,22 +209,30 @@ class VideoContentDanmakuSettingsUiRegressionTest {
                     )
                 }
             }
+            }
         }
 
-        val relatedTitleCenter = composeTestRule
-            .onNodeWithText(relatedTitle)
-            .fetchSemanticsNode()
-            .boundsInRoot
-            .center
-
+        composeTestRule.onNodeWithText(relatedTitle)
+            .performScrollTo()
+            .assertIsDisplayed()
         composeTestRule
             .onNodeWithContentDescription("弹幕设置")
             .performClick()
 
+        composeTestRule.waitForIdle()
+        val rootBounds = composeTestRule.onRoot().fetchSemanticsNode().boundsInRoot
+        val currentRelatedTitleCenter = composeTestRule
+            .onNodeWithText(relatedTitle)
+            .fetchSemanticsNode()
+            .boundsInRoot
+            .center
+        assertTrue(currentRelatedTitleCenter.x >= rootBounds.left && currentRelatedTitleCenter.x <= rootBounds.right)
+        assertTrue(currentRelatedTitleCenter.y >= rootBounds.top && currentRelatedTitleCenter.y <= rootBounds.bottom)
+
         composeTestRule
             .onRoot()
             .performTouchInput {
-                click(relatedTitleCenter)
+                click(currentRelatedTitleCenter)
             }
 
         composeTestRule.runOnIdle {

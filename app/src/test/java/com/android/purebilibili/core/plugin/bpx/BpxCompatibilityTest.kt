@@ -22,6 +22,15 @@ import kotlinx.serialization.json.addJsonObject
 
 class BpxCompatibilityTest {
     @Test
+    fun hostCompatibilityTracksTheIntegratedUpstreamIndependentlyOfApkUpgrades() {
+        val manifest = BpxManifest(id = "example.test", name = "Test", author = BpxAuthor(name = "Test"), bpxVersion = 2,
+            minAppVersionCode = BuildConfig.UPSTREAM_VERSION_CODE)
+        assertNull(BpxCompatibility.reason(manifest))
+        assertNotNull(BpxCompatibility.reason(manifest.copy(minAppVersionCode = BuildConfig.UPSTREAM_VERSION_CODE + 1)))
+        assertNotNull(BpxCompatibility.reason(manifest, installed = 684))
+    }
+
+    @Test
     fun sharedHostAndToolCases() {
         val file = listOf(File("plugins/tools/bpx-cases.json"), File("../plugins/tools/bpx-cases.json")).first { it.isFile }
         for (item in Json.parseToJsonElement(file.readText()).jsonArray) {
@@ -47,7 +56,7 @@ class BpxCompatibilityTest {
             // The static literal parser also accepts unquoted JS property names.
             val source = "globalThis.BPX = {manifest: $manifest, handlers: {}}"
             val preview = BpxOfflineCodec.parseBpxSource(source)
-            assertEquals(min != null && min <= BuildConfig.VERSION_CODE, preview.isSuccess, name)
+            assertEquals(min != null && min <= BuildConfig.UPSTREAM_VERSION_CODE, preview.isSuccess, name)
             if (min != null) {
                 val model = Json.decodeFromJsonElement(BpxManifest.serializer(), manifest)
                 assertNull(BpxCompatibility.reason(model, min), name)

@@ -354,10 +354,9 @@ private fun DynamicFocusFollowGroupSheetHost(
     viewModel: DynamicViewModel,
     onDismissRequest: () -> Unit,
 ) {
-    LaunchedEffect(visible, presentation.focusFollowings.isEmpty()) {
-        if (visible && presentation.focusFollowings.isEmpty()) {
-            viewModel.refreshFocusFollowings()
-        }
+    LaunchedEffect(visible, viewModel) {
+        // 首次进入动态页只预取一页，打开分组时再补齐其余关注。
+        if (visible) viewModel.prepareFocusFollowings()
     }
     if (visible) {
         FocusFollowGroupSheet(

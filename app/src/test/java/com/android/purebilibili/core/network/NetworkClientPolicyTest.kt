@@ -23,8 +23,14 @@ class NetworkClientPolicyTest {
         val cache = NetworkModule.okHttpClient.cache
         val expectedBudget = 32L * 1024 * 1024
 
-        requireNotNull(cache) { "Expected shared client to expose an HTTP cache" }
-        assertEquals(expectedBudget, cache.maxSize())
+        assertEquals(expectedBudget, NetworkModule.resolveApiHttpCacheBudgetBytes())
+        // JVM 测试没有应用目录。只有主进程初始化后，客户端才能创建磁盘缓存。
+        if (NetworkModule.appContext == null) {
+            assertNull(cache)
+        } else {
+            requireNotNull(cache) { "Expected a disk cache in the main app process" }
+            assertEquals(expectedBudget, cache.maxSize())
+        }
     }
 
     @Test
@@ -35,7 +41,10 @@ class NetworkClientPolicyTest {
 
         val playbackClient = NetworkModule.buildPlaybackOkHttpClient(sharedClient)
 
-        assertEquals(Proxy.NO_PROXY, playbackClient.proxy)
+        assertNull(playbackClient.proxy)
+        assertEquals(listOf(Proxy.NO_PROXY), playbackClient.proxySelector.select(
+            java.net.URI("https://upos-sz-mirrorali.bilivideo.com/upgcxcode/1/video.m4s")
+        ))
         assertEquals(sharedClient.protocols, playbackClient.protocols)
     }
 

@@ -3,11 +3,13 @@
 package com.android.purebilibili.feature.video
 
 import android.graphics.Rect
+import android.os.SystemClock
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.view.LayoutInflater
 import androidx.activity.ComponentActivity
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +36,8 @@ import com.android.purebilibili.feature.video.state.VideoPlayerState
 import com.android.purebilibili.feature.video.ui.section.VideoPlayerSection
 import com.android.purebilibili.feature.video.ui.section.VideoPlayerSectionActions
 import com.android.purebilibili.feature.video.ui.section.VideoPlayerSectionState
+import com.android.purebilibili.feature.video.screen.LargeScreenInWindowFullscreenMotionState
+import com.android.purebilibili.feature.video.screen.LocalLargeScreenInWindowFullscreenMotion
 import com.android.purebilibili.feature.video.viewmodel.VideoPlaybackUiState
 import java.util.concurrent.atomic.AtomicLong
 import com.android.purebilibili.R
@@ -195,7 +199,16 @@ class PlayerViewportResizeUiRegressionTest {
         }
         try {
             rule.setContent {
-                CompositionLocalProvider(LocalAppThemeConfig provides AppThemeConfig(liquidGlassEnabled = false)) {
+                val inWindowFullscreenMotion = remember {
+                    LargeScreenInWindowFullscreenMotionState(
+                        progress = Animatable(1f),
+                        initialReducedMotion = true,
+                    )
+                }
+                CompositionLocalProvider(
+                    LocalAppThemeConfig provides AppThemeConfig(liquidGlassEnabled = false),
+                    LocalLargeScreenInWindowFullscreenMotion provides inWindowFullscreenMotion.takeIf { useTexture },
+                ) {
                     MaterialTheme {
                         MiuixTheme {
                             NavDisplay(remember { navBackStackOf(LocalVideo) }) {
@@ -262,12 +275,15 @@ class PlayerViewportResizeUiRegressionTest {
             var inline = IntSize.Zero
             var original: PlayerView? = null
             var pausedPosition = 0L
+            if (portrait) {
+                rule.runOnUiThread { player.pause() }
+                rule.waitForIdle()
+                pausedPosition = awaitStablePausedPosition(player)
+            }
             rule.runOnIdle {
                 inline = viewport
                 original = playerView()
                 if (portrait) {
-                    player.pause()
-                    pausedPosition = player.currentPosition
                     assertTrue(original?.videoSurfaceView is SurfaceView)
                 }
             }
@@ -360,6 +376,28 @@ class PlayerViewportResizeUiRegressionTest {
                 )
             }
         }
+    }
+
+    private fun awaitStablePausedPosition(player: ExoPlayer): Long {
+        var previousPosition = Long.MIN_VALUE
+        var stableSamples = 0
+        var currentPosition = 0L
+        val deadline = SystemClock.elapsedRealtime() + 1_500L
+        while (stableSamples < 2 && SystemClock.elapsedRealtime() < deadline) {
+            rule.runOnIdle {
+                assertFalse("Player must finish pausing before the baseline is recorded", player.isPlaying)
+                currentPosition = player.currentPosition
+            }
+            if (currentPosition == previousPosition) {
+                stableSamples++
+            } else {
+                previousPosition = currentPosition
+                stableSamples = 0
+            }
+            if (stableSamples < 2) SystemClock.sleep(16L)
+        }
+        assertTrue("Paused playback position must settle before fullscreen resize", stableSamples >= 2)
+        return currentPosition
     }
 
     @Composable

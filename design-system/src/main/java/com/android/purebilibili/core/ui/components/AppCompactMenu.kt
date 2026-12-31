@@ -24,6 +24,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -136,7 +137,10 @@ fun AppCompactMenuItem(
             enabled = enabled,
             modifier = menuModifier
                 .fillMaxWidth()
-                .semantics(mergeDescendants = true) { this.selected = selected },
+                .semantics(mergeDescendants = true) {
+                    this.selected = selected
+                    if (!enabled) disabled()
+                },
             color = Color.Transparent,
             contentColor = contentColor,
         ) {

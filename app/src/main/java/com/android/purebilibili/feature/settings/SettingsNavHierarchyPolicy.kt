@@ -11,6 +11,7 @@ internal val SETTINGS_SUBTREE_ROUTE_BASES: Set<String> = setOf(
     SETTINGS_ROUTE_BASE,
     SETTINGS_CATEGORY_ROUTE_BASE,
     "settings_assistant",
+    "focus_settings",
     SETTINGS_SEARCH_ROUTE_BASE,
     "settings_section",
     "appearance_settings",
@@ -155,6 +156,7 @@ internal fun resolveSettingsNavDepth(routeBase: String?): Int {
         SETTINGS_ROUTE_BASE -> 0
         SETTINGS_CATEGORY_ROUTE_BASE,
         "settings_assistant",
+        "focus_settings",
         SETTINGS_SEARCH_ROUTE_BASE -> 1
         in SETTINGS_DEPTH2_ROUTE_BASES -> 2
         in SETTINGS_DEPTH3_ROUTE_BASES -> 3
@@ -169,6 +171,7 @@ internal fun resolveSettingsNavParentRoute(childRoute: String?): String? {
         SETTINGS_ROUTE_BASE -> null
         SETTINGS_CATEGORY_ROUTE_BASE,
         "settings_assistant",
+        "focus_settings",
         SETTINGS_SEARCH_ROUTE_BASE -> SETTINGS_ROUTE_BASE
         "animation_settings" -> SETTINGS_ROUTE_BASE
         in SETTINGS_DEPTH2_ROUTE_BASES -> SETTINGS_CATEGORY_ROUTE_BASE
@@ -217,6 +220,7 @@ internal fun isSettingsNavHierarchyTransition(
         return true
     }
     if (normalizedParent == "settings_assistant" && normalizedChild == "builtin_plugin_settings") return true
+    if (normalizedChild == "focus_settings" && normalizedParent == SETTINGS_SEARCH_ROUTE_BASE) return true
     if (normalizedChild == "settings_section") {
         return normalizedParent in SETTINGS_DIRECT_REACH_PARENTS || normalizedParent in SETTINGS_DEPTH2_ROUTE_BASES
     }

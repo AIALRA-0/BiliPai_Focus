@@ -153,6 +153,30 @@ class ViewPointSegmentBarPolicyTest {
     }
 
     @Test
+    fun displayRanges_floorShortChapterAndKeepVisibleGapAligned() {
+        val segments = normalizeViewPointSegments(
+            viewPoints = listOf(
+                point(from = 1, to = 3, content = "短章节"),
+                point(from = 10, to = 120, content = "后续章节"),
+            ),
+            durationMs = 120_000L,
+        )
+
+        val ranges = resolveViewPointSegmentDisplayRanges(
+            segments = segments,
+            durationMs = 120_000L,
+            barWidthPx = 320f,
+            minChipWidthPx = 28f,
+        )
+
+        assertEquals(segments.size, ranges.size)
+        assertEquals(28f, ranges[0].endPx - ranges[0].startPx, 0.001f)
+        assertTrue(ranges[0].startPx > 0f)
+        assertTrue(ranges[1].startPx > ranges[0].endPx)
+        assertEquals(320f, ranges[1].endPx, 0.001f)
+    }
+
+    @Test
     fun layoutMode_usesProportionalWhenSegmentsFitComfortably() {
         val segments = listOf(
             NormalizedViewPointSegment(fromMs = 0, toMs = 20_000, content = "开场"),

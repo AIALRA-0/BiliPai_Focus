@@ -79,20 +79,26 @@ adb_cmd shell input keyevent 3 >/dev/null
 adb_cmd shell am start -W -n "$PKG/$ACTIVITY" | grep -q 'Status: ok'
 sleep "$WARMUP_SECONDS"
 
-SIZE_LINE="$(adb_cmd shell wm size | tr -d '\r' | tail -n1)"
-SIZE="${SIZE_LINE##*: }"
-WIDTH="${SIZE%x*}"
-HEIGHT="${SIZE#*x}"
-if [[ -z "$WIDTH" || -z "$HEIGHT" || "$WIDTH" == "$SIZE" ]]; then
-  WIDTH=1080
-  HEIGHT=2400
+# 多屏设备的第一块屏幕可能是虚拟显示。只使用默认屏幕当前的逻辑宽高。
+SIZE="$(adb_cmd shell dumpsys window displays | tr -d '\r' | awk '
+  /Display: mDisplayId=/ { active = ($0 ~ /mDisplayId=0([^0-9]|$)/) }
+  active && !size && match($0, /cur=[0-9]+x[0-9]+/) { size = substr($0, RSTART+4, RLENGTH-4) }
+  END { print size }
+')"
+if [[ -z "$SIZE" ]]; then
+  SIZE="$(adb_cmd shell wm size | tr -d '\r' | awk '/size:/{size=$NF} END {print size}')"
+  rotation="$(adb_cmd shell dumpsys input | tr -d '\r' | awk '
+    /SurfaceOrientation:/ && !found { angle = $2; found = 1 }
+    /displayId=0,/ && match($0, /orientation=[0-3]/) { angle = substr($0, RSTART+12, 1); found = 1 }
+    END { if (found) print angle }
+  ')"
+  [[ "$rotation" =~ ^[0-3]$ ]] || { echo "Unable to resolve display rotation" >&2; exit 1; }
+  if [[ "$rotation" == 1 || "$rotation" == 3 ]]; then SIZE="$(echo "$SIZE" | awk -Fx '{print $2"x"$1}')"; fi
 fi
-
-# wm size 使用自然方向，平板横放时需要按当前窗口调整滑动轨迹。
-rotation="$(adb_cmd shell dumpsys input | tr -d '\r' | awk '/SurfaceOrientation:/{print $2; exit}')"
-if [[ "$rotation" == "1" || "$rotation" == "3" ]]; then
-  read -r WIDTH HEIGHT <<< "$HEIGHT $WIDTH"
-fi
+[[ "$SIZE" =~ ^([1-9][0-9]*)x([1-9][0-9]*)$ ]] || { echo "Invalid display size" >&2; exit 1; }
+WIDTH="${BASH_REMATCH[1]}"
+HEIGHT="${BASH_REMATCH[2]}"
+echo "Using display 0 at $SIZE"
 X=$((WIDTH / 2))
 Y_START=$((HEIGHT * 7 / 10))
 Y_END=$((HEIGHT * 3 / 10))

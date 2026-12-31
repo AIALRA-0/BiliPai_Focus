@@ -791,7 +791,11 @@ private fun normalizeRegionName(value: String): String {
         .removeSuffix("市")
 }
 
-internal fun rewriteBilivideoHost(url: String, newHost: String): String? =
-    CdnUrlClassifier.rewriteHost(url, newHost)
+internal fun rewriteBilivideoHost(url: String, newHost: String): String? {
+    // 外部媒体地址可能与 UPOS 同路径，不能把它的请求参数转交给地区镜像。
+    val host = CdnUrlClassifier.hostOf(url)
+    if (!CdnUrlClassifier.isTrustedMediaHost(host) && CdnUrlClassifier.extractSzbdydUpstreamHost(url) == null) return null
+    return CdnUrlClassifier.rewriteHost(url, newHost)
+}
 
 internal fun hostFromCdnUrl(url: String): String = CdnUrlClassifier.hostOf(url)

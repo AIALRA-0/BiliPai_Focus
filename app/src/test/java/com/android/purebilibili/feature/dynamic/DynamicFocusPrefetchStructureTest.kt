@@ -78,9 +78,15 @@ class DynamicFocusPrefetchStructureTest {
         val source = loadSource("app/src/main/java/com/android/purebilibili/feature/dynamic/DynamicScreen.kt")
         val topBarSource = loadSource("app/src/main/java/com/android/purebilibili/feature/dynamic/components/DynamicTopBar.kt")
 
-        assertTrue(source.contains("onFocusFollowGroupClick = { showFocusFollowGroupSheet = true }"))
         assertTrue(source.contains("FocusFollowGroupSheet("))
-        assertTrue(topBarSource.contains("contentDescription = \"关注分组过滤设置\""))
+        assertEquals(2, source.split("onFocusFollowGroupClick = { showFocusFollowGroupSheet = true }").size - 1)
+        assertTrue(topBarSource.contains("contentDescription = \"关注分组管理\""))
+        assertTrue(topBarSource.contains("onClick = onFocusFollowGroupClick"))
+        assertTrue(source.contains("if (visible) viewModel.prepareFocusFollowings()"))
+        val viewModel = loadSource("app/src/main/java/com/android/purebilibili/feature/dynamic/DynamicViewModel.kt")
+        assertTrue(viewModel.contains("fun prepareFocusFollowings() = requestCompleteFollowingsLoad()"))
+        assertTrue(viewModel.contains("completeFollowingsLoadRequested = true"))
+        assertTrue(viewModel.contains("loadAllFollowings(force = true, pageLimit = null)"))
     }
 
     @Test
@@ -96,7 +102,10 @@ class DynamicFocusPrefetchStructureTest {
         assertTrue(pagePresentation.contains("focusFollowGroupConfig"))
         assertTrue(pagePresentation.contains("focusFollowGroupFilteringEnabled"))
         assertTrue(pagePresentation.contains("withFocusFollowGroupFilter("))
-        assertTrue(sidebarBranch.contains("filteredItems = pagePresentation.items"))
+        assertTrue(pagePresentation.contains("val pageFilteredItems = remember("))
+        assertTrue(pagePresentation.contains("filterDynamicFeedItems("))
+        assertTrue(pagePresentation.contains("items = pagePresentation.items"))
+        assertTrue(sidebarBranch.contains("filteredItems = pageFilteredItems"))
     }
 
     @Test

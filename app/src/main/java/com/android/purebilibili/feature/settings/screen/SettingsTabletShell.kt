@@ -2,6 +2,8 @@ package com.android.purebilibili.feature.settings.screen
 
 import com.android.purebilibili.core.ui.rememberAppBackIcon
 import com.android.purebilibili.feature.settings.SettingsFunctionIcon
+import com.android.purebilibili.feature.settings.SettingsSearchTarget
+import com.android.purebilibili.feature.settings.settingsDestinationCopy
 import com.android.purebilibili.core.theme.LocalAppUiStyle
 import com.android.purebilibili.core.theme.AppUiStyle
 import androidx.compose.foundation.focusGroup
@@ -92,6 +94,8 @@ fun SettingsTabletShell(
     onCategoryClick: (SettingsRootCategory) -> Unit,
     onBack: () -> Unit,
     onSearchOpen: () -> Unit,
+    onFocusSettingsClick: () -> Unit,
+    isFocusActive: Boolean,
     modifier: Modifier = Modifier,
     isSearchActive: Boolean = false,
     isNestedInCategory: Boolean = false,
@@ -102,7 +106,7 @@ fun SettingsTabletShell(
         resolveSettingsTabletLayoutPolicy(widthDp = windowWidthDp)
     }
     val categories = remember { resolveSettingsRootCategoryOrder() }
-    val isDetailActive = shouldRenderSettingsTabletDetailPane(
+    val isDetailActive = isFocusActive || shouldRenderSettingsTabletDetailPane(
         selectedCategory = selectedCategory,
         isSearchActive = isSearchActive,
     )
@@ -260,6 +264,33 @@ fun SettingsTabletShell(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = contentPadding,
                     ) {
+                        item(key = "focus_settings") {
+                            val copy = settingsDestinationCopy(SettingsSearchTarget.FOCUS_SETTINGS)
+                            val visual = rememberSettingsEntryVisual(SettingsSearchTarget.FOCUS_SETTINGS)
+                            AppNavigationDrawerItem(
+                                label = {
+                                    Column {
+                                        AppText(copy.title, fontWeight = FontWeight.Medium)
+                                        AppText(
+                                            text = copy.summary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = AppContentColors.secondaryText(),
+                                            maxLines = 2,
+                                        )
+                                    }
+                                },
+                                selected = isFocusActive,
+                                onClick = { if (!isFocusActive) onFocusSettingsClick() },
+                                icon = {
+                                    SettingsFunctionIcon(
+                                        title = copy.title,
+                                        imageVector = visual.icon,
+                                        painter = visual.iconResId?.let { androidx.compose.ui.res.painterResource(it) },
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                         itemsIndexed(categories, key = { _, category -> category.name }, contentType = { _, _ -> "settings_category" }) { index, category ->
                             val visual = rememberSettingsEntryVisual(category.searchTarget)
                             val effectiveIconTint = rememberAdaptivePreferenceIconContainerColor(

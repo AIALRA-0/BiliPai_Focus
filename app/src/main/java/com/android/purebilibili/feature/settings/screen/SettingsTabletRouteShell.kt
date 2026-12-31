@@ -71,6 +71,7 @@ internal fun SettingsTabletNavEntryShell(
                     }
                 },
                 onSearchOpen = { onPushKey(BiliPaiNavKey.SettingsSearch) },
+                onFocusSettingsClick = { onPushKey(BiliPaiNavKey.FocusSettings) },
                 defaultTabletDetailContent = defaultTabletDetailContent,
                 phoneContent = content,
             )
@@ -84,6 +85,7 @@ internal fun SettingsTabletRouteShell(
     onBack: () -> Unit,
     onCategoryClick: (SettingsRootCategory) -> Unit,
     onSearchOpen: () -> Unit,
+    onFocusSettingsClick: () -> Unit,
     defaultTabletDetailContent: (@Composable () -> Unit)? = null,
     phoneContent: @Composable () -> Unit,
 ) {
@@ -108,6 +110,8 @@ internal fun SettingsTabletRouteShell(
             onCategoryClick = onCategoryClick,
             onBack = onBack,
             onSearchOpen = onSearchOpen,
+            onFocusSettingsClick = onFocusSettingsClick,
+            isFocusActive = key == BiliPaiNavKey.FocusSettings,
             isSearchActive = isSettingsSearchNavKey(key) || key == BiliPaiNavKey.SettingsAssistant,
             isNestedInCategory = isNestedInCategory,
             rightPane = {

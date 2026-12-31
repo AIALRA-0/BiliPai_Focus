@@ -207,7 +207,10 @@ class SearchLandingUiPolicyTest {
             .replace(Regex("\\s+"), " ")
 
         assertTrue(source.contains("resolveVisibleSearchLandingSectionOrder("))
-        assertTrue(source.contains("visibleSectionOrder.forEach { section ->"))
+        assertTrue(source.contains("visibleSections.forEachIndexed { index, section ->"))
+        assertTrue(source.contains("if (showHotSection) item { TrendingSection() }"))
+        assertTrue(source.contains("if (showDiscoverSection) item { DiscoverSection() }"))
+        assertTrue(source.contains("if (showHistorySection) LazyColumn("))
         assertTrue(policySource.contains("internal fun resolveVisibleSearchLandingSectionOrder("))
         assertTrue(policySource.contains("SearchLandingSection.TRENDING -> showHotSection"))
         assertTrue(policySource.contains("SearchLandingSection.HISTORY -> showHistorySection"))

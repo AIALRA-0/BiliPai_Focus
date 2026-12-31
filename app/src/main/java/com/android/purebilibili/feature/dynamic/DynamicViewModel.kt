@@ -148,12 +148,12 @@ internal fun resolveDynamicStartupLoadPlan(): DynamicStartupLoadPlan {
         loadLiveStatusImmediately = true,
         loadFollowingsImmediately = false,
         followingsHydrationDelayMs = 1_200L,
-        initialFollowingsPageLimit = 1
+        initialFollowingsPageLimit = resolveDynamicFollowingsPageLimit(isStartupHydration = true)
     )
 }
 
 internal fun resolveDynamicFollowingsPageLimit(isStartupHydration: Boolean): Int {
-    return if (isStartupHydration) 1 else 3
+    return if (isStartupHydration) 1 else Int.MAX_VALUE
 }
 
 internal fun hasLoadedAllDynamicFollowings(
@@ -871,7 +871,8 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             // UID 来自当前账号身份；/nav 由本人资料刷新统一请求并更新头像缓存。
             val myMid = activeAccountIdentity.mid ?: return
             
-            val maxPages = pageLimit?.coerceAtLeast(1) ?: Int.MAX_VALUE
+            val maxPages = pageLimit?.coerceAtLeast(1)
+                ?: resolveDynamicFollowingsPageLimit(isStartupHydration = false)
             // 首轮可限制一页；进入 UP 模式后按接口 total 拉完整关注列表。
             val allFollowings = mutableListOf<FollowingUser>()
             var reachedEnd = false
@@ -908,8 +909,9 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             isFollowingsLoading = false
             _authorSearchLoading.value = false
             _isFocusFollowingsLoading.value = false
-            if (completeFollowingsLoadRequested && !followingsFullyLoaded) {
-                completeFollowingsLoadRequested = false
+            val shouldComplete = completeFollowingsLoadRequested && !followingsFullyLoaded
+            completeFollowingsLoadRequested = false
+            if (shouldComplete && accountScope.coroutineContext[Job]?.isActive == true) {
                 launchAccount {
                     loadAllFollowings(force = true, pageLimit = null)
                 }
@@ -933,12 +935,14 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         requestCompleteFollowingsLoad()
     }
 
+    fun prepareFocusFollowings() = requestCompleteFollowingsLoad()
+
     fun refreshFocusFollowings() {
-        launchAccount { loadAllFollowings(force = true) }
+        requestCompleteFollowingsLoad(force = true)
     }
 
-    private fun requestCompleteFollowingsLoad() {
-        if (followingsFullyLoaded) return
+    private fun requestCompleteFollowingsLoad(force: Boolean = false) {
+        if (followingsFullyLoaded && !force) return
         if (isFollowingsLoading) {
             completeFollowingsLoadRequested = true
             return

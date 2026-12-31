@@ -100,6 +100,15 @@ jobs:
             --tests 'com.android.purebilibili.feature.settings.FocusSettingsScreenPolicyTest' \
             --tests 'com.android.purebilibili.feature.settings.FocusTopTabAvailabilityTest' \
             --tests 'com.android.purebilibili.feature.plugin.CdnPlaybackDataSourceTest' \
+            --tests 'com.android.purebilibili.feature.plugin.CdnStrictCustomModeTest' \
+            --tests 'com.android.purebilibili.feature.plugin.CdnRegionPolicyTest' \
+            --tests 'com.android.purebilibili.feature.search.SearchLandingUiPolicyTest' \
+            --tests 'com.android.purebilibili.feature.search.SearchHotVisibilityPolicyTest' \
+            --tests 'com.android.purebilibili.feature.dynamic.DynamicFocusPrefetchStructureTest' \
+            --tests 'com.android.purebilibili.feature.dynamic.DynamicStartupPolicyTest' \
+            --tests 'com.android.purebilibili.data.model.VideoLoadErrorTest' \
+            --tests 'com.android.purebilibili.core.plugin.bpx.BpxCompatibilityTest' \
+            --tests 'com.android.purebilibili.feature.video.ui.overlay.ViewPointSegmentBarPolicyTest' \
             --tests 'com.android.purebilibili.feature.video.viewmodel.PlaybackStallRecoveryPolicyTest' \
             --tests 'com.android.purebilibili.feature.video.viewmodel.PlaybackCdnFallbackPolicyTest' \
             --tests 'com.android.purebilibili.navigation3.BiliPaiProgrammaticBackDispatcherTest' \

@@ -17,7 +17,7 @@ internal object BpxCompatibility {
         else -> null
     }
 
-    fun reason(manifest: BpxManifest, installed: Int = BuildConfig.VERSION_CODE): String? {
+    fun reason(manifest: BpxManifest, installed: Int = BuildConfig.UPSTREAM_VERSION_CODE): String? {
         val protocol = manifest.bpxVersion
         if (protocol !in 1..CURRENT) return "不支持 BPX v$protocol，当前支持 v1 至 v$CURRENT，请检查扩展或更新 BiliPai"
         val floor = when {
@@ -33,7 +33,7 @@ internal object BpxCompatibility {
         reason(manifest)?.let { throw IllegalArgumentException(it) }
     }
 
-    fun reason(entry: BpxRegistryExtensionEntry, installed: Int = BuildConfig.VERSION_CODE): String? =
+    fun reason(entry: BpxRegistryExtensionEntry, installed: Int = BuildConfig.UPSTREAM_VERSION_CODE): String? =
         buildError(entry.minAppVersionCode, installed)
             ?: if ("comment.composer" in entry.slots) buildError(COMPOSER_BUILD, installed) else null
 

@@ -8,9 +8,20 @@ import org.junit.Test
 
 class CdnStrictCustomModeTest {
     private val originalCandidates = buildPlaybackCdnCandidates(
-        videoUrls = listOf("https://original.bilivideo.com/video.m4s?token=1"),
-        audioUrls = listOf("https://original.bilivideo.com/audio.m4s?token=1")
+        videoUrls = listOf("https://original.bilivideo.com/upgcxcode/1/video.m4s?token=1"),
+        audioUrls = listOf("https://original.bilivideo.com/upgcxcode/1/audio.m4s?token=1")
     )
+
+    @Test
+    fun pathsOutsideTheMediaDirectoryAreNotPortableToARegionMirror() {
+        val originals = buildPlaybackCdnCandidates(
+            videoUrls = listOf("https://original.bilivideo.com/video.m4s"),
+            audioUrls = listOf("https://original.bilivideo.com/audio.m4s"),
+        )
+        val region = rewritePlaybackCdnCandidatesForRegion(originals, listOf("upos-sz-mirrorcosov.bilivideo.com"))
+        assertTrue(region.isEmpty())
+        assertEquals(originals, selectPlaybackCdnCandidatesForMode(emptyList(), region, originals, true, emptyMap()))
+    }
 
     private val customCandidates = rewritePlaybackCdnCandidatesForCustomRules(
         candidates = originalCandidates,

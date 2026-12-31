@@ -34,6 +34,7 @@ import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.theme.LocalAppUiStyle
 import com.android.purebilibili.feature.home.components.HomeHeader
 import com.android.purebilibili.navigation3.BiliPaiNavKey
+import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -297,7 +298,7 @@ class HomeScrollLayoutUiRegressionTest {
         lateinit var pager: PagerState
         lateinit var scope: CoroutineScope
         lateinit var connection: NestedScrollConnection
-        var switchChecked = false
+        val switchChecked = AtomicBoolean(false)
         rule.setContent {
             pager = rememberPagerState(pageCount = { 2 })
             scope = rememberCoroutineScope()
@@ -344,11 +345,11 @@ class HomeScrollLayoutUiRegressionTest {
                 refreshByPage[1].value = true
                 connection.onPreScroll(Offset(0f, -10f), NestedScrollSource.UserInput)
                 assertEquals(0f, headerOffset.floatValue, 0f)
-                switchChecked = true
+                switchChecked.set(true)
             }
         }
-        rule.waitForIdle()
-        rule.runOnIdle { assertTrue(switchChecked) }
+        rule.waitUntil(timeoutMillis = 5_000) { switchChecked.get() }
+        rule.runOnIdle { assertTrue(switchChecked.get()) }
     }
 
 }

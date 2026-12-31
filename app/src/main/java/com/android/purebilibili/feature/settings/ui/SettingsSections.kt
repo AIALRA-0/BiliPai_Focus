@@ -279,6 +279,16 @@ internal fun SettingsRootCategoryListSection(
     val focusVisual = rememberSettingsEntryVisual(SettingsSearchTarget.FOCUS_SETTINGS)
     val donateVisual = rememberSettingsEntryVisual(SettingsSearchTarget.DONATE)
     SettingsCardGroup {
+        SettingsRootCategoryRow(
+            title = "Focus 专属",
+            subtitle = "管理关注分组过滤与历史清空入口",
+            icon = focusVisual.icon,
+            iconPainter = focusVisual.iconResId?.let { painterResource(id = it) },
+            iconTint = siblingTints[categories.size],
+            iconSizeDp = focusVisual.iconSizeDp,
+            onClick = onFocusSettingsClick,
+        )
+        SettingsAdaptiveDivider()
         categories.forEachIndexed { index, category ->
             val visual = rememberSettingsEntryVisual(category.searchTarget)
             val defaultSubtitle = stringResource(category.subtitleResource())
@@ -329,16 +339,6 @@ internal fun SettingsRootCategoryListSection(
             }
             SettingsAdaptiveDivider()
         }
-        SettingsRootCategoryRow(
-            title = "Focus 专属",
-            subtitle = "管理关注分组过滤与历史清空入口",
-            icon = focusVisual.icon,
-            iconPainter = focusVisual.iconResId?.let { painterResource(id = it) },
-            iconTint = siblingTints[categories.size],
-            iconSizeDp = focusVisual.iconSizeDp,
-            onClick = onFocusSettingsClick,
-        )
-        SettingsAdaptiveDivider()
         DonationDialogOrigin {
             SettingsRootCategoryRow(
                 title = settingsDestinationCopy(SettingsSearchTarget.DONATE).title,

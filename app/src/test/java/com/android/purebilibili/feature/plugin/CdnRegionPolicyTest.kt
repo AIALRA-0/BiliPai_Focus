@@ -262,8 +262,10 @@ class CdnRegionPolicyTest {
         assertEquals(
             listOf(
                 "upos-hz-mirrorakam.akamaized.net",
+                "upos-sz-mirrorcf1ov.bilivideo.com",
                 "upos-sz-mirroraliov.bilivideo.com",
-                "upos-sz-mirrorcosov.bilivideo.com"
+                "upos-sz-mirrorcosov.bilivideo.com",
+                "upos-sz-mirrorhwov.bilivideo.com"
             ),
             catalog["海外"]
         )

@@ -244,6 +244,8 @@ android {
         // 规范：docs/wiki/VERSIONING.md · 更新日志：CHANGELOG.md
         versionCode = 394
         versionName = "0.16.1.focus.1"
+        // 扩展协议和更新要点使用所合入的上游版本码。系统安装与 Focus 更新仍按 versionCode 比较。
+        buildConfigField("int", "UPSTREAM_VERSION_CODE", "708")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

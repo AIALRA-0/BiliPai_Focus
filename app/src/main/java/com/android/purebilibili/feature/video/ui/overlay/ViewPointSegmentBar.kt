@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
@@ -16,12 +17,18 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalDensity
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.util.HapticType
 import com.android.purebilibili.core.util.rememberHapticFeedback
@@ -49,7 +56,7 @@ fun ViewPointSegmentBar(
     onTogglePosition: (() -> Unit)? = null,
 ) {
     val selectionHaptic = rememberHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.PLAYER_SEEK)
-    val latestOnSeek by rememberUpdatedState(onSeek)
+    val latestOnSeekState = rememberUpdatedState(onSeek)
     val latestPosition = rememberUpdatedState(currentPositionMs)
     val latestPositionProvider = rememberUpdatedState(positionProvider)
     val displayedPosition = remember {
@@ -79,6 +86,40 @@ fun ViewPointSegmentBar(
             )
         }
     }
+    val minChipWidthPx = with(LocalDensity.current) { ViewPointSegmentBarMinChipWidth.toPx() }
+    val chapterDescription = remember(segments) {
+        segments.joinToString(separator = "、") { it.content }
+    }
+    val latestOnChapterListClickState = rememberUpdatedState(onChapterListClick)
+    val chapterActions = remember(segments, onChapterListClick != null) {
+        if (segments.size <= 32) segments.map { segment ->
+            CustomAccessibilityAction(label = "跳转到" + segment.content) {
+                if (findViewPointSegmentAt(segments, displayedPosition()) != segment) {
+                    selectionHaptic(HapticType.LIGHT)
+                }
+                latestOnSeekState.value(segment.seekStartMs)
+                true
+            }
+        } else if (onChapterListClick != null) {
+            listOf(
+                CustomAccessibilityAction(label = "打开章节列表") {
+                    latestOnChapterListClickState.value?.invoke()
+                    latestOnChapterListClickState.value != null
+                },
+            )
+        } else {
+            emptyList()
+        }
+    }
+    val barWidthPxState = remember { mutableIntStateOf(0) }
+    val displayRanges = remember(segments, durationMs, barWidthPxState.intValue, minChipWidthPx) {
+        resolveViewPointSegmentDisplayRanges(
+            segments = segments,
+            durationMs = durationMs,
+            barWidthPx = barWidthPxState.intValue.toFloat(),
+            minChipWidthPx = minChipWidthPx,
+        )
+    }
 
     val accentColor = AppContentColors.accent()
     val barBackgroundColor = Color(0xFF757575).copy(alpha = 0.45f)
@@ -93,24 +134,35 @@ fun ViewPointSegmentBar(
         modifier = modifier
             .fillMaxWidth()
             .height(ViewPointSegmentBarDefaultHeight)
+            .onSizeChanged { barWidthPxState.intValue = it.width }
             .then(
                 if (interactive) {
-                    Modifier.pointerInput(segments, durationMs) {
+                    Modifier.pointerInput(segments, durationMs, displayRanges) {
                         detectTapGestures { tapOffset ->
                             if (size.width <= 0) return@detectTapGestures
-                            val tapFraction = (tapOffset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                            val tapMs = (tapFraction * durationMs).toLong()
-                            val target = findViewPointSegmentAt(segments, tapMs) ?: return@detectTapGestures
+                            val rangeIndex = displayRanges.indexOfFirst {
+                                tapOffset.x >= it.startPx && tapOffset.x < it.endPx
+                            }
+                            val target = segments.getOrNull(rangeIndex)
+                                ?: run {
+                                    val tapFraction = (tapOffset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                    findViewPointSegmentAt(segments, (tapFraction * durationMs).toLong())
+                                }
+                                ?: return@detectTapGestures
                             if (findViewPointSegmentAt(segments, displayedPosition()) != target) {
                                 selectionHaptic(HapticType.LIGHT)
                             }
-                            latestOnSeek(target.seekStartMs)
+                            latestOnSeekState.value(target.seekStartMs)
                         }
                     }
                 } else {
                     Modifier
                 }
             )
+            .semantics {
+                contentDescription = chapterDescription
+                if (interactive) customActions = chapterActions
+            }
             .drawBehind {
                 val width = size.width
                 val height = size.height
@@ -123,14 +175,12 @@ fun ViewPointSegmentBar(
                 val dividerWidthPx = 1.dp.toPx()
                 val dividerInsetPx = (dividerGapPx - dividerWidthPx) / 2f
                 val playheadWidthPx = 1.5.dp.toPx()
-                val durationFloat = durationMs.toFloat()
                 val currentPosMs = displayedPosition().coerceIn(0L, durationMs)
                 val activeIndex = findViewPointSegmentIndexAt(segments, currentPosMs)
-                var prevEnd = 0f
-
                 segments.forEachIndexed { index, segment ->
-                    val startX = maxOf(prevEnd, (segment.fromMs / durationFloat).coerceIn(0f, 1f) * width)
-                    val endX = (segment.toMs / durationFloat).coerceIn(0f, 1f) * width
+                    val range = displayRanges[index]
+                    val startX = range.startPx
+                    val endX = range.endPx
                     val segmentWidth = (endX - startX).coerceAtLeast(0f)
                     val isActiveSegment = index == activeIndex
                     val fillFraction = resolveViewPointSegmentFillFraction(
@@ -209,8 +259,64 @@ fun ViewPointSegmentBar(
                         }
                     }
 
-                    prevEnd = endX + dividerGapPx
                 }
             },
     )
+}
+
+internal data class ViewPointSegmentDisplayRange(
+    val startPx: Float,
+    val endPx: Float,
+)
+
+/**
+ * Gives an isolated short chapter a readable hit area while proportionally shrinking the
+ * remaining timeline and preserving every real time gap between chapters.
+ */
+internal fun resolveViewPointSegmentDisplayRanges(
+    segments: List<NormalizedViewPointSegment>,
+    durationMs: Long,
+    barWidthPx: Float,
+    minChipWidthPx: Float,
+): List<ViewPointSegmentDisplayRange> {
+    if (segments.isEmpty() || durationMs <= 0L || barWidthPx <= 0f) {
+        return segments.map { ViewPointSegmentDisplayRange(0f, 0f) }
+    }
+    val shouldFloor = shouldFloorShortViewPointChips(
+        segments = segments,
+        durationMs = durationMs,
+        barWidthPx = barWidthPx,
+        minChipWidthPx = minChipWidthPx,
+        flooredShareLimit = 0.45f,
+    )
+    if (!shouldFloor) {
+        return segments.map { segment ->
+            ViewPointSegmentDisplayRange(
+                startPx = (segment.fromMs.toFloat() / durationMs) * barWidthPx,
+                endPx = (segment.toMs.toFloat() / durationMs) * barWidthPx,
+            )
+        }
+    }
+
+    val shortSegments = segments.filter {
+        (it.toMs - it.fromMs).toFloat() / durationMs * barWidthPx < minChipWidthPx
+    }
+    val flooredWidth = minChipWidthPx * shortSegments.size
+    val remainingDurationMs = (durationMs - shortSegments.sumOf { it.toMs - it.fromMs })
+        .coerceAtLeast(1L)
+    val remainingWidthPxPerMs = (barWidthPx - flooredWidth).coerceAtLeast(0f) /
+        remainingDurationMs.toFloat()
+    val shortSegmentsByIdentity = shortSegments.toSet()
+    var timeCursorMs = 0L
+    var xCursorPx = 0f
+    return segments.map { segment ->
+        val gapMs = (segment.fromMs - timeCursorMs).coerceAtLeast(0L)
+        xCursorPx += gapMs * remainingWidthPxPerMs
+        val startPx = xCursorPx
+        val idealWidthPx = (segment.toMs - segment.fromMs) * remainingWidthPxPerMs
+        val segmentWidthPx = if (segment in shortSegmentsByIdentity) minChipWidthPx else idealWidthPx
+        xCursorPx += segmentWidthPx
+        timeCursorMs = segment.toMs
+        ViewPointSegmentDisplayRange(startPx, xCursorPx)
+    }
 }

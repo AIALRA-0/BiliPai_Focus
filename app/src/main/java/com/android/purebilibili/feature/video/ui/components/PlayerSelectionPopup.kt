@@ -154,7 +154,10 @@ fun PlayerSelectionPopup(
                 Column(modifier = menuModifier.verticalScroll(scrollState)) { content() }
             },
         )
-    } else if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
+    } else if (
+        LocalAppUiStyle.current == AppUiStyle.MIUIX ||
+        placement == PlayerListPopupPlacement.ANCHOR_END
+    ) {
         // 和倍速 / 画面比例菜单一致的行为：点菜单外收起菜单，且这一下点击被遮罩吃掉、
         // 不穿透给下层按钮（否则会出现"关闭又被同一个点击重新打开"的闪烁）。
         // 做法：Popup 内容铺满全屏 —— 一层透明遮罩负责消费点击并关闭，菜单本身叠在其上。

@@ -165,15 +165,21 @@ class PlayerControlsUiRegressionTest {
             }
         }
 
-        val shortChapter = rule.onNodeWithText("短章节").assertIsDisplayed()
-        shortChapter.performTouchInput { click(center) }
+        val chapterBar = rule.onNodeWithTag("player_viewpoint_segments").assertIsDisplayed()
+        chapterBar.assertContentDescriptionContains("短章节", substring = true)
+        chapterBar.performTouchInput {
+            click(Offset(width * (2f / 120f), center.y))
+        }
         rule.runOnIdle {
             assertEquals(listOf(1_000L), chapterSeeks)
             assertTrue(trackSeeks.isEmpty())
         }
 
-        shortChapter.performTouchInput {
-            swipe(center, Offset(center.x + width * 2f, center.y))
+        rule.onNodeWithTag("player_progress").performTouchInput {
+            swipe(
+                start = Offset(width * 0.15f, center.y),
+                end = Offset(width * 0.85f, center.y),
+            )
         }
         rule.runOnIdle {
             assertEquals(listOf(1_000L), chapterSeeks)
@@ -237,8 +243,8 @@ class PlayerControlsUiRegressionTest {
                         val mode = "$uiStyle glass=$useGlass fullscreen=$isFullscreen viewport=$dimensions"
                         assertEquals("$mode target x", host.center.x, target.center.x, 1f)
                         assertEquals("$mode target y", expectedCenterY, target.center.y, 1f)
-                        assertEquals("$mode glyph x", host.center.x, glyph.center.x, 1f)
-                        assertEquals("$mode glyph y", expectedCenterY, glyph.center.y, 1f)
+                        assertEquals("$mode glyph x", target.center.x, glyph.center.x, 1f)
+                        assertEquals("$mode glyph y", target.center.y, glyph.center.y, 1f)
                     }
                 }
             }
