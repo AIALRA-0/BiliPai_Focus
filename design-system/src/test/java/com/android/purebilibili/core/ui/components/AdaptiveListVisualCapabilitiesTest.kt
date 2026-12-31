@@ -21,12 +21,12 @@ class AdaptiveListVisualCapabilitiesTest {
     }
 
     @Test
-    fun `miuix capabilities use native action affordance and dense metrics`() {
+    fun `miuix capabilities use the native action affordance and 56dp preference rows`() {
         val capabilities = resolveAdaptiveListVisualCapabilities(AppUiStyle.MIUIX)
 
         assertFalse(capabilities.showExplicitActionChevron)
         assertEquals(38, capabilities.componentSpec.iconContainerSizeDp)
         assertEquals(14, capabilities.rowSpec.insideHorizontalPaddingDp)
-        assertEquals(44, capabilities.rowSpec.minTouchTargetHeightDp)
+        assertEquals(56, capabilities.rowSpec.minTouchTargetHeightDp)
     }
 }

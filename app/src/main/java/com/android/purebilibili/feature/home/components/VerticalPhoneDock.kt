@@ -959,6 +959,194 @@ internal fun VerticalPhoneDock(
     }
 }
 
+private data class VerticalDockEntriesPresentation(
+    val items: List<BottomNavItem>,
+    val itemLabels: Map<String, String>,
+    val itemColorIndices: Map<String, Int>,
+    val dynamicUnreadCount: Int,
+    val uiSkinDecoration: BottomBarUiSkinDecoration?,
+    val selectedIndex: Int,
+    val visualSelectedIndex: Int,
+    val isLiquidGlassMode: Boolean,
+    val iconCrossScaleEnabled: Boolean,
+    val indicator: DampedDragAnimation,
+    val showIcon: Boolean,
+    val showText: Boolean,
+    val indicatorShape: Shape,
+    val interactive: Boolean,
+    val indicatorDrag: Modifier,
+    val itemHeight: Dp,
+    val onItemClick: (BottomNavItem) -> Unit,
+    val onPrepareItemSelection: () -> Unit,
+    val selectedColor: Color,
+    val unselectedColor: Color,
+    val showSearch: Boolean,
+    val searchIndex: Int,
+    val iconStyle: SharedFloatingBottomBarIconStyle,
+    val skinContentColors: BottomBarSkinContentColors,
+    val hasSkinArtwork: Boolean,
+    val onSearchClick: () -> Unit,
+)
+
+@Composable
+private fun VerticalDockEntriesColumn(
+    isCaptureLayer: Boolean,
+    presentation: VerticalDockEntriesPresentation,
+) {
+    val items = presentation.items
+    val indicator = presentation.indicator
+    val isLiquidGlassMode = presentation.isLiquidGlassMode
+    val selectedIndex = presentation.selectedIndex
+    val visualSelectedIndex = presentation.visualSelectedIndex
+    val itemHeight = presentation.itemHeight
+    val showText = presentation.showText
+    val showIcon = presentation.showIcon
+    val iconStyle = presentation.iconStyle
+    val unselectedColor = presentation.unselectedColor
+    val selectedColor = presentation.selectedColor
+    val skinContentColors = presentation.skinContentColors
+    val hasSkinArtwork = presentation.hasSkinArtwork
+    val indicatorShape = presentation.indicatorShape
+    val interactive = presentation.interactive
+    val indicatorDrag = presentation.indicatorDrag
+    val iconCrossScaleEnabled = presentation.iconCrossScaleEnabled
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        items.forEachIndexed { index, item ->
+            val label = resolveBottomNavItemLabel(item, presentation.itemLabels)
+            val routeSelected = selectedIndex == index
+            val skinIconPath = presentation.uiSkinDecoration?.iconPathFor(
+                item,
+                selected = routeSelected,
+                visibleItems = items,
+            )
+            val effectiveSelected = if (skinIconPath != null) {
+                routeSelected
+            } else {
+                isCaptureLayer || (!isLiquidGlassMode && visualSelectedIndex == index)
+            }
+            val itemSelectedTint = resolveBottomBarSelectedContentColor(
+                item,
+                resolveBottomBarItemColorBinding(item, presentation.itemColorIndices),
+                selectedColor,
+            )
+            val reminderBadgeText = formatBottomBarDynamicReminderBadge(
+                if (shouldShowBottomBarDynamicReminderBadge(item, presentation.dynamicUnreadCount)) {
+                    presentation.dynamicUnreadCount
+                } else {
+                    0
+                }
+            )
+            val slotAlpha: () -> Float = {
+                if (isCaptureLayer || !isLiquidGlassMode || skinIconPath != null) {
+                    1f
+                } else {
+                    val coverage = (1f - abs(index.toFloat() - indicator.value)).coerceIn(0f, 1f)
+                    resolveFloatingDockBaseContentAlpha(isLiquidGlass = true, coverage = coverage)
+                }
+            }
+            val slotScale: () -> Float = {
+                val coverage = (1f - abs(index.toFloat() - indicator.value)).coerceIn(0f, 1f)
+                resolveNavigationIconCrossScale(
+                    enabled = iconCrossScaleEnabled && skinIconPath == null,
+                    coverage = coverage,
+                )
+            }
+            VerticalDockSlot(
+                modifier = Modifier
+                    .height(itemHeight)
+                    .then(if (!isCaptureLayer && routeSelected) indicatorDrag else Modifier),
+                description = label,
+                hasLabel = showText,
+                shape = indicatorShape,
+                enabled = interactive && !isCaptureLayer,
+                selected = routeSelected,
+                isCaptureLayer = isCaptureLayer,
+                selectedColor = itemSelectedTint,
+                contentColor = if (isCaptureLayer) itemSelectedTint else unselectedColor,
+                slotAlpha = slotAlpha,
+                selectionScale = slotScale,
+                onClick = {
+                    if (!routeSelected) presentation.onPrepareItemSelection()
+                    presentation.onItemClick(item)
+                },
+            ) {
+                SharedBottomBarTabVisual(
+                    item = item,
+                    label = label,
+                    selected = effectiveSelected,
+                    showIcon = showIcon,
+                    showText = showText,
+                    iconStyle = iconStyle,
+                    skinIconPath = skinIconPath,
+                    dynamicUnreadCount = presentation.dynamicUnreadCount,
+                    labelScrimColor = skinContentColors.labelScrimColor,
+                    labelScrimAlpha = skinContentColors.labelScrimAlpha,
+                    hasSkinArtwork = hasSkinArtwork,
+                    reminderBadgeText = reminderBadgeText,
+                )
+            }
+        }
+        if (presentation.showSearch) {
+            val routeSelected = selectedIndex == presentation.searchIndex
+            val searchLabel = stringResource(R.string.common_search)
+            val searchIcon = com.android.purebilibili.core.ui.rememberAppPhosphorIconOrNull("Search")
+                ?: if (iconStyle == SharedFloatingBottomBarIconStyle.MIUIX) {
+                    MiuixIcons.Symbol.Search.toCachedImageVector()
+                } else {
+                    Icons.Outlined.Search
+                }
+            val slotAlpha: () -> Float = {
+                if (isCaptureLayer || !isLiquidGlassMode) {
+                    1f
+                } else {
+                    val coverage = (1f - abs(presentation.searchIndex.toFloat() - indicator.value)).coerceIn(0f, 1f)
+                    resolveFloatingDockBaseContentAlpha(isLiquidGlass = true, coverage = coverage)
+                }
+            }
+            val slotScale: () -> Float = {
+                val coverage = (1f - abs(presentation.searchIndex.toFloat() - indicator.value)).coerceIn(0f, 1f)
+                resolveNavigationIconCrossScale(
+                    enabled = iconCrossScaleEnabled,
+                    coverage = coverage,
+                )
+            }
+            VerticalDockSlot(
+                modifier = Modifier
+                    .height(itemHeight)
+                    .then(if (!isCaptureLayer && routeSelected) indicatorDrag else Modifier),
+                description = searchLabel,
+                hasLabel = showText,
+                shape = indicatorShape,
+                enabled = interactive && !isCaptureLayer,
+                selected = routeSelected,
+                isCaptureLayer = isCaptureLayer,
+                selectedColor = selectedColor,
+                contentColor = if (isCaptureLayer) selectedColor else unselectedColor,
+                slotAlpha = slotAlpha,
+                selectionScale = slotScale,
+                onClick = presentation.onSearchClick,
+            ) {
+                SharedBottomBarTabVisual(
+                    item = null,
+                    label = searchLabel,
+                    selected = isCaptureLayer || (!isLiquidGlassMode && visualSelectedIndex == presentation.searchIndex),
+                    showIcon = showIcon,
+                    showText = showText,
+                    iconStyle = iconStyle,
+                    skinIconPath = null,
+                    dynamicUnreadCount = 0,
+                    labelScrimColor = skinContentColors.labelScrimColor,
+                    labelScrimAlpha = skinContentColors.labelScrimAlpha,
+                    hasSkinArtwork = hasSkinArtwork,
+                    reminderBadgeText = null,
+                    customIcon = searchIcon,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun VerticalDockBackHandlers(
     interactive: Boolean,
@@ -1405,145 +1593,40 @@ private fun VerticalDockEntries(
     ) { indicator.value }
     val wobbleCanSettle = !indicator.isDragging && !isPagerScrollInProgressProvider()
 
+    val entriesPresentation = VerticalDockEntriesPresentation(
+        items = items,
+        itemLabels = itemLabels,
+        itemColorIndices = itemColorIndices,
+        dynamicUnreadCount = dynamicUnreadCount,
+        uiSkinDecoration = uiSkinDecoration,
+        selectedIndex = selectedIndex,
+        visualSelectedIndex = visualSelectedIndex,
+        isLiquidGlassMode = isLiquidGlassMode,
+        iconCrossScaleEnabled = iconCrossScaleEnabled,
+        indicator = indicator,
+        showIcon = showIcon,
+        showText = showText,
+        indicatorShape = indicatorShape,
+        interactive = interactive,
+        indicatorDrag = indicatorDrag,
+        itemHeight = itemHeight,
+        onItemClick = onItemClick,
+        onPrepareItemSelection = {
+            dragLandingTarget = null
+            manualMotion = false
+        },
+        selectedColor = selectedColor,
+        unselectedColor = unselectedColor,
+        showSearch = showSearch,
+        searchIndex = searchIndex,
+        iconStyle = iconStyle,
+        skinContentColors = skinContentColors,
+        hasSkinArtwork = hasSkinArtwork,
+        onSearchClick = onSearchClick,
+    )
     @Composable
     fun EntriesColumn(isCaptureLayer: Boolean) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            items.forEachIndexed { index, item ->
-                val label = resolveBottomNavItemLabel(item, itemLabels)
-                val routeSelected = selectedIndex == index
-                val skinIconPath = uiSkinDecoration?.iconPathFor(
-                    item,
-                    selected = routeSelected,
-                    visibleItems = items,
-                )
-                val effectiveSelected = if (skinIconPath != null) {
-                    routeSelected
-                } else {
-                    isCaptureLayer || (!isLiquidGlassMode && visualSelectedIndex == index)
-                }
-                val itemSelectedTint = resolveBottomBarSelectedContentColor(
-                    item,
-                    resolveBottomBarItemColorBinding(item, itemColorIndices),
-                    selectedColor,
-                )
-                val reminderBadgeText = formatBottomBarDynamicReminderBadge(
-                    if (shouldShowBottomBarDynamicReminderBadge(item, dynamicUnreadCount)) {
-                        dynamicUnreadCount
-                    } else {
-                        0
-                    }
-                )
-                val slotAlpha: () -> Float = {
-                    if (isCaptureLayer || !isLiquidGlassMode || skinIconPath != null) {
-                        1f
-                    } else {
-                        val coverage = (1f - abs(index.toFloat() - indicator.value)).coerceIn(0f, 1f)
-                        resolveFloatingDockBaseContentAlpha(isLiquidGlass = true, coverage = coverage)
-                    }
-                }
-                val slotScale: () -> Float = {
-                    val coverage = (1f - abs(index.toFloat() - indicator.value)).coerceIn(0f, 1f)
-                    resolveNavigationIconCrossScale(
-                        enabled = iconCrossScaleEnabled && skinIconPath == null,
-                        coverage = coverage,
-                    )
-                }
-                VerticalDockSlot(
-                    modifier = Modifier
-                        .height(itemHeight)
-                        .then(if (!isCaptureLayer && routeSelected) indicatorDrag else Modifier),
-                    description = label,
-                    hasLabel = showText,
-                    shape = indicatorShape,
-                    enabled = interactive && !isCaptureLayer,
-                    selected = routeSelected,
-                    isCaptureLayer = isCaptureLayer,
-                    selectedColor = itemSelectedTint,
-                    contentColor = if (isCaptureLayer) itemSelectedTint else unselectedColor,
-                    slotAlpha = slotAlpha,
-                    selectionScale = slotScale,
-                    onClick = {
-                        if (!routeSelected) {
-                            dragLandingTarget = null
-                            manualMotion = false
-                        }
-                        onItemClick(item)
-                    },
-                ) {
-                    SharedBottomBarTabVisual(
-                        item = item,
-                        label = label,
-                        selected = effectiveSelected,
-                        showIcon = showIcon,
-                        showText = showText,
-                        iconStyle = iconStyle,
-                        skinIconPath = skinIconPath,
-                        dynamicUnreadCount = dynamicUnreadCount,
-                        labelScrimColor = skinContentColors.labelScrimColor,
-                        labelScrimAlpha = skinContentColors.labelScrimAlpha,
-                        hasSkinArtwork = hasSkinArtwork,
-                        reminderBadgeText = reminderBadgeText,
-                    )
-                }
-            }
-            if (showSearch) {
-                val routeSelected = selectedIndex == searchIndex
-                val searchLabel = stringResource(R.string.common_search)
-                val searchIcon = com.android.purebilibili.core.ui.rememberAppPhosphorIconOrNull("Search")
-                    ?: if (iconStyle == SharedFloatingBottomBarIconStyle.MIUIX) {
-                        MiuixIcons.Symbol.Search.toCachedImageVector()
-                    } else {
-                        Icons.Outlined.Search
-                    }
-                val slotAlpha: () -> Float = {
-                    if (isCaptureLayer || !isLiquidGlassMode) {
-                        1f
-                    } else {
-                        val coverage = (1f - abs(searchIndex.toFloat() - indicator.value)).coerceIn(0f, 1f)
-                        resolveFloatingDockBaseContentAlpha(isLiquidGlass = true, coverage = coverage)
-                    }
-                }
-                val slotScale: () -> Float = {
-                    val coverage = (1f - abs(searchIndex.toFloat() - indicator.value)).coerceIn(0f, 1f)
-                    resolveNavigationIconCrossScale(
-                        enabled = iconCrossScaleEnabled,
-                        coverage = coverage,
-                    )
-                }
-                VerticalDockSlot(
-                    modifier = Modifier
-                        .height(itemHeight)
-                        .then(if (!isCaptureLayer && routeSelected) indicatorDrag else Modifier),
-                    description = searchLabel,
-                    hasLabel = showText,
-                    shape = indicatorShape,
-                    enabled = interactive && !isCaptureLayer,
-                    selected = routeSelected,
-                    isCaptureLayer = isCaptureLayer,
-                    selectedColor = selectedColor,
-                    contentColor = if (isCaptureLayer) selectedColor else unselectedColor,
-                    slotAlpha = slotAlpha,
-                    selectionScale = slotScale,
-                    onClick = onSearchClick,
-                ) {
-                    SharedBottomBarTabVisual(
-                        item = null,
-                        label = searchLabel,
-                        selected = isCaptureLayer || (!isLiquidGlassMode && visualSelectedIndex == searchIndex),
-                        showIcon = showIcon,
-                        showText = showText,
-                        iconStyle = iconStyle,
-                        skinIconPath = null,
-                        dynamicUnreadCount = 0,
-                        labelScrimColor = skinContentColors.labelScrimColor,
-                        labelScrimAlpha = skinContentColors.labelScrimAlpha,
-                        hasSkinArtwork = hasSkinArtwork,
-                        reminderBadgeText = null,
-                        customIcon = searchIcon,
-                    )
-                }
-            }
-        }
+        VerticalDockEntriesColumn(isCaptureLayer = isCaptureLayer, presentation = entriesPresentation)
     }
 
     Box(

@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.video.ui.overlay
 
+import com.android.purebilibili.core.store.PlayerProgressPlacement
 import com.android.purebilibili.core.ui.components.appElasticPress
 import com.android.purebilibili.core.ui.components.appGlassMenuSource
 import android.content.res.Configuration
@@ -179,6 +180,7 @@ internal fun resolveSubtitlePanelTrackOptions(trackOptions: List<SubtitleTrackOp
 @Composable
 fun BottomControlBar(
     progress: PlayerProgress = PlayerProgress(),
+    progressPlacement: PlayerProgressPlacement = PlayerProgressPlacement.ABOVE_CONTROLS,
     isFullscreen: Boolean,
     onSeek: (Long) -> Unit,
     onToggleFullscreen: () -> Unit,
@@ -296,6 +298,7 @@ fun BottomControlBar(
         }.appGlassMenuSource(menuSources.getValue(action))
     val density = LocalDensity.current
     // 竖屏全屏使用独立布局；内嵌、横屏与小窗竖向全屏保留原有参数、槽位与菜单行为。
+    val progressBelow = progressPlacement == PlayerProgressPlacement.BOTTOM_EDGE
     if (portraitFullscreenChrome) {
         // 进度条继承播放器采样许可，按钮行仍沿用竖屏原生布局。
         val portraitControlsTheme = com.android.purebilibili.core.ui.LocalAppThemeConfig.current
@@ -317,40 +320,43 @@ fun BottomControlBar(
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
                 .padding(horizontal = 4.dp, vertical = 8.dp),
         ) {
-            Box(modifier = Modifier.fillMaxWidth().height(40.dp)) {
-                PlayerControlProgressBar(
-                    progressProvider = progressProvider,
-                    displayPositionProvider = displayPosition,
-                    isSeekScrubbing = isSeekScrubbing,
-                    layoutPolicy = progressLayout.copy(
-                        trackHeightDp = if (isSeekScrubbing) 5f else 2f,
-                        thumbIdleSizeDp = 0,
-                        thumbDraggingSizeDp = 12,
-                    ),
-                    seekAreaHeight = 40.dp,
-                    horizontalSeekOnly = true,
-                    fineScrubBottomOffsetDp = PILI_PLAYER_BOTTOM_ROW_HEIGHT_DP.dp,
-                    onFineScrubbingChanged = { fineScrubbingActive = it },
-                    onSeek = onSeek,
-                    onSeekStart = onSeekStart,
-                    onSeekDragStart = onSeekDragStart,
-                    onSeekDragUpdate = onSeekDragUpdate,
-                    onSeekDragCancel = onSeekDragCancel,
-                    videoshotData = videoshotData,
-                    videoAspectRatio = videoAspectRatio,
-                    viewPoints = if (showViewPoints) viewPoints else emptyList(),
-                    sponsorMarkers = sponsorMarkers,
-                    pbpRidgeSamples = if (heatmapEnabled) pbpRidgeSamples else emptyList(),
-                    abLoopPointAMs = abLoopPointAMs,
-                    abLoopPointBMs = abLoopPointBMs,
-                    currentChapterProvider = { null },
-                    onChapterClick = onChapterClick,
-                    modifier = Modifier
-                        .align(androidx.compose.ui.Alignment.BottomCenter)
-                        .testTag("player_progress")
-                        .wrapContentHeight(androidx.compose.ui.Alignment.Bottom, unbounded = true),
-                )
+            val progressBar: @Composable () -> Unit = {
+                Box(modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                    PlayerControlProgressBar(
+                        progressProvider = progressProvider,
+                        displayPositionProvider = displayPosition,
+                        isSeekScrubbing = isSeekScrubbing,
+                        layoutPolicy = progressLayout.copy(
+                            trackHeightDp = if (isSeekScrubbing) 5f else 2f,
+                            thumbIdleSizeDp = 0,
+                            thumbDraggingSizeDp = 12,
+                        ),
+                        seekAreaHeight = 40.dp,
+                        horizontalSeekOnly = true,
+                        fineScrubBottomOffsetDp = if (progressBelow) 0.dp else PILI_PLAYER_BOTTOM_ROW_HEIGHT_DP.dp,
+                        onFineScrubbingChanged = { fineScrubbingActive = it },
+                        onSeek = onSeek,
+                        onSeekStart = onSeekStart,
+                        onSeekDragStart = onSeekDragStart,
+                        onSeekDragUpdate = onSeekDragUpdate,
+                        onSeekDragCancel = onSeekDragCancel,
+                        videoshotData = videoshotData,
+                        videoAspectRatio = videoAspectRatio,
+                        viewPoints = if (showViewPoints) viewPoints else emptyList(),
+                        sponsorMarkers = sponsorMarkers,
+                        pbpRidgeSamples = if (heatmapEnabled) pbpRidgeSamples else emptyList(),
+                        abLoopPointAMs = abLoopPointAMs,
+                        abLoopPointBMs = abLoopPointBMs,
+                        currentChapterProvider = { null },
+                        onChapterClick = onChapterClick,
+                        modifier = Modifier
+                            .align(androidx.compose.ui.Alignment.BottomCenter)
+                            .testTag("player_progress")
+                            .wrapContentHeight(androidx.compose.ui.Alignment.Bottom, unbounded = true),
+                    )
+                }
             }
+            if (!progressBelow) progressBar()
             CompositionLocalProvider(
                 com.android.purebilibili.core.ui.LocalAppThemeConfig provides portraitControlsTheme.copy(liquidGlassEnabled = false),
                 LocalPlayerControlGlassEnabled provides false,
@@ -383,6 +389,7 @@ fun BottomControlBar(
                         .testTag("player_control_row"),
                 )
             }
+            if (progressBelow) progressBar()
         }
     } else {
         // Reference player chrome uses fixed 13sp labels; menus still respect system font scaling.
@@ -413,57 +420,63 @@ fun BottomControlBar(
                 val seekAreaHeightDp = if (hasSegments) PILI_PLAYER_CHAPTER_PROGRESS_HEIGHT_DP
                     else PILI_PLAYER_PROGRESS_TOUCH_HEIGHT_DP
                 val chapterTop = (seekAreaHeightDp - progressSlotHeight).coerceAtLeast(0)
-                Box(
-                    Modifier.windowInsetsPadding(seekInsets)
-                        .padding(bottom = progressGapDp.dp)
-                        .height(progressSlotHeight.dp),
-                ) {
-                    PlayerControlProgressBar(
-                        progressProvider = progressProvider,
-                        displayPositionProvider = displayPosition,
-                        isSeekScrubbing = isSeekScrubbing,
-                        layoutPolicy = progressLayout,
-                        seekAreaHeight = seekAreaHeightDp.dp,
-                        fineScrubBottomOffsetDp = (PILI_PLAYER_BOTTOM_ROW_HEIGHT_DP + progressGapDp).dp,
-                        onFineScrubbingChanged = { fineScrubbingActive = it },
-                        onSeek = onSeek,
-                        onSeekStart = onSeekStart,
-                        onSeekDragStart = onSeekDragStart,
-                        onSeekDragUpdate = onSeekDragUpdate,
-                        onSeekDragCancel = onSeekDragCancel,
-                        videoshotData = videoshotData,
-                        videoAspectRatio = videoAspectRatio,
-                        viewPoints = if (showViewPoints) viewPoints else emptyList(),
-                        sponsorMarkers = sponsorMarkers,
-                        pbpRidgeSamples = if (heatmapEnabled) pbpRidgeSamples else emptyList(),
-                        abLoopPointAMs = abLoopPointAMs,
-                        abLoopPointBMs = abLoopPointBMs,
-                        currentChapterProvider = { null },
-                        onChapterClick = onChapterClick,
-                        chapterBar = if (hasSegments) ({
-                            PlayerControlViewPointSegments(
-                                progressProvider = progressProvider,
-                                positionProvider = displayPosition,
-                                viewPoints = viewPoints,
-                                onSeek = onChapterSeek,
-                                spacing = 0.dp,
-                                onChapterListClick = onChapterClick,
-                                isPlacedAtTop = false,
-                                onTogglePosition = onToggleChapterBarPosition,
-                                modifier = Modifier.align(androidx.compose.ui.Alignment.TopCenter)
-                                    .padding(top = chapterTop.dp)
-                                    .height(PILI_PLAYER_CHAPTER_BAR_HEIGHT_DP.dp)
-                                    .testTag("player_viewpoint_segments"),
+                val progressBar: @Composable () -> Unit = {
+                    Box(
+                        Modifier.windowInsetsPadding(seekInsets)
+                            .padding(
+                                top = if (progressBelow) progressGapDp.dp else 0.dp,
+                                bottom = if (progressBelow) 0.dp else progressGapDp.dp,
                             )
-                        }) else null,
-                        // 进度条槽位固定为 14dp；预览按完整高度向上展开，不能被槽位压缩到按钮区。
-                        // 横竖屏与玻璃开关共用该槽位，控件行的位置不随拖动改变。
-                        modifier = Modifier
-                            .align(androidx.compose.ui.Alignment.BottomCenter)
-                            .testTag("player_progress")
-                            .wrapContentHeight(androidx.compose.ui.Alignment.Bottom, unbounded = true),
-                    )
+                            .height(if (progressBelow) seekAreaHeightDp.dp else progressSlotHeight.dp),
+                    ) {
+                        PlayerControlProgressBar(
+                            progressProvider = progressProvider,
+                            displayPositionProvider = displayPosition,
+                            isSeekScrubbing = isSeekScrubbing,
+                            layoutPolicy = progressLayout,
+                            seekAreaHeight = seekAreaHeightDp.dp,
+                            fineScrubBottomOffsetDp = if (progressBelow) 0.dp else (PILI_PLAYER_BOTTOM_ROW_HEIGHT_DP + progressGapDp).dp,
+                            onFineScrubbingChanged = { fineScrubbingActive = it },
+                            onSeek = onSeek,
+                            onSeekStart = onSeekStart,
+                            onSeekDragStart = onSeekDragStart,
+                            onSeekDragUpdate = onSeekDragUpdate,
+                            onSeekDragCancel = onSeekDragCancel,
+                            videoshotData = videoshotData,
+                            videoAspectRatio = videoAspectRatio,
+                            viewPoints = if (showViewPoints) viewPoints else emptyList(),
+                            sponsorMarkers = sponsorMarkers,
+                            pbpRidgeSamples = if (heatmapEnabled) pbpRidgeSamples else emptyList(),
+                            abLoopPointAMs = abLoopPointAMs,
+                            abLoopPointBMs = abLoopPointBMs,
+                            currentChapterProvider = { null },
+                            onChapterClick = onChapterClick,
+                            chapterBar = if (hasSegments) ({
+                                PlayerControlViewPointSegments(
+                                    progressProvider = progressProvider,
+                                    positionProvider = displayPosition,
+                                    viewPoints = viewPoints,
+                                    onSeek = onChapterSeek,
+                                    spacing = 0.dp,
+                                    onChapterListClick = onChapterClick,
+                                    isPlacedAtTop = false,
+                                    onTogglePosition = onToggleChapterBarPosition,
+                                    modifier = Modifier.align(androidx.compose.ui.Alignment.TopCenter)
+                                        .padding(top = chapterTop.dp)
+                                        .height(PILI_PLAYER_CHAPTER_BAR_HEIGHT_DP.dp)
+                                        .testTag("player_viewpoint_segments"),
+                                )
+                            }) else null,
+                            // 进度条槽位固定为 14dp；预览按完整高度向上展开，不能被槽位压缩到按钮区。
+                            // 横竖屏与玻璃开关共用该槽位，控件行的位置不随拖动改变。
+                            modifier = Modifier
+                                .align(androidx.compose.ui.Alignment.BottomCenter)
+                                .testTag("player_progress")
+                                .wrapContentHeight(androidx.compose.ui.Alignment.Bottom, unbounded = true),
+                        )
+                    }
                 }
+                if (!progressBelow) progressBar()
                 PiliPlayerBar(
                     groupGlassControls = false,
                     // 竖屏按时间与工具分组收口，两种材质均不将空隙摊到每个按钮之间。
@@ -639,6 +652,7 @@ fun BottomControlBar(
                         }
                     },
                 )
+                if (progressBelow) progressBar()
             }
         }
     }

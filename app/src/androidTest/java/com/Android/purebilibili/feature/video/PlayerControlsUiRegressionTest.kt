@@ -31,7 +31,6 @@ import com.android.purebilibili.feature.video.ui.overlay.BottomControlBar
 import com.android.purebilibili.feature.video.ui.overlay.CenterPlaybackControl
 import com.android.purebilibili.feature.video.ui.overlay.PlayerProgress
 import com.android.purebilibili.feature.video.ui.overlay.TopControlBar
-import com.android.purebilibili.feature.video.ui.overlay.glass.BottomControlBar as GlassBottomControlBar
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -74,7 +73,7 @@ class PlayerControlsUiRegressionTest {
             MaterialTheme {
                 MiuixTheme {
                     Box(Modifier.size(width = 800.dp, height = 180.dp).background(Color.Black)) {
-                        GlassBottomControlBar(
+                        BottomControlBar(
                             isPlaying = true,
                             progress = PlayerProgress(current = 30_000, duration = 120_000),
                             isFullscreen = false,

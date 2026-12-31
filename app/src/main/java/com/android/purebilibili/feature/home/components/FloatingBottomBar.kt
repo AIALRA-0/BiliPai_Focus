@@ -1451,92 +1451,20 @@ fun FloatingBottomBar(
         resolveFloatingDockBaseContentAlpha(isLiquidGlassMode && hasIndicatorLayout, coverage)
     }
 
-    LaunchedEffect(dampedDragAnimation, maxTabIndex) {
-        snapshotFlow {
-            Triple(
-                selectedIndexLatest.value().coerceIn(0, maxTabIndex),
-                dampedDragAnimation.isDragging,
-                isScrollInProgressLatest(),
-            )
-        }
-            .collectLatest { (index, isDragging, isPagerScrolling) ->
-                if (isLiquidGlassMode && glassTapTarget != null) return@collectLatest
-                if (pendingDragSelectionOrigin != index) pendingDragSelectionOrigin = null
-                if (
-                    shouldAnimateIndicatorToSelectedIndex(
-                        isDragging = isDragging,
-                        isPagerScrolling = isPagerScrolling,
-                        indicatorTarget = dampedDragAnimation.targetValue,
-                        selectedIndex = index,
-                        ownedTargetIndex = pagerFollowGate.ownedTargetIndex,
-                        hasExternalPagerFollow = externalPagerMotionEffectsEnabled &&
-                            indicatorPositionLatest != null,
-                        pendingDragSelectionOrigin = pendingDragSelectionOrigin,
-                    )
-                ) {
-                    // Non-tap selection and native surfaces keep their existing settle motion.
-                    dampedDragAnimation.animateToValue(index.toFloat(), animatePress = !selectionTapFeedbackActive)
-                }
-            }
-    }
-    LaunchedEffect(dampedDragAnimation, maxTabIndex) {
-        var pagerMotionActive = false
-        snapshotFlow {
-            val external = glassTapTarget?.toFloat() ?: indicatorPositionLatest?.invoke()
-            val scrolling = isScrollInProgressLatest()
-            Triple(external, scrolling, dampedDragAnimation.isDragging) to
-                if (isLiquidGlassMode && pagerFollowGate.ownedTargetIndex != null) {
-                    dampedDragAnimation.value
-                } else null
-        }.collect { (pagerInput, internalPosition) ->
-            val (external, scrolling, dragging) = pagerInput
-            if (glassTapTarget != null && !dragging) return@collect
-            if (dragging) {
-                pagerMotionActive = false
-                return@collect
-            }
-            if (
-                shouldSuppressExternalPagerIndicatorFollow(
-                    ownedTargetIndex = pagerFollowGate.ownedTargetIndex,
-                    previousExternalPosition = pagerFollowGate.previousExternalPosition,
-                    externalPosition = external,
-                    isPagerScrolling = scrolling,
-                    internalPosition = internalPosition,
-                )
-            ) {
-                pagerFollowGate.previousExternalPosition = external
-                return@collect
-            }
-            pagerFollowGate.ownedTargetIndex = null
-            pagerFollowGate.previousExternalPosition = external
-            if (scrolling && external != null) {
-                val followPagerBloom = !selectionTapFeedbackActive &&
-                    (pagerMotionActive || shouldStartExternalPagerIndicatorPress(
-                        effectsEnabled = externalPagerMotionEffectsLatest,
-                        isPagerScrolling = scrolling,
-                        externalPosition = external,
-                    ))
-                if (followPagerBloom) {
-                    pagerMotionActive = true
-                    dampedDragAnimation.followPagerPosition(external)
-                } else {
-                    dampedDragAnimation.snapTo(
-                        external.coerceIn(0f, maxTabIndex.toFloat()),
-                        trackVelocity = externalPagerMotionEffectsLatest,
-                    )
-                }
-            } else if (pagerMotionActive) {
-                pagerMotionActive = false
-                external?.let {
-                    dampedDragAnimation.snapTo(it.coerceIn(0f, maxTabIndex.toFloat()))
-                }
-                // Page displacement already completed the bloom. Never grow it again on release.
-                if (!selectionTapFeedbackActive) dampedDragAnimation.release(waitForBloom = false)
-            } else if (external != null) {
-                dampedDragAnimation.snapTo(external.coerceIn(0f, maxTabIndex.toFloat()))
-            }
-        }
-    }
+    FloatingBottomBarPagerFollowEffects(
+        dampedDragAnimation = dampedDragAnimation,
+        maxTabIndex = maxTabIndex,
+        isLiquidGlassMode = isLiquidGlassMode,
+        selectedIndexProvider = { selectedIndexLatest.value() },
+        isPagerScrollingProvider = { isScrollInProgressLatest() },
+        isPagerMotionEffectsEnabledProvider = { externalPagerMotionEffectsLatest },
+        indicatorPositionProvider = { indicatorPositionLatest },
+        glassTapTargetProvider = { glassTapTarget },
+        selectionTapFeedbackActiveProvider = { selectionTapFeedbackActive },
+        pendingDragSelectionOriginProvider = { pendingDragSelectionOrigin },
+        onPendingDragSelectionOriginChange = { pendingDragSelectionOrigin = it },
+        pagerFollowGate = pagerFollowGate,
+    )
 
     // Kyant button rubber band, driven by the indicator pointer (including vertical deltas).
     // Releasing the shared light position spring also returns the complete dock to its anchor.
@@ -1794,6 +1722,114 @@ fun FloatingBottomBar(
                 content = content,
             )
         }
+        }
+    }
+}
+
+@Composable
+private fun FloatingBottomBarPagerFollowEffects(
+    dampedDragAnimation: DampedDragAnimation,
+    maxTabIndex: Int,
+    isLiquidGlassMode: Boolean,
+    selectedIndexProvider: () -> Int,
+    isPagerScrollingProvider: () -> Boolean,
+    isPagerMotionEffectsEnabledProvider: () -> Boolean,
+    indicatorPositionProvider: () -> (() -> Float)?,
+    glassTapTargetProvider: () -> Int?,
+    selectionTapFeedbackActiveProvider: () -> Boolean,
+    pendingDragSelectionOriginProvider: () -> Int?,
+    onPendingDragSelectionOriginChange: (Int?) -> Unit,
+    pagerFollowGate: ExternalPagerIndicatorFollowGate,
+) {
+    LaunchedEffect(dampedDragAnimation, maxTabIndex) {
+        snapshotFlow {
+            Triple(
+                selectedIndexProvider().coerceIn(0, maxTabIndex),
+                dampedDragAnimation.isDragging,
+                isPagerScrollingProvider(),
+            )
+        }.collectLatest { (index, isDragging, isPagerScrolling) ->
+            if (isLiquidGlassMode && glassTapTargetProvider() != null) return@collectLatest
+            val pendingDragSelectionOrigin = pendingDragSelectionOriginProvider()
+            if (pendingDragSelectionOrigin != index) {
+                onPendingDragSelectionOriginChange(null)
+            }
+            if (
+                shouldAnimateIndicatorToSelectedIndex(
+                    isDragging = isDragging,
+                    isPagerScrolling = isPagerScrolling,
+                    indicatorTarget = dampedDragAnimation.targetValue,
+                    selectedIndex = index,
+                    ownedTargetIndex = pagerFollowGate.ownedTargetIndex,
+                    hasExternalPagerFollow = isPagerMotionEffectsEnabledProvider() &&
+                        indicatorPositionProvider() != null,
+                    pendingDragSelectionOrigin = pendingDragSelectionOriginProvider(),
+                )
+            ) {
+                dampedDragAnimation.animateToValue(
+                    index.toFloat(),
+                    animatePress = !selectionTapFeedbackActiveProvider(),
+                )
+            }
+        }
+    }
+    LaunchedEffect(dampedDragAnimation, maxTabIndex) {
+        var pagerMotionActive = false
+        snapshotFlow {
+            val external = glassTapTargetProvider()?.toFloat() ?: indicatorPositionProvider()?.invoke()
+            val scrolling = isPagerScrollingProvider()
+            Triple(external, scrolling, dampedDragAnimation.isDragging) to
+                if (isLiquidGlassMode && pagerFollowGate.ownedTargetIndex != null) {
+                    dampedDragAnimation.value
+                } else null
+        }.collect { (pagerInput, internalPosition) ->
+            val (external, scrolling, dragging) = pagerInput
+            if (glassTapTargetProvider() != null && !dragging) return@collect
+            if (dragging) {
+                pagerMotionActive = false
+                return@collect
+            }
+            if (
+                shouldSuppressExternalPagerIndicatorFollow(
+                    ownedTargetIndex = pagerFollowGate.ownedTargetIndex,
+                    previousExternalPosition = pagerFollowGate.previousExternalPosition,
+                    externalPosition = external,
+                    isPagerScrolling = scrolling,
+                    internalPosition = internalPosition,
+                )
+            ) {
+                pagerFollowGate.previousExternalPosition = external
+                return@collect
+            }
+            pagerFollowGate.ownedTargetIndex = null
+            pagerFollowGate.previousExternalPosition = external
+            if (scrolling && external != null) {
+                val motionEffectsEnabled = isPagerMotionEffectsEnabledProvider()
+                val followPagerBloom = !selectionTapFeedbackActiveProvider() &&
+                    (pagerMotionActive || shouldStartExternalPagerIndicatorPress(
+                        effectsEnabled = motionEffectsEnabled,
+                        isPagerScrolling = scrolling,
+                        externalPosition = external,
+                    ))
+                if (followPagerBloom) {
+                    pagerMotionActive = true
+                    dampedDragAnimation.followPagerPosition(external)
+                } else {
+                    dampedDragAnimation.snapTo(
+                        external.coerceIn(0f, maxTabIndex.toFloat()),
+                        trackVelocity = motionEffectsEnabled,
+                    )
+                }
+            } else if (pagerMotionActive) {
+                pagerMotionActive = false
+                external?.let {
+                    dampedDragAnimation.snapTo(it.coerceIn(0f, maxTabIndex.toFloat()))
+                }
+                // 页面位移已完成绽放，松手时不再重复放大。
+                if (!selectionTapFeedbackActiveProvider()) dampedDragAnimation.release(waitForBloom = false)
+            } else if (external != null) {
+                dampedDragAnimation.snapTo(external.coerceIn(0f, maxTabIndex.toFloat()))
+            }
         }
     }
 }

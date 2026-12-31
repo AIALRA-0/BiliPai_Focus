@@ -38,6 +38,14 @@ internal fun resolvePlaybackStallRecoveryTimeoutMs(firstFrameRendered: Boolean):
     if (firstFrameRendered) PLAYBACK_STALL_RECOVERY_TIMEOUT_MS
     else PLAYBACK_STARTUP_RECOVERY_TIMEOUT_MS
 
+// 重新取址会临时清空播放会话。只有仍在恢复原分 P 时才能沿用该次尝试的记录。
+internal fun keepSourceRefreshAttempt(
+    refreshingMediaSource: Boolean,
+    attemptedMediaKey: String,
+    bvid: String,
+    cid: Long,
+): Boolean = refreshingMediaSource && cid > 0L && attemptedMediaKey == "$bvid:$cid"
+
 internal fun shouldSchedulePlaybackStallRecovery(
     playbackState: Int,
     playWhenReady: Boolean,

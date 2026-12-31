@@ -384,6 +384,193 @@ private fun DynamicFocusFollowGroupSheetHost(
     }
 }
 
+@Composable
+private fun DynamicAuthorSearchGlassMenu(
+    expanded: Boolean,
+    source: com.android.purebilibili.core.ui.components.AppGlassMenuSource,
+    users: List<SidebarUser>,
+    isLoading: Boolean,
+    initialQuery: String,
+    onDismissRequest: () -> Unit,
+    onComposed: () -> Unit,
+    onAuthorSelected: (Long) -> Unit,
+    onCloseSearch: () -> Unit,
+): Boolean = com.android.purebilibili.core.ui.components.AppGlassMenu(
+    expanded = expanded,
+    onDismissRequest = onDismissRequest,
+    source = source,
+    title = stringResource(R.string.sm_dyn_search_up),
+    placement = if (source.isAvailable)
+        com.android.purebilibili.core.ui.components.AppGlassMenuPlacement.ANCHOR_END
+    else com.android.purebilibili.core.ui.components.AppGlassMenuPlacement.CENTER,
+    minWidth = 0.dp,
+    maxWidth = 400.dp,
+    maxHeight = 520.dp,
+    interactiveContent = true,
+) {
+    val dismissAfterAnimation = com.android.purebilibili.core.ui.components.LocalAppGlassPanelDismissAction.current
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        com.android.purebilibili.feature.dynamic.components.DynamicAuthorSearchContent(
+            users = users,
+            isLoading = isLoading,
+            initialQuery = initialQuery,
+            onComposed = onComposed,
+            onAuthorSelected = { uid ->
+                Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+                    "stage=resultSelect, surface=glass, uidValid=${uid > 0L}"
+                }
+                if (dismissAfterAnimation != null) dismissAfterAnimation { onAuthorSelected(uid) }
+                else {
+                    onCloseSearch()
+                    onAuthorSelected(uid)
+                }
+            },
+        )
+        AppTextButton(onClick = {
+            if (dismissAfterAnimation != null) dismissAfterAnimation {} else onCloseSearch()
+        }) { AppText(stringResource(R.string.common_close)) }
+    }
+}
+
+@Composable
+private fun DynamicReportDialogHost(
+    onDismiss: () -> Unit,
+    onSubmit: (reasonType: Int, reasonDescription: String) -> Unit,
+) {
+    var selectedReason by remember { mutableStateOf(resolveDynamicReportReasons().first()) }
+    var otherDesc by remember { mutableStateOf("") }
+    AppAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { AppText(stringResource(R.string.sm_dyn_report_title)) },
+        text = {
+            Column {
+                resolveDynamicReportReasons().forEach { reason ->
+                    AppListItem(
+                        headlineContent = { AppText(localizedDynamicReportReasonLabel(reason.type, reason.label)) },
+                        trailingContent = {
+                            AppRadioButton(
+                                selected = reason.type == selectedReason.type,
+                                onClick = { selectedReason = reason },
+                            )
+                        },
+                        modifier = Modifier.appActionClickable { selectedReason = reason },
+                    )
+                }
+                if (selectedReason.type == 0) {
+                    AppTextField(
+                        value = otherDesc,
+                        onValueChange = { otherDesc = it },
+                        placeholder = stringResource(R.string.sm_dyn_report_other_hint),
+                        singleLine = false,
+                        minLines = 2,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            AppDialogAction(onClick = { onSubmit(selectedReason.type, otherDesc) }) {
+                AppText(stringResource(R.string.common_submit))
+            }
+        },
+        dismissButton = {
+            AppDialogAction(onClick = onDismiss) {
+                AppText(stringResource(R.string.common_cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun DynamicUpUpdateWindowSheetHost(
+    visible: Boolean,
+    state: DynamicUiState,
+    followedUsers: List<SidebarUser>,
+    isLoadingFollowings: Boolean,
+    followGroups: List<com.android.purebilibili.data.model.response.RelationTagItem>,
+    selectedFollowGroupTagId: Long?,
+    selectedGroupMemberMids: Set<Long>?,
+    isLoadingGroupMembers: Boolean,
+    scanState: DynamicTimelineWindowScanState,
+    onSelectFollowGroup: (Long?) -> Unit,
+    onScanTimeline: (requestType: String, targetStartSec: Long, maxPages: Int) -> Unit,
+    onCancelScan: () -> Unit,
+    onSelectAuthor: (uid: Long, preferVideoTab: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (!visible) return
+    val allTimelinePage = state.timelinePage("all")
+    val videoTimelinePage = state.timelinePage("video")
+    com.android.purebilibili.feature.dynamic.components.DynamicUpUpdateWindowSheet(
+        allTimelineItems = allTimelinePage.items,
+        allTimelineHasMore = allTimelinePage.hasMore,
+        videoTimelineItems = videoTimelinePage.items,
+        videoTimelineHasMore = videoTimelinePage.hasMore,
+        followedUsers = followedUsers,
+        isLoadingFollowings = isLoadingFollowings,
+        uplistUpdateMids = state.uplistUpdateMids,
+        followGroups = followGroups,
+        selectedFollowGroupTagId = selectedFollowGroupTagId,
+        selectedGroupMemberMids = selectedGroupMemberMids,
+        isLoadingGroupMembers = isLoadingGroupMembers,
+        scanState = scanState,
+        onSelectFollowGroup = onSelectFollowGroup,
+        onScanTimeline = onScanTimeline,
+        onCancelScan = onCancelScan,
+        onSelectAuthor = onSelectAuthor,
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+private fun DynamicFilterSheetHost(
+    visible: Boolean,
+    filterState: DynamicFeedFilterState,
+    followGroups: List<com.android.purebilibili.data.model.response.RelationTagItem>,
+    isLoadingGroupMembers: Boolean,
+    upListSortMode: com.android.purebilibili.core.store.home.DynamicUpListSortMode,
+    upListRedDotSink: Boolean,
+    onUpListSortModeChange: (com.android.purebilibili.core.store.home.DynamicUpListSortMode) -> Unit,
+    onUpListRedDotSinkChange: (Boolean) -> Unit,
+    onFilterChange: (DynamicFeedFilterState) -> Unit,
+    onSelectFollowGroup: (Long?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (!visible) return
+    com.android.purebilibili.feature.dynamic.components.DynamicFilterSheet(
+        filterState = filterState,
+        followGroups = followGroups,
+        isLoadingGroupMembers = isLoadingGroupMembers,
+        upListSortMode = upListSortMode,
+        onUpListSortModeChange = onUpListSortModeChange,
+        upListRedDotSink = upListRedDotSink,
+        onUpListRedDotSinkChange = onUpListRedDotSinkChange,
+        onFilterChange = onFilterChange,
+        onSelectFollowGroup = onSelectFollowGroup,
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+private fun DynamicAuthorSearchDialogHost(
+    visible: Boolean,
+    users: List<SidebarUser>,
+    isLoading: Boolean,
+    initialQuery: String,
+    onComposed: () -> Unit,
+    onAuthorSelected: (Long) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (!visible) return
+    com.android.purebilibili.feature.dynamic.components.DynamicAuthorSearchDialog(
+        users = users,
+        isLoading = isLoading,
+        initialQuery = initialQuery,
+        onComposed = onComposed,
+        onAuthorSelected = onAuthorSelected,
+        onDismiss = onDismiss,
+    )
+}
+
 /**
  *  动态页面 - 支持两种布局模式
  *
@@ -1942,38 +2129,17 @@ fun DynamicScreen(
         }
     }
 
-    val authorSearchGlassHandled = com.android.purebilibili.core.ui.components.AppGlassMenu(
+    val authorSearchGlassHandled = DynamicAuthorSearchGlassMenu(
         expanded = showAuthorSearch,
-        onDismissRequest = dismissAuthorSearch,
         source = authorSearchSource,
-        title = stringResource(R.string.sm_dyn_search_up),
-        placement = if (authorSearchSource.isAvailable)
-            com.android.purebilibili.core.ui.components.AppGlassMenuPlacement.ANCHOR_END
-        else com.android.purebilibili.core.ui.components.AppGlassMenuPlacement.CENTER,
-        minWidth = 0.dp,
-        maxWidth = 400.dp,
-        maxHeight = 520.dp,
-        interactiveContent = true,
-    ) {
-        val dismissAfterAnimation = com.android.purebilibili.core.ui.components.LocalAppGlassPanelDismissAction.current
-        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            com.android.purebilibili.feature.dynamic.components.DynamicAuthorSearchContent(
-                users = followedUsers,
-                isLoading = authorSearchLoading,
-                initialQuery = pendingAuthorQuery,
-                onComposed = onAuthorSearchComposed,
-                onAuthorSelected = { uid ->
-                    // 页内筛选，绝不 push Space；下一份日志可据此确认点击语义。
-                    Logger.w(DYNAMIC_SEARCH_DIAG_TAG) { "stage=resultSelect, surface=glass, uidValid=${uid > 0L}" }
-                    if (dismissAfterAnimation != null) dismissAfterAnimation { handleUserSelection(uid) }
-                    else { showAuthorSearch = false; handleUserSelection(uid) }
-                },
-            )
-            AppTextButton(onClick = {
-                if (dismissAfterAnimation != null) dismissAfterAnimation {} else showAuthorSearch = false
-            }) { AppText(stringResource(R.string.common_close)) }
-        }
-    }
+        users = followedUsers,
+        isLoading = authorSearchLoading,
+        initialQuery = pendingAuthorQuery,
+        onDismissRequest = dismissAuthorSearch,
+        onComposed = onAuthorSearchComposed,
+        onAuthorSelected = handleUserSelection,
+        onCloseSearch = { showAuthorSearch = false },
+    )
     LaunchedEffect(showAuthorSearch, pendingAuthorQuery, authorSearchGlassHandled) {
         if (showAuthorSearch) {
             Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
@@ -1982,77 +2148,70 @@ fun DynamicScreen(
             }
         }
     }
-    if (showUpUpdateWindowSheet) {
-        val allTimelinePage = state.timelinePage("all")
-        val videoTimelinePage = state.timelinePage("video")
-        com.android.purebilibili.feature.dynamic.components.DynamicUpUpdateWindowSheet(
-            allTimelineItems = allTimelinePage.items,
-            allTimelineHasMore = allTimelinePage.hasMore,
-            videoTimelineItems = videoTimelinePage.items,
-            videoTimelineHasMore = videoTimelinePage.hasMore,
-            followedUsers = followedUsers,
-            isLoadingFollowings = authorSearchLoading,
-            uplistUpdateMids = state.uplistUpdateMids,
-            followGroups = followGroups,
-            selectedFollowGroupTagId = feedFilterState.selectedFollowGroupTagId,
-            selectedGroupMemberMids = selectedFollowGroupMembers,
-            isLoadingGroupMembers = isLoadingSelectedGroupMembers,
-            scanState = timelineWindowScanState,
-            onSelectFollowGroup = selectFollowGroup,
-            onScanTimeline = { requestType, targetStartSec, maxPages ->
-                viewModel.scanTimelineForUpdateWindow(
-                    requestType = requestType,
-                    targetStartSec = targetStartSec,
-                    maxPagesPerBatch = maxPages,
-                )
-            },
-            onCancelScan = { viewModel.cancelTimelineWindowScan() },
-            onSelectAuthor = { uid, preferVideoTab ->
-                showUpUpdateWindowSheet = false
-                val targetTab = if (preferVideoTab) 1 else resolveDynamicAuthorSelectionTab(displayedLogicalTab)
-                if (targetTab == 0) authorFeedTabEnabled = true
-                viewModel.setSelectedTab(targetTab)
-                viewModel.selectUser(uid)
-            },
-            onDismiss = { showUpUpdateWindowSheet = false },
-        )
-    }
-    if (showFilterSheet) {
-        com.android.purebilibili.feature.dynamic.components.DynamicFilterSheet(
-            filterState = feedFilterState,
-            followGroups = followGroups,
-            isLoadingGroupMembers = isLoadingSelectedGroupMembers,
-            upListSortMode = upListSortMode,
-            onUpListSortModeChange = { mode ->
-                scope.launch {
-                    com.android.purebilibili.core.store.home.DynamicSettingsStore.setUpListSortMode(context, mode)
-                }
-            },
-            upListRedDotSink = upListRedDotSink,
-            onUpListRedDotSinkChange = { enabled ->
-                scope.launch {
-                    com.android.purebilibili.core.store.home.DynamicSettingsStore.setUpListRedDotSink(context, enabled)
-                }
-            },
-            onFilterChange = updateFeedTypeFilter,
-            onSelectFollowGroup = selectFollowGroup,
-            onDismiss = { showFilterSheet = false },
-        )
-    }
-    if (showAuthorSearch && !authorSearchGlassHandled) {
-        com.android.purebilibili.feature.dynamic.components.DynamicAuthorSearchDialog(
-            users = followedUsers,
-            isLoading = authorSearchLoading,
-            initialQuery = pendingAuthorQuery,
-            onComposed = onAuthorSearchComposed,
-            onAuthorSelected = { uid ->
-                Logger.w(DYNAMIC_SEARCH_DIAG_TAG) { "stage=resultSelect, surface=dialog, uidValid=${uid > 0L}" }
-                showAuthorSearch = false
-                handleUserSelection(uid)
-            },
-            onDismiss = dismissAuthorSearch,
-        )
-    }
+    DynamicUpUpdateWindowSheetHost(
+        visible = showUpUpdateWindowSheet,
+        state = state,
+        followedUsers = followedUsers,
+        isLoadingFollowings = authorSearchLoading,
+        followGroups = followGroups,
+        selectedFollowGroupTagId = feedFilterState.selectedFollowGroupTagId,
+        selectedGroupMemberMids = selectedFollowGroupMembers,
+        isLoadingGroupMembers = isLoadingSelectedGroupMembers,
+        scanState = timelineWindowScanState,
+        onSelectFollowGroup = selectFollowGroup,
+        onScanTimeline = { requestType, targetStartSec, maxPages ->
+            viewModel.scanTimelineForUpdateWindow(
+                requestType = requestType,
+                targetStartSec = targetStartSec,
+                maxPagesPerBatch = maxPages,
+            )
+        },
+        onCancelScan = { viewModel.cancelTimelineWindowScan() },
+        onSelectAuthor = { uid, preferVideoTab ->
+            showUpUpdateWindowSheet = false
+            val targetTab = if (preferVideoTab) 1 else resolveDynamicAuthorSelectionTab(displayedLogicalTab)
+            if (targetTab == 0) authorFeedTabEnabled = true
+            viewModel.setSelectedTab(targetTab)
+            viewModel.selectUser(uid)
+        },
+        onDismiss = { showUpUpdateWindowSheet = false },
+    )
+    DynamicFilterSheetHost(
+        visible = showFilterSheet,
+        filterState = feedFilterState,
+        followGroups = followGroups,
+        isLoadingGroupMembers = isLoadingSelectedGroupMembers,
+        upListSortMode = upListSortMode,
+        upListRedDotSink = upListRedDotSink,
+        onUpListSortModeChange = { mode ->
+            scope.launch {
+                com.android.purebilibili.core.store.home.DynamicSettingsStore.setUpListSortMode(context, mode)
+            }
+        },
+        onUpListRedDotSinkChange = { enabled ->
+            scope.launch {
+                com.android.purebilibili.core.store.home.DynamicSettingsStore.setUpListRedDotSink(context, enabled)
+            }
+        },
+        onFilterChange = updateFeedTypeFilter,
+        onSelectFollowGroup = selectFollowGroup,
+        onDismiss = { showFilterSheet = false },
+    )
+    DynamicAuthorSearchDialogHost(
+        visible = showAuthorSearch && !authorSearchGlassHandled,
+        users = followedUsers,
+        isLoading = authorSearchLoading,
+        initialQuery = pendingAuthorQuery,
+        onComposed = onAuthorSearchComposed,
+        onAuthorSelected = { uid ->
+            Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+                "stage=resultSelect, surface=dialog, uidValid=${uid > 0L}"
+            }
+            showAuthorSearch = false
+            handleUserSelection(uid)
+        },
+        onDismiss = dismissAuthorSearch,
+    )
 
     DynamicFocusFollowGroupSheetHost(
         visible = showFocusFollowGroupSheet,
@@ -2136,57 +2295,18 @@ fun DynamicScreen(
     }
 
     pendingReport?.let { reportAction ->
-        var selectedReason by remember { mutableStateOf(resolveDynamicReportReasons().first()) }
-        var otherDesc by remember { mutableStateOf("") }
-        AppAlertDialog(
-            onDismissRequest = { pendingReport = null },
-            title = { AppText(stringResource(R.string.sm_dyn_report_title)) },
-            text = {
-                Column {
-                    resolveDynamicReportReasons().forEach { reason ->
-                        AppListItem(
-                            headlineContent = { AppText(localizedDynamicReportReasonLabel(reason.type, reason.label)) },
-                            trailingContent = {
-                                AppRadioButton(
-                                    selected = reason.type == selectedReason.type,
-                                    onClick = { selectedReason = reason }
-                                )
-                            },
-                            modifier = Modifier.appActionClickable { selectedReason = reason }
-                        )
-                    }
-                    if (selectedReason.type == 0) {
-                        AppTextField(
-                            value = otherDesc,
-                            onValueChange = { otherDesc = it },
-                            placeholder = stringResource(R.string.sm_dyn_report_other_hint),
-                            singleLine = false,
-                            minLines = 2
-                        )
-                    }
+        DynamicReportDialogHost(
+            onDismiss = { pendingReport = null },
+            onSubmit = { reasonType, reasonDesc ->
+                viewModel.reportDynamic(
+                    action = reportAction,
+                    reasonType = reasonType,
+                    reasonDesc = reasonDesc,
+                ) { _, message ->
+                    showFeedback(message)
+                    pendingReport = null
                 }
             },
-            confirmButton = {
-                AppDialogAction(
-                    onClick = {
-                        viewModel.reportDynamic(
-                            action = reportAction,
-                            reasonType = selectedReason.type,
-                            reasonDesc = otherDesc
-                        ) { _, msg ->
-                            showFeedback(msg)
-                            pendingReport = null
-                        }
-                    }
-                ) {
-                    AppText(stringResource(R.string.common_submit))
-                }
-            },
-            dismissButton = {
-                AppDialogAction(onClick = { pendingReport = null }) {
-                    AppText(stringResource(R.string.common_cancel))
-                }
-            }
         )
     }
 

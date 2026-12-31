@@ -361,18 +361,16 @@ jobs:
         id: collect_release_assets
         run: |
           APK_DIR="${{ github.workspace }}/app/build/outputs/bilipai/${{ steps.set_build_type.outputs.build_type }}"
-          APK_FILES=$(find "$APK_DIR" -maxdepth 1 -name "BiliPai-Focus-*.apk" -type f)
-          if [ -z "$APK_FILES" ]; then
-            echo "No APK files found"
+          mapfile -t APK_FILES < <(find "$APK_DIR" -maxdepth 1 -name "BiliPai-Focus-*.apk" -type f)
+          if [ "${#APK_FILES[@]}" -ne 1 ]; then
+            echo "Expected exactly one Focus APK in the selected build directory."
             exit 1
           fi
 
           DIST_DIR="${{ github.workspace }}/build/release-evidence"
           mkdir -p "$DIST_DIR"
 
-          while IFS= read -r apk; do
-            cp "$apk" "$DIST_DIR/"
-          done <<< "$APK_FILES"
+          cp "${APK_FILES[0]}" "$DIST_DIR/"
 
           pushd "$DIST_DIR" >/dev/null
           sha256sum *.apk | tee checksums.txt
@@ -512,13 +510,28 @@ jobs:
           NOTES_FILE: ${{ runner.temp }}/focus-release-notes.md
           CHANNEL_NOTE: Focus 稳定渠道发布，基于上游 v0.16.1。
         run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          tag = os.environ["RELEASE_TAG"]
+          heading = f"## {tag}"
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          if changelog.splitlines()[0].strip() != heading:
+              raise SystemExit("The first changelog section must match the release tag.")
+          body = changelog.split("\n", 1)[1].split("\n## ", 1)[0].strip()
+          if not body:
+              raise SystemExit("Missing Focus release notes.")
+          Path(os.environ["NOTES_FILE"]).write_text(
+              os.environ["CHANNEL_NOTE"] + "\n\n" + body + "\n", encoding="utf-8"
+          )
+          PY
           gh release view "$RELEASE_TAG" --json isDraft >/dev/null 2>&1 || \
             gh release create "$RELEASE_TAG" \
               --draft \
               --verify-tag \
               --title "$RELEASE_TAG" \
-              --generate-notes \
-              --notes "$CHANNEL_NOTE"
+              --notes-file "$NOTES_FILE"
 
           gh release view "$RELEASE_TAG" --json body --jq .body > "$NOTES_FILE"
           NOTE_UPDATED="$(python3 - <<'PY'

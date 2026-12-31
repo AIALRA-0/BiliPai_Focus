@@ -1431,6 +1431,7 @@ private fun VideoPlayerOverlayContent(
         ) {
             key(player, bvid, cid) {
                 BottomControlBar(
+                    progressPlacement = overlaySettings.progressPlacement,
                     showPlayPauseButton = detailControls != null || hideCenterPlayback || portraitFullscreenChrome,
                     isPlaying = effectiveIsPlaying,
                     onPlayPauseClick = { togglePlayPause() },

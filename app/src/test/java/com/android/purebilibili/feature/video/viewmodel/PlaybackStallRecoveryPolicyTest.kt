@@ -8,6 +8,22 @@ import kotlin.test.assertTrue
 
 class PlaybackStallRecoveryPolicyTest {
     @Test
+    fun clearingTheSessionDuringAutomaticReloadDoesNotStartAnotherRetryCycle() {
+        val key = "BV1:42"
+        assertTrue(keepSourceRefreshAttempt(true, key, "BV1", 42))
+        assertFalse(keepSourceRefreshAttempt(false, key, "BV1", 42))
+        assertFalse(keepSourceRefreshAttempt(true, key, "BV1", 43))
+        assertFalse(keepSourceRefreshAttempt(true, key, "BV2", 42))
+        assertFalse(keepSourceRefreshAttempt(true, "", "BV1", 42))
+        val afterRefresh = resolvePlaybackStallRecoveryDecision(
+            Player.STATE_READY, true, false, 0, 0, 1, setOf(0), false,
+            playbackSourceRefreshAttempted = keepSourceRefreshAttempt(true, key, "BV1", 42),
+        )
+        assertTrue(afterRefresh.shouldReportFailure)
+        assertFalse(afterRefresh.shouldRefreshPlayUrl)
+    }
+
+    @Test
     fun audioModeDoesNotWaitForVideoFramesAndStillRecoversFromStarvation() {
         assertFalse(shouldSchedulePlaybackStallRecovery(Player.STATE_READY, true, false, audioOnly = true))
         assertTrue(shouldSchedulePlaybackStallRecovery(Player.STATE_BUFFERING, true, false, audioOnly = true))

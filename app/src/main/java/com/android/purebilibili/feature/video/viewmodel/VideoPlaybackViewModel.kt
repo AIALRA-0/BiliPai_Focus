@@ -1666,10 +1666,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         override fun onPlaybackStateChanged(playbackState: Int) {
             pollQualitySwitchTelemetry()
             if (playbackState == Player.STATE_READY) {
-                if (playbackStallRecoveryFirstFrameRendered) completePlaybackRecoveryOnFirstFrame()
-                recoveryQualityAttempted = false
-                refreshedPlaybackSource = null
-                if (playbackStallRecoveryFirstFrameRendered) {
+                if (playbackStallRecoveryFirstFrameRendered || _isInAudioMode.value) {
+                    completePlaybackRecoveryOnFirstFrame()
+                    recoveryQualityAttempted = false
+                    refreshedPlaybackSource = null
                     clearMediaSourceFailure()
                 }
                 // 播放就绪后同步当前媒体的实际时长，补齐加载阶段缺少分 P 时长的情况。
@@ -1892,6 +1892,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             playbackStallRecoveryFirstFrameRendered = true
             completePlaybackRecoveryOnFirstFrame()
             if (wasWaitingForFirstFrame) {
+                recoveryQualityAttempted = false
+                refreshedPlaybackSource = null
                 playbackRecoverySourceRefreshMediaKey = ""
                 attemptedPlaybackStallRecoveryCdnIndexes.clear()
                 clearMediaSourceFailure()
@@ -2982,6 +2984,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         val retryingMediaSource = (current is VideoPlaybackUiState.Success && current.mediaSourceFailed) ||
             (current is VideoPlaybackUiState.Error && current.mediaSourceRefreshFailed)
         refreshedPlaybackSource = null
+        playbackRecoverySourceRefreshMediaKey = ""
+        attemptedPlaybackStallRecoveryCdnIndexes.clear()
         val currentPos = exoPlayer?.currentPosition ?: 0L
 
         // 💾 [修复] 在清除状态前明确保存进度，防止 loadVideo 读取到 0
@@ -3228,7 +3232,9 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             cancelPlaybackStallRecovery()
             playbackStallRecoveryFirstFrameRendered = false
             playbackStallRecoveryMediaKey = "$bvid:$cid"
-            playbackRecoverySourceRefreshMediaKey = ""
+            if (!keepSourceRefreshAttempt(refreshingMediaSource, playbackRecoverySourceRefreshMediaKey, bvid, cid)) {
+                playbackRecoverySourceRefreshMediaKey = ""
+            }
             attemptedPlaybackStallRecoveryCdnIndexes.clear()
         }
         val playbackRequest = PlaybackRequest.create(

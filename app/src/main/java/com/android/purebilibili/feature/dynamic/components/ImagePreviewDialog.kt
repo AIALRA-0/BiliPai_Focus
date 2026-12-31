@@ -1853,117 +1853,22 @@ private fun ImagePreviewOverlayContent(
                     textVisible = imagePreviewTextVisible
                 ) && useCommentPreviewChrome
 
-                if (!useCommentPreviewChrome &&
-                    resolvedText != null &&
-                    shouldShowResolvedText &&
-                    textPlacement == ImagePreviewTextPlacement.OVERLAY_BOTTOM
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .padding(
-                                start = overlayPadding.start + AppSpacingTokens.Small,
-                                end = overlayPadding.end + AppSpacingTokens.Small,
-                                bottom = overlayPadding.bottom + AppSpacingTokens.TripleExtraLarge + AppSpacingTokens.Large + AppSpacingTokens.Micro
-                            )
-                            .graphicsLayer {
-                                // transform 在这里就地求值：它只依赖 currentPageOffsetFraction，
-                                // 而那个值横滑时每帧都变，放在组合期会拖着整段文字浮层一起重组。
-                                val textTransform = resolveImagePreviewTextTransform(
-                                    pageOffsetFraction = pagerState.currentPageOffsetFraction
-                                )
-                                alpha = textTransform.alpha
-                                rotationX = textTransform.rotationX
-                                translationY = textTransform.translateYDp.dp.toPx()
-                                cameraDistance = 10f * this.density
-                                transformOrigin = TransformOrigin(0.5f, 1f)
-                            }
-                            .clickable {
-                                imagePreviewTextVisible =
-                                    resolveImagePreviewTextVisibilityAfterToggle(imagePreviewTextVisible)
-                            }
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .widthIn(max = AppSpacingTokens.TripleExtraLarge * 11 + AppSpacingTokens.DoubleExtraLarge)
-                                .clip(AppShapes.container(ContainerLevel.Sheet))
-                                .background(
-                                    androidx.compose.ui.graphics.Brush.verticalGradient(
-                                        colors = listOf(
-                                            MediaContrastPalette.Scrim.copy(alpha = 0.72f),
-                                            MediaContrastPalette.Scrim.copy(alpha = 0.56f)
-                                        )
-                                    )
-                                )
-                                .padding(horizontal = AppSpacingTokens.Large, vertical = AppSpacingTokens.Medium + AppSpacingTokens.Micro / 2)
-                        ) {
-                            AnimatedContent(
-                                targetState = pagerState.currentPage,
-                                transitionSpec = {
-                                    if (reducePreviewMotion) {
-                                        (EnterTransition.None togetherWith ExitTransition.None).using(null)
-                                    } else {
-                                        (fadeIn(animationSpec = emphasizedEnterTween(250)) + slideInVertically(
-                                            animationSpec = emphasizedEnterTween(250)
-                                        ) { it / 3 }) togetherWith
-                                            (fadeOut(animationSpec = emphasizedExitTween(180)) + slideOutVertically(
-                                                animationSpec = emphasizedExitTween(180)
-                                            ) { -it / 4 })
-                                    }
-                                },
-                                label = "imagePreviewTextSwitch"
-                            ) { page ->
-                                val currentText = resolveImagePreviewText(
-                                    textContent = textContent,
-                                    currentPage = page,
-                                    totalPages = images.size
-                                ) ?: resolvedText
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(AppSpacingTokens.ExtraSmall + AppSpacingTokens.Micro)
-                                ) {
-                                    if (currentText.headline.isNotBlank() || currentText.pageIndicator.isNotBlank()) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(AppSpacingTokens.Small + AppSpacingTokens.Micro),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            if (currentText.headline.isNotBlank()) {
-                                                AppText(
-                                                    text = currentText.headline,
-                                                    color = MediaContrastPalette.Foreground.copy(alpha = 0.9f),
-                                                    fontSize = MaterialTheme.typography.labelMedium.fontSize,
-                                                    maxLines = 1,
-                                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f, fill = false)
-                                                )
-                                            }
-                                            if (currentText.pageIndicator.isNotBlank()) {
-                                                AppText(
-                                                    text = currentText.pageIndicator,
-                                                    color = MediaContrastPalette.Foreground.copy(alpha = 0.64f),
-                                                    fontSize = MaterialTheme.typography.labelSmall.fontSize
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (currentText.body.isNotBlank()) {
-                                        AppText(
-                                            text = currentText.body,
-                                            color = MediaContrastPalette.Foreground.copy(alpha = 0.94f),
-                                            fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-                                            lineHeight = MaterialTheme.typography.bodyLarge.lineHeight,
-                                            maxLines = 4,
-                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                ImagePreviewCaptionOverlay(
+                    useCommentPreviewChrome = useCommentPreviewChrome,
+                    resolvedText = resolvedText,
+                    shouldShowResolvedText = shouldShowResolvedText,
+                    textPlacement = textPlacement,
+                    totalPages = images.size,
+                    currentPage = pagerState.currentPage,
+                    textContent = textContent,
+                    reducePreviewMotion = reducePreviewMotion,
+                    pageOffsetProvider = { pagerState.currentPageOffsetFraction },
+                    overlayPadding = overlayPadding,
+                    onToggleTextVisibility = {
+                        imagePreviewTextVisible =
+                            resolveImagePreviewTextVisibilityAfterToggle(imagePreviewTextVisible)
+                    },
+                )
 
                 // 普通画廊底部：多图提供缩略图拖拽条（拖拽时上方浮现页码气泡，结束后底栏页码自动淡出），单图保留 1/1。
                 if (!useCommentPreviewChrome) {
@@ -2577,6 +2482,129 @@ private data class ImagePreviewSheetActionItem(
     val icon: ImageVector,
     val onClick: () -> Unit,
 )
+
+@Composable
+private fun BoxScope.ImagePreviewCaptionOverlay(
+    useCommentPreviewChrome: Boolean,
+    resolvedText: ImagePreviewResolvedText?,
+    shouldShowResolvedText: Boolean,
+    textPlacement: ImagePreviewTextPlacement,
+    totalPages: Int,
+    currentPage: Int,
+    textContent: ImagePreviewTextContent?,
+    reducePreviewMotion: Boolean,
+    pageOffsetProvider: () -> Float,
+    overlayPadding: ImagePreviewOverlayPadding,
+    onToggleTextVisibility: () -> Unit,
+) {
+    if (useCommentPreviewChrome ||
+        resolvedText == null ||
+        !shouldShowResolvedText ||
+        textPlacement != ImagePreviewTextPlacement.OVERLAY_BOTTOM
+    ) return
+
+    Box(
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .padding(
+                start = overlayPadding.start + AppSpacingTokens.Small,
+                end = overlayPadding.end + AppSpacingTokens.Small,
+                bottom = overlayPadding.bottom + AppSpacingTokens.TripleExtraLarge + AppSpacingTokens.Large + AppSpacingTokens.Micro
+            )
+            .graphicsLayer {
+                // 页面偏移每帧都会变化，所以在绘制阶段计算变换，避免组合重跑。
+                val textTransform = resolveImagePreviewTextTransform(
+                    pageOffsetFraction = pageOffsetProvider(),
+                )
+                alpha = textTransform.alpha
+                rotationX = textTransform.rotationX
+                translationY = textTransform.translateYDp.dp.toPx()
+                cameraDistance = 10f * this.density
+                transformOrigin = TransformOrigin(0.5f, 1f)
+            }
+            .clickable(onClick = onToggleTextVisibility)
+    ) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .widthIn(max = AppSpacingTokens.TripleExtraLarge * 11 + AppSpacingTokens.DoubleExtraLarge)
+                .clip(AppShapes.container(ContainerLevel.Sheet))
+                .background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        colors = listOf(
+                            MediaContrastPalette.Scrim.copy(alpha = 0.72f),
+                            MediaContrastPalette.Scrim.copy(alpha = 0.56f)
+                        )
+                    )
+                )
+                .padding(horizontal = AppSpacingTokens.Large, vertical = AppSpacingTokens.Medium + AppSpacingTokens.Micro / 2)
+        ) {
+            AnimatedContent(
+                targetState = currentPage,
+                transitionSpec = {
+                    if (reducePreviewMotion) {
+                        (EnterTransition.None togetherWith ExitTransition.None).using(null)
+                    } else {
+                        (fadeIn(animationSpec = emphasizedEnterTween(250)) + slideInVertically(
+                            animationSpec = emphasizedEnterTween(250)
+                        ) { it / 3 }) togetherWith
+                            (fadeOut(animationSpec = emphasizedExitTween(180)) + slideOutVertically(
+                                animationSpec = emphasizedExitTween(180)
+                            ) { -it / 4 })
+                    }
+                },
+                label = "imagePreviewTextSwitch",
+            ) { page ->
+                val currentText = resolveImagePreviewText(
+                    textContent = textContent,
+                    currentPage = page,
+                    totalPages = totalPages,
+                ) ?: resolvedText
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(AppSpacingTokens.ExtraSmall + AppSpacingTokens.Micro),
+                ) {
+                    if (currentText.headline.isNotBlank() || currentText.pageIndicator.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacingTokens.Small + AppSpacingTokens.Micro),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (currentText.headline.isNotBlank()) {
+                                AppText(
+                                    text = currentText.headline,
+                                    color = MediaContrastPalette.Foreground.copy(alpha = 0.9f),
+                                    fontSize = MaterialTheme.typography.labelMedium.fontSize,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
+                            if (currentText.pageIndicator.isNotBlank()) {
+                                AppText(
+                                    text = currentText.pageIndicator,
+                                    color = MediaContrastPalette.Foreground.copy(alpha = 0.64f),
+                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                )
+                            }
+                        }
+                    }
+                    if (currentText.body.isNotBlank()) {
+                        AppText(
+                            text = currentText.body,
+                            color = MediaContrastPalette.Foreground.copy(alpha = 0.94f),
+                            fontSize = MaterialTheme.typography.bodyMedium.fontSize,
+                            lineHeight = MaterialTheme.typography.bodyLarge.lineHeight,
+                            maxLines = 4,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun ImagePreviewLivePhotoMenuOverlay(

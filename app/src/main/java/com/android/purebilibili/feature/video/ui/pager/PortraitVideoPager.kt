@@ -5464,7 +5464,7 @@ private fun PortraitVideoPageDetailOverlays(
 }
 
 @Composable
-private fun PortraitVideoPageControlOverlay(
+private fun BoxScope.PortraitVideoPageControlOverlay(
     visible: Boolean,
     state: com.android.purebilibili.feature.video.ui.overlay.VideoPlayerOverlayState,
     actions: com.android.purebilibili.feature.video.ui.overlay.VideoPlayerOverlayActions,

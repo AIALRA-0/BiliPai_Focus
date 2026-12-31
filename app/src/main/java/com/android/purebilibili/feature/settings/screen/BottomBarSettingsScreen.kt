@@ -851,139 +851,26 @@ private fun BottomBarSettingsContent(
                             }
                             if (!hideTopTabs) {
                                 AppHorizontalDivider()
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                AppText(
-                                    text = if (topTabLimit < allTopTabs.size) {
-                                        stringResource(R.string.home_top_tabs_compact_limit, topTabLimit)
-                                    } else {
-                                        stringResource(R.string.home_top_tabs_wide_description)
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = AppContentColors.secondaryText()
-                                )
-
-                                if (!subscriptionsEnabled) {
-                                    AppText(
-                                        text = stringResource(R.string.focus_subscription_tab_unavailable),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = AppContentColors.secondaryText()
-                                    )
-                                }
-                                val visibleTopOrder = localTopTabOrder.filter { it in localTopTabVisible }
-                                AppText(
-                                    text = stringResource(R.string.home_top_tabs_enabled),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = AppContentColors.secondaryText()
-                                )
-                                visibleTopOrder.forEachIndexed { index, id ->
-                                    val tab = allTopTabs.firstOrNull { it.id == id } ?: return@forEachIndexed
-                                    val showIcon = topTabLabelMode != SettingsManager.TopTabLabelMode.TEXT_ONLY
-                                    val showText = topTabLabelMode != SettingsManager.TopTabLabelMode.ICON_ONLY
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(AppShapes.container(ContainerLevel.Card))
-                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (showIcon) {
-                                            AppIcon(
-                                                imageVector = tab.icon,
-                                                contentDescription = if (showText) null else tab.label,
-                                                tint = AppContentColors.accent(),
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                        if (showIcon && showText) Spacer(modifier = Modifier.width(10.dp))
-                                        if (showText) {
-                                            AppText(
-                                                text = tab.label,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = AppContentColors.primaryText(),
-                                                modifier = Modifier.weight(1f)
-                                            )
+                                HomeTopTabSettingsList(
+                                    allTopTabs = allTopTabs,
+                                    localTopTabOrder = localTopTabOrder,
+                                    localTopTabVisible = localTopTabVisible,
+                                    topTabLimit = topTabLimit,
+                                    subscriptionsEnabled = subscriptionsEnabled,
+                                    topTabLabelMode = topTabLabelMode,
+                                    onMoveTopTab = ::moveTopTab,
+                                    onToggleVisibility = { tabId, checked ->
+                                        localTopTabVisible = if (checked) {
+                                            localTopTabVisible + tabId
                                         } else {
-                                            Spacer(modifier = Modifier.weight(1f))
+                                            localTopTabVisible - tabId
                                         }
-                                        if (tab.fixedVisible) {
-                                            AppText(
-                                                text = stringResource(R.string.nav_tab_fixed),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = AppContentColors.secondaryText()
-                                            )
+                                        if (checked && tabId !in localTopTabOrder) {
+                                            localTopTabOrder = localTopTabOrder + tabId
                                         }
-                                        AppIconButton(
-                                            onClick = { moveTopTab(tab.id, -1) },
-                                            enabled = !tab.fixedVisible && index > 0
-                                        ) {
-                                            AppIcon(
-                                                rememberSettingsVector(R.drawable.ph_caret_up_24, R.drawable.ms_keyboard_arrow_up_24),
-                                                contentDescription = stringResource(R.string.common_move_up),
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                        AppIconButton(
-                                            onClick = { moveTopTab(tab.id, 1) },
-                                            enabled = !tab.fixedVisible && index < visibleTopOrder.lastIndex
-                                        ) {
-                                            AppIcon(
-                                                rememberSettingsVector(R.drawable.ph_caret_down_24, R.drawable.ms_keyboard_arrow_down_24),
-                                                contentDescription = stringResource(R.string.common_move_down),
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.height(4.dp))
-                                AppText(
-                                    text = stringResource(R.string.nav_available_tabs),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = AppContentColors.secondaryText()
+                                        saveTopTabConfig()
+                                    },
                                 )
-                                allTopTabs.forEach { tab ->
-                                    val isVisibleTab = tab.id in localTopTabVisible
-                                    val canToggle = !tab.fixedVisible && canToggleHomeTopTab(
-                                        id = tab.id,
-                                        selected = localTopTabVisible,
-                                        limit = topTabLimit,
-                                        subscriptionsEnabled = subscriptionsEnabled,
-                                    )
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        AppText(
-                                            text = tab.label,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = AppContentColors.primaryText(),
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        AppAdaptiveSwitch(
-                                            checked = isVisibleTab,
-                                            onCheckedChange = { checked ->
-                                                if (!canToggle) return@AppAdaptiveSwitch
-                                                localTopTabVisible = if (checked) {
-                                                    localTopTabVisible + tab.id
-                                                } else {
-                                                    localTopTabVisible - tab.id
-                                                }
-                                                if (checked && tab.id !in localTopTabOrder) {
-                                                    localTopTabOrder = localTopTabOrder + tab.id
-                                                }
-                                                saveTopTabConfig()
-                                            },
-                                            enabled = canToggle
-                                        )
-                                    }
-                                }
-                            }
                             }
                         }
                     }
@@ -1194,6 +1081,142 @@ private fun BottomBarSettingsContent(
 /**
  * 底栏预览组件（支持长按拖拽排序）
  */
+@Composable
+private fun HomeTopTabSettingsList(
+    allTopTabs: List<TopTabConfig>,
+    localTopTabOrder: List<String>,
+    localTopTabVisible: Set<String>,
+    topTabLimit: Int,
+    subscriptionsEnabled: Boolean,
+    topTabLabelMode: Int,
+    onMoveTopTab: (tabId: String, direction: Int) -> Unit,
+    onToggleVisibility: (tabId: String, checked: Boolean) -> Unit,
+) {
+    Column(
+        modifier = Modifier.padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        AppText(
+            text = if (topTabLimit < allTopTabs.size) {
+                stringResource(R.string.home_top_tabs_compact_limit, topTabLimit)
+            } else {
+                stringResource(R.string.home_top_tabs_wide_description)
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = AppContentColors.secondaryText(),
+        )
+        if (!subscriptionsEnabled) {
+            AppText(
+                text = stringResource(R.string.focus_subscription_tab_unavailable),
+                style = MaterialTheme.typography.bodySmall,
+                color = AppContentColors.secondaryText(),
+            )
+        }
+        val visibleTopOrder = localTopTabOrder.filter { it in localTopTabVisible }
+        AppText(
+            text = stringResource(R.string.home_top_tabs_enabled),
+            style = MaterialTheme.typography.labelMedium,
+            color = AppContentColors.secondaryText(),
+        )
+        visibleTopOrder.forEachIndexed { index, id ->
+            val tab = allTopTabs.firstOrNull { it.id == id } ?: return@forEachIndexed
+            val showIcon = topTabLabelMode != SettingsManager.TopTabLabelMode.TEXT_ONLY
+            val showText = topTabLabelMode != SettingsManager.TopTabLabelMode.ICON_ONLY
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(AppShapes.container(ContainerLevel.Card))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (showIcon) {
+                    AppIcon(
+                        imageVector = tab.icon,
+                        contentDescription = if (showText) null else tab.label,
+                        tint = AppContentColors.accent(),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                if (showIcon && showText) Spacer(modifier = Modifier.width(10.dp))
+                if (showText) {
+                    AppText(
+                        text = tab.label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AppContentColors.primaryText(),
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+                if (tab.fixedVisible) {
+                    AppText(
+                        text = stringResource(R.string.nav_tab_fixed),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AppContentColors.secondaryText(),
+                    )
+                }
+                AppIconButton(
+                    onClick = { onMoveTopTab(tab.id, -1) },
+                    enabled = !tab.fixedVisible && index > 0,
+                ) {
+                    AppIcon(
+                        rememberSettingsVector(R.drawable.ph_caret_up_24, R.drawable.ms_keyboard_arrow_up_24),
+                        contentDescription = stringResource(R.string.common_move_up),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                AppIconButton(
+                    onClick = { onMoveTopTab(tab.id, 1) },
+                    enabled = !tab.fixedVisible && index < visibleTopOrder.lastIndex,
+                ) {
+                    AppIcon(
+                        rememberSettingsVector(R.drawable.ph_caret_down_24, R.drawable.ms_keyboard_arrow_down_24),
+                        contentDescription = stringResource(R.string.common_move_down),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+        AppText(
+            text = stringResource(R.string.nav_available_tabs),
+            style = MaterialTheme.typography.labelMedium,
+            color = AppContentColors.secondaryText(),
+        )
+        allTopTabs.forEach { tab ->
+            val isVisibleTab = tab.id in localTopTabVisible
+            val canToggle = !tab.fixedVisible && canToggleHomeTopTab(
+                id = tab.id,
+                selected = localTopTabVisible,
+                limit = topTabLimit,
+                subscriptionsEnabled = subscriptionsEnabled,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AppText(
+                    text = tab.label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AppContentColors.primaryText(),
+                    modifier = Modifier.weight(1f),
+                )
+                AppAdaptiveSwitch(
+                    checked = isVisibleTab,
+                    onCheckedChange = { checked ->
+                        if (canToggle) onToggleVisibility(tab.id, checked)
+                    },
+                    enabled = canToggle,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun BottomBarPreview(
     tabs: List<BottomBarTabConfig>,
