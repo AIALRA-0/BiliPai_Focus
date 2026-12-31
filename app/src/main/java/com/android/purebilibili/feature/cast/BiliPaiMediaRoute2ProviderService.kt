@@ -323,6 +323,11 @@ class BiliPaiMediaRoute2ProviderService : MediaRoute2ProviderService() {
         notifyRoutes(emptyList())
     }
 
+    private fun MediaRoute2Info.Builder.setTypeIfSupported(type: Int): MediaRoute2Info.Builder {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) setType(type)
+        return this
+    }
+
     private fun publishRoutes() {
         val routes = buildList {
             nearbyTargets.values.forEach { target ->
@@ -332,7 +337,7 @@ class BiliPaiMediaRoute2ProviderService : MediaRoute2ProviderService() {
                         .addFeature(FEATURE_BILIPAI_NEARBY_HANDOFF)
                         .addFeature(MediaRoute2Info.FEATURE_REMOTE_PLAYBACK)
                         .setDescription(getString(R.string.w15_cast_desc_handoff))
-                        .setType(resolveNearbyRouteDeviceType(formFactor))
+                        .setTypeIfSupported(resolveNearbyRouteDeviceType(formFactor))
                         .setConnectionState(MediaRoute2Info.CONNECTION_STATE_CONNECTED)
                         .build()
                 )
@@ -343,7 +348,7 @@ class BiliPaiMediaRoute2ProviderService : MediaRoute2ProviderService() {
                         .addFeature(FEATURE_BILIPAI_DLNA_CAST)
                         .addFeature(MediaRoute2Info.FEATURE_REMOTE_VIDEO_PLAYBACK)
                         .setDescription(getString(R.string.w15_cast_desc_dlna))
-                        .setType(MediaRoute2Info.TYPE_REMOTE_TV)
+                        .setTypeIfSupported(MediaRoute2Info.TYPE_REMOTE_TV)
                         .setConnectionState(MediaRoute2Info.CONNECTION_STATE_DISCONNECTED)
                         .build()
                 )

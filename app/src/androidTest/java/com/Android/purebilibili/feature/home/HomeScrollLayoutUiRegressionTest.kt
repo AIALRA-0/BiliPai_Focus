@@ -1,6 +1,7 @@
 package com.android.purebilibili.feature.home
 
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
+import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.MaterialTheme
@@ -301,6 +302,8 @@ class HomeScrollLayoutUiRegressionTest {
         val switchChecked = AtomicBoolean(false)
         rule.setContent {
             pager = rememberPagerState(pageCount = { 2 })
+            // PagerState 在首次布局前会挂起滚动。把两个页面接到同一个真实的分页容器。
+            HorizontalPager(state = pager) { page -> Text(if (page == 0) "推荐" else "热门") }
             scope = rememberCoroutineScope()
             val grid = rememberLazyStaggeredGridState()
             val feedGrid = rememberHomeFeedGridState(regularLayout = true)
@@ -338,6 +341,7 @@ class HomeScrollLayoutUiRegressionTest {
                     assertEquals(-40f, headerOffset.floatValue, 0f)
                 }
                 pager.scrollToPage(1)
+                assertEquals(1, pager.currentPage)
                 assertEquals(-40f, headerOffset.floatValue, 0f)
                 // 推荐页仍在刷新，热门页的一次拖动不能被旧页刷新强制展开。
                 connection.onPreScroll(Offset(0f, -10f), NestedScrollSource.UserInput)

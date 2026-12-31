@@ -140,8 +140,6 @@ class LoginViewModel(application: Application) : AndroidViewModel(application) {
                     //  核心修复：处理可空类型，默认为 -1 防止空指针
                     val code = body?.data?.code ?: -1
 
-                    Logger.d("LoginDebug", "轮询状态: Code=$code")
-
                     when (code) {
                         0 -> {
                             //  登录成功
@@ -609,7 +607,7 @@ class LoginViewModel(application: Application) : AndroidViewModel(application) {
             val message = data.message.ifBlank {
                 localizedString(R.string.w14_login_risk_phone_msg, "本次登录环境存在风险，需使用手机号进行验证")
             }
-            Logger.d("LoginDebug", "密码登录触发风控，hideTel=$riskHideTel")
+            Logger.d("LoginDebug", "密码登录触发风控")
             _state.value = LoginState.RiskVerificationRequired(
                 hideTel = riskHideTel,
                 message = message,
@@ -1053,8 +1051,6 @@ class LoginViewModel(application: Application) : AndroidViewModel(application) {
                 try {
                     val response = com.android.purebilibili.data.repository.QrLoginRepository.poll(tvAuthCode)
 
-                    Logger.d("TvLogin", "TV 轮询状态: code=${response.code}")
-                    
                     when (response.code) {
                         0 -> {
                             // 登录成功
@@ -1104,7 +1100,7 @@ class LoginViewModel(application: Application) : AndroidViewModel(application) {
                             isTvPolling = false
                         }
                         else -> {
-                            Logger.d("TvLogin", "未知状态: ${response.code} - ${response.message}")
+                            Logger.d("TvLogin", "电视端登录返回了未知状态")
                         }
                     }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {

@@ -3,6 +3,7 @@ package com.android.purebilibili.feature.video.ui.components
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -171,6 +172,8 @@ fun PlayerSelectionPopup(
         var menuVisible by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) { menuVisible = true }
         val menuDensity = LocalDensity.current
+        val anchorHost = LocalView.current
+        val popupOrigin = remember { mutableStateOf(IntOffset.Zero) }
         // height 只是约束上限（接近屏幕尺寸），拿它算偏移会算偏，
         // 必须用测量到的真实高度才能贴着锚点展开。
         val menuHeightPx = with(menuDensity) { height.roundToPx() }
@@ -190,7 +193,22 @@ fun PlayerSelectionPopup(
                 clippingEnabled = true,
             ),
         ) {
-            Box(Modifier.fillMaxSize()) {
+            val popupHost = LocalView.current
+            Box(
+                Modifier.fillMaxSize().onGloballyPositioned {
+                    // 按钮按宿主窗口定位。系统可能把弹窗放到状态栏下方，布局时只扣除一次窗口偏移。
+                    val hostScreen = IntArray(2)
+                    val hostWindow = IntArray(2)
+                    val popupScreen = IntArray(2)
+                    anchorHost.getLocationOnScreen(hostScreen)
+                    anchorHost.getLocationInWindow(hostWindow)
+                    popupHost.getLocationOnScreen(popupScreen)
+                    popupOrigin.value = IntOffset(
+                        popupScreen[0] - hostScreen[0] + hostWindow[0],
+                        popupScreen[1] - hostScreen[1] + hostWindow[1],
+                    )
+                },
+            ) {
                 // 遮罩：消费点击并收起菜单，不穿透
                 Box(
                     modifier = Modifier
@@ -245,7 +263,7 @@ fun PlayerSelectionPopup(
                                 anchorBounds = miuixAnchor,
                                 layoutDirection = direction,
                                 anchorGap = gap,
-                            )
+                            ) - popupOrigin.value
                         },
                 ) {
                     AppSurface(

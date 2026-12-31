@@ -597,9 +597,9 @@
     <string name="w10v_dyn_pub_rel_prec_fmt">Posted %1$s  ·  %2$s</string>
     <string name="w10v_dyn_pub_rel_fmt">Posted %1$s</string>
     <string name="w10v_honor_must_watch">Hall of Fame</string>
-    <string name="w10v_honor_weekly_num_fmt">Weekly Must-Watch #%1$s</string>
+    <string name="w10v_honor_weekly_num_fmt">Weekly Must-Watch #%1$d</string>
     <string name="w10v_honor_weekly">Weekly Must-Watch</string>
-    <string name="w10v_honor_rank_num_fmt">Peaked #%1$s Sitewide</string>
+    <string name="w10v_honor_rank_num_fmt">Peaked #%1$d Sitewide</string>
     <string name="w10v_honor_rank">Sitewide Trending</string>
     <string name="w10v_honor_hot">Hot</string>
     <string name="w10v_video_notes">Video notes</string>

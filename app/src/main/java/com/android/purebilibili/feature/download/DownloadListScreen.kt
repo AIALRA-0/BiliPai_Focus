@@ -50,6 +50,7 @@ import androidx.compose.foundation.background
 import com.android.purebilibili.core.ui.components.appActionClickable
 import com.android.purebilibili.core.ui.components.appActionWithFeedback
 import androidx.compose.foundation.layout.*
+import com.android.purebilibili.core.ui.AppChromeSizeTokens
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import com.android.purebilibili.core.ui.components.AppLazyVerticalGrid as LazyVerticalGrid
@@ -1945,7 +1946,7 @@ internal fun DownloadTaskItem(
             }
             val taskActionMenu: @Composable () -> Unit = {
                 AppWindowActionMenu(
-                    anchorModifier = Modifier.size(if (stacked) 34.dp else 36.dp),
+                    anchorModifier = Modifier.size(AppChromeSizeTokens.MinimumTouchTarget),
                     groups = listOf(
                         buildList {
                             add(
@@ -2144,17 +2145,22 @@ internal fun DownloadTaskItem(
             }
         }
         if (!selectionMode) {
-            Row(
+            // 窄卡片上把原视频入口换到上一行，让暂停和删除仍然能并排点击。
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(if (stacked) 4.dp else 8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 if (task.bvid.isNotBlank()) {
-                    OriginalVideoPageButton(onClick = onOpenOriginalVideo, compact = stacked)
+                    OriginalVideoPageButton(
+                        onClick = onOpenOriginalVideo,
+                        compact = stacked,
+                        modifier = Modifier.heightIn(min = AppChromeSizeTokens.MinimumTouchTarget),
+                    )
                 }
                 val canPause = task.isDownloading || task.isWaitingForRetry
                 if (task.status == DownloadStatus.QUEUED || task.canResume) {
-                    AppIconButton(onClick = onPrioritize, modifier = Modifier.size(if (stacked) 36.dp else 44.dp)) {
+                    AppIconButton(onClick = onPrioritize, modifier = Modifier.size(AppChromeSizeTokens.MinimumTouchTarget)) {
                         AppIcon(
                             imageVector = Icons.Outlined.VerticalAlignTop,
                             contentDescription = stringResource(R.string.sm_dl_prioritize_desc),
@@ -2163,7 +2169,7 @@ internal fun DownloadTaskItem(
                     }
                 }
                 if (canPause || task.canResume) {
-                    AppIconButton(onClick = onPauseResume, modifier = Modifier.size(if (stacked) 36.dp else 44.dp)) {
+                    AppIconButton(onClick = onPauseResume, modifier = Modifier.size(AppChromeSizeTokens.MinimumTouchTarget)) {
                         AppIcon(
                             imageVector = if (canPause) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
                             contentDescription = stringResource(if (canPause) R.string.sm_dl_pause_btn else R.string.sm_dl_resume_btn),
@@ -2171,7 +2177,7 @@ internal fun DownloadTaskItem(
                         )
                     }
                 }
-                AppIconButton(onClick = onDelete, modifier = Modifier.size(if (stacked) 36.dp else 44.dp)) {
+                AppIconButton(onClick = onDelete, modifier = Modifier.size(AppChromeSizeTokens.MinimumTouchTarget)) {
                     AppIcon(
                         imageVector = Icons.Outlined.Delete,
                         contentDescription = stringResource(R.string.common_delete),

@@ -101,7 +101,7 @@ class BackgroundPausedReleaseTest {
             fixture.pause()
             runCurrent()
             val replacement = mockk<ExoPlayer>(relaxed = true)
-            setField(fixture.manager, "_externalPlayer", replacement)
+            setState(fixture.manager, "_externalPlayer", replacement)
             advanceTimeBy(BACKGROUND_PAUSED_RELEASE_DELAY_MS)
             runCurrent()
             verify(exactly = 0) { fixture.player.stop() }
@@ -158,7 +158,7 @@ class BackgroundPausedReleaseTest {
         every { player.playbackState } answers { fixture.playbackState }
         every { player.stop() } answers { fixture.playbackState = Player.STATE_IDLE }
         every { player.trackSelectionParameters } returns TrackSelectionParameters.DEFAULT_WITHOUT_CONTEXT
-        setField(manager, "_externalPlayer", player)
+        setState(manager, "_externalPlayer", player)
         setField(manager, "backgroundOptimizationPlayer", player)
         setField(manager, "isLowMemoryMode", true)
         setField(manager, "foregroundResumeIntent", true)
@@ -182,8 +182,8 @@ class BackgroundPausedReleaseTest {
         }
 
         @Suppress("UNCHECKED_CAST")
-        private fun setState(manager: MiniPlayerManager, name: String, value: Boolean) {
-            (getField(manager, "${name}\$delegate") as MutableState<Boolean>).value = value
+        private fun setState(manager: MiniPlayerManager, name: String, value: Any?) {
+            (getField(manager, "${name}\$delegate") as MutableState<Any?>).value = value
         }
     }
 }

@@ -597,9 +597,9 @@
     <string name="w10v_dyn_pub_rel_prec_fmt">動態發佈 %1$s  ·  %2$s</string>
     <string name="w10v_dyn_pub_rel_fmt">動態發佈 %1$s</string>
     <string name="w10v_honor_must_watch">入站必刷收錄</string>
-    <string name="w10v_honor_weekly_num_fmt">第%1$s期每週必看</string>
+    <string name="w10v_honor_weekly_num_fmt">第%1$d期每週必看</string>
     <string name="w10v_honor_weekly">每週必看</string>
-    <string name="w10v_honor_rank_num_fmt">全站排行榜最高第%1$s名</string>
+    <string name="w10v_honor_rank_num_fmt">全站排行榜最高第%1$d名</string>
     <string name="w10v_honor_rank">全站排行榜上榜作品</string>
     <string name="w10v_honor_hot">熱門</string>
     <string name="w10v_video_notes">影片筆記</string>

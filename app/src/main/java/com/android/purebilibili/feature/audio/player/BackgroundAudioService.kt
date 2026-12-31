@@ -474,7 +474,7 @@ class BackgroundAudioService : MediaLibraryService() {
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 Logger.w("AudioLibrary", "Cannot load media directory", error)
-                LibraryResult.ofError<ImmutableList<MediaItem>>(SessionError(SessionResult.RESULT_ERROR_IO,
+                LibraryResult.ofError<ImmutableList<MediaItem>>(SessionError(SessionError.ERROR_IO,
                     error.message ?: getString(R.string.playback_widget_error), Bundle.EMPTY))
             }
         }
@@ -484,7 +484,7 @@ class BackgroundAudioService : MediaLibraryService() {
             if (!mediaId.contains('/')) LibraryResult.ofItem(library.folder(mediaId), null)
             else libraryChildren(mediaId.substringBefore('/')).firstOrNull { it.mediaId == mediaId }
                 ?.let { LibraryResult.ofItem(it, null) }
-                ?: LibraryResult.ofError<MediaItem>(SessionResult.RESULT_ERROR_BAD_VALUE)
+                ?: LibraryResult.ofError<MediaItem>(SessionError.ERROR_BAD_VALUE)
         }
 
         override fun onAddMediaItems(
@@ -584,7 +584,7 @@ class BackgroundAudioService : MediaLibraryService() {
         ): ListenableFuture<SessionResult> {
             val result = SettableFuture.create<SessionResult>()
             if (taskRemoved || nativeReleased) {
-                result.set(SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE))
+                result.set(SessionResult(SessionError.ERROR_INVALID_STATE))
                 return result
             }
             scope.launch {
@@ -593,7 +593,7 @@ class BackgroundAudioService : MediaLibraryService() {
                         AUDIO_PREPARE -> {
                             val request = requireNotNull(args.audioSnapshot())
                             require(request.queue.size in 1..128 && request.current != null)
-                            preparing?.set(SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE))
+                            preparing?.set(SessionResult(SessionError.ERROR_INVALID_STATE))
                             preparing = result
                             prepare(request, resume = false)
                             return@launch
@@ -698,7 +698,7 @@ class BackgroundAudioService : MediaLibraryService() {
                     throw e
                 } catch (e: Exception) {
                     preparing = null
-                    result.set(SessionResult(SessionResult.RESULT_ERROR_UNKNOWN))
+                    result.set(SessionResult(SessionError.ERROR_UNKNOWN))
                     closeSession()
                 }
             }
@@ -1343,7 +1343,7 @@ class BackgroundAudioService : MediaLibraryService() {
             }
         }
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-            preparing?.set(SessionResult(SessionResult.RESULT_ERROR_IO))
+            preparing?.set(SessionResult(SessionError.ERROR_IO))
             preparing = null
             val current = currentSnapshot()
             val failedItem = player.currentMediaItem
@@ -1539,7 +1539,7 @@ class BackgroundAudioService : MediaLibraryService() {
         audioEffectController.release()
         com.android.purebilibili.core.notification.liveupdate.LiveUpdateNotificationFactory
             .cancelSleepTimerNotification(this)
-        preparing?.set(SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE))
+        preparing?.set(SessionResult(SessionError.ERROR_INVALID_STATE))
         preparing = null
         session.release()
         player.release()

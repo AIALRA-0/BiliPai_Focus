@@ -1410,14 +1410,14 @@ https://meta.appinn.net/t/topic/85526</string>
     <string name="w15_ob_replay_title">重新体验新手引导</string>
     <string name="w15_ob_replay_sub">直观体验外观风格、深浅配色、液态玻璃与首页布局</string>
     <string name="w15_ob_preset_rec">推荐默认</string>
-    <string name="w15_ob_preset_rec_sub">MD3 跟随系统、原生底栏、五个纯文字顶部标签，默认轻量动效</string>
+    <string name="w15_ob_preset_rec_sub">默认显示关注标签，外观跟随系统，使用原生底栏和轻量动效</string>
     <string name="w15_ob_preset_smooth">流畅优先</string>
     <string name="w15_ob_preset_smooth_sub">原生材质与底栏，开启一镜到底，关闭加载占位动效</string>
     <string name="w15_ob_preset_saver">省流量</string>
     <string name="w15_ob_preset_saver_sub">移动网络自动省流量，封面更克制</string>
     <string name="w15_ob_s_md3">默认使用 MD3 / Material 3</string>
     <string name="w15_ob_s_native">使用原生材质和底栏，液态玻璃按需开启</string>
-    <string name="w15_ob_s_tabs">首页顶部标签纯文字显示 5 个</string>
+    <string name="w15_ob_s_tabs">首页默认显示关注。启用订阅插件后，首页也会显示订阅</string>
     <string name="w15_ob_s_nomotion">开启一镜到底，关闭直播实时画面过渡和加载占位动效</string>
     <string name="w15_ob_s_lowres">省流量时封面使用低清晰度</string>
     <string name="w15_ua_title1">开源免费</string>

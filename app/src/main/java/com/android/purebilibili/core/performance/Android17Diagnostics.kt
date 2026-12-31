@@ -550,6 +550,7 @@ internal object Android17Diagnostics {
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.R)
     private fun clearUpdateCrashPrompt(
         context: Context,
         exits: List<ApplicationExitInfo>,
@@ -581,6 +582,7 @@ internal object Android17Diagnostics {
         }.getOrDefault(false)
     }
 
+    @RequiresApi(Build.VERSION_CODES.R)
     private fun isUpdateExit(exitInfo: ApplicationExitInfo, baseline: ExitBaseline): Boolean {
         val exitedVersion = readExitProcessContext(exitInfo)?.versionCode?.takeIf { it > 0 }
             ?: baseline.previousVersionCode

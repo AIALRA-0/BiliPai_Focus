@@ -177,6 +177,20 @@ class ViewPointSegmentBarPolicyTest {
     }
 
     @Test
+    fun readableWidthIncludesPaddingOnBothSides() {
+        assertEquals(
+            101f,
+            estimateViewPointSegmentReadableWidthPx(
+                content = "外观设计与做工",
+                minChipWidthPx = 64f,
+                maxChipWidthPx = 176f,
+                charWidthPx = 11f,
+                horizontalPaddingPx = 12f,
+            ),
+        )
+    }
+
+    @Test
     fun layoutMode_usesProportionalWhenSegmentsFitComfortably() {
         val segments = listOf(
             NormalizedViewPointSegment(fromMs = 0, toMs = 20_000, content = "开场"),

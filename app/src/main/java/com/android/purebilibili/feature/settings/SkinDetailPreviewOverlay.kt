@@ -208,10 +208,11 @@ private fun rememberRealPreviewDeviceSpec(): PreviewDeviceSpec {
     } else {
         0
     }
-    val topCutoutRect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        rootInsets?.displayCutout?.boundingRectTop
-    } else {
-        null
+    val topCutoutRect = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> rootInsets?.displayCutout?.boundingRectTop
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ->
+            rootInsets?.displayCutout?.boundingRects?.firstOrNull { it.top == 0 }
+        else -> null
     }
     val statusBarPx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         rootInsets?.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars())?.top ?: 0

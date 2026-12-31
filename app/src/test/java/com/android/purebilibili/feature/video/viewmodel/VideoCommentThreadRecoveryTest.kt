@@ -60,13 +60,15 @@ class VideoCommentThreadRecoveryTest {
         every { TokenManager.midCache } answers { identities.value.mid }
         every { PureApplication.instance } returns mockk(relaxed = true)
         coEvery {
-            CommentRepository.getMobileCommentsForSubject(any(), any(), any(), any(), any(), any(), any())
+            CommentRepository.getMobileCommentsForSubject(
+                any(), any(), any(), any(), any(), any(), any(), any(), false, true,
+            )
         } returns Result.success(ReplyData(cursor = ReplyCursor(isEnd = true)))
         coEvery {
-            CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any())
+            CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any(), false)
         } returns Result.success(recovered)
         coEvery {
-            CommentRepository.getDialogCommentsForSubject(any(), any(), any(), any(), any(), any())
+            CommentRepository.getDialogCommentsForSubject(any(), any(), any(), any(), any(), any(), false)
         } returns Result.success(ReplyData(cursor = ReplyCursor(isEnd = true)))
         coEvery { CommentRepository.checkCommentStatus(any(), any(), any(), any(), any()) } returns
             Result.failure(IllegalStateException("Detection disabled in this fixture"))
@@ -120,7 +122,7 @@ class VideoCommentThreadRecoveryTest {
     fun `leaving fallback dialog dismisses the thread and ignores a late response`() = runTest(dispatcher) {
         val late = CompletableDeferred<Result<ReplyData>>()
         coEvery {
-            CommentRepository.getDialogCommentsForSubject(any(), any(), any(), any(), any(), any())
+            CommentRepository.getDialogCommentsForSubject(any(), any(), any(), any(), any(), any(), false)
         } coAnswers { withContext(NonCancellable) { late.await() } }
         model.openSubReplyFromRoute(root.rpid, target.rpid)
         runCurrent()
@@ -136,7 +138,7 @@ class VideoCommentThreadRecoveryTest {
     fun `switching subjects discards a late target recovery`() = runTest(dispatcher) {
         val late = CompletableDeferred<Result<ReplyData>>()
         coEvery {
-            CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any())
+            CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any(), false)
         } coAnswers { withContext(NonCancellable) { late.await() } }
         model.openSubReplyFromRoute(root.rpid, target.rpid)
         runCurrent()
@@ -183,7 +185,7 @@ class VideoCommentThreadRecoveryTest {
         runCurrent()
         val refresh = CompletableDeferred<Result<ReplyData>>()
         coEvery {
-            CommentRepository.getMobileSortedSubCommentsForSubject(1001L, 1, root.rpid, any(), any(), target.rpid, any())
+            CommentRepository.getMobileSortedSubCommentsForSubject(1001L, 1, root.rpid, any(), any(), target.rpid, any(), false)
         } coAnswers { refresh.await() }
         model.refreshSubReplies()
         runCurrent()
@@ -207,7 +209,7 @@ class VideoCommentThreadRecoveryTest {
         model.openSubReplyFromRoute(root.rpid, target.rpid)
         runCurrent()
         coEvery {
-            CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any())
+            CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any(), false)
         } returns Result.failure(IllegalStateException("refresh offline"))
         model.refreshSubReplies()
         runCurrent()
@@ -215,7 +217,7 @@ class VideoCommentThreadRecoveryTest {
         assertEquals(listOf(target), model.subReplyState.value.items)
         assertEquals("refresh offline", model.subReplyState.value.error)
         coEvery {
-            CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any())
+            CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any(), false)
         } returns Result.success(recovered)
         model.refreshSubReplies()
         runCurrent()
@@ -226,7 +228,7 @@ class VideoCommentThreadRecoveryTest {
     @Test
     fun `full thread append failure keeps already loaded replies`() = runTest(dispatcher) {
         coEvery {
-            CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any())
+            CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any(), false)
         } returns Result.success(ReplyData(
             root = root, replies = listOf(target), grpcNextOffset = "next",
             cursor = ReplyCursor(isEnd = false),
@@ -234,7 +236,7 @@ class VideoCommentThreadRecoveryTest {
         model.openSubReplyFromRoute(root.rpid, target.rpid)
         runCurrent()
         coEvery {
-            CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), "next", any(), any())
+            CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), "next", any(), any(), false)
         } returns Result.failure(IllegalStateException("append offline"))
         model.loadMoreSubReplies()
         runCurrent()
@@ -255,14 +257,14 @@ class VideoCommentThreadRecoveryTest {
         assertEquals(partial, model.subReplyState.value)
         val dialogReply = target.copy(rpid = 40L)
         coEvery {
-            CommentRepository.getDialogCommentsForSubject(1001L, 1, target.root, target.dialog, any(), any())
+            CommentRepository.getDialogCommentsForSubject(1001L, 1, target.root, target.dialog, any(), any(), false)
         } returns Result.success(ReplyData(replies = listOf(dialogReply, target), cursor = ReplyCursor(isEnd = false), grpcNextOffset = "dialog-next"))
         model.openSubReplyConversation(target)
         runCurrent()
         assertEquals(target, model.subReplyState.value.conversationAnchor)
         assertEquals(listOf(dialogReply, target), model.subReplyState.value.items)
         coEvery {
-            CommentRepository.getDialogCommentsForSubject(1001L, 1, target.root, target.dialog, any(), "dialog-next")
+            CommentRepository.getDialogCommentsForSubject(1001L, 1, target.root, target.dialog, any(), "dialog-next", false)
         } returns Result.failure(IllegalStateException("dialog append offline"))
         model.loadMoreSubReplies()
         runCurrent()
@@ -277,7 +279,7 @@ class VideoCommentThreadRecoveryTest {
     @Test
     fun `failed automatic dialog request keeps the target and retries the conversation`() = runTest(dispatcher) {
         coEvery {
-            CommentRepository.getDialogCommentsForSubject(any(), any(), any(), any(), any(), any())
+            CommentRepository.getDialogCommentsForSubject(any(), any(), any(), any(), any(), any(), false)
         } returns Result.failure(IllegalStateException("dialog offline"))
         model.openSubReplyFromRoute(root.rpid, target.rpid)
         runCurrent()
@@ -285,7 +287,7 @@ class VideoCommentThreadRecoveryTest {
         assertEquals("dialog offline", model.subReplyState.value.error)
         val parent = target.copy(rpid = target.parent, parent = target.dialog)
         coEvery {
-            CommentRepository.getDialogCommentsForSubject(1001L, 1, target.root, target.dialog, 1, null)
+            CommentRepository.getDialogCommentsForSubject(1001L, 1, target.root, target.dialog, 1, null, false)
         } returns Result.success(ReplyData(replies = listOf(parent, target), cursor = ReplyCursor(isEnd = true)))
         model.loadMoreSubReplies()
         runCurrent()
@@ -300,7 +302,7 @@ class VideoCommentThreadRecoveryTest {
     fun `closing thread drops a noncancellable late recovery response`() = runTest(dispatcher) {
         val late = CompletableDeferred<Result<ReplyData>>()
         coEvery {
-            CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any())
+            CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any(), false)
         } coAnswers { withContext(NonCancellable) { late.await() } }
         model.openSubReplyFromRoute(root.rpid, target.rpid)
         runCurrent()
@@ -315,7 +317,7 @@ class VideoCommentThreadRecoveryTest {
     fun `account switch drops old recovery and dialog responses`() = runTest(dispatcher) {
         val late = CompletableDeferred<Result<ReplyData>>()
         coEvery {
-            CommentRepository.getDialogCommentsForSubject(any(), any(), any(), any(), any(), any())
+            CommentRepository.getDialogCommentsForSubject(any(), any(), any(), any(), any(), any(), false)
         } coAnswers { withContext(NonCancellable) { late.await() } }
         model.openSubReplyFromRoute(root.rpid, target.rpid)
         runCurrent()
@@ -331,7 +333,7 @@ class VideoCommentThreadRecoveryTest {
     fun `account switch while root recovery is pending cannot reopen the previous account thread`() = runTest(dispatcher) {
         val late = CompletableDeferred<Result<ReplyData>>()
         coEvery {
-            CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any())
+            CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any(), false)
         } coAnswers { withContext(NonCancellable) { late.await() } }
         model.openSubReplyFromRoute(root.rpid, target.rpid)
         runCurrent()
@@ -349,13 +351,13 @@ class VideoCommentThreadRecoveryTest {
         val remoteTarget = target.copy(content = ReplyContent(message = "updated target"))
         val later = target.copy(rpid = 60L, parent = target.rpid)
         coEvery {
-            CommentRepository.getDialogCommentsForSubject(1001L, 1, target.root, target.dialog, 1, null)
+            CommentRepository.getDialogCommentsForSubject(1001L, 1, target.root, target.dialog, 1, null, false)
         } returns Result.success(ReplyData(
             replies = listOf(parent), grpcNextOffset = "dialog-next",
             cursor = ReplyCursor(isEnd = false),
         ))
         coEvery {
-            CommentRepository.getDialogCommentsForSubject(1001L, 1, target.root, target.dialog, 2, "dialog-next")
+            CommentRepository.getDialogCommentsForSubject(1001L, 1, target.root, target.dialog, 2, "dialog-next", false)
         } returns Result.success(ReplyData(
             replies = listOf(remoteTarget, later), cursor = ReplyCursor(isEnd = true),
         ))
@@ -386,7 +388,7 @@ class VideoCommentThreadRecoveryTest {
     fun `target without a viewable dialog remains readable without opening a conversation`() = runTest(dispatcher) {
         for (reply in listOf(target.copy(dialog = 0L), target.copy(parent = root.rpid))) {
             coEvery {
-                CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any())
+                CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any(), false)
             } returns Result.success(recovered.copy(replies = listOf(reply)))
             model.openSubReplyFromRoute(root.rpid, target.rpid)
             runCurrent()
@@ -406,10 +408,10 @@ class VideoCommentThreadRecoveryTest {
         val unrelated = target.copy(rpid = 60L, parent = root.rpid, dialog = 60L)
         val all = listOf(parent, target, unrelated)
         coEvery {
-            CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any())
+            CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any(), false)
         } returns Result.success(ReplyData(root = root, replies = all, cursor = ReplyCursor(isEnd = true)))
         coEvery {
-            CommentRepository.getDialogCommentsForSubject(any(), any(), any(), any(), any(), any())
+            CommentRepository.getDialogCommentsForSubject(any(), any(), any(), any(), any(), any(), false)
         } returns Result.success(ReplyData(replies = listOf(parent, target), cursor = ReplyCursor(isEnd = true)))
         model.openSubReplyFromRoute(root.rpid, target.rpid)
         runCurrent()

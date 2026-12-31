@@ -16,7 +16,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.isDialog
+import androidx.compose.runtime.mutableStateOf
+import com.android.purebilibili.feature.video.ui.components.DanmakuSettingsPanel
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -55,6 +57,7 @@ class VideoContentDanmakuSettingsUiRegressionTest {
     @Test
     fun openingDanmakuSettings_blocksTouchesFromReachingRelatedVideoContent() {
         val relatedTitle = "Danmaku settings should not leak touches"
+        val showSettings = mutableStateOf(false)
         var clickedBvid: String? = null
         var clickedBundle: Bundle? = null
 
@@ -207,6 +210,19 @@ class VideoContentDanmakuSettingsUiRegressionTest {
                             onCommentScrollStateChange = { _, _ -> },
                         ),
                     )
+                    // 详情页只负责播放列表。播放器菜单打开的面板会创建独立窗口。
+                    if (showSettings.value) {
+                        DanmakuSettingsPanel(
+                            isFullscreen = false,
+                            opacity = 1f,
+                            fontScale = 1f,
+                            speed = 1f,
+                            onOpacityChange = {},
+                            onFontScaleChange = {},
+                            onSpeedChange = {},
+                            onDismiss = { showSettings.value = false },
+                        )
+                    }
                 }
             }
             }
@@ -215,11 +231,6 @@ class VideoContentDanmakuSettingsUiRegressionTest {
         composeTestRule.onNodeWithText(relatedTitle)
             .performScrollTo()
             .assertIsDisplayed()
-        composeTestRule
-            .onNodeWithContentDescription("弹幕设置")
-            .performClick()
-
-        composeTestRule.waitForIdle()
         val rootBounds = composeTestRule.onRoot().fetchSemanticsNode().boundsInRoot
         val currentRelatedTitleCenter = composeTestRule
             .onNodeWithText(relatedTitle)
@@ -229,15 +240,18 @@ class VideoContentDanmakuSettingsUiRegressionTest {
         assertTrue(currentRelatedTitleCenter.x >= rootBounds.left && currentRelatedTitleCenter.x <= rootBounds.right)
         assertTrue(currentRelatedTitleCenter.y >= rootBounds.top && currentRelatedTitleCenter.y <= rootBounds.bottom)
 
-        composeTestRule
-            .onRoot()
-            .performTouchInput {
-                click(currentRelatedTitleCenter)
-            }
+        composeTestRule.runOnIdle { showSettings.value = true }
+        composeTestRule.onNode(isDialog()).assertIsDisplayed().performTouchInput {
+            click(currentRelatedTitleCenter)
+        }
 
         composeTestRule.runOnIdle {
             assertNull(clickedBvid)
             assertNull(clickedBundle)
+            showSettings.value = false
         }
+        composeTestRule.onNode(isDialog()).assertDoesNotExist()
+        composeTestRule.onNodeWithText(relatedTitle).performClick()
+        composeTestRule.runOnIdle { assertTrue(clickedBvid == "BV_RELATED") }
     }
 }

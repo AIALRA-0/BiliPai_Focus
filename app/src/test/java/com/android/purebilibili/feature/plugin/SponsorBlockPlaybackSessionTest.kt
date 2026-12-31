@@ -74,7 +74,9 @@ class SponsorBlockPlaybackSessionTest {
         coEvery { PluginStore.setConfigJson(context, BuiltinPluginIds.SPONSOR_BLOCK, any()) } answers {
             storedJson = thirdArg()
         }
-        coEvery { SponsorBlockRepository.loadSegments(any(), any(), any(), any()) } returns listOf(segment)
+        coEvery {
+            SponsorBlockRepository.loadPlaybackSegments(any(), any(), any(), any(), any(), any())
+        } returns SponsorBlockPlaybackSegments(current = listOf(segment))
     }
 
     @After
@@ -111,7 +113,9 @@ class SponsorBlockPlaybackSessionTest {
     fun automaticTailSkipReachesDurationOnlyOnceDespiteRepeatedTailTicks() = runTest {
         for (endSeconds in listOf(120f, 121.5f)) {
             val tail = segment.copy(segment = listOf(115f, endSeconds))
-            coEvery { SponsorBlockRepository.loadSegments(any(), any(), any(), any()) } returns listOf(tail)
+            coEvery {
+                SponsorBlockRepository.loadPlaybackSegments(any(), any(), any(), any(), any(), any())
+            } returns SponsorBlockPlaybackSegments(current = listOf(tail))
             val session = SponsorBlockPlaybackSession()
             session.onVideoLoad("BV1", 1L)
 
@@ -130,7 +134,9 @@ class SponsorBlockPlaybackSessionTest {
     @Test
     fun slightlyShortTailTargetLeavesRemainingFramesWithoutSkippingAgain() = runTest {
         val tail = segment.copy(segment = listOf(115f, 119.95f))
-        coEvery { SponsorBlockRepository.loadSegments(any(), any(), any(), any()) } returns listOf(tail)
+        coEvery {
+            SponsorBlockRepository.loadPlaybackSegments(any(), any(), any(), any(), any(), any())
+        } returns SponsorBlockPlaybackSegments(current = listOf(tail))
         val session = SponsorBlockPlaybackSession()
         session.onVideoLoad("BV1", 1L)
 
@@ -147,7 +153,9 @@ class SponsorBlockPlaybackSessionTest {
     @Test
     fun explicitSeekRearmsAutomaticTailEvenImmediatelyAfterSkip() = runTest {
         val tail = segment.copy(segment = listOf(115f, 121.5f))
-        coEvery { SponsorBlockRepository.loadSegments(any(), any(), any(), any()) } returns listOf(tail)
+        coEvery {
+            SponsorBlockRepository.loadPlaybackSegments(any(), any(), any(), any(), any(), any())
+        } returns SponsorBlockPlaybackSegments(current = listOf(tail))
         val session = SponsorBlockPlaybackSession()
         session.onVideoLoad("BV1", 1L)
         assertIs<SkipAction.SkipTo>(session.onPositionUpdate(115_000L))
@@ -170,7 +178,9 @@ class SponsorBlockPlaybackSessionTest {
         )
         for (endSeconds in listOf(120f, 121.5f)) {
             val tail = segment.copy(segment = listOf(115f, endSeconds))
-            coEvery { SponsorBlockRepository.loadSegments(any(), any(), any(), any()) } returns listOf(tail)
+            coEvery {
+                SponsorBlockRepository.loadPlaybackSegments(any(), any(), any(), any(), any(), any())
+            } returns SponsorBlockPlaybackSegments(current = listOf(tail))
             val session = SponsorBlockPlaybackSession()
             session.onVideoLoad("BV1", 1L)
 
@@ -217,7 +227,9 @@ class SponsorBlockPlaybackSessionTest {
     @Test
     fun muteActionRetainsItsEndAndToastPreferenceWithoutSeeking() = runTest {
         val muted = segment.copy(actionType = SponsorActionType.MUTE)
-        coEvery { SponsorBlockRepository.loadSegments(any(), any(), any(), any()) } returns listOf(muted)
+        coEvery {
+            SponsorBlockRepository.loadPlaybackSegments(any(), any(), any(), any(), any(), any())
+        } returns SponsorBlockPlaybackSegments(current = listOf(muted))
         for (showToast in listOf(false, true)) {
             storedJson = Json.encodeToString(
                 SponsorBlockConfig(
@@ -252,14 +264,22 @@ class SponsorBlockPlaybackSessionTest {
         coEvery { LocalSponsorStore.queryLocalSegments(context, "BV1", 1L, any(), any(), false, false) } returns emptyList()
         val local = segment.copy(UUID = "local", source = SponsorSegmentSource.LOCAL_MANUAL)
         coEvery { LocalSponsorDetector.resolveLocalSegments(context, "BV2", 2L, any()) } returns listOf(local)
-        coEvery { SponsorBlockRepository.loadSegments("BV2", 2L, any(), SponsorBlockRepository.DEFAULT_BASE_URL) } returns emptyList()
+        coEvery {
+            SponsorBlockRepository.loadPlaybackSegments(
+                "BV2", 2L, any(), SponsorBlockRepository.DEFAULT_BASE_URL, any(), any()
+            )
+        } returns SponsorBlockPlaybackSegments()
 
         val session = SponsorBlockPlaybackSession()
         session.onVideoLoad("BV1", 1L)
 
         assertEquals(listOf(segment), session.getSegments())
         coVerify(exactly = 0) { LocalSponsorDetector.resolveLocalSegments(any(), any(), any(), any()) }
-        coVerify { SponsorBlockRepository.loadSegments("BV1", 1L, any(), SponsorBlockRepository.DEFAULT_BASE_URL) }
+        coVerify {
+            SponsorBlockRepository.loadPlaybackSegments(
+                "BV1", 1L, any(), SponsorBlockRepository.DEFAULT_BASE_URL, any(), any()
+            )
+        }
 
         session.onVideoLoad("BV2", 2L)
 
@@ -297,7 +317,9 @@ class SponsorBlockPlaybackSessionTest {
                 minimumSegmentDurationSeconds = 15f,
             )
         )
-        coEvery { SponsorBlockRepository.loadSegments(any(), any(), any(), any()) } returns listOf(segment, whole)
+        coEvery {
+            SponsorBlockRepository.loadPlaybackSegments(any(), any(), any(), any(), any(), any())
+        } returns SponsorBlockPlaybackSegments(current = listOf(segment, whole))
         val session = SponsorBlockPlaybackSession()
         session.onVideoLoad("BV1", 1L)
 
@@ -328,7 +350,9 @@ class SponsorBlockPlaybackSessionTest {
 
         assertIs<SkipAction.ShowButton>(session.onPositionUpdate(12_000L))
         assertEquals(SkipAction.None, session.onPositionUpdate(150_000L))
-        coVerify(exactly = 0) { SponsorBlockRepository.loadSegments(any(), any(), any(), any()) }
+        coVerify(exactly = 0) {
+            SponsorBlockRepository.loadPlaybackSegments(any(), any(), any(), any(), any(), any())
+        }
     }
 
     @Test
@@ -366,7 +390,11 @@ class SponsorBlockPlaybackSessionTest {
         session.onVideoLoad("BV2", 2L)
         assertEquals("https://community.example/api", session.getCommunityServerBaseUrl())
         assertEquals(false, assertIs<SkipAction.SkipTo>(session.onPositionUpdate(12_000L)).showToast)
-        coVerify { SponsorBlockRepository.loadSegments("BV2", 2L, any(), "https://community.example/api") }
+        coVerify {
+            SponsorBlockRepository.loadPlaybackSegments(
+                "BV2", 2L, any(), "https://community.example/api", any(), any()
+            )
+        }
     }
 
     @Test
@@ -374,17 +402,23 @@ class SponsorBlockPlaybackSessionTest {
         coEvery { PluginStore.getConfigJson(context, BuiltinPluginIds.SPONSOR_BLOCK) } throws
             CancellationException("cancelled")
         assertFailsWith<CancellationException> { SponsorBlockPlaybackSession().onVideoLoad("BV1", 1L) }
-        coVerify(exactly = 0) { SponsorBlockRepository.loadSegments(any(), any(), any(), any()) }
+        coVerify(exactly = 0) {
+            SponsorBlockRepository.loadPlaybackSegments(any(), any(), any(), any(), any(), any())
+        }
     }
 
     @Test
     fun repositoryFailuresReachTheOwnerForRetry() = runTest {
-        coEvery { SponsorBlockRepository.loadSegments(any(), any(), any(), any()) } throws
+        coEvery {
+            SponsorBlockRepository.loadPlaybackSegments(any(), any(), any(), any(), any(), any())
+        } throws
             IllegalStateException("repository failed")
         val session = SponsorBlockPlaybackSession()
         assertFailsWith<IllegalStateException> { session.onVideoLoad("BV1", 1L) }
         assertTrue(session.getSegments().isEmpty())
-        coEvery { SponsorBlockRepository.loadSegments(any(), any(), any(), any()) } returns listOf(segment)
+        coEvery {
+            SponsorBlockRepository.loadPlaybackSegments(any(), any(), any(), any(), any(), any())
+        } returns SponsorBlockPlaybackSegments(current = listOf(segment))
         session.onVideoLoad("BV1", 1L)
         assertIs<SkipAction.SkipTo>(session.onPositionUpdate(12_000L))
     }

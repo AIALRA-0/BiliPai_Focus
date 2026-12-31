@@ -8,6 +8,7 @@ import com.android.purebilibili.core.plugin.BuiltinPlugin
 import com.android.purebilibili.core.plugin.PluginInfo
 import com.android.purebilibili.core.plugin.PluginManager
 import com.android.purebilibili.core.plugin.SponsorBlockSessionApi
+import com.android.purebilibili.core.player.PlayerVolumeController
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.util.AnalyticsHelper
 import com.android.purebilibili.feature.plugin.CdnTransferRuntime
@@ -46,9 +47,18 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class VideoPlaybackViewModelPluginSessionTest {
     private val dispatcher = StandardTestDispatcher()
+    private var originalPlayerMuted = false
 
-    @BeforeTest fun setup() { Dispatchers.setMain(dispatcher) }
-    @AfterTest fun teardown() { Dispatchers.resetMain() }
+    @BeforeTest fun setup() {
+        originalPlayerMuted = PlayerVolumeController.isMutedSync
+        PlayerVolumeController.setMuted(false)
+        Dispatchers.setMain(dispatcher)
+    }
+
+    @AfterTest fun teardown() {
+        PlayerVolumeController.setMuted(originalPlayerMuted)
+        Dispatchers.resetMain()
+    }
 
     @Test fun disablingSponsorRestoresVolumeAndClearsOldReviewAndButton() = runTest(dispatcher) {
         withFixture { fixture ->
@@ -139,14 +149,18 @@ class VideoPlaybackViewModelPluginSessionTest {
             fixture.position = 8_000L
             fixture.notifyPlayerChanged()
             runCurrent()
-            assertEquals(initialUpdates + 1, session.updates)
+            assertEquals(initialUpdates, session.updates)
+            assertEquals(0, session.seeks)
+            fixture.owner.notifyPluginsOfExplicitSeek(8_000L)
+            assertEquals(1, session.seeks)
             advanceTimeBy(30_000L)
             runCurrent()
-            assertEquals(initialUpdates + 1, session.updates)
+            assertEquals(initialUpdates, session.updates)
 
             fixture.playing = true
             fixture.notifyPlayerChanged()
             runCurrent()
+            assertEquals(initialUpdates + 1, session.updates)
             fixture.position = 9_000L
             advanceTimeBy(750L)
             runCurrent()
@@ -206,6 +220,8 @@ class VideoPlaybackViewModelPluginSessionTest {
         val application = mockk<Application>(relaxed = true)
         every { application.applicationContext } returns application
         every { SettingsManager.getPlaybackCdnPreference(application) } returns flowOf("base_url")
+        every { SettingsManager.getHapticFeedbackEnabled(application) } returns flowOf(true)
+        every { SettingsManager.getOfficialVibrationTrackEnabled(application) } returns flowOf(true)
         val definition = Definition()
         val enabled = MutableStateFlow(listOf(PluginInfo(definition, true)))
         every { PluginManager.pluginsFlow } returns enabled
@@ -305,6 +321,7 @@ class VideoPlaybackViewModelPluginSessionTest {
     private class Session(private val load: () -> Unit) : SponsorBlockSessionApi {
         var ends = 0
         var updates = 0
+        var seeks = 0
         var loadedCid = 0L
         var pendingAction: CompletableDeferred<SkipAction>? = null
         var localOnly = false
@@ -320,6 +337,7 @@ class VideoPlaybackViewModelPluginSessionTest {
             return if (updates++ == 0) SkipAction.Mute(60_000L, "mute", showToast = false)
             else SkipAction.ShowButton(30_000L, "skip", "segment")
         }
+        override fun onUserSeek(positionMs: Long) { seeks++ }
         override fun onVideoEnd() { ends++ }
         override fun markAsSkipped(segmentId: String): SponsorSegment? = null
         override fun getProgressMarkers(): List<SponsorProgressMarker> =

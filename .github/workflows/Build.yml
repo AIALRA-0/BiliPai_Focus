@@ -83,6 +83,8 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew :app:testDebugUnitTest \
+            --tests 'com.android.purebilibili.feature.onboarding.OnboardingSettingsGuidePolicyTest' \
+            --tests 'com.android.purebilibili.feature.login.LoginSensitiveLoggingPolicyTest' \
             --tests 'com.android.purebilibili.feature.settings.AppUpdateCheckerTest' \
             --tests 'com.android.purebilibili.feature.settings.AppVersionPolicyTest' \
             --tests 'com.android.purebilibili.feature.settings.ApkArtifactNamingPolicyTest' \

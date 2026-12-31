@@ -4,6 +4,8 @@ import android.content.Context
 import com.android.purebilibili.core.store.BottomBarSearchAutoExpandMode
 import com.android.purebilibili.core.store.HomeTopLayoutOrder
 import com.android.purebilibili.core.store.DEFAULT_CARD_TRANSITION_ENABLED
+import com.android.purebilibili.core.store.DEFAULT_TOP_TAB_ORDER
+import com.android.purebilibili.core.store.DEFAULT_TOP_TAB_VISIBLE
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.store.SkeletonSettingsStore
 import com.android.purebilibili.core.store.applyOnboardingRecommendedUiStyle
@@ -16,7 +18,7 @@ enum class OnboardingSettingsProfile(
 ) {
     RECOMMENDED(
         title = localizedString(R.string.w15_ob_preset_rec, "推荐默认"),
-        subtitle = localizedString(R.string.w15_ob_preset_rec_sub, "MD3 跟随系统、原生底栏、五个纯文字顶部标签，默认轻量动效")
+        subtitle = localizedString(R.string.w15_ob_preset_rec_sub, "默认显示关注标签，外观跟随系统，使用原生底栏和轻量动效")
     ),
     PERFORMANCE(
         title = localizedString(R.string.w15_ob_preset_smooth, "流畅优先"),
@@ -45,13 +47,8 @@ data class OnboardingSettingsGuidePreset(
     val summaryLines: List<String>
 )
 
-private val DEFAULT_ONBOARDING_TOP_TAB_IDS = listOf(
-    "RECOMMEND",
-    "FOLLOW",
-    "POPULAR",
-    "LIVE",
-    "GAME"
-)
+private val DEFAULT_ONBOARDING_TOP_TAB_IDS = DEFAULT_TOP_TAB_ORDER.split(",")
+private val DEFAULT_ONBOARDING_VISIBLE_IDS = DEFAULT_TOP_TAB_VISIBLE.split(",").toSet()
 
 fun resolveOnboardingSettingsGuidePreset(
     profile: OnboardingSettingsProfile
@@ -59,7 +56,7 @@ fun resolveOnboardingSettingsGuidePreset(
     val baseSummary = listOf(
         localizedString(R.string.w15_ob_s_md3, "默认使用 MD3 / Material 3"),
         localizedString(R.string.w15_ob_s_native, "使用原生材质和底栏，液态玻璃按需开启"),
-        localizedString(R.string.w15_ob_s_tabs, "首页顶部标签纯文字显示 5 个"),
+        localizedString(R.string.w15_ob_s_tabs, "首页默认显示关注。启用订阅插件后，首页也会显示订阅"),
     )
     val standardMotionLine = localizedString(R.string.w15_ob_s_nomotion, "开启一镜到底，关闭直播实时画面过渡和加载占位动效")
     return when (profile) {
@@ -71,7 +68,7 @@ fun resolveOnboardingSettingsGuidePreset(
             bottomBarSearchEnabled = false,
             topTabLabelMode = SettingsManager.TopTabLabelMode.TEXT_ONLY,
             topTabOrderIds = DEFAULT_ONBOARDING_TOP_TAB_IDS,
-            topTabVisibleIds = DEFAULT_ONBOARDING_TOP_TAB_IDS.toSet(),
+            topTabVisibleIds = DEFAULT_ONBOARDING_VISIBLE_IDS,
             homeTopLayoutOrder = HomeTopLayoutOrder.SEARCH_THEN_TABS,
             dataSaverMode = SettingsManager.DataSaverMode.OFF,
             lowQualityHomeCoverInDataSaver = false,
@@ -88,7 +85,7 @@ fun resolveOnboardingSettingsGuidePreset(
             bottomBarSearchEnabled = false,
             topTabLabelMode = SettingsManager.TopTabLabelMode.TEXT_ONLY,
             topTabOrderIds = DEFAULT_ONBOARDING_TOP_TAB_IDS,
-            topTabVisibleIds = DEFAULT_ONBOARDING_TOP_TAB_IDS.toSet(),
+            topTabVisibleIds = DEFAULT_ONBOARDING_VISIBLE_IDS,
             homeTopLayoutOrder = HomeTopLayoutOrder.SEARCH_THEN_TABS,
             dataSaverMode = SettingsManager.DataSaverMode.OFF,
             lowQualityHomeCoverInDataSaver = false,
@@ -105,7 +102,7 @@ fun resolveOnboardingSettingsGuidePreset(
             bottomBarSearchEnabled = false,
             topTabLabelMode = SettingsManager.TopTabLabelMode.TEXT_ONLY,
             topTabOrderIds = DEFAULT_ONBOARDING_TOP_TAB_IDS,
-            topTabVisibleIds = DEFAULT_ONBOARDING_TOP_TAB_IDS.toSet(),
+            topTabVisibleIds = DEFAULT_ONBOARDING_VISIBLE_IDS,
             homeTopLayoutOrder = HomeTopLayoutOrder.SEARCH_THEN_TABS,
             dataSaverMode = SettingsManager.DataSaverMode.MOBILE_ONLY,
             lowQualityHomeCoverInDataSaver = true,
@@ -131,8 +128,7 @@ suspend fun applyOnboardingSettingsGuidePreset(
     )
     SettingsManager.setBottomBarSearchEnabled(context, preset.bottomBarSearchEnabled)
     SettingsManager.setTopTabLabelMode(context, preset.topTabLabelMode)
-    SettingsManager.setTopTabOrder(context, preset.topTabOrderIds)
-    SettingsManager.setTopTabVisibleTabs(context, preset.topTabVisibleIds)
+    SettingsManager.setTopTabConfiguration(context, preset.topTabOrderIds, preset.topTabVisibleIds)
     SettingsManager.setHomeTopLayoutOrder(context, preset.homeTopLayoutOrder)
     SettingsManager.setDataSaverMode(context, preset.dataSaverMode)
     SettingsManager.setLowQualityHomeCoverInDataSaver(

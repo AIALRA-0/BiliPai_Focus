@@ -127,7 +127,8 @@ internal fun estimateViewPointSegmentReadableWidthPx(
     for (ch in content) {
         units += if (ch.code > 0x7F) 1f else 0.58f
     }
-    val raw = units * charWidthPx + horizontalPaddingPx
+    // 左右两侧各留一份内边距，避免长标题在窄屏上被挤在一起。
+    val raw = units * charWidthPx + 2f * horizontalPaddingPx
     return raw.coerceIn(minChipWidthPx, maxChipWidthPx.coerceAtLeast(minChipWidthPx))
 }
 

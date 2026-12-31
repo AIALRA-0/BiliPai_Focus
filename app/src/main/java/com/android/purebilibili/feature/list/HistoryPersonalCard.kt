@@ -12,6 +12,9 @@ import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import com.android.purebilibili.core.ui.components.appCombinedClickable
+import com.android.purebilibili.core.ui.AppChromeSizeTokens
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -316,7 +319,7 @@ internal fun HistoryPersonalCard(
                             ),
                         ),
                     ),
-                    modifier = Modifier.size(29.dp),
+                    modifier = Modifier.size(AppChromeSizeTokens.MinimumTouchTarget),
                     // 菜单源使用紧凑锚点；可见字形由外层
                     // 严格叠放在锚点右下角，绕开 IconButton 内容居中/裁切的内部布局。
                     anchorModifier = Modifier.fillMaxSize(),
@@ -458,14 +461,18 @@ internal fun HistoryPersonalCard(
             )
         },
         supportingContent = {
-            HistoryOwnerMetadata(
-                ownerName = owner,
-                ownerFaceUrl = video.owner.face,
-                viewedAt = viewedAt,
-                nameStyle = contentTypography.author,
-            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                Column(Modifier.weight(1f)) {
+                    HistoryOwnerMetadata(
+                        ownerName = owner,
+                        ownerFaceUrl = video.owner.face,
+                        viewedAt = viewedAt,
+                        nameStyle = contentTypography.author,
+                    )
+                }
+                actionContent?.invoke()
+            }
         },
-        trailingContent = actionContent?.let { action -> { action() } },
     )
 }
 

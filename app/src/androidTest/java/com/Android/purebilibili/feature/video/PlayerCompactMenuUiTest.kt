@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
@@ -155,8 +156,19 @@ class PlayerCompactMenuUiTest {
             composeTestRule.onNodeWithText("更多").performClick()
             composeTestRule.onNodeWithText("按当前网络选择").assertIsDisplayed()
             composeTestRule.onNodeWithText("线路").performClick()
-            composeTestRule.onNodeWithText("不可用").assertIsNotEnabled()
-                .performTouchInput { click() }
+            // 原生级联菜单在切换层级时会同时产生测量节点和显示节点。逐个核对禁用语义。
+            val disabledItems = composeTestRule.onAllNodesWithText("不可用")
+            val rows = disabledItems.fetchSemanticsNodes()
+            assertTrue(rows.isNotEmpty())
+            val selectedBeforeTap = selected
+            rows.indices.forEach { index ->
+                disabledItems[index].assertIsNotEnabled()
+                if (disabledItems[index].isDisplayed()) {
+                    disabledItems[index].performTouchInput { click() }
+                }
+            }
+            assertTrue(rows.indices.any { disabledItems[it].isDisplayed() })
+            composeTestRule.runOnIdle { assertEquals(selectedBeforeTap, selected) }
             composeTestRule.onNodeWithText("返回").performClick()
             composeTestRule.onNodeWithText("按当前网络选择").assertIsDisplayed()
             composeTestRule.onNodeWithText("线路").performClick()
@@ -312,7 +324,7 @@ class PlayerCompactMenuUiTest {
                     composeTestRule.onNodeWithText("打开").performClick()
                     composeTestRule.runOnIdle {
                         assertTrue(popupBounds.height > 0f)
-                        assertEquals(anchor.top - gapPx.toFloat(), popupBounds.bottom, 1f)
+                        assertEquals("style=$uiStyle glass=$useGlass native=$useNativePopup", anchor.top - gapPx.toFloat(), popupBounds.bottom, 1f)
                         assertTrue(popupBounds.left >= safeBounds.left + edgePx - 1f)
                         assertTrue(popupBounds.right <= safeBounds.right - edgePx + 1f)
                         assertTrue(popupBounds.top >= safeBounds.top + edgePx - 1f)

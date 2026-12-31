@@ -22,6 +22,9 @@ class LoginSensitiveLoggingPolicyTest {
             "bili_jct=\${biliJct.isNotEmpty()}",
             "authCode=\${tvAuthCode.take(10)}",
             "获取 TV 二维码失败: code=\${response.code}, msg=\${response.message}",
+            "轮询状态: Code=\$code",
+            "未知状态: \${response.code} - \${response.message}",
+            "hideTel=\$riskHideTel",
             "TV 轮询状态: code=\${response.code}"
         )
 

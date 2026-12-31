@@ -41,6 +41,8 @@ class OnboardingSettingsGuidePolicyTest {
         assertFalse(recommended.cardTransitionEnabled == performance.cardTransitionEnabled)
         OnboardingSettingsProfile.entries.forEach { profile ->
             val preset = resolveOnboardingSettingsGuidePreset(profile)
+            assertEquals(listOf("FOLLOW", "SUBSCRIPTIONS"), preset.topTabOrderIds, profile.name)
+            assertEquals(preset.topTabOrderIds.toSet(), preset.topTabVisibleIds, profile.name)
             assertFalse(preset.androidNativeLiquidGlassEnabled, profile.name)
             assertFalse(preset.bottomBarLiquidGlassEnabled, profile.name)
         }

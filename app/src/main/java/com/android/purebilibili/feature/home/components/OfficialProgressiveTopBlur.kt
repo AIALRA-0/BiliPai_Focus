@@ -254,6 +254,7 @@ private const val PROGRESSIVE_BAND_SHADER = """
 """
 
 /** 通过公开方法接入，保持现有 compileSdk 与旧系统安装要求。 */
+@RequiresApi(31)
 private object OfficialBackdropApi {
     private val method by lazy {
         try {
