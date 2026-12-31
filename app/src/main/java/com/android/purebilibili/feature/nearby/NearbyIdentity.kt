@@ -13,18 +13,30 @@ import java.util.Date
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
 import javax.security.auth.x500.X500Principal
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 /** 私钥不可导出；每个安装独立生成身份，不包含共享密钥或登录凭据。 */
 internal class NearbyIdentity {
-    private val alias = "bilipai_nearby_identity_v1"
+    // v2 补齐 DIGEST_NONE：Android Conscrypt 在 TLS 1.2/1.3 握手签名时会调用 NONEwithECDSA。
+    private val alias = "bilipai_nearby_identity_v2"
+    private val legacyAlias = "bilipai_nearby_identity_v1"
     private val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     init {
+        if (store.containsAlias(legacyAlias)) {
+            runCatching { store.deleteEntry(legacyAlias) }
+        }
         if (!store.containsAlias(alias)) {
             val end = Calendar.getInstance().apply { add(Calendar.YEAR, 20) }.time
             KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
                 initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
                     .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                    .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
+                    .setDigests(
+                        KeyProperties.DIGEST_NONE,
+                        KeyProperties.DIGEST_SHA256,
+                        KeyProperties.DIGEST_SHA384,
+                        KeyProperties.DIGEST_SHA512,
+                    )
                     .setCertificateSubject(X500Principal("CN=BiliPai Nearby"))
                     .setCertificateNotBefore(Date(0)).setCertificateNotAfter(end).build())
                 generateKeyPair()
@@ -45,10 +57,10 @@ internal class NearbyIdentity {
             override fun checkClientTrusted(chain: Array<out X509Certificate>, authType: String) = verify(chain)
             override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String) = verify(chain)
             private fun verify(chain: Array<out X509Certificate>) {
-                val certificate = chain.singleOrNull() ?: throw CertificateException("设备证书不正确")
+                val certificate = chain.singleOrNull() ?: throw CertificateException(localizedString(R.string.w15_nb_cert_invalid, "设备证书不正确"))
                 certificate.checkValidity()
                 certificate.verify(certificate.publicKey)
-                if (!acceptPin(nearbyPin(certificate.publicKey.encoded))) throw CertificateException("设备身份不匹配，请重新配对")
+                if (!acceptPin(nearbyPin(certificate.publicKey.encoded))) throw CertificateException(localizedString(R.string.w15_nb_cert_mismatch, "设备身份不匹配，请重新配对"))
             }
         }), null)
     }

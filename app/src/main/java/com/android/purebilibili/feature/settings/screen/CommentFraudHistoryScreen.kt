@@ -1,11 +1,16 @@
 package com.android.purebilibili.feature.settings.screen
 
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.app.rememberStatusBarLazyListState
+
+import com.android.purebilibili.core.util.toUserFriendlyMessage
+
+import com.android.purebilibili.R
 import com.android.purebilibili.core.ui.AppContentColors
 
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
@@ -25,8 +30,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.android.purebilibili.core.database.entity.CommentFraudRecord
+import com.android.purebilibili.core.database.entity.fraudAssessment
+import com.android.purebilibili.core.database.entity.typeName
 import com.android.purebilibili.core.theme.*
 import com.android.purebilibili.core.ui.AppAlertDialog
+import com.android.purebilibili.core.ui.AppDialogAction
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.AppSpacingTokens
@@ -36,6 +44,10 @@ import com.android.purebilibili.core.ui.animation.entrance
 import com.android.purebilibili.core.ui.components.*
 import com.android.purebilibili.data.model.CommentFraudStatus
 import com.android.purebilibili.data.repository.CommentFraudRepository
+import com.android.purebilibili.feature.settings.SettingsIconRole
+import com.android.purebilibili.feature.settings.rememberSettingsSemanticIcon
+import com.android.purebilibili.feature.settings.rememberSettingsVector
+import com.android.purebilibili.feature.settings.ui.LocalSettingsTopContentPadding
 import com.android.purebilibili.feature.settings.ui.SettingsPageScaffold
 import com.android.purebilibili.feature.settings.ui.settingsScrollContentPadding
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -47,6 +59,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
+import com.android.purebilibili.core.ui.AppStatusPillBus
+import com.android.purebilibili.core.ui.AppDialogActionTone
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -79,22 +93,23 @@ fun CommentFraudHistoryScreen(
     var compatibleExport by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
     var recordToDeleteOnBili by remember { mutableStateOf<CommentFraudRecord?>(null) }
+    var recordToDeleteLocally by remember { mutableStateOf<CommentFraudRecord?>(null) }
     var recheckingRpid by remember { mutableStateOf<Long?>(null) }
 
     // 导入选择器
-    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
                 try {
                     val content = withContext(Dispatchers.IO) {
-                        val input = requireNotNull(context.contentResolver.openInputStream(uri)) { "无法读取文件" }
+                        val input = requireNotNull(context.contentResolver.openInputStream(uri)) { context.getString(R.string.w8s_cf_cannot_read) }
                         input.use {
                             val output = java.io.ByteArrayOutputStream()
                             val buffer = ByteArray(8192)
                             while (true) {
                                 val count = it.read(buffer)
                                 if (count < 0) break
-                                require(output.size() + count <= 8 * 1024 * 1024) { "备份文件不能超过 8 MB" }
+                                require(output.size() + count <= 8 * 1024 * 1024) { context.getString(R.string.w8s_cf_backup_too_large) }
                                 output.write(buffer, 0, count)
                             }
                             output.toString("UTF-8")
@@ -103,15 +118,15 @@ fun CommentFraudHistoryScreen(
                     if (!content.isNullOrBlank()) {
                         val result = CommentFraudRepository.importFromJson(content)
                         result.onSuccess { count ->
-                            Toast.makeText(context, "已导入 $count 条记录", Toast.LENGTH_SHORT).show()
+                            AppStatusPillBus.showOrToast(context, context.getString(R.string.w8s_cf_imported_count, count))
                         }.onFailure {
-                            Toast.makeText(context, "导入失败：${it.message}", Toast.LENGTH_SHORT).show()
+                            AppStatusPillBus.showOrToast(context, context.getString(R.string.w8s_cf_import_failed, it.toUserFriendlyMessage(context.getString(R.string.w8s_cf_invalid_format))))
                         }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Toast.makeText(context, "无法读取文件", Toast.LENGTH_SHORT).show()
+                    AppStatusPillBus.showOrToast(context, context.getString(R.string.w8s_cf_cannot_read))
                 }
             }
         }
@@ -126,14 +141,14 @@ fun CommentFraudHistoryScreen(
                 try {
                     val json = CommentFraudRepository.exportToJson(ownerMid = ownerMid, compatibleFormat = compatibleExport)
                     withContext(Dispatchers.IO) {
-                        requireNotNull(context.contentResolver.openOutputStream(uri)) { "无法写入文件" }
+                        requireNotNull(context.contentResolver.openOutputStream(uri)) { context.getString(R.string.w8s_cf_cannot_write) }
                             .bufferedWriter().use { it.write(json) }
                     }
-                    Toast.makeText(context, "已导出备份文件", Toast.LENGTH_SHORT).show()
+                    AppStatusPillBus.showOrToast(context, context.getString(R.string.w8s_cf_exported_ok))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Toast.makeText(context, "导出失败：${e.message}", Toast.LENGTH_SHORT).show()
+                    AppStatusPillBus.showOrToast(context, context.getString(R.string.w8s_cf_export_failed, e.toUserFriendlyMessage(context.getString(R.string.w8s_cf_cannot_write))))
                 }
             }
         }
@@ -143,49 +158,58 @@ fun CommentFraudHistoryScreen(
 
     EntranceGroup {
         SettingsPageScaffold(
-            title = if (archiveMode) "我的评论" else "评论检查记录",
+            title = stringResource(if (archiveMode) R.string.w8s_cf_title_archive else R.string.w8s_cf_title_checks),
             onBack = onBack,
-            backContentDescription = "返回",
+            backContentDescription = stringResource(R.string.w8s_action_back),
             bottomContentPadding = bottomPadding,
             scrollHost = com.android.purebilibili.feature.settings.SettingsPageScrollHost.External,
             actions = {
-                AppIconButton(onClick = { importLauncher.launch("application/json") }) {
-                    AppIcon(com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_file_download_24), contentDescription = "导入备份", tint = AppContentColors.primaryText())
+                AppIconButton(onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }) {
+                    AppIcon(rememberSettingsVector(R.drawable.ph_file_arrow_down_24, R.drawable.ms_file_download_24), contentDescription = stringResource(R.string.w8s_cf_import_desc), tint = AppContentColors.primaryText())
                 }
                 AppIconButton(enabled = loadedRecords != null, onClick = {
                     showExportFormat = true
                 }) {
-                    AppIcon(com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_file_upload_24), contentDescription = "导出备份", tint = AppContentColors.primaryText())
+                    AppIcon(rememberSettingsVector(R.drawable.ph_file_arrow_up_24, R.drawable.ms_file_upload_24), contentDescription = stringResource(R.string.w8s_cf_export_desc), tint = AppContentColors.primaryText())
                 }
                 if (allRecords.isNotEmpty() && !archiveMode) {
                     AppIconButton(onClick = { showClearDialog = true }) {
-                        AppIcon(com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_delete_sweep_24), contentDescription = "清空全部", tint = AppContentColors.error())
+                        AppIcon(rememberSettingsVector(R.drawable.ph_broom_24, R.drawable.ms_delete_sweep_24), contentDescription = stringResource(R.string.w8s_cf_clear_desc), tint = AppContentColors.error())
                     }
                 }
             }
         ) {
+            val topInset = LocalSettingsTopContentPadding.current
             Column(Modifier.fillMaxSize()) {
                 if (archiveMode) {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                        AppText("自动保存本机成功发送的评论；不补拉历史评论。", style = MaterialTheme.typography.bodySmall)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            AppTextButton(onClick = { showAllAccounts = false }) {
-                                AppText(if (!showAllAccounts) "✓ 当前账号" else "当前账号")
-                            }
-                            AppTextButton(onClick = { showAllAccounts = true }) {
-                                AppText(if (showAllAccounts) "✓ 全部本地" else "全部本地")
-                            }
+                    Column(Modifier.fillMaxWidth().padding(top = topInset, start = 16.dp, end = 16.dp)) {
+                        AppText(stringResource(R.string.w8s_cf_auto_save_hint), style = MaterialTheme.typography.bodySmall)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        ) {
+                            AppFilterChip(
+                                selected = !showAllAccounts,
+                                onClick = { showAllAccounts = false },
+                                label = { AppText(stringResource(R.string.w8s_cf_scope_current)) },
+                            )
+                            AppFilterChip(
+                                selected = showAllAccounts,
+                                onClick = { showAllAccounts = true },
+                                label = { AppText(stringResource(R.string.w8s_cf_scope_all)) },
+                            )
                         }
                         AppOutlinedTextField(
                             value = query, onValueChange = { query = it },
                             modifier = Modifier.fillMaxWidth(),
-                            label = { AppText("搜索评论内容或原内容 ID") }, singleLine = true,
+                            label = { AppText(stringResource(R.string.w8s_cf_search_label)) }, singleLine = true,
                         )
-                        AppText(if (loadedRecords == null) "正在读取评论…" else "${records.size} 条记录", modifier = Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
+                        AppText(if (loadedRecords == null) stringResource(R.string.w8s_cf_reading) else stringResource(R.string.w8s_cf_records_count, records.size), modifier = Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 if (loadedRecords == null) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AppText("正在读取评论…") }
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AppCircularProgressIndicator() }
                 } else if (records.isEmpty()) {
                     Box(
                         modifier = Modifier.fillMaxSize().padding(top = 120.dp),
@@ -193,20 +217,20 @@ fun CommentFraudHistoryScreen(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             AppIcon(
-                                com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_shield_24),
+                                rememberSettingsSemanticIcon(SettingsIconRole.COMMENT_CHECK_HISTORY),
                                 contentDescription = null,
                                 modifier = Modifier.size(64.dp),
                                 tint = AppContentColors.secondaryText().copy(alpha = 0.4f)
                             )
                             Spacer(modifier = Modifier.height(16.dp))
                             AppText(
-                                text = if (archiveMode) "暂无匹配的本地评论" else "暂无评论检查记录",
+                                text = stringResource(if (archiveMode) R.string.w8s_cf_empty_archive else R.string.w8s_cf_empty_checks),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = AppContentColors.secondaryText()
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             AppText(
-                                text = if (archiveMode) "可切换全部本地记录，或导入 JSON 备份" else "在此查看已发评论是否正常显示",
+                                text = stringResource(if (archiveMode) R.string.w8s_cf_empty_archive_sub else R.string.w8s_cf_empty_checks_sub),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = AppContentColors.secondaryText()
                             )
@@ -214,8 +238,22 @@ fun CommentFraudHistoryScreen(
                     }
                 } else {
                     LazyColumn(
+                        state = rememberStatusBarLazyListState(),
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = settingsScrollContentPadding(extraHorizontal = 16.dp, extraVertical = 12.dp),
+                        contentPadding = if (archiveMode) {
+                            PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 12.dp,
+                                bottom = bottomPadding + 12.dp,
+                            )
+                        } else {
+                            settingsScrollContentPadding(
+                                extraHorizontal = 16.dp,
+                                extraVertical = 12.dp,
+                                extraBottom = bottomPadding,
+                            )
+                        },
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         items(records, key = { it.rpid }) { record ->
@@ -224,34 +262,44 @@ fun CommentFraudHistoryScreen(
                                     record = record,
                                     isRechecking = recheckingRpid == record.rpid,
                                     onRecheck = {
+                                        if (recheckingRpid != null) return@CommentFraudItemCard
+                                        val checkingAccount = identity
                                         scope.launch {
+                                            if (checkingAccount != TokenManager.accountIdentity.value) return@launch
                                             recheckingRpid = record.rpid
-                                            val res = CommentFraudRepository.recheckRecord(record)
-                                            recheckingRpid = null
-                                            res.onSuccess { status ->
-                                                Toast.makeText(context, "检查完成：$status", Toast.LENGTH_SHORT).show()
-                                            }.onFailure {
-                                                Toast.makeText(context, "检查失败：${it.message}", Toast.LENGTH_SHORT).show()
+                                            try {
+                                                val res = CommentFraudRepository.recheckRecord(record)
+                                                if (checkingAccount != TokenManager.accountIdentity.value) return@launch
+                                                res.onSuccess { status ->
+                                                    val label = context.getString(status.labelRes())
+                                                    AppStatusPillBus.showOrToast(context, context.getString(R.string.w8s_cf_check_done, label))
+                                                }.onFailure {
+                                                    AppStatusPillBus.showOrToast(context, context.getString(R.string.w8s_cf_check_failed, it.toUserFriendlyMessage(context.getString(R.string.w8s_cf_try_later))))
+                                                }
+                                            } finally {
+                                                if (recheckingRpid == record.rpid) {
+                                                    recheckingRpid = null
+                                                }
                                             }
                                         }
                                     },
                                     onCopyMessage = {
                                         copyText(context, record.message)
-                                        Toast.makeText(context, "已复制评论内容", Toast.LENGTH_SHORT).show()
+                                        AppStatusPillBus.showOrToast(context, context.getString(R.string.w8s_cf_copied_body))
                                     },
                                     onCopyScheme = {
                                         val scheme = generateBiliUrlScheme(record)
                                         copyText(context, scheme)
-                                        Toast.makeText(context, "已复制评论链接", Toast.LENGTH_SHORT).show()
+                                        AppStatusPillBus.showOrToast(context, context.getString(R.string.w8s_cf_copied_link))
                                     },
                                     onDeleteLocal = {
-                                        scope.launch { CommentFraudRepository.deleteLocalRecord(record.rpid) }
+                                        recordToDeleteLocally = record
                                     },
                                     onOpenSource = if (archiveMode && onOpenSource != null) {
                                         commentArchiveSourceUrl(record)?.let { url -> { onOpenSource(url) } }
                                     } else null,
                                     canManageRemote = identity.mid != null && record.uid == identity.mid,
-                                    canRecheck = record.type == 1,
+                                    canRecheck = true,
                                     onDeleteBili = {
                                         recordToDeleteOnBili = record
                                     }
@@ -267,21 +315,32 @@ fun CommentFraudHistoryScreen(
     if (showExportFormat) {
         AppAlertDialog(
             onDismissRequest = { showExportFormat = false },
-            title = { AppText("导出评论") },
-            text = { AppText("原生备份保留评论检查状态；PiliPlus 兼容格式用于迁移评论；导入时已有的图片与装饰数据会保留，本机记录按现有字段导出。") },
-            confirmButton = {
-                AppTextButton(onClick = {
-                    compatibleExport = false
-                    showExportFormat = false
-                    exportLauncher.launch("BiliPai_comments_${System.currentTimeMillis()}.json")
-                }) { AppText("原生格式") }
+            title = { AppText(stringResource(R.string.w8s_cf_export_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AppText(stringResource(R.string.w8s_cf_export_dialog_body))
+                    AppOutlinedButton(
+                        onClick = {
+                            compatibleExport = false
+                            showExportFormat = false
+                            exportLauncher.launch("BiliPai_comments_${System.currentTimeMillis()}.json")
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { AppText(stringResource(R.string.w8s_cf_export_native)) }
+                    AppOutlinedButton(
+                        onClick = {
+                            compatibleExport = true
+                            showExportFormat = false
+                            exportLauncher.launch("reply_${System.currentTimeMillis()}.json")
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { AppText(stringResource(R.string.w8s_cf_export_piliplus)) }
+                }
             },
-            dismissButton = {
-                AppTextButton(onClick = {
-                    compatibleExport = true
-                    showExportFormat = false
-                    exportLauncher.launch("reply_${System.currentTimeMillis()}.json")
-                }) { AppText("PiliPlus 兼容格式") }
+            confirmButton = {
+                AppDialogAction(onClick = { showExportFormat = false }) {
+                    AppText(stringResource(R.string.w8s_action_cancel))
+                }
             },
         )
     }
@@ -289,19 +348,37 @@ fun CommentFraudHistoryScreen(
     if (showClearDialog) {
         AppAlertDialog(
             onDismissRequest = { showClearDialog = false },
-            title = { AppText("清空评论检查记录？", fontWeight = FontWeight.Bold) },
-            text = { AppText("删除本地保存的全部评论检查记录，无法恢复。B 站上的评论会保留。") },
+            title = { AppText(stringResource(R.string.w8s_cf_clear_title), fontWeight = FontWeight.Bold) },
+            text = { AppText(stringResource(R.string.w8s_cf_clear_body)) },
             confirmButton = {
-                AppTextButton(
+                AppDialogAction(
                     onClick = {
                         scope.launch { CommentFraudRepository.clearAllRecords() }
                         showClearDialog = false
                     },
-                    colors = ButtonDefaults.textButtonColors(contentColor = AppContentColors.error())
-                ) { AppText("确认清空") }
+                 tone = AppDialogActionTone.DESTRUCTIVE) { AppText(stringResource(R.string.w8s_cf_clear_confirm)) }
             },
             dismissButton = {
-                AppTextButton(onClick = { showClearDialog = false }) { AppText("取消") }
+                AppDialogAction(onClick = { showClearDialog = false }) { AppText(stringResource(R.string.w8s_action_cancel)) }
+            }
+        )
+    }
+
+    recordToDeleteLocally?.let { record ->
+        AppAlertDialog(
+            onDismissRequest = { recordToDeleteLocally = null },
+            title = { AppText(stringResource(R.string.w8s_cf_remove_record), fontWeight = FontWeight.Bold) },
+            text = { AppText(record.message.take(120)) },
+            confirmButton = {
+                AppDialogAction(
+                    onClick = {
+                        scope.launch { CommentFraudRepository.deleteLocalRecord(record.rpid) }
+                        recordToDeleteLocally = null
+                    },
+                 tone = AppDialogActionTone.DESTRUCTIVE) { AppText(stringResource(R.string.w8s_cf_remove_record)) }
+            },
+            dismissButton = {
+                AppDialogAction(onClick = { recordToDeleteLocally = null }) { AppText(stringResource(R.string.w8s_action_cancel)) }
             }
         )
     }
@@ -309,33 +386,42 @@ fun CommentFraudHistoryScreen(
     recordToDeleteOnBili?.let { record ->
         AppAlertDialog(
             onDismissRequest = { recordToDeleteOnBili = null },
-            title = { AppText("在 B 站永久删除此评论？", fontWeight = FontWeight.Bold, color = AppContentColors.error()) },
-            text = { AppText("删除 B 站上的这条评论及本地记录，无法恢复。") },
+            title = { AppText(stringResource(R.string.w8s_cf_delete_title), fontWeight = FontWeight.Bold, color = AppContentColors.error()) },
+            text = { AppText(stringResource(R.string.w8s_cf_delete_body)) },
             confirmButton = {
-                AppTextButton(
+                AppDialogAction(
                     onClick = {
                         scope.launch {
                             if (TokenManager.accountIdentity.value.mid != record.uid) {
-                                Toast.makeText(context, "账号已切换，请重新打开评论记录", Toast.LENGTH_SHORT).show()
+                                AppStatusPillBus.showOrToast(context, context.getString(R.string.w8s_cf_account_switched))
                                 return@launch
                             }
                             val res = CommentFraudRepository.deleteBiliComment(record)
                             res.onSuccess {
-                                Toast.makeText(context, "评论已删除", Toast.LENGTH_SHORT).show()
+                                AppStatusPillBus.showOrToast(context, context.getString(R.string.w8s_cf_deleted_ok))
                             }.onFailure {
-                                Toast.makeText(context, "删除失败：${it.message}", Toast.LENGTH_SHORT).show()
+                                AppStatusPillBus.showOrToast(context, context.getString(R.string.w8s_cf_delete_failed, it.toUserFriendlyMessage(context.getString(R.string.w8s_cf_try_later))))
                             }
                         }
                         recordToDeleteOnBili = null
                     },
-                    colors = ButtonDefaults.textButtonColors(contentColor = AppContentColors.error())
-                ) { AppText("彻底删除") }
+                 tone = AppDialogActionTone.DESTRUCTIVE) { AppText(stringResource(R.string.w8s_cf_delete_permanently)) }
             },
             dismissButton = {
-                AppTextButton(onClick = { recordToDeleteOnBili = null }) { AppText("取消") }
+                AppDialogAction(onClick = { recordToDeleteOnBili = null }) { AppText(stringResource(R.string.w8s_action_cancel)) }
             }
         )
     }
+}
+
+private fun CommentFraudStatus.labelRes(): Int = when (this) {
+    CommentFraudStatus.NORMAL -> R.string.w8s_cf_status_normal
+    CommentFraudStatus.SHADOW_BANNED -> R.string.w8s_cf_status_shadow
+    CommentFraudStatus.DELETED -> R.string.w8s_cf_status_deleted
+    CommentFraudStatus.INVISIBLE -> R.string.w8s_cf_status_invisible
+    CommentFraudStatus.UNDER_REVIEW -> R.string.w8s_cf_status_review
+    CommentFraudStatus.UNKNOWN -> R.string.w8s_cf_status_unknown
+    CommentFraudStatus.NOT_FOUND -> R.string.comment_check_not_found
 }
 
 /**
@@ -357,9 +443,10 @@ private fun CommentFraudItemCard(
 ) {
     var isExpanded by remember { mutableStateOf(false) }
 
-    val postTimeStr = remember(record.post_time) {
+    val unrecordedPostTime = stringResource(R.string.w8s_cf_post_time_unrecorded)
+    val postTimeStr = remember(record.post_time, unrecordedPostTime) {
         if (record.post_time > 0L) SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(record.post_time))
-        else "发评时间未记录"
+        else unrecordedPostTime
     }
 
     val checkTimeStr = remember(record.timestamp) {
@@ -371,14 +458,15 @@ private fun CommentFraudItemCard(
     val rememberedErrorColor = AppContentColors.error()
     val rememberedSuccessColor = AppContentColors.success()
     val rememberedWarningColor = AppContentColors.warning()
-    val (statusLabel, statusColor) = remember(status, rememberedSecondaryTextColor, rememberedErrorColor, rememberedSuccessColor, rememberedWarningColor) {
+    val statusLabel = stringResource(status.labelRes())
+    val statusColor = remember(status, rememberedSecondaryTextColor, rememberedErrorColor, rememberedSuccessColor, rememberedWarningColor) {
         when (status) {
-            CommentFraudStatus.NORMAL -> "评论正常" to rememberedSuccessColor
-            CommentFraudStatus.SHADOW_BANNED -> "仅自己可见" to rememberedErrorColor
-            CommentFraudStatus.DELETED -> "已被秒删" to rememberedSecondaryTextColor
-            CommentFraudStatus.INVISIBLE -> "软屏蔽" to rememberedWarningColor
-            CommentFraudStatus.UNDER_REVIEW -> "审核中" to rememberedWarningColor
-            CommentFraudStatus.UNKNOWN -> "状态未知" to rememberedSecondaryTextColor
+            CommentFraudStatus.NORMAL -> rememberedSuccessColor
+            CommentFraudStatus.SHADOW_BANNED -> rememberedErrorColor
+            CommentFraudStatus.DELETED -> rememberedSecondaryTextColor
+            CommentFraudStatus.INVISIBLE -> rememberedWarningColor
+            CommentFraudStatus.UNDER_REVIEW -> rememberedWarningColor
+            CommentFraudStatus.NOT_FOUND, CommentFraudStatus.UNKNOWN -> rememberedSecondaryTextColor
         }
     }
 
@@ -447,14 +535,14 @@ private fun CommentFraudItemCard(
                 Spacer(modifier = Modifier.height(AppSpacingTokens.Medium))
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DetailRow(label = "当前状态", value = statusLabel, valueColor = statusColor) {
+                    DetailRow(label = stringResource(R.string.w8s_cf_detail_cur_status), value = statusLabel, valueColor = statusColor) {
                         AppTextButton(
                             onClick = onRecheck,
                             enabled = !isRechecking && canManageRemote && canRecheck,
                             contentPadding = PaddingValues(horizontal = AppSpacingTokens.Small, vertical = 2.dp)
                         ) {
                             AppText(
-                                if (isRechecking) "更新中…" else "重新检查",
+                                stringResource(if (isRechecking) R.string.w8s_cf_updating else R.string.w8s_cf_recheck),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold
                             )
@@ -462,28 +550,29 @@ private fun CommentFraudItemCard(
                     }
 
                     record.initial_status?.let {
-                        val initLabel = CommentFraudRecord.parseStatus(it).name
-                        DetailRow(label = "初始状态", value = initLabel)
+                        val initStatus = CommentFraudRecord.parseStatus(it)
+                        val initLabel = stringResource(initStatus.labelRes())
+                        DetailRow(label = stringResource(R.string.w8s_cf_detail_init_status), value = initLabel)
                     }
 
-                    DetailRow(label = "检查结果", value = record.fraudAssessment, valueColor = statusColor)
+                    DetailRow(label = stringResource(R.string.w8s_cf_detail_result), value = record.fraudAssessment, valueColor = statusColor)
 
                     Spacer(modifier = Modifier.height(4.dp))
-                    DetailRow(label = "Source ID", value = record.source_id ?: "无")
+                    DetailRow(label = "Source ID", value = record.source_id ?: stringResource(R.string.w8s_cf_none))
                     DetailRow(label = "OID", value = "${record.oid}")
-                    DetailRow(label = "评论区类型", value = record.typeName)
+                    DetailRow(label = stringResource(R.string.w8s_cf_detail_area_type), value = record.typeName)
 
                     Spacer(modifier = Modifier.height(4.dp))
-                    DetailRow(label = "UID", value = if (record.uid > 0L) "${record.uid}" else "未记录")
+                    DetailRow(label = "UID", value = if (record.uid > 0L) "${record.uid}" else stringResource(R.string.w8s_cf_unrecorded))
                     DetailRow(label = "RPID", value = "${record.rpid}")
 
                     Spacer(modifier = Modifier.height(4.dp))
-                    DetailRow(label = "Root ID", value = if (record.root > 0L) "${record.root}" else "0（主评论）")
+                    DetailRow(label = "Root ID", value = if (record.root > 0L) "${record.root}" else stringResource(R.string.w8s_cf_root_main))
                     DetailRow(label = "Parent ID", value = if (record.parent > 0L) "${record.parent}" else "0")
 
                     Spacer(modifier = Modifier.height(4.dp))
-                    DetailRow(label = "发送日期", value = postTimeStr)
-                    DetailRow(label = "检查日期", value = checkTimeStr)
+                    DetailRow(label = stringResource(R.string.w8s_cf_detail_post_date), value = postTimeStr)
+                    DetailRow(label = stringResource(R.string.w8s_cf_detail_check_date), value = checkTimeStr)
                 }
             }
 
@@ -497,24 +586,24 @@ private fun CommentFraudItemCard(
             ) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (onOpenSource != null) {
-                        AppTextButton(onClick = onOpenSource) { AppText("打开原内容") }
+                        AppTextButton(onClick = onOpenSource) { AppText(stringResource(R.string.w8s_cf_open_source)) }
                     }
                     AppTextButton(
                         onClick = onRecheck,
                         enabled = !isRechecking && canManageRemote && canRecheck,
                     ) {
                         AppText(
-                            if (isRechecking) "检查中…" else "重新检查",
+                            stringResource(if (isRechecking) R.string.w8s_cf_checking else R.string.w8s_cf_recheck),
                             style = MaterialTheme.typography.labelMedium
                         )
                     }
 
                     AppTextButton(onClick = onCopyScheme) {
-                        AppText("复制链接", style = MaterialTheme.typography.labelMedium)
+                        AppText(stringResource(R.string.w8s_cf_copy_link), style = MaterialTheme.typography.labelMedium)
                     }
 
                     AppTextButton(onClick = onDeleteLocal) {
-                        AppText("移除记录", style = MaterialTheme.typography.labelMedium)
+                        AppText(stringResource(R.string.w8s_cf_remove_record), style = MaterialTheme.typography.labelMedium)
                     }
 
                     AppTextButton(
@@ -522,7 +611,7 @@ private fun CommentFraudItemCard(
                         enabled = canManageRemote,
                         colors = ButtonDefaults.textButtonColors(contentColor = AppContentColors.error())
                     ) {
-                        AppText("删除评论", style = MaterialTheme.typography.labelMedium)
+                        AppText(stringResource(R.string.w8s_cf_delete_comment), style = MaterialTheme.typography.labelMedium)
                     }
                 }
 
@@ -532,8 +621,8 @@ private fun CommentFraudItemCard(
                     modifier = Modifier.size(32.dp)
                 ) {
                     AppIcon(
-                        imageVector = if (isExpanded) com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_keyboard_arrow_up_24) else com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_keyboard_arrow_down_24),
-                        contentDescription = if (isExpanded) "收起" else "展开详情",
+                        imageVector = if (isExpanded) rememberSettingsVector(R.drawable.ph_caret_up_24, R.drawable.ms_keyboard_arrow_up_24) else rememberSettingsVector(R.drawable.ph_caret_down_24, R.drawable.ms_keyboard_arrow_down_24),
+                        contentDescription = stringResource(if (isExpanded) R.string.w8s_cf_collapse else R.string.w8s_cf_expand),
                         tint = AppContentColors.secondaryText()
                     )
                 }

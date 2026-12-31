@@ -7,29 +7,39 @@ import com.android.purebilibili.core.store.TokenManager
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.android.purebilibili.core.network.AccountCookieSession
 import com.android.purebilibili.core.network.NetworkModule
 import com.android.purebilibili.core.network.WbiUtils
 import com.android.purebilibili.core.network.getSpaceAggregate
+import com.android.purebilibili.core.network.purposeAccount
+import com.android.purebilibili.core.store.AccountPurpose
+import com.android.purebilibili.core.store.AccountSessionIdentity
 import com.android.purebilibili.data.model.response.*
 import com.android.purebilibili.data.repository.BangumiRepository
 import com.android.purebilibili.data.repository.ActionRepository
-import com.android.purebilibili.data.repository.shouldApplyFollowStateChangeForAccount
 import com.android.purebilibili.data.repository.DynamicCommentPreviewRepository
 import com.android.purebilibili.data.repository.FavoriteRepository
-import com.android.purebilibili.data.repository.hasDynamicPaginationProgress
 import com.android.purebilibili.data.repository.HistoryRepository
 import com.android.purebilibili.data.repository.shouldContinueDynamicFetchAfterFilter
 import com.android.purebilibili.feature.bangumi.MY_FOLLOW_TYPE_BANGUMI
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.job
+import kotlinx.coroutines.withContext
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 enum class SpaceSubTab {
     VIDEO,
@@ -46,6 +56,7 @@ enum class SpaceSubTab {
 // UI 状态
 sealed class SpaceUiState {
     object Loading : SpaceUiState()
+    @androidx.compose.runtime.Immutable
     data class Success(
         val userInfo: SpaceUserInfo,
         val relationStat: RelationStatData? = null,
@@ -103,7 +114,7 @@ sealed class SpaceUiState {
         val hasLoadedComics: Boolean = false,
         val comicError: String? = null,
         val bangumiItems: List<FollowBangumiItem> = emptyList(),
-        val bangumiTotal: Int = 0,
+        val bangumiTotal: Int? = null,
         val bangumiPage: Int = 1,
         val isLoadingBangumi: Boolean = false,
         val hasMoreBangumi: Boolean = true,
@@ -148,10 +159,10 @@ sealed class SpaceUiState {
         val isLoadingArticles: Boolean = false,
         val hasMoreAudios: Boolean = true,
         val hasMoreArticles: Boolean = true,
+        val watchHistoryOwner: AccountSessionIdentity? = null,
         val watchProgressByBvid: Map<String, SpaceWatchProgress> = emptyMap(),
         val lastWatchedVideo: SpaceWatchProgress? = null,
         val pendingLocateBvid: String? = null,
-        val locateMessage: String? = null,
         val isSearchMode: Boolean = false,
         val searchQuery: String = "",
         val headerState: SpaceHeaderState = SpaceHeaderState(null, null, null, null, "", emptyList(), emptyList()),
@@ -170,13 +181,6 @@ class SpaceViewModel(
         val resolvedPage: Int
     )
 
-    /** 首屏 HOME Tab（置顶视频 + 公告）的预取结果。 */
-    private data class SpaceHomePayload(
-        val mid: Long,
-        val topVideo: SpaceTopArcData?,
-        val notice: String?,
-    )
-    
     private val spaceApi = NetworkModule.spaceApi
     
     private val _uiState = MutableStateFlow<SpaceUiState>(SpaceUiState.Loading)
@@ -224,7 +228,6 @@ class SpaceViewModel(
     private var activeSpaceAudioJob: Job? = null
     private var audioPagingSession: ForwardPagingSession<Int, SpaceContributionPage<SpaceAudioItem>>? = null
     private var articlePagingSession: ForwardPagingSession<Int, SpaceContributionPage<SpaceArticleItem>>? = null
-    private var articlePagingReportsErrors = false
     private var contributionAccount = TokenManager.accountIdentity.value
     private var activeSpaceCheeseJob: Job? = null
     private var activeSpaceDynamicJob: Job? = null
@@ -233,13 +236,22 @@ class SpaceViewModel(
     private var videoPagingJob: Job? = null
     private var videoPagingSession: ForwardPagingSession<SpaceVideoPageKey, SpaceVideoPageChunk>? = null
     private var activeSpaceWatchHistoryJob: Job? = null
+    private var spaceWatchHistorySessionKey: String? = null
     private var activeVideoListGeneration: Long = 0
 
-    // 首屏 HOME Tab（置顶视频 + 公告）预取：与 loadSpaceInfo 同时发出，把
-    // 「等空间信息加载完 → 再拉 HOME」两段串行压成一段并行。结果由 loadSpaceHome() 消费。
-    private var homePrefetchMid: Long = 0L
-    private var homePrefetchDeferred: Deferred<SpaceHomePayload>? = null
-    private val collectionPreviewLimit = 3
+    private var activeSpaceHomeJob: Job? = null
+    private var activeSpaceSupportersJob: Job? = null
+    private var activeSpaceArticleProbeJob: Job? = null
+    private var activeSpaceCheeseProbeJob: Job? = null
+    private var activeSpaceMetricsJob: Job? = null
+    private var activeSpaceFollowJob: Job? = null
+    private var activeSpaceProfileJob: Job? = null
+    private var wbiKeysDeferred: Deferred<Pair<String, String>?>? = null
+    private var supplementalRequested = false
+    private var supportersRequested = false
+    private var watchHistoryRequested = false
+    private var discoveryRequested = false
+    private val collectionArchiveJobs = mutableMapOf<SpaceCollectionPreviewKey, Job>()
     private var currentKeyword: String = ""
     
     init {
@@ -266,23 +278,22 @@ class SpaceViewModel(
         }
         viewModelScope.launch {
             ActionRepository.followStateChanges.collect { change ->
-                if (!shouldApplyFollowStateChangeForAccount(
-                        change = change,
-                        activeAccountMid = TokenManager.midCache,
-                        isLoggedIn = !TokenManager.sessDataCache.isNullOrEmpty()
-                    )
-                ) return@collect
-                val currentState = _uiState.value as? SpaceUiState.Success ?: return@collect
-                if (currentState.userInfo.mid == change.mid && currentState.userInfo.isFollowed != change.isFollowing) {
-                    val nextStatus = if (change.isFollowing) 2 else 0
-                    val newUserInfo = currentState.userInfo.copy(
-                        isFollowed = change.isFollowing,
-                        relationStatus = nextStatus
-                    )
-                    _uiState.value = currentState.copy(
-                        userInfo = newUserInfo,
-                        headerState = currentState.headerState.copy(userInfo = newUserInfo)
-                    )
+                if (change.sessionIdentity != TokenManager.accountIdentity.value) return@collect
+                _uiState.update { state ->
+                    val currentState = state as? SpaceUiState.Success ?: return@update state
+                    if (currentState.userInfo.mid == change.mid && currentState.userInfo.isFollowed != change.isFollowing) {
+                        val nextStatus = if (change.isFollowing) 2 else 0
+                        val newUserInfo = currentState.userInfo.copy(
+                            isFollowed = change.isFollowing,
+                            relationStatus = nextStatus
+                        )
+                        currentState.copy(
+                            userInfo = newUserInfo,
+                            headerState = currentState.headerState.copy(userInfo = newUserInfo)
+                        )
+                    } else {
+                        currentState
+                    }
                 }
             }
         }
@@ -297,6 +308,7 @@ class SpaceViewModel(
             return
         }
 
+        com.android.purebilibili.core.performance.PerformanceCapture.recordDataEvent("space", "detail_load_started")
         currentMid = mid
         currentSpaceAccount = TokenManager.accountIdentity.value
         currentPage = 1
@@ -313,6 +325,21 @@ class SpaceViewModel(
         val requestGeneration = activeSpaceLoadGeneration
         activeSpaceLoadJob?.cancel()
         activeSpaceSupplementalJob?.cancel()
+        supplementalRequested = false
+        supportersRequested = false
+        watchHistoryRequested = false
+        spaceWatchHistorySessionKey = null
+        discoveryRequested = false
+        activeSpaceHomeJob?.cancel()
+        activeSpaceSupportersJob?.cancel()
+        activeSpaceArticleProbeJob?.cancel()
+        activeSpaceCheeseProbeJob?.cancel()
+        activeSpaceMetricsJob?.cancel()
+        activeSpaceFollowJob?.cancel()
+        activeSpaceProfileJob?.cancel()
+        wbiKeysDeferred = null
+        collectionArchiveJobs.values.toList().forEach { it.cancel() }
+        collectionArchiveJobs.clear()
         activeSpaceArticleJob?.cancel()
         activeSpaceOpusJob?.cancel()
         activeSpaceAudioJob?.cancel()
@@ -326,24 +353,16 @@ class SpaceViewModel(
             _uiState.value = SpaceUiState.Loading
 
             try {
-                // HOME Tab（置顶视频 + 公告）与空间信息互不依赖，这里就一起发出去，
-                // 省掉「等空间信息加载完 → 再拉 HOME」那段串行往返。
-                preloadSpaceHome(mid)
                 val cardTopPhotoDeferred = async { fetchUserCardSpaceTopPhoto(mid) }
                 val aggregateDeferred = async { fetchSpaceAggregate(mid) }
                 val keysDeferred = async { fetchWbiKeys() }
-                val userCardVisuals = cardTopPhotoDeferred.await()
+                wbiKeysDeferred = keysDeferred
+                // 聚合资料已足够展示首屏，背景图和 IP 属地只在到达后补全。
+                val aggregateSeed = aggregateDeferred.await()?.let { aggregate ->
+                    resolveSpaceInitialSeedFromAggregate(data = aggregate)
+                }
                 if (!shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)) {
                     return@launch
-                }
-
-                val aggregateSeed = aggregateDeferred.await()?.let { aggregate ->
-                    resolveSpaceInitialSeedFromAggregate(
-                        data = aggregate,
-                        cardLargePhoto = userCardVisuals.largePhoto,
-                        cardSmallPhoto = userCardVisuals.smallPhoto,
-                        cardIpLocation = userCardVisuals.ipLocation,
-                    )
                 }
 
                 if (aggregateSeed != null) {
@@ -363,9 +382,8 @@ class SpaceViewModel(
                         seed = aggregateSeed,
                         selectedMainTab = initialMainTab,
                         selectedSubTab = aggregateSeed.defaultSubTab
-                    )
-                    loadSpaceWatchHistory(mid = mid, requestGeneration = requestGeneration)
-                    loadSpaceSupplemental(mid = mid, requestGeneration = requestGeneration)
+                    ).markTabLoading(SpaceMainTab.COLLECTIONS)
+                    launch { applySpaceUserCardVisuals(mid, requestGeneration, cardTopPhotoDeferred) }
                     loadSpaceHeaderMetrics(mid = mid, requestGeneration = requestGeneration)
                     loadSpaceFollowStatus(mid = mid, requestGeneration = requestGeneration)
                     val keys = keysDeferred.await()
@@ -374,13 +392,8 @@ class SpaceViewModel(
                         cachedSubKey = keys.second
                         loadSpaceLegacyProfileVisuals(
                             mid = mid,
-                            requestGeneration = requestGeneration,
-                            userCardVisuals = userCardVisuals
+                            requestGeneration = requestGeneration
                         )
-                        hydrateInitialContributionVideos(mid = mid, requestGeneration = requestGeneration)
-                        ensureSelectedContributionContentLoaded()
-                        probeSpaceArticles(mid = mid, requestGeneration = requestGeneration)
-                        probeSpaceCheese(mid = mid, requestGeneration = requestGeneration)
                     }
                     return@launch
                 }
@@ -388,7 +401,7 @@ class SpaceViewModel(
                 val keys = keysDeferred.await()
                 if (keys == null) {
                     if (shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)) {
-                        _uiState.value = SpaceUiState.Error("获取空间信息失败")
+                        _uiState.value = SpaceUiState.Error(localizedString(R.string.w14_spc_get_space_err, "获取空间信息失败"))
                     }
                     return@launch
                 }
@@ -398,103 +411,72 @@ class SpaceViewModel(
                 cachedImgKey = keys.first
                 cachedSubKey = keys.second
 
-                if (!loadSpaceInfoLegacy(mid, requestGeneration, userCardVisuals)) {
+                if (!loadSpaceInfoLegacy(mid, requestGeneration, cardTopPhotoDeferred)) {
                     if (shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)) {
-                        _uiState.value = SpaceUiState.Error("获取用户信息失败")
+                        _uiState.value = SpaceUiState.Error(localizedString(R.string.w14_spc_get_user_err, "获取用户信息失败"))
                     }
-                } else {
-                    probeSpaceArticles(mid = mid, requestGeneration = requestGeneration)
-                    probeSpaceCheese(mid = mid, requestGeneration = requestGeneration)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 android.util.Log.e("SpaceVM", "Error loading space: ${e.message}", e)
                 if (shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)) {
-                    _uiState.value = SpaceUiState.Error(e.message ?: "加载失败")
+                    _uiState.value = SpaceUiState.Error(e.message ?: localizedString(R.string.w14_load_failed, "加载失败"))
                 }
             }
+        }
+    }
+
+    private suspend fun applySpaceUserCardVisuals(
+        mid: Long,
+        requestGeneration: Long,
+        visuals: Deferred<SpaceUserCardVisuals>,
+    ) {
+        val result = visuals.await()
+        if (!shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)) return
+        _uiState.update { state ->
+            if (state !is SpaceUiState.Success) return@update state
+            val userInfo = mergeSpaceUserCardVisuals(state.userInfo, result)
+            state.copy(userInfo = userInfo, headerState = state.headerState.copy(userInfo = userInfo))
         }
     }
 
     private suspend fun loadSpaceInfoLegacy(
         mid: Long,
         requestGeneration: Long,
-        userCardVisuals: SpaceUserCardVisuals
+        userCardVisuals: Deferred<SpaceUserCardVisuals>,
     ): Boolean = coroutineScope {
+        val requestVideoGeneration = activeVideoListGeneration
         val infoDeferred = async { fetchSpaceInfo(mid, cachedImgKey, cachedSubKey) }
-        // The space info endpoint is not consistent about including `is_followed`.
-        // Use the relation endpoint as the authoritative initial value when available.
-        val followStatusDeferred = async { ActionRepository.checkFollowStatus(mid) }
-        val relationDeferred = async { fetchRelationStat(mid) }
-        val upStatDeferred = async { fetchUpStat(mid) }
         val videosDeferred = async {
             fetchInitialSpaceVideos(
                 mid = mid,
                 imgKey = cachedImgKey,
                 subKey = cachedSubKey,
-                tid = currentTid,
-                order = currentOrder,
-                keyword = currentKeyword
+                tid = 0,
+                order = VideoSortOrder.PUBDATE,
+                keyword = ""
             )
         }
 
-        val userInfoRaw = infoDeferred.await() ?: return@coroutineScope false
-        val followStatus = followStatusDeferred.await()
-        val relationStat = relationDeferred.await()
-        val upStat = upStatDeferred.await()
-        val videosResult = videosDeferred.await()
+        val userInfoRaw = infoDeferred.await()
+        if (userInfoRaw == null) {
+            videosDeferred.cancel()
+            return@coroutineScope false
+        }
         if (!shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)) {
             return@coroutineScope true
         }
 
-        val resolvedTopPhoto = resolveSpaceTopPhoto(
-            topPhoto = userInfoRaw.topPhoto,
-            cardLargePhoto = userCardVisuals.largePhoto,
-            cardSmallPhoto = userCardVisuals.smallPhoto
-        )
-        val resolvedIpLocation = userInfoRaw.ipLocation?.takeIf { it.isNotBlank() }
-            ?: userCardVisuals.ipLocation?.takeIf { it.isNotBlank() }
-        val resolvedSpaceTags = if (!resolvedIpLocation.isNullOrBlank()) {
-            val locationTitle = if (resolvedIpLocation.startsWith("IP属地")) resolvedIpLocation else "IP属地：$resolvedIpLocation"
-            listOf(SpaceTagItem(type = "location", title = locationTitle))
-        } else {
-            emptyList()
-        }
-        val userInfo = userInfoRaw.copy(
-            topPhoto = resolvedTopPhoto,
-            isFollowed = followStatus,
-            relationStatus = if (followStatus) 2 else 0,
-            ipLocation = resolvedIpLocation,
-            spaceTags = resolvedSpaceTags
-        )
-        currentPage = videosResult?.resolvedPage ?: 1
-        val videoData = videosResult?.data
-        val videos = videoData?.list?.vlist ?: emptyList()
-        val categories = extractCategories(videos)
-        // UP 主页投稿列表到手就预热横竖屏判定，点击进详情时首帧即进入正确布局。
-        com.android.purebilibili.data.repository.VideoRepository
-            .prefetchVerticalFlags(videos.map { it.bvid })
-
+        val userInfo = mergeSpaceUserCardVisuals(userInfoRaw, SpaceUserCardVisuals())
+        // 先展示资料；投稿仍处于加载状态，不把尚未返回的列表当作“暂无投稿”。
         _uiState.value = SpaceUiState.Success(
             userInfo = userInfo,
-            relationStat = relationStat,
-            upStat = upStat,
-            videos = videos,
-            homeVideos = videos,
-            homeVideoCount = videoData?.page?.count ?: 0,
-            totalVideos = videoData?.page?.count ?: 0,
-            hasMoreVideos = resolveNextSpaceVideoPage(
-                order = currentOrder,
-                currentPage = currentPage,
-                totalCount = videoData?.page?.count ?: 0,
-                pageSize = pageSize
-            ) != null,
-            categories = categories,
+            isLoadingMore = true,
             headerState = buildHeaderState(
                 userInfo = userInfo,
-                relationStat = relationStat,
-                upStat = upStat,
+                relationStat = null,
+                upStat = null,
                 topVideo = null,
                 notice = "",
                 createdFavorites = emptyList(),
@@ -502,16 +484,54 @@ class SpaceViewModel(
             ),
             tabShellState = buildInitialTabShellState(
                 selectedTab = tabIndexToMainTab(_selectedMainTab.value)
-            ).withUpdatedTab(SpaceMainTab.CONTRIBUTION) { it.copy(hasLoaded = true) }
+            )
+        ).markTabLoading(SpaceMainTab.CONTRIBUTION).markTabLoading(SpaceMainTab.COLLECTIONS)
+        launch { applySpaceUserCardVisuals(mid, requestGeneration, userCardVisuals) }
+        loadSpaceHeaderMetrics(mid, requestGeneration)
+        loadSpaceFollowStatus(mid, requestGeneration)
+
+        val videosResult = videosDeferred.await()
+        if (!shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)) {
+            return@coroutineScope true
+        }
+        val videoData = videosResult?.data
+        val videos = videoData?.list?.vlist.orEmpty()
+        com.android.purebilibili.data.repository.VideoRepository
+            .prefetchVerticalFlags(videos.map { it.bvid })
+        val appliesToVideoList = shouldApplySpaceVideoResult(
+            mid, currentMid, requestVideoGeneration, activeVideoListGeneration,
+            0, currentTid, VideoSortOrder.PUBDATE, currentOrder, "", currentKeyword
         )
-        loadSpaceWatchHistory(mid = mid, requestGeneration = requestGeneration)
-        loadSpaceSupplemental(mid = mid, requestGeneration = requestGeneration)
+        if (appliesToVideoList) currentPage = videosResult?.resolvedPage ?: 1
+        _uiState.update { state ->
+            if (state !is SpaceUiState.Success) return@update state
+            // 首页预览独立于投稿筛选；晚到的首屏结果不能覆盖新排序或搜索结果。
+            val updated = state.copy(
+                homeVideos = videos,
+                homeVideoCount = videoData?.page?.count ?: 0,
+            ).markTabResult(SpaceMainTab.CONTRIBUTION)
+            if (!appliesToVideoList) return@update updated
+            updated.copy(
+                videos = videos,
+                totalVideos = videoData?.page?.count ?: 0,
+                categories = extractCategories(videos),
+                isLoadingMore = false,
+                lastVideoPageLoadFailed = videosResult == null,
+                hasMoreVideos = resolveNextSpaceVideoPage(
+                    order = VideoSortOrder.PUBDATE,
+                    currentPage = currentPage,
+                    totalCount = videoData?.page?.count ?: 0,
+                    pageSize = pageSize
+                ) != null,
+            )
+        }
         ensureSelectedContributionContentLoaded()
         true
     }
 
     private fun loadSpaceHeaderMetrics(mid: Long, requestGeneration: Long) {
-        viewModelScope.launch {
+        activeSpaceMetricsJob?.cancel()
+        activeSpaceMetricsJob = viewModelScope.launch {
             try {
                 val relationDeferred = async { fetchRelationStat(mid) }
                 val upStatDeferred = async { fetchUpStat(mid) }
@@ -521,17 +541,22 @@ class SpaceViewModel(
                     return@launch
                 }
 
-                val currentState = _uiState.value as? SpaceUiState.Success ?: return@launch
-                val mergedRelation = relationStat ?: currentState.relationStat
-                val mergedUpStat = upStat ?: currentState.upStat
-                _uiState.value = currentState.copy(
-                    relationStat = mergedRelation,
-                    upStat = mergedUpStat,
-                    headerState = currentState.headerState.copy(
+                _uiState.update { state ->
+                    val currentState = state as? SpaceUiState.Success ?: return@update state
+                    if (currentState.userInfo.mid != mid) return@update currentState
+                    val mergedRelation = relationStat ?: currentState.relationStat
+                    val mergedUpStat = upStat ?: currentState.upStat
+                    currentState.copy(
                         relationStat = mergedRelation,
-                        upStat = mergedUpStat
+                        upStat = mergedUpStat,
+                        headerState = currentState.headerState.copy(
+                            relationStat = mergedRelation,
+                            upStat = mergedUpStat
+                        )
                     )
-                )
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("SpaceVM", "loadSpaceHeaderMetrics error: ${e.message}", e)
             }
@@ -539,12 +564,12 @@ class SpaceViewModel(
     }
 
     private fun loadSpaceFollowStatus(mid: Long, requestGeneration: Long) {
-        viewModelScope.launch {
+        activeSpaceFollowJob?.cancel()
+        activeSpaceFollowJob = viewModelScope.launch {
             val relationData = ActionRepository.getRelationDetail(mid)
             if (!shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)) {
                 return@launch
             }
-            val currentState = _uiState.value as? SpaceUiState.Success ?: return@launch
             val (isFollowed, relationStatus) = if (relationData != null) {
                 val following = relationData.isFollowing
                 val status = if (!following) {
@@ -559,41 +584,97 @@ class SpaceViewModel(
                 val following = ActionRepository.checkFollowStatus(mid)
                 Pair(following, if (following) 2 else 0)
             }
-            val userInfo = currentState.userInfo.copy(
-                isFollowed = isFollowed,
-                relationStatus = relationStatus
-            )
-            _uiState.value = currentState.copy(
-                userInfo = userInfo,
-                headerState = currentState.headerState.copy(userInfo = userInfo),
-            )
+            if (!shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)) return@launch
+            _uiState.update { state ->
+                val currentState = state as? SpaceUiState.Success ?: return@update state
+                if (currentState.userInfo.mid != mid) return@update currentState
+                val userInfo = currentState.userInfo.copy(
+                    isFollowed = isFollowed,
+                    relationStatus = relationStatus
+                )
+                currentState.copy(
+                    userInfo = userInfo,
+                    headerState = currentState.headerState.copy(userInfo = userInfo),
+                )
+            }
         }
     }
 
     private fun loadSpaceWatchHistory(mid: Long, requestGeneration: Long) {
         activeSpaceWatchHistoryJob?.cancel()
+        val identity = currentSpaceAccount
         activeSpaceWatchHistoryJob = viewModelScope.launch {
-            val firstPage = HistoryRepository.getHistoryList(ps = 50).getOrNull() ?: return@launch
-            val records = firstPage.list.toMutableList()
-            val cursor = firstPage.cursor
-            if (cursor != null && cursor.max > 0L) {
-                HistoryRepository.getHistoryList(
-                    ps = 50,
-                    max = cursor.max,
-                    viewAt = cursor.view_at,
-                    business = cursor.business
-                ).getOrNull()?.list?.let(records::addAll)
+            fun isCurrentSpace(): Boolean = identity == TokenManager.accountIdentity.value &&
+                shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)
+
+            val session = withContext(Dispatchers.IO) {
+                try {
+                    purposeAccount(AccountPurpose.WATCH_HISTORY)?.let(AccountCookieSession::from)
+                        ?: AccountCookieSession.main()
+                } catch (_: java.io.IOException) {
+                    null
+                }
             }
-            if (!shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)) {
-                return@launch
+            if (!isCurrentSpace()) return@launch
+
+            fun applyRecords(records: List<HistoryData>) {
+                if (!isCurrentSpace()) return
+                val progressByBvid = resolveSpaceWatchProgressByBvid(records, upMid = mid)
+                val lastWatched = resolveSpaceLastWatchedVideo(progressByBvid)
+                _uiState.update { state ->
+                    val current = state as? SpaceUiState.Success ?: return@update state
+                    current.copy(
+                        watchHistoryOwner = identity,
+                        watchProgressByBvid = progressByBvid,
+                        lastWatchedVideo = lastWatched,
+                    )
+                }
             }
 
-            val progressByBvid = resolveSpaceWatchProgressByBvid(records, upMid = mid)
-            val current = _uiState.value as? SpaceUiState.Success ?: return@launch
-            _uiState.value = current.copy(
-                watchProgressByBvid = progressByBvid,
-                lastWatchedVideo = resolveSpaceLastWatchedVideo(progressByBvid)
-            )
+            if (spaceWatchHistorySessionKey != session?.storageKey) {
+                spaceWatchHistorySessionKey = session?.storageKey
+                applyRecords(emptyList())
+            }
+            if (session == null || session.sessData.isBlank()) return@launch
+
+            val accumulated = mutableListOf<HistoryData>()
+            var max = 0L
+            var viewAt = 0L
+            var business: String? = null
+            for (pageIndex in 0 until 4) {
+                if (!isCurrentSpace()) return@launch
+                val page = HistoryRepository.getHistoryList(
+                    ps = 50,
+                    max = max,
+                    viewAt = viewAt,
+                    business = business,
+                    type = "archive",
+                    session = session,
+                ).getOrNull() ?: break
+                accumulated += page.list
+                if (pageIndex == 0 &&
+                    (_uiState.value as? SpaceUiState.Success)?.watchProgressByBvid.isNullOrEmpty()
+                ) {
+                    applyRecords(accumulated)
+                }
+                val cursor = page.cursor
+                if (cursor == null || cursor.max <= 0L || page.list.isEmpty()) break
+                max = cursor.max
+                viewAt = cursor.view_at
+                business = cursor.business
+            }
+            if (accumulated.isNotEmpty()) {
+                applyRecords(accumulated)
+            }
+        }
+    }
+
+    fun refreshSpaceWatchHistoryOnReturn() {
+        val current = _uiState.value as? SpaceUiState.Success ?: return
+        if (watchHistoryRequested && activeSpaceWatchHistoryJob?.isActive != true &&
+            current.tabShellState.selectedTab in setOf(SpaceMainTab.HOME, SpaceMainTab.CONTRIBUTION)
+        ) {
+            loadSpaceWatchHistory(currentMid, activeSpaceLoadGeneration)
         }
     }
 
@@ -601,62 +682,66 @@ class SpaceViewModel(
         val mid = currentMid
         val generation = activeSpaceLoadGeneration
         viewModelScope.launch {
-            if (ensureWbiKeysLoaded()) loadSpaceLegacyProfileVisuals(mid, generation, SpaceUserCardVisuals())
+            if (ensureWbiKeysLoaded()) loadSpaceLegacyProfileVisuals(mid, generation)
         }
     }
 
     private fun loadSpaceLegacyProfileVisuals(
         mid: Long,
-        requestGeneration: Long,
-        userCardVisuals: SpaceUserCardVisuals
+        requestGeneration: Long
     ) {
-        viewModelScope.launch {
+        activeSpaceProfileJob?.cancel()
+        activeSpaceProfileJob = viewModelScope.launch {
             try {
                 val info = fetchSpaceInfo(mid, cachedImgKey, cachedSubKey) ?: return@launch
                 if (!shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)) {
                     return@launch
                 }
 
-                val currentState = _uiState.value as? SpaceUiState.Success ?: return@launch
-                val resolvedTopPhoto = currentState.userInfo.topPhoto.ifBlank {
-                    resolveSpaceTopPhoto(
-                        topPhoto = info.topPhoto,
-                        cardLargePhoto = userCardVisuals.largePhoto,
-                        cardSmallPhoto = userCardVisuals.smallPhoto
+                _uiState.update { state ->
+                    val currentState = state as? SpaceUiState.Success ?: return@update state
+                    if (currentState.userInfo.mid != mid) return@update currentState
+                    val resolvedTopPhoto = currentState.userInfo.topPhoto.ifBlank {
+                        resolveSpaceTopPhoto(
+                            topPhoto = info.topPhoto,
+                            cardLargePhoto = "",
+                            cardSmallPhoto = ""
+                        )
+                    }
+                    val resolvedIpLocation = info.ipLocation?.takeIf { it.isNotBlank() }
+                        ?: currentState.userInfo.ipLocation
+                    val updatedTags = if (currentState.userInfo.spaceTags.none { it.type == "location" || it.title.contains("IP") } && !resolvedIpLocation.isNullOrBlank()) {
+                        val locationTitle = if (resolvedIpLocation.startsWith("IP属地")) resolvedIpLocation else localizedString(R.string.w14_ip_location_fmt, "IP属地：$resolvedIpLocation", resolvedIpLocation.removePrefix("IP属地：").removePrefix("IP 属地：").trim())
+                        currentState.userInfo.spaceTags + SpaceTagItem(type = "location", title = locationTitle)
+                    } else {
+                        currentState.userInfo.spaceTags
+                    }
+                    val mergedUserInfo = currentState.userInfo.copy(
+                        name = info.name.ifBlank { currentState.userInfo.name },
+                        sex = info.sex.ifBlank { currentState.userInfo.sex },
+                        face = info.face.ifBlank { currentState.userInfo.face },
+                        sign = info.sign,
+                        level = info.level.takeIf { it > 0 } ?: currentState.userInfo.level,
+                        official = info.official.takeIf {
+                            it.title.isNotBlank() || it.desc.isNotBlank() || it.type >= 0
+                        } ?: currentState.userInfo.official,
+                        vip = info.vip.takeIf {
+                            it.status > 0 || it.type > 0 || it.label.text.isNotBlank()
+                        } ?: currentState.userInfo.vip,
+                        topPhoto = resolvedTopPhoto,
+                        liveRoom = info.liveRoom ?: currentState.userInfo.liveRoom,
+                        livePlace = info.livePlace ?: currentState.userInfo.livePlace,
+                        ipLocation = resolvedIpLocation,
+                        spaceTags = updatedTags
+                    )
+
+                    currentState.copy(
+                        userInfo = mergedUserInfo,
+                        headerState = currentState.headerState.copy(userInfo = mergedUserInfo)
                     )
                 }
-                val resolvedIpLocation = info.ipLocation?.takeIf { it.isNotBlank() }
-                    ?: userCardVisuals.ipLocation?.takeIf { it.isNotBlank() }
-                    ?: currentState.userInfo.ipLocation
-                val updatedTags = if (currentState.userInfo.spaceTags.none { it.type == "location" || it.title.contains("IP") } && !resolvedIpLocation.isNullOrBlank()) {
-                    val locationTitle = if (resolvedIpLocation.startsWith("IP属地")) resolvedIpLocation else "IP属地：$resolvedIpLocation"
-                    currentState.userInfo.spaceTags + SpaceTagItem(type = "location", title = locationTitle)
-                } else {
-                    currentState.userInfo.spaceTags
-                }
-                val mergedUserInfo = currentState.userInfo.copy(
-                    name = info.name.ifBlank { currentState.userInfo.name },
-                    sex = info.sex.ifBlank { currentState.userInfo.sex },
-                    face = info.face.ifBlank { currentState.userInfo.face },
-                    sign = info.sign,
-                    level = info.level.takeIf { it > 0 } ?: currentState.userInfo.level,
-                    official = info.official.takeIf {
-                        it.title.isNotBlank() || it.desc.isNotBlank() || it.type >= 0
-                    } ?: currentState.userInfo.official,
-                    vip = info.vip.takeIf {
-                        it.status > 0 || it.type > 0 || it.label.text.isNotBlank()
-                    } ?: currentState.userInfo.vip,
-                    topPhoto = resolvedTopPhoto,
-                    liveRoom = info.liveRoom ?: currentState.userInfo.liveRoom,
-                    livePlace = info.livePlace ?: currentState.userInfo.livePlace,
-                    ipLocation = resolvedIpLocation,
-                    spaceTags = updatedTags
-                )
-
-                _uiState.value = currentState.copy(
-                    userInfo = mergedUserInfo,
-                    headerState = currentState.headerState.copy(userInfo = mergedUserInfo)
-                )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("SpaceVM", "loadSpaceLegacyProfileVisuals error: ${e.message}", e)
             }
@@ -683,10 +768,23 @@ class SpaceViewModel(
         val requestKeyword = currentKeyword
         val requestSpecialType = currentVideoSpecialType
 
-        _uiState.value = current.copy(isLoadingMore = true)
+        _uiState.update { state ->
+            (state as? SpaceUiState.Success)?.copy(isLoadingMore = true, lastVideoPageLoadFailed = false) ?: state
+        }
 
         activeVideoListJob = viewModelScope.launch {
             try {
+                if (!ensureWbiKeysLoaded()) {
+                    if (shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)) {
+                        _uiState.update { state ->
+                            (state as? SpaceUiState.Success)?.copy(
+                                isLoadingMore = false,
+                                lastVideoPageLoadFailed = true,
+                            ) ?: state
+                        }
+                    }
+                    return@launch
+                }
                 val result = fetchInitialSpaceVideos(
                     mid = mid,
                     imgKey = cachedImgKey,
@@ -702,32 +800,85 @@ class SpaceViewModel(
                 if (!shouldApplySpaceVideoResult(mid, currentMid, requestVideoGeneration, activeVideoListGeneration, requestTid, currentTid, requestOrder, currentOrder, requestKeyword, currentKeyword)) {
                     return@launch
                 }
-                val latest = _uiState.value as? SpaceUiState.Success ?: return@launch
                 if (result == null) {
-                    _uiState.value = latest.copy(isLoadingMore = false)
+                    _uiState.update { state ->
+                        (state as? SpaceUiState.Success)?.copy(
+                            isLoadingMore = false,
+                            lastVideoPageLoadFailed = true,
+                        ) ?: state
+                    }
                     return@launch
                 }
                 currentPage = result.resolvedPage
-                _uiState.value = latest.copy(
-                    videos = result.data.list.vlist,
-                    totalVideos = result.data.page.count,
-                    hasMoreVideos = resolveNextSpaceVideoPage(
-                        order = requestOrder,
-                        currentPage = currentPage,
-                        totalCount = result.data.page.count,
-                        pageSize = pageSize
-                    ) != null,
-                    categories = extractCategories(result.data.list.vlist),
-                    isLoadingMore = false
-                )
+                val extractedCategories = extractCategories(result.data.list.vlist)
+                val hasMore = resolveNextSpaceVideoPage(
+                    order = requestOrder,
+                    currentPage = currentPage,
+                    totalCount = result.data.page.count,
+                    pageSize = pageSize
+                ) != null
+                _uiState.update { state ->
+                    val latest = state as? SpaceUiState.Success ?: return@update state
+                    latest.copy(
+                        videos = result.data.list.vlist,
+                        totalVideos = result.data.page.count,
+                        hasMoreVideos = hasMore,
+                        categories = extractedCategories,
+                        isLoadingMore = false
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("SpaceVM", "hydrateInitialContributionVideos error: ${e.message}", e)
                 if (!shouldApplySpaceVideoResult(mid, currentMid, requestVideoGeneration, activeVideoListGeneration, requestTid, currentTid, requestOrder, currentOrder, requestKeyword, currentKeyword)) {
                     return@launch
                 }
-                val latest = _uiState.value as? SpaceUiState.Success ?: return@launch
-                _uiState.value = latest.copy(isLoadingMore = false)
+                _uiState.update { state ->
+                    (state as? SpaceUiState.Success)?.copy(
+                        isLoadingMore = false,
+                        lastVideoPageLoadFailed = true,
+                    ) ?: state
+                }
             }
+        }
+    }
+
+    fun loadVisibleSpaceContent() {
+        val current = _uiState.value as? SpaceUiState.Success ?: return
+        when (current.tabShellState.selectedTab) {
+            SpaceMainTab.HOME -> loadSpaceHome()
+            SpaceMainTab.CONTRIBUTION -> ensureSelectedContributionContentLoaded()
+            else -> Unit
+        }
+    }
+
+    fun loadVisibleSpaceSupplemental() {
+        val current = _uiState.value as? SpaceUiState.Success ?: return
+        val tab = current.tabShellState.selectedTab
+        val mid = currentMid
+        val generation = activeSpaceLoadGeneration
+        if (!supportersRequested) {
+            supportersRequested = true
+            activeSpaceSupportersJob = viewModelScope.launch {
+                applySpaceSupporters(mid, generation, fetchSpaceSupporters(mid))
+            }
+        }
+        if (!watchHistoryRequested && (tab == SpaceMainTab.HOME || tab == SpaceMainTab.CONTRIBUTION)) {
+            watchHistoryRequested = true
+            loadSpaceWatchHistory(mid, generation)
+        }
+        val needsCollections = tab == SpaceMainTab.HOME || tab == SpaceMainTab.COLLECTIONS ||
+            tab == SpaceMainTab.FAVORITE || tab == SpaceMainTab.CONTRIBUTION && current.selectedSubTab == SpaceSubTab.UGC_SEASON
+        if (!supplementalRequested && needsCollections) {
+            supplementalRequested = true
+            loadSpaceSupplemental(mid, generation)
+        }
+        // 当前标签已完成首批内容后再发现缺失标签，不让探测占用首屏请求。
+        if (!discoveryRequested && isSpacePrimaryContentReady(current)) {
+            discoveryRequested = true
+            probeSpaceArticles(mid, generation)
+            probeSpaceCheese(mid, generation)
         }
     }
 
@@ -738,7 +889,6 @@ class SpaceViewModel(
                 val seasonsSeriesDeferred = async { fetchSeasonsSeriesList(mid) }
                 val createdFavoriteFoldersDeferred = async { fetchCreatedFavoriteFolders(mid) }
                 val collectedFavoriteFoldersDeferred = async { fetchCollectedFavoriteFolders(mid) }
-                val supportersDeferred = async { fetchSpaceSupporters(mid) }
 
                 val seasonsSeriesResult = seasonsSeriesDeferred.await()
                 val seasons = seasonsSeriesResult?.items_lists?.seasons_list ?: emptyList()
@@ -750,66 +900,36 @@ class SpaceViewModel(
 
                 com.android.purebilibili.core.util.Logger.d("SpaceVM", " Seasons: ${seasons.size}, Series: ${series.size}")
 
-                val seasonArchiveDeferreds = seasons
-                    .take(collectionPreviewLimit)
-                    .filter { it.meta.season_id !in embeddedSeasonArchives }
-                    .associate { season ->
-                        season.meta.season_id to async { fetchSeasonArchives(mid, season.meta.season_id).orEmpty() }
-                    }
-                val seriesArchiveDeferreds = series
-                    .take(collectionPreviewLimit)
-                    .filter { it.meta.series_id !in embeddedSeriesArchives }
-                    .associate { seriesItem ->
-                        seriesItem.meta.series_id to async { fetchSeriesArchives(mid, seriesItem.meta.series_id).orEmpty() }
-                    }
-
-                val seasonArchives = embeddedSeasonArchives + seasonArchiveDeferreds.mapValues { (_, deferred) -> deferred.await() }
-                    .filterValues { it.isNotEmpty() }
-                val seriesArchives = embeddedSeriesArchives + seriesArchiveDeferreds.mapValues { (_, deferred) -> deferred.await() }
-                    .filterValues { it.isNotEmpty() }
-
                 if (!shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)) {
                     return@launch
                 }
 
-                val currentState = _uiState.value as? SpaceUiState.Success ?: return@launch
-                val updatedSupplementalState = applySpaceSupplementalData(
-                    state = currentState,
-                    seasons = seasons,
-                    series = series,
-                    createdFavoriteFolders = createdFavoriteFolders,
-                    collectedFavoriteFolders = collectedFavoriteFolders,
-                    seasonArchives = seasonArchives,
-                    seriesArchives = seriesArchives
-                )
-                val currentInfo = updatedSupplementalState.userInfo
-                if (currentInfo.spaceTags.none { it.type == "location" || it.title.contains("IP") } && currentInfo.ipLocation.isNullOrBlank()) {
-                    val dynamicResp = runCatching { spaceApi.getSpaceDynamic(hostMid = mid) }.getOrNull()
-                    val dynamicIp = dynamicResp?.data?.items?.firstNotNullOfOrNull { item ->
-                        item.modules.module_author?.pub_location_text?.takeIf { it.isNotBlank() }
-                    }
-                    if (!dynamicIp.isNullOrBlank() && shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)) {
-                        val locationTitle = if (dynamicIp.startsWith("IP属地")) dynamicIp else "IP属地：$dynamicIp"
-                        val updatedTags = currentInfo.spaceTags + SpaceTagItem(type = "location", title = locationTitle)
-                        val updatedUserInfo = currentInfo.copy(
-                            ipLocation = dynamicIp,
-                            spaceTags = updatedTags
-                        )
-                        _uiState.value = updatedSupplementalState.copy(
-                            userInfo = updatedUserInfo,
-                            headerState = updatedSupplementalState.headerState.copy(userInfo = updatedUserInfo)
-                        )
-                    } else {
-                        _uiState.value = updatedSupplementalState
-                    }
-                } else {
-                    _uiState.value = updatedSupplementalState
+                // 目录只合并到当前状态；头部摘要与动态属地由各自的加载入口更新。
+                _uiState.update { state ->
+                    val currentState = state as? SpaceUiState.Success ?: return@update state
+                    if (currentState.userInfo.mid != mid) return@update currentState
+                    applySpaceSupplementalData(
+                        state = currentState,
+                        seasons = seasons,
+                        series = series,
+                        createdFavoriteFolders = createdFavoriteFolders,
+                        collectedFavoriteFolders = collectedFavoriteFolders,
+                        seasonArchives = embeddedSeasonArchives,
+                        seriesArchives = embeddedSeriesArchives
+                    )
                 }
-                applySpaceSupporters(mid, requestGeneration, supportersDeferred.await())
+                ensureSelectedContributionContentLoaded()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 android.util.Log.e("SpaceVM", "loadSpaceSupplemental error: ${e.message}", e)
+                if (shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)) {
+                    _uiState.update { state ->
+                        if (state is SpaceUiState.Success) state.markTabResult(
+                            SpaceMainTab.COLLECTIONS, error = e.message ?: localizedString(R.string.w14_spc_load_col_err, "加载合集失败"),
+                        ) else state
+                    }
+                }
             }
         }
     }
@@ -833,6 +953,7 @@ class SpaceViewModel(
             if (response.code != 0) return@runCatching null to null
             resolveSpaceSupporterGroups(response.data)
         }.onFailure {
+            if (it is CancellationException) throw it
             android.util.Log.d("SpaceVM", "fetchSpaceSupporters failed: ${it.message}")
         }.getOrDefault(null to null)
     }
@@ -844,8 +965,11 @@ class SpaceViewModel(
     ) {
         if (groups.first == null && groups.second == null) return
         if (!shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)) return
-        val current = _uiState.value as? SpaceUiState.Success ?: return
-        _uiState.value = current.copy(chargeGroup = groups.first, guardGroup = groups.second)
+        _uiState.update { state ->
+            val current = state as? SpaceUiState.Success ?: return@update state
+            if (current.userInfo.mid != mid) return@update current
+            current.copy(chargeGroup = groups.first, guardGroup = groups.second)
+        }
     }
 
     fun selectMainTab(tab: Int) {
@@ -857,30 +981,38 @@ class SpaceViewModel(
         val newTabIndex = mainTabToTabIndex(tab)
         _selectedMainTab.value = newTabIndex
         savedStateHandle[KEY_SELECTED_MAIN_TAB] = newTabIndex
-        val current = _uiState.value as? SpaceUiState.Success ?: return
-        val previousScope = resolveSpaceSearchScope(
-            selectedMainTab = current.tabShellState.selectedTab,
-            selectedSubTab = current.selectedSubTab
-        )
-        val nextScope = resolveSpaceSearchScope(
-            selectedMainTab = newTab,
-            selectedSubTab = current.selectedSubTab
-        )
-        _uiState.value = current.copy(
-            isSearchMode = if (previousScope == nextScope) current.isSearchMode else false,
-            searchQuery = if (previousScope == nextScope) current.searchQuery else "",
-            tabShellState = current.tabShellState.withSelectedTab(newTab)
-        )
+        var previousScope = SpaceSearchScope.NONE
+        var nextScope = SpaceSearchScope.NONE
+        var cheeseNeedsLoad = false
+        var wasSuccess = false
+        _uiState.update { state ->
+            val current = state as? SpaceUiState.Success ?: return@update state
+            wasSuccess = true
+            previousScope = resolveSpaceSearchScope(
+                selectedMainTab = current.tabShellState.selectedTab,
+                selectedSubTab = current.selectedSubTab
+            )
+            nextScope = resolveSpaceSearchScope(
+                selectedMainTab = newTab,
+                selectedSubTab = current.selectedSubTab
+            )
+            val cheeseTabState = current.tabShellState.tabStates[SpaceMainTab.CHEESE]
+            cheeseNeedsLoad = cheeseTabState?.hasLoaded != true && !current.isLoadingCheese
+            current.copy(
+                isSearchMode = if (previousScope == nextScope) current.isSearchMode else false,
+                searchQuery = if (previousScope == nextScope) current.searchQuery else "",
+                pendingLocateBvid = current.pendingLocateBvid.takeIf { newTab == SpaceMainTab.CONTRIBUTION },
+                tabShellState = current.tabShellState.withSelectedTab(newTab)
+            )
+        }
+        if (!wasSuccess) return
         if (previousScope == SpaceSearchScope.VIDEO && previousScope != nextScope && currentKeyword.isNotBlank()) {
             clearVideoSearchResults()
         }
         if (newTab == SpaceMainTab.CONTRIBUTION) {
             ensureSelectedContributionContentLoaded()
-        } else if (newTab == SpaceMainTab.CHEESE) {
-            val cheeseTabState = current.tabShellState.tabStates[SpaceMainTab.CHEESE]
-            if (cheeseTabState?.hasLoaded != true && !current.isLoadingCheese) {
-                loadSpaceCheese()
-            }
+        } else if (newTab == SpaceMainTab.CHEESE && cheeseNeedsLoad) {
+            loadSpaceCheese()
         }
     }
     
@@ -911,10 +1043,10 @@ class SpaceViewModel(
             config = PagingConfig(pageSize = 1, initialLoadSize = 1, prefetchDistance = 1, enablePlaceholders = false),
             sourceFactory = {
                 spaceVideoPagingSource(seed, requestOrder, pageSize) { number ->
-                    check(ensureWbiKeysLoaded()) { "无法获取视频请求签名" }
+                    check(ensureWbiKeysLoaded()) { localizedString(R.string.w14_spc_no_wbi, "无法获取视频请求签名") }
                     val result = checkNotNull(fetchSpaceVideos(
                         requestMid, number, cachedImgKey, cachedSubKey, requestTid, requestOrder, requestKeyword, requestSpecialType
-                    )) { "视频加载失败，请重试" }
+                    )) { localizedString(R.string.w14_spc_video_load_retry, "视频加载失败，请重试") }
                     SpaceVideoPageChunk(number, normalizeSpaceVideoPage(requestOrder, result.list.vlist), result.page.count)
                 }
             },
@@ -925,21 +1057,27 @@ class SpaceViewModel(
                 ) {
                     val failed = states.refresh is LoadState.Error || states.append is LoadState.Error
                     val ready = states.refresh is LoadState.NotLoading && pages.size > appliedPages
+                    val newItems = if (ready) pages.drop(appliedPages).flatMap { it.items } else emptyList()
                     val completed = (ready && pages.size > 1) || (failed && !lastFailed)
-                    _uiState.update { state ->
-                        val latest = state as? SpaceUiState.Success
-                        if (latest == null) state else latest.copy(
-                            videos = if (ready) mergeSpaceVideoPages(latest.videos, pages.drop(appliedPages).flatMap { it.items }) else latest.videos,
-                            isLoadingMore = states.refresh is LoadState.Loading || states.append is LoadState.Loading,
-                            hasMoreVideos = !states.append.endOfPaginationReached,
-                            videoPageLoadCompletionVersion = latest.videoPageLoadCompletionVersion + if (completed) 1 else 0,
-                            lastVideoPageLoadFailed = failed,
-                        )
-                    }
-                    if (ready) {
+                    if (ready && newItems.isNotEmpty()) {
                         // 新一页到手就预热横竖屏判定（首屏已在 Success 构建时预热过）。
                         com.android.purebilibili.data.repository.VideoRepository
-                            .prefetchVerticalFlags(pages.drop(appliedPages).flatMap { it.items }.map { it.bvid })
+                            .prefetchVerticalFlags(newItems.map { it.bvid })
+                    }
+                    _uiState.update { state ->
+                        val latest = state as? SpaceUiState.Success
+                        if (latest == null) state else {
+                            val mergedVideos = if (ready) mergeSpaceVideoPages(latest.videos, newItems) else latest.videos
+                            latest.copy(
+                                videos = mergedVideos,
+                                isLoadingMore = states.refresh is LoadState.Loading || states.append is LoadState.Loading,
+                                hasMoreVideos = !states.append.endOfPaginationReached && mergedVideos.size < SPACE_VIDEO_MAX_ITEMS,
+                                videoPageLoadCompletionVersion = latest.videoPageLoadCompletionVersion + if (completed) 1 else 0,
+                                lastVideoPageLoadFailed = failed,
+                            )
+                        }
+                    }
+                    if (ready) {
                         appliedPages = pages.size
                         currentPage = pages.last().number
                     }
@@ -975,7 +1113,8 @@ class SpaceViewModel(
 
     private suspend fun ensureWbiKeysLoaded(): Boolean {
         if (cachedImgKey.isNotBlank() && cachedSubKey.isNotBlank()) return true
-        val keys = fetchWbiKeys() ?: return false
+        val pendingKeys = wbiKeysDeferred
+        val keys = (if (pendingKeys != null) pendingKeys.await() else fetchWbiKeys()) ?: return false
         cachedImgKey = keys.first
         cachedSubKey = keys.second
         return true
@@ -985,6 +1124,8 @@ class SpaceViewModel(
         return try {
             val response = spaceApi.getSpaceAggregate(mid = mid)
             if (response.code == 0) response.data else null
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("SpaceVM", "fetchSpaceAggregate error: ${e.message}", e)
             null
@@ -1001,6 +1142,8 @@ class SpaceViewModel(
                 android.util.Log.e("SpaceVM", " fetchSpaceInfo failed: code=${response.code}, message=${response.message}")
                 null
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("SpaceVM", "fetchSpaceInfo error: ${e.message}", e)
             null
@@ -1022,6 +1165,8 @@ class SpaceViewModel(
             } else {
                 SpaceUserCardVisuals()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             SpaceUserCardVisuals()
         }
@@ -1031,6 +1176,8 @@ class SpaceViewModel(
         return try {
             val response = spaceApi.getRelationStat(mid)
             if (response.code == 0) response.data else null
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             null
         }
@@ -1040,6 +1187,8 @@ class SpaceViewModel(
         return try {
             val response = spaceApi.getUpStat(mid)
             if (response.code == 0) response.data else null
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             null
         }
@@ -1165,19 +1314,23 @@ class SpaceViewModel(
         val requestSpecialType = currentVideoSpecialType
         
         activeVideoListJob = viewModelScope.launch {
-            _uiState.value = current.copy(
-                sortOrder = order,
-                videos = emptyList(),
-                isLoadingMore = true
-            )
+            _uiState.update { state ->
+                (state as? SpaceUiState.Success)?.copy(
+                    sortOrder = order,
+                    videos = emptyList(),
+                    pendingLocateBvid = null,
+                    isLoadingMore = true
+                ) ?: state
+            }
             
             try {
                 if (!ensureWbiKeysLoaded()) {
                     if (!shouldApplySpaceVideoResult(currentMid, currentMid, requestGeneration, activeVideoListGeneration, requestTid, currentTid, order, currentOrder, requestKeyword, currentKeyword)) {
                         return@launch
                     }
-                    val currentState = _uiState.value as? SpaceUiState.Success ?: return@launch
-                    _uiState.value = currentState.copy(isLoadingMore = false)
+                    _uiState.update { state ->
+                        (state as? SpaceUiState.Success)?.copy(isLoadingMore = false) ?: state
+                    }
                     return@launch
                 }
                 val result = fetchInitialSpaceVideos(
@@ -1192,30 +1345,37 @@ class SpaceViewModel(
                 if (!shouldApplySpaceVideoResult(currentMid, currentMid, requestGeneration, activeVideoListGeneration, requestTid, currentTid, order, currentOrder, requestKeyword, currentKeyword)) {
                     return@launch
                 }
-                val currentState = _uiState.value as? SpaceUiState.Success ?: return@launch
                 
                 if (result != null) {
                     currentPage = result.resolvedPage
-                    _uiState.value = currentState.copy(
-                        videos = result.data.list.vlist,
-                        totalVideos = result.data.page.count,
-                        hasMoreVideos = resolveNextSpaceVideoPage(
-                            order = order,
-                            currentPage = currentPage,
-                            totalCount = result.data.page.count,
-                            pageSize = pageSize
-                        ) != null,
-                        isLoadingMore = false
-                    )
+                    val hasMore = resolveNextSpaceVideoPage(
+                        order = order,
+                        currentPage = currentPage,
+                        totalCount = result.data.page.count,
+                        pageSize = pageSize
+                    ) != null
+                    _uiState.update { state ->
+                        (state as? SpaceUiState.Success)?.copy(
+                            videos = result.data.list.vlist,
+                            totalVideos = result.data.page.count,
+                            hasMoreVideos = hasMore,
+                            isLoadingMore = false
+                        ) ?: state
+                    }
                 } else {
-                    _uiState.value = currentState.copy(isLoadingMore = false)
+                    _uiState.update { state ->
+                        (state as? SpaceUiState.Success)?.copy(isLoadingMore = false) ?: state
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 if (!shouldApplySpaceVideoResult(currentMid, currentMid, requestGeneration, activeVideoListGeneration, requestTid, currentTid, order, currentOrder, requestKeyword, currentKeyword)) {
                     return@launch
                 }
-                val currentState = _uiState.value as? SpaceUiState.Success ?: return@launch
-                _uiState.value = currentState.copy(isLoadingMore = false)
+                _uiState.update { state ->
+                    (state as? SpaceUiState.Success)?.copy(isLoadingMore = false) ?: state
+                }
             }
         }
     }
@@ -1233,19 +1393,23 @@ class SpaceViewModel(
         val requestSpecialType = currentVideoSpecialType
         
         activeVideoListJob = viewModelScope.launch {
-            _uiState.value = current.copy(
-                selectedTid = tid,
-                videos = emptyList(),
-                isLoadingMore = true
-            )
+            _uiState.update { state ->
+                (state as? SpaceUiState.Success)?.copy(
+                    selectedTid = tid,
+                    videos = emptyList(),
+                    pendingLocateBvid = null,
+                    isLoadingMore = true
+                ) ?: state
+            }
             
             try {
                 if (!ensureWbiKeysLoaded()) {
                     if (!shouldApplySpaceVideoResult(currentMid, currentMid, requestGeneration, activeVideoListGeneration, tid, currentTid, requestOrder, currentOrder, requestKeyword, currentKeyword)) {
                         return@launch
                     }
-                    val currentState = _uiState.value as? SpaceUiState.Success ?: return@launch
-                    _uiState.value = currentState.copy(isLoadingMore = false)
+                    _uiState.update { state ->
+                        (state as? SpaceUiState.Success)?.copy(isLoadingMore = false) ?: state
+                    }
                     return@launch
                 }
                 val result = fetchInitialSpaceVideos(
@@ -1260,33 +1424,40 @@ class SpaceViewModel(
                 if (!shouldApplySpaceVideoResult(currentMid, currentMid, requestGeneration, activeVideoListGeneration, tid, currentTid, requestOrder, currentOrder, requestKeyword, currentKeyword)) {
                     return@launch
                 }
-                val currentState = _uiState.value as? SpaceUiState.Success ?: return@launch
                 
                 if (result != null) {
                     currentPage = result.resolvedPage
                     android.util.Log.d("SpaceVM", " selectCategory success: ${result.data.list.vlist.size} videos")
-                    _uiState.value = currentState.copy(
-                        videos = result.data.list.vlist,
-                        totalVideos = result.data.page.count,
-                        hasMoreVideos = resolveNextSpaceVideoPage(
-                            order = currentOrder,
-                            currentPage = currentPage,
-                            totalCount = result.data.page.count,
-                            pageSize = pageSize
-                        ) != null,
-                        isLoadingMore = false
-                    )
+                    val hasMore = resolveNextSpaceVideoPage(
+                        order = currentOrder,
+                        currentPage = currentPage,
+                        totalCount = result.data.page.count,
+                        pageSize = pageSize
+                    ) != null
+                    _uiState.update { state ->
+                        (state as? SpaceUiState.Success)?.copy(
+                            videos = result.data.list.vlist,
+                            totalVideos = result.data.page.count,
+                            hasMoreVideos = hasMore,
+                            isLoadingMore = false
+                        ) ?: state
+                    }
                 } else {
                     android.util.Log.e("SpaceVM", " selectCategory failed: result is null")
-                    _uiState.value = currentState.copy(isLoadingMore = false)
+                    _uiState.update { state ->
+                        (state as? SpaceUiState.Success)?.copy(isLoadingMore = false) ?: state
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("SpaceVM", " selectCategory error: ${e.message}", e)
                 if (!shouldApplySpaceVideoResult(currentMid, currentMid, requestGeneration, activeVideoListGeneration, tid, currentTid, requestOrder, currentOrder, requestKeyword, currentKeyword)) {
                     return@launch
                 }
-                val currentState = _uiState.value as? SpaceUiState.Success ?: return@launch
-                _uiState.value = currentState.copy(isLoadingMore = false)
+                _uiState.update { state ->
+                    (state as? SpaceUiState.Success)?.copy(isLoadingMore = false) ?: state
+                }
             }
         }
     }
@@ -1300,7 +1471,7 @@ class SpaceViewModel(
             .map { (tid, list) ->
                 // 优先使用 typename，若为空则使用 typeid 作为名称
                 val name = list.firstOrNull { it.typename.isNotEmpty() }?.typename 
-                    ?: "分区$tid"
+                    ?: localizedString(R.string.w14_spc_zone_id_fmt, "分区$tid", tid)
                 SpaceVideoCategory(
                     tid = tid,
                     name = name,
@@ -1320,6 +1491,8 @@ class SpaceViewModel(
                 android.util.Log.e("SpaceVM", "fetchSeasonsSeriesList failed: ${response.message}")
                 null
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("SpaceVM", "fetchSeasonsSeriesList error: ${e.message}", e)
             null
@@ -1336,6 +1509,8 @@ class SpaceViewModel(
                 android.util.Log.e("SpaceVM", "fetchSeasonArchives failed: ${response.message}")
                 null
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("SpaceVM", "fetchSeasonArchives error: ${e.message}", e)
             null
@@ -1352,6 +1527,8 @@ class SpaceViewModel(
                 android.util.Log.e("SpaceVM", "fetchSeriesArchives failed: ${response.message}")
                 null
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("SpaceVM", "fetchSeriesArchives error: ${e.message}", e)
             null
@@ -1377,91 +1554,41 @@ class SpaceViewModel(
     
     // ==========  主页 Tab 数据加载 ==========
     
-    /**
-     *  加载主页数据（置顶视频 + 公告）
-     */
+    /** 主页标签按需加载；返回已加载的空间时保留内容，不重复请求。 */
     fun loadSpaceHome() {
         val current = _uiState.value as? SpaceUiState.Success ?: return
-        
-        viewModelScope.launch {
+        if (activeSpaceHomeJob?.isActive == true || current.tabShellState.tabStates[SpaceMainTab.HOME]?.hasLoaded == true) return
+        val mid = currentMid
+        val generation = activeSpaceLoadGeneration
+        _uiState.update { state ->
+            (state as? SpaceUiState.Success)?.markTabLoading(SpaceMainTab.HOME) ?: state
+        }
+        activeSpaceHomeJob = viewModelScope.launch {
             try {
-                _uiState.value = current.markTabLoading(SpaceMainTab.HOME)
-                // 命中首屏预取就直接取它的结果（多数情况下已经完成，await 不会挂起，
-                // 因此「置 loading」和「落结果」落在同一帧，连 loading 都不会闪一下）。
-                val payload = resolveSpaceHomePayload(currentMid)
-                val topVideo = payload.topVideo
-                val notice = payload.notice
-                
-                val latest = _uiState.value as? SpaceUiState.Success ?: current
-                _uiState.value = latest.copy(
-                    topVideo = topVideo,
-                    notice = notice ?: "",
-                    headerState = buildHeaderState(
-                        userInfo = latest.userInfo,
-                        relationStat = latest.relationStat,
-                        upStat = latest.upStat,
-                        topVideo = topVideo,
-                        notice = notice ?: "",
-                        createdFavorites = latest.createdFavoriteFolders,
-                        collectedFavorites = latest.collectedFavoriteFolders
-                    )
-                ).markTabResult(SpaceMainTab.HOME)
-                
-                android.util.Log.d("SpaceVM", " loadSpaceHome: topVideo=${topVideo?.title}, notice=${notice?.take(50)}")
+                val topVideo = async { fetchTopArc(mid) }
+                val notice = async { fetchNotice(mid) }
+                val resolvedTopVideo = topVideo.await()
+                val resolvedNotice = notice.await().orEmpty()
+                if (!shouldApplySpaceLoadResult(mid, currentMid, generation, activeSpaceLoadGeneration)) return@launch
+                _uiState.update { state ->
+                    if (state !is SpaceUiState.Success) return@update state
+                    state.copy(
+                        topVideo = resolvedTopVideo,
+                        notice = resolvedNotice,
+                        headerState = state.headerState.copy(topVideo = resolvedTopVideo, notice = resolvedNotice)
+                    ).markTabResult(SpaceMainTab.HOME)
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                android.util.Log.e("SpaceVM", "loadSpaceHome error: ${e.message}", e)
-                val latest = _uiState.value as? SpaceUiState.Success ?: return@launch
-                _uiState.value = latest.markTabResult(
-                    tab = SpaceMainTab.HOME,
-                    error = e.message ?: "加载失败"
-                )
+                if (!shouldApplySpaceLoadResult(mid, currentMid, generation, activeSpaceLoadGeneration)) return@launch
+                _uiState.update { state ->
+                    if (state is SpaceUiState.Success) state.markTabResult(SpaceMainTab.HOME, error = e.message ?: localizedString(R.string.w14_load_failed, "加载失败")) else state
+                }
             }
         }
     }
 
-    /**
-     * 用路由里的 mid 立刻预取 HOME Tab 数据（置顶视频 + 公告）。
-     *
-     * 只负责把请求提前发出去，不碰 UI 状态——状态仍由 [loadSpaceHome] 统一落盘，
-     * 这样 Tab 壳的 loading/hasLoaded 记账逻辑不会被绕过。
-     */
-    private fun preloadSpaceHome(mid: Long) {
-        if (mid <= 0L || mid == homePrefetchMid) return
-        homePrefetchMid = mid
-        homePrefetchDeferred?.cancel()
-        homePrefetchDeferred = viewModelScope.async {
-            val topVideoDeferred = async { fetchTopArc(mid) }
-            val noticeDeferred = async { fetchNotice(mid) }
-            SpaceHomePayload(
-                mid = mid,
-                topVideo = topVideoDeferred.await(),
-                notice = noticeDeferred.await(),
-            )
-        }
-    }
-
-    /**
-     * 取 HOME Tab 数据：有同 mid 的预取就复用它，否则当场发请求。
-     * 消费后立刻清空，避免刷新时拿到旧快照。
-     */
-    private suspend fun resolveSpaceHomePayload(mid: Long): SpaceHomePayload {
-        val deferred = homePrefetchDeferred
-        if (deferred != null && homePrefetchMid == mid) {
-            homePrefetchDeferred = null
-            homePrefetchMid = 0L
-            return deferred.await()
-        }
-        return coroutineScope {
-            val topVideoDeferred = async { fetchTopArc(mid) }
-            val noticeDeferred = async { fetchNotice(mid) }
-            SpaceHomePayload(
-                mid = mid,
-                topVideo = topVideoDeferred.await(),
-                notice = noticeDeferred.await(),
-            )
-        }
-    }
-    
     private suspend fun fetchTopArc(mid: Long): SpaceTopArcData? {
         return try {
             val response = spaceApi.getTopArc(mid)
@@ -1472,6 +1599,8 @@ class SpaceViewModel(
                 android.util.Log.d("SpaceVM", "fetchTopArc: code=${response.code}, msg=${response.message}")
                 null
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("SpaceVM", "fetchTopArc error: ${e.message}", e)
             null
@@ -1486,6 +1615,8 @@ class SpaceViewModel(
             } else {
                 null
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("SpaceVM", "fetchNotice error: ${e.message}", e)
             null
@@ -1506,15 +1637,19 @@ class SpaceViewModel(
         val identity = TokenManager.accountIdentity.value
         if (current.userInfo.mid != requestMid) return
 
+        val initialOffset = if (refresh) "" else current.dynamicOffset
         activeSpaceDynamicJob = viewModelScope.launch {
-            val loadingState = current.markTabLoading(SpaceMainTab.DYNAMIC).copy(
-                isLoadingDynamics = true,
-                lastDynamicLoadFailed = false
-            )
-            _uiState.value = loadingState
+            _uiState.update { state ->
+                val latest = state as? SpaceUiState.Success ?: return@update state
+                if (latest.userInfo.mid != requestMid) return@update latest
+                latest.markTabLoading(SpaceMainTab.DYNAMIC).copy(
+                    isLoadingDynamics = true,
+                    lastDynamicLoadFailed = false
+                )
+            }
             
             try {
-                var offset = if (refresh) "" else current.dynamicOffset
+                var offset = initialOffset
                 val accumulated = mutableListOf<SpaceDynamicItem>()
                 var hasMore = true
                 var pagesFetched = 0
@@ -1537,10 +1672,7 @@ class SpaceViewModel(
                     pagesFetched += 1
                     val previousOffset = offset
                     offset = responseData.offset
-                    hasMore = responseData.has_more && hasDynamicPaginationProgress(
-                        previousOffset = previousOffset,
-                        nextOffset = offset
-                    )
+                    hasMore = responseData.has_more
                     if (!shouldContinueDynamicFetchAfterFilter(
                             accumulatedVisibleCount = accumulated.size,
                             hasMore = hasMore,
@@ -1557,56 +1689,62 @@ class SpaceViewModel(
                 if (identity != TokenManager.accountIdentity.value ||
                     !shouldApplySpaceLoadResult(requestMid, currentMid, generation, activeSpaceLoadGeneration)
                 ) return@launch
-                val currentState = _uiState.value as? SpaceUiState.Success ?: return@launch
-                val dynamics = if (refresh) enriched else currentState.dynamics + enriched
+                var totalDynamicCount = 0
+                _uiState.update { state ->
+                    val currentState = state as? SpaceUiState.Success ?: return@update state
+                    if (currentState.userInfo.mid != requestMid) return@update currentState
+                    val dynamics = if (refresh) enriched else currentState.dynamics + enriched
+                    totalDynamicCount = dynamics.size
 
-                val fallbackLocation = if (currentState.headerState.userInfo?.ipLocation.isNullOrBlank()) {
-                    dynamics.firstNotNullOfOrNull { item ->
-                        item.modules.module_author?.pub_location_text?.takeIf { it.isNotBlank() }
-                    }
-                } else {
-                    null
-                }
-                val currentUserInfo = currentState.headerState.userInfo ?: currentState.userInfo
-                val (nextUserInfo, nextHeaderState) = if (!fallbackLocation.isNullOrBlank()) {
-                    val locationTitle = if (fallbackLocation.startsWith("IP属地")) fallbackLocation else "IP属地：$fallbackLocation"
-                    val updatedTags = if (currentUserInfo.spaceTags.none { it.type == "location" || it.title.contains("IP") }) {
-                        currentUserInfo.spaceTags + SpaceTagItem(type = "location", title = locationTitle)
+                    val fallbackLocation = if (currentState.headerState.userInfo?.ipLocation.isNullOrBlank()) {
+                        dynamics.firstNotNullOfOrNull { item ->
+                            item.modules.module_author?.pub_location_text?.takeIf { it.isNotBlank() }
+                        }
                     } else {
-                        currentUserInfo.spaceTags
+                        null
                     }
-                    val updatedUserInfo = currentUserInfo.copy(
-                        ipLocation = fallbackLocation,
-                        spaceTags = updatedTags
-                    )
-                    Pair(updatedUserInfo, currentState.headerState.copy(userInfo = updatedUserInfo))
-                } else {
-                    Pair(currentState.userInfo, currentState.headerState)
-                }
+                    val currentUserInfo = currentState.headerState.userInfo ?: currentState.userInfo
+                    val (nextUserInfo, nextHeaderState) = if (!fallbackLocation.isNullOrBlank()) {
+                        val locationTitle = if (fallbackLocation.startsWith("IP属地")) fallbackLocation else localizedString(R.string.w14_ip_location_fmt, "IP属地：$fallbackLocation", fallbackLocation.removePrefix("IP属地：").removePrefix("IP 属地：").trim())
+                        val updatedTags = if (currentUserInfo.spaceTags.none { it.type == "location" || it.title.contains("IP") }) {
+                            currentUserInfo.spaceTags + SpaceTagItem(type = "location", title = locationTitle)
+                        } else {
+                            currentUserInfo.spaceTags
+                        }
+                        val updatedUserInfo = currentUserInfo.copy(
+                            ipLocation = fallbackLocation,
+                            spaceTags = updatedTags
+                        )
+                        Pair(updatedUserInfo, currentState.headerState.copy(userInfo = updatedUserInfo))
+                    } else {
+                        Pair(currentState.userInfo, currentState.headerState)
+                    }
 
-                _uiState.value = currentState.copy(
-                    userInfo = nextUserInfo,
-                    headerState = nextHeaderState,
-                    dynamics = dynamics,
-                    dynamicOffset = offset,
-                    hasMoreDynamics = hasMore,
-                    isLoadingDynamics = false,
-                    hasLoadedDynamicsOnce = true,
-                    lastDynamicLoadFailed = failed
-                ).markTabResult(
-                    SpaceMainTab.DYNAMIC,
-                    error = if (failed) "加载失败" else null
-                )
+                    currentState.copy(
+                        userInfo = nextUserInfo,
+                        headerState = nextHeaderState,
+                        dynamics = dynamics,
+                        dynamicOffset = offset,
+                        hasMoreDynamics = hasMore,
+                        isLoadingDynamics = false,
+                        hasLoadedDynamicsOnce = true,
+                        lastDynamicLoadFailed = failed
+                    ).markTabResult(
+                        SpaceMainTab.DYNAMIC,
+                        error = if (failed) localizedString(R.string.w14_load_failed, "加载失败") else null
+                    )
+                }
                 android.util.Log.d(
                     "SpaceVM",
-                    " loadSpaceDynamic: total=${dynamics.size}, hasMore=$hasMore, pagesFetched=$pagesFetched, failed=$failed"
+                    " loadSpaceDynamic: total=$totalDynamicCount, hasMore=$hasMore, pagesFetched=$pagesFetched, failed=$failed"
                 )
             } catch (e: CancellationException) {
                 if (identity == TokenManager.accountIdentity.value &&
                     shouldApplySpaceLoadResult(requestMid, currentMid, generation, activeSpaceLoadGeneration)
                 ) {
-                    val latest = _uiState.value as? SpaceUiState.Success
-                    if (latest != null) _uiState.value = latest.copy(isLoadingDynamics = false)
+                    _uiState.update { state ->
+                        (state as? SpaceUiState.Success)?.copy(isLoadingDynamics = false) ?: state
+                    }
                 }
                 throw e
             } catch (e: Exception) {
@@ -1614,25 +1752,31 @@ class SpaceViewModel(
                     !shouldApplySpaceLoadResult(requestMid, currentMid, generation, activeSpaceLoadGeneration)
                 ) return@launch
                 android.util.Log.e("SpaceVM", "loadSpaceDynamic error: ${e.message}", e)
-                val currentState = _uiState.value as? SpaceUiState.Success ?: return@launch
-                _uiState.value = currentState.copy(
-                    isLoadingDynamics = false,
-                    hasLoadedDynamicsOnce = true,
-                    lastDynamicLoadFailed = true,
-                    hasMoreDynamics = false
-                ).markTabResult(
-                    SpaceMainTab.DYNAMIC,
-                    error = e.message ?: "加载失败"
-                )
+                val errorMessage = e.message ?: localizedString(R.string.w14_load_failed, "加载失败")
+                _uiState.update { state ->
+                    val currentState = state as? SpaceUiState.Success ?: return@update state
+                    if (currentState.userInfo.mid != requestMid) return@update currentState
+                    currentState.copy(
+                        isLoadingDynamics = false,
+                        hasLoadedDynamicsOnce = true,
+                        lastDynamicLoadFailed = true,
+                        hasMoreDynamics = false
+                    ).markTabResult(
+                        SpaceMainTab.DYNAMIC,
+                        error = errorMessage
+                    )
+                }
             }
         }
     }
 
     fun removeSpaceDynamic(dynamicId: String) {
-        val current = _uiState.value as? SpaceUiState.Success ?: return
-        _uiState.value = current.copy(
-            dynamics = current.dynamics.filterNot { it.id_str == dynamicId }
-        )
+        _uiState.update { state ->
+            val current = state as? SpaceUiState.Success ?: return@update state
+            current.copy(
+                dynamics = current.dynamics.filterNot { it.id_str == dynamicId }
+            )
+        }
     }
 
     fun loadSpaceBangumi(refresh: Boolean = false) {
@@ -1643,7 +1787,9 @@ class SpaceViewModel(
         val requestMid = currentMid
         val generation = activeSpaceLoadGeneration
         val page = if (refresh || !current.hasLoadedBangumiOnce) 1 else current.bangumiPage + 1
-        _uiState.value = current.copy(isLoadingBangumi = true).markTabLoading(SpaceMainTab.BANGUMI)
+        _uiState.update { state ->
+            (state as? SpaceUiState.Success)?.copy(isLoadingBangumi = true)?.markTabLoading(SpaceMainTab.BANGUMI) ?: state
+        }
         viewModelScope.launch {
             BangumiRepository.getMyFollowBangumi(
                 type = MY_FOLLOW_TYPE_BANGUMI,
@@ -1653,45 +1799,53 @@ class SpaceViewModel(
             ).fold(
                 onSuccess = { data ->
                     if (!shouldApplySpaceLoadResult(requestMid, currentMid, generation, activeSpaceLoadGeneration)) return@fold
-                    val latest = _uiState.value as? SpaceUiState.Success ?: return@fold
                     val incomingItems = data.list.orEmpty()
-                    val previousItems = if (refresh) emptyList() else latest.bangumiItems
-                    val mergedItems = if (refresh) {
-                        incomingItems
-                    } else {
-                        mergeSpaceBangumiItems(previousItems, incomingItems)
+                    _uiState.update { state ->
+                        val latest = state as? SpaceUiState.Success ?: return@update state
+                        if (latest.userInfo.mid != requestMid) return@update latest
+                        val previousItems = if (refresh) emptyList() else latest.bangumiItems
+                        val mergedItems = if (refresh) {
+                            incomingItems
+                        } else {
+                            mergeSpaceBangumiItems(previousItems, incomingItems)
+                        }
+                        latest.copy(
+                            bangumiItems = mergedItems,
+                            bangumiTotal = data.total,
+                            bangumiPage = data.pn.coerceAtLeast(page),
+                            isLoadingBangumi = false,
+                            hasMoreBangumi = shouldContinueSpaceBangumiPagination(
+                                previousItemCount = previousItems.size,
+                                mergedItemCount = mergedItems.size,
+                                incomingItemCount = incomingItems.size,
+                                responsePage = data.pn,
+                                pageSize = data.ps,
+                                total = data.total,
+                            ),
+                            hasLoadedBangumiOnce = true,
+                            lastBangumiLoadFailed = false,
+                        ).markTabResult(SpaceMainTab.BANGUMI)
                     }
-                    _uiState.value = latest.copy(
-                        bangumiItems = mergedItems,
-                        bangumiTotal = data.total,
-                        bangumiPage = data.pn.coerceAtLeast(page),
-                        isLoadingBangumi = false,
-                        hasMoreBangumi = shouldContinueSpaceBangumiPagination(
-                            previousItemCount = previousItems.size,
-                            mergedItemCount = mergedItems.size,
-                            incomingItemCount = incomingItems.size,
-                            responsePage = data.pn,
-                            pageSize = data.ps,
-                            total = data.total,
-                        ),
-                        hasLoadedBangumiOnce = true,
-                        lastBangumiLoadFailed = false,
-                    ).markTabResult(SpaceMainTab.BANGUMI)
                 },
                 onFailure = { error ->
+                    if (error is CancellationException) throw error
                     if (!shouldApplySpaceLoadResult(requestMid, currentMid, generation, activeSpaceLoadGeneration)) return@fold
-                    val latest = _uiState.value as? SpaceUiState.Success ?: return@fold
-                    _uiState.value = latest.copy(
-                        isLoadingBangumi = false,
-                        lastBangumiLoadFailed = true,
-                        hasLoadedBangumiOnce = true
-                    ).markTabResult(
-                        SpaceMainTab.BANGUMI,
-                        error = error.message ?: "追番加载失败",
-                        // An automatic initial request must settle even on privacy/network errors;
-                        // otherwise the keyed screen effect immediately retries forever.
-                        hasLoaded = true,
-                    )
+                    val errorMsg = error.message ?: localizedString(R.string.w14_spc_bangumi_err, "追番加载失败")
+                    _uiState.update { state ->
+                        val latest = state as? SpaceUiState.Success ?: return@update state
+                        if (latest.userInfo.mid != requestMid) return@update latest
+                        latest.copy(
+                            isLoadingBangumi = false,
+                            lastBangumiLoadFailed = true,
+                            hasLoadedBangumiOnce = true
+                        ).markTabResult(
+                            SpaceMainTab.BANGUMI,
+                            error = errorMsg,
+                            // An automatic initial request must settle even on privacy/network errors;
+                            // otherwise the keyed screen effect immediately retries forever.
+                            hasLoaded = true,
+                        )
+                    }
                 }
             )
         }
@@ -1704,60 +1858,80 @@ class SpaceViewModel(
         if (current.isLoadingCheese) return
         if (!refresh && !current.hasMoreCheese) return
 
-        viewModelScope.launch {
-            val page = if (refresh || !current.hasLoadedCheeseOnce) 1 else current.cheesePage + 1
-            _uiState.value = current.copy(
+        val mid = currentMid
+        val generation = activeSpaceLoadGeneration
+        val page = if (refresh || !current.hasLoadedCheeseOnce) 1 else current.cheesePage + 1
+        activeSpaceCheeseProbeJob?.cancel()
+        _uiState.update { state ->
+            (state as? SpaceUiState.Success)?.copy(
                 isLoadingCheese = true,
                 lastCheeseLoadFailed = false
-            ).markTabLoading(SpaceMainTab.CHEESE)
-
+            )?.markTabLoading(SpaceMainTab.CHEESE) ?: state
+        }
+        activeSpaceCheeseJob = viewModelScope.launch {
             try {
                 val response = spaceApi.getSpaceCheese(
-                    mid = currentMid,
+                    mid = mid,
                     page = page,
                     pageSize = 30
                 )
-                val latest = _uiState.value as? SpaceUiState.Success ?: return@launch
+                if (!shouldApplySpaceLoadResult(mid, currentMid, generation, activeSpaceLoadGeneration)) return@launch
                 if (response.code == 0 && response.data != null) {
                     val checkedResponseData = requireNotNull(response.data)
                     val incomingItems = checkedResponseData.items
-                    val previousItems = if (refresh) emptyList() else latest.cheeseItems
-                    val mergedItems = if (refresh) {
-                        incomingItems
-                    } else {
-                        mergeSpaceCheeseItems(previousItems, incomingItems)
-                    }
                     val hasNext = checkedResponseData.page?.next == true
-                    _uiState.value = latest.copy(
-                        cheeseItems = mergedItems,
-                        cheesePage = page,
-                        isLoadingCheese = false,
-                        hasMoreCheese = hasNext && incomingItems.isNotEmpty(),
-                        hasLoadedCheeseOnce = true,
-                        lastCheeseLoadFailed = false
-                    ).markTabResult(SpaceMainTab.CHEESE)
+                    _uiState.update { state ->
+                        val latest = state as? SpaceUiState.Success ?: return@update state
+                        if (latest.userInfo.mid != mid) return@update latest
+                        val previousItems = if (refresh) emptyList() else latest.cheeseItems
+                        val mergedItems = if (refresh) {
+                            incomingItems
+                        } else {
+                            mergeSpaceCheeseItems(previousItems, incomingItems)
+                        }
+                        latest.copy(
+                            cheeseItems = mergedItems,
+                            cheesePage = page,
+                            isLoadingCheese = false,
+                            hasMoreCheese = hasNext && incomingItems.isNotEmpty(),
+                            hasLoadedCheeseOnce = true,
+                            lastCheeseLoadFailed = false
+                        ).markTabResult(SpaceMainTab.CHEESE)
+                    }
                 } else {
-                    _uiState.value = latest.copy(
+                    val errorMsg = response.message.ifBlank { localizedString(R.string.w14_spc_cheese_err, "课堂加载失败") }
+                    _uiState.update { state ->
+                        val latest = state as? SpaceUiState.Success ?: return@update state
+                        if (latest.userInfo.mid != mid) return@update latest
+                        latest.copy(
+                            isLoadingCheese = false,
+                            lastCheeseLoadFailed = true,
+                            hasLoadedCheeseOnce = true
+                        ).markTabResult(
+                            SpaceMainTab.CHEESE,
+                            error = errorMsg,
+                            hasLoaded = true
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!shouldApplySpaceLoadResult(mid, currentMid, generation, activeSpaceLoadGeneration)) return@launch
+                val errorMsg = e.message ?: localizedString(R.string.w14_spc_cheese_err, "课堂加载失败")
+                _uiState.update { state ->
+                    val latest = state as? SpaceUiState.Success ?: return@update state
+                    if (latest.userInfo.mid != mid) return@update latest
+                    latest.copy(
                         isLoadingCheese = false,
                         lastCheeseLoadFailed = true,
                         hasLoadedCheeseOnce = true
                     ).markTabResult(
                         SpaceMainTab.CHEESE,
-                        error = response.message.ifBlank { "课堂加载失败" },
+                        error = errorMsg,
                         hasLoaded = true
                     )
                 }
-            } catch (e: Exception) {
-                val latest = _uiState.value as? SpaceUiState.Success ?: return@launch
-                _uiState.value = latest.copy(
-                    isLoadingCheese = false,
-                    lastCheeseLoadFailed = true,
-                    hasLoadedCheeseOnce = true
-                ).markTabResult(
-                    SpaceMainTab.CHEESE,
-                    error = e.message ?: "课堂加载失败",
-                    hasLoaded = true
-                )
             }
         }
     }
@@ -1794,21 +1968,29 @@ class SpaceViewModel(
         nextSubTab: SpaceSubTab,
         nextContributionTabId: String
     ) {
-        val previousScope = resolveSpaceSearchScope(
-            selectedMainTab = current.tabShellState.selectedTab,
-            selectedSubTab = current.selectedSubTab
-        )
-        val nextScope = resolveSpaceSearchScope(
-            selectedMainTab = current.tabShellState.selectedTab,
-            selectedSubTab = nextSubTab
-        )
-
-        _uiState.value = current.copy(
-            selectedSubTab = nextSubTab,
-            selectedContributionTabId = nextContributionTabId,
-            isSearchMode = if (previousScope == nextScope) current.isSearchMode else false,
-            searchQuery = if (previousScope == nextScope) current.searchQuery else ""
-        )
+        var previousScope = SpaceSearchScope.NONE
+        var nextScope = SpaceSearchScope.NONE
+        var wasSuccess = false
+        _uiState.update { state ->
+            val latest = state as? SpaceUiState.Success ?: return@update state
+            wasSuccess = true
+            previousScope = resolveSpaceSearchScope(
+                selectedMainTab = latest.tabShellState.selectedTab,
+                selectedSubTab = latest.selectedSubTab
+            )
+            nextScope = resolveSpaceSearchScope(
+                selectedMainTab = latest.tabShellState.selectedTab,
+                selectedSubTab = nextSubTab
+            )
+            latest.copy(
+                selectedSubTab = nextSubTab,
+                selectedContributionTabId = nextContributionTabId,
+                pendingLocateBvid = null,
+                isSearchMode = if (previousScope == nextScope) latest.isSearchMode else false,
+                searchQuery = if (previousScope == nextScope) latest.searchQuery else ""
+            )
+        }
+        if (!wasSuccess) return
         if (previousScope == SpaceSearchScope.VIDEO && previousScope != nextScope && currentKeyword.isNotBlank()) {
             clearVideoSearchResults()
         }
@@ -1824,8 +2006,10 @@ class SpaceViewModel(
         ensureSelectedContributionContentLoaded()
     }
 
-    fun dismissProfileNotice() {
-        _uiState.update { if (it is SpaceUiState.Success) it.copy(profileNotice = null) else it }
+    fun dismissProfileNotice(id: Long) {
+        _uiState.update {
+            if (it is SpaceUiState.Success && it.profileNotice?.id == id) it.copy(profileNotice = null) else it
+        }
     }
 
     fun dismissMedalWall() {
@@ -1861,29 +2045,29 @@ class SpaceViewModel(
                             isLoadingFollowedUsers = false, hasLoadedFollowedUsers = true)
                     },
                     onFailure = { state.copy(isLoadingFollowedUsers = false,
-                        profileNotice = SpaceProfileNotice("也关注了 TA", it.message ?: "加载失败")) },
+                        profileNotice = SpaceProfileNotice(localizedString(R.string.w14_spc_mutual_short, "也关注了 TA"), it.message ?: "加载失败")) },
                 )
             }
         }
     }
 
-    fun showFollowTime() = runProfileAction("关注时间") {
+    fun showFollowTime() = runProfileAction(localizedString(R.string.w14_spc_follow_time, "关注时间")) {
         com.android.purebilibili.data.repository.SpaceProfileRepository.followTime(currentMid).map { seconds ->
             java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(seconds * 1000L))
         }
     }
 
-    fun claimVipExperience() = runProfileAction("大会员经验") {
-        com.android.purebilibili.data.repository.SpaceProfileRepository.claimVipExperience().map { "大会员经验已领取" }
+    fun claimVipExperience() = runProfileAction(localizedString(R.string.w14_spc_vip_exp, "大会员经验")) {
+        com.android.purebilibili.data.repository.SpaceProfileRepository.claimVipExperience().map { localizedString(R.string.w14_spc_vip_exp_claimed, "大会员经验已领取") }
     }
 
     fun toggleSpecialFollow() {
         val current = _uiState.value as? SpaceUiState.Success ?: return
         val add = current.userInfo.relationStatus != -10
-        runProfileAction("特别关注") {
+        runProfileAction(localizedString(R.string.w14_special_follow, "特别关注")) {
             com.android.purebilibili.data.repository.SpaceProfileRepository.specialFollow(current.userInfo.mid, add)
                 .onSuccess { refreshRelation() }
-                .map { if (add) "已加入特别关注" else "已移除特别关注" }
+                .map { if (add) localizedString(R.string.w14_spc_special_added, "已加入特别关注") else localizedString(R.string.w14_spc_special_removed, "已移除特别关注") }
         }
     }
 
@@ -1897,7 +2081,7 @@ class SpaceViewModel(
             val result = action()
             if (mid != currentMid || identity != TokenManager.accountIdentity.value) return@launch
             _uiState.update { if (it is SpaceUiState.Success) it.copy(isProfileActionRunning = false,
-                profileNotice = SpaceProfileNotice(title, result.getOrElse { error -> error.message ?: "操作失败" })) else it }
+                profileNotice = SpaceProfileNotice(title, result.getOrElse { error -> error.message ?: localizedString(R.string.w14_operation_failed, "操作失败") })) else it }
         }
     }
 
@@ -1912,7 +2096,7 @@ class SpaceViewModel(
             if (mid != currentMid || identity != TokenManager.accountIdentity.value) return@launch
             _uiState.update { if (it is SpaceUiState.Success) it.copy(isProfileActionRunning = false,
                 medalWall = result.getOrNull(),
-                profileNotice = result.exceptionOrNull()?.let { error -> SpaceProfileNotice("勋章墙", error.message ?: "加载失败") }) else it }
+                profileNotice = result.exceptionOrNull()?.let { error -> SpaceProfileNotice(localizedString(R.string.w14_spc_medal_wall_short, "勋章墙"), error.message ?: "加载失败") }) else it }
         }
     }
 
@@ -1932,7 +2116,7 @@ class SpaceViewModel(
                     if (reservation.sid != sid) reservation else reservation.copy(isFollow = if (item.isFollow == 1) 0 else 1,
                         total = (reservation.total + if (item.isFollow == 1) -1 else 1).coerceAtLeast(0))
                 },
-                profileNotice = result.exceptionOrNull()?.let { error -> SpaceProfileNotice("预约", error.message ?: "操作失败") },
+                profileNotice = result.exceptionOrNull()?.let { error -> SpaceProfileNotice(localizedString(R.string.w14_spc_reserve_btn, "预约"), error.message ?: localizedString(R.string.w14_operation_failed, "操作失败")) },
             ) else it }
         }
     }
@@ -1954,20 +2138,22 @@ class SpaceViewModel(
         val identity = TokenManager.accountIdentity.value
         val offset = if (refresh) "" else current.opusOffset
         val filter = current.opusFilter
-        _uiState.value = current.copy(isLoadingOpus = true, opusError = null)
+        _uiState.update { state ->
+            (state as? SpaceUiState.Success)?.copy(isLoadingOpus = true, opusError = null) ?: state
+        }
         activeSpaceOpusJob = viewModelScope.launch {
             val result = com.android.purebilibili.data.repository.SpaceProfileRepository.opus(mid, offset, filter)
             if (identity != TokenManager.accountIdentity.value ||
                 !shouldApplySpaceLoadResult(mid, currentMid, generation, activeSpaceLoadGeneration)) return@launch
             _uiState.update { state ->
-                if (state !is SpaceUiState.Success) state else result.fold(
+                if (state !is SpaceUiState.Success || state.opusFilter != filter) state else result.fold(
                     onSuccess = { data -> state.copy(
                         opusItems = ((if (refresh) emptyList() else state.opusItems) + data.items).distinctBy { it.id },
                         opusCollections = if (refresh || offset.isBlank()) data.collections else state.opusCollections,
                         opusOffset = data.next, hasMoreOpus = data.next.isNotBlank(),
                         hasLoadedOpus = true, isLoadingOpus = false, opusError = null,
                     ) },
-                    onFailure = { state.copy(isLoadingOpus = false, opusError = it.message ?: "图文加载失败") },
+                    onFailure = { state.copy(isLoadingOpus = false, opusError = it.message ?: localizedString(R.string.w14_spc_opus_err, "图文加载失败")) },
                 )
             }
         }
@@ -1979,7 +2165,9 @@ class SpaceViewModel(
         if (current.isLoadingComics) return
         val mid = currentMid
         val generation = activeSpaceLoadGeneration
-        _uiState.value = current.copy(isLoadingComics = true, comicError = null)
+        _uiState.update { state ->
+            (state as? SpaceUiState.Success)?.copy(isLoadingComics = true, comicError = null) ?: state
+        }
         viewModelScope.launch {
             val result = com.android.purebilibili.data.repository.SpaceProfileRepository.comics(mid)
             if (!shouldApplySpaceLoadResult(mid, currentMid, generation, activeSpaceLoadGeneration)) return@launch
@@ -2007,7 +2195,13 @@ class SpaceViewModel(
         when (selectedContributionTab.subTab) {
             SpaceSubTab.VIDEO,
             SpaceSubTab.CHARGING_VIDEO -> {
-                if (current.videos.isEmpty() && !current.isLoadingMore) {
+                if (shouldHydrateSpaceContributionVideos(
+                        current.totalVideos, current.videos.size, pageSize, current.selectedSubTab,
+                        currentTid, currentOrder, currentKeyword
+                    ) && (!current.isLoadingMore || activeVideoListJob?.isActive != true && videoPagingJob?.isActive != true)
+                ) {
+                    hydrateInitialContributionVideos(currentMid, activeSpaceLoadGeneration)
+                } else if (current.videos.isEmpty() && !current.isLoadingMore) {
                     refreshVideoSearchResults()
                 }
             }
@@ -2052,27 +2246,51 @@ class SpaceViewModel(
     }
 
     private fun loadSelectedSeasonArchives(seasonId: Long) {
-        viewModelScope.launch {
-            val requestMid = currentMid
-            val archives = fetchSeasonArchives(requestMid, seasonId).orEmpty()
-            if (archives.isEmpty() || requestMid != currentMid) return@launch
-            val latest = _uiState.value as? SpaceUiState.Success ?: return@launch
-            _uiState.value = latest.copy(
-                seasonArchives = latest.seasonArchives + (seasonId to archives)
-            )
-        }
+        loadCollectionArchives(SpaceCollectionPreviewKey(SpaceCollectionKind.SEASON, seasonId))
     }
 
     private fun loadSelectedSeriesArchives(seriesId: Long) {
-        viewModelScope.launch {
-            val requestMid = currentMid
-            val archives = fetchSeriesArchives(requestMid, seriesId).orEmpty()
-            if (archives.isEmpty() || requestMid != currentMid) return@launch
-            val latest = _uiState.value as? SpaceUiState.Success ?: return@launch
-            _uiState.value = latest.copy(
-                seriesArchives = latest.seriesArchives + (seriesId to archives)
-            )
+        loadCollectionArchives(SpaceCollectionPreviewKey(SpaceCollectionKind.SERIES, seriesId))
+    }
+
+    internal fun loadCollectionPreview(key: SpaceCollectionPreviewKey) {
+        val state = _uiState.value as? SpaceUiState.Success ?: return
+        val loaded = when (key.kind) {
+            SpaceCollectionKind.SEASON -> state.seasonArchives.containsKey(key.id)
+            SpaceCollectionKind.SERIES -> state.seriesArchives.containsKey(key.id)
         }
+        if (!loaded) loadCollectionArchives(key)
+    }
+
+    private fun loadCollectionArchives(key: SpaceCollectionPreviewKey) {
+        if (collectionArchiveJobs[key]?.isActive == true) return
+        val requestMid = currentMid
+        val generation = activeSpaceLoadGeneration
+        // 先登记再启动，缓存即时返回时也能可靠地移除本次请求。
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                when (key.kind) {
+                    SpaceCollectionKind.SEASON -> {
+                        val archives = fetchSeasonArchives(requestMid, key.id) ?: return@launch
+                        if (!shouldApplySpaceLoadResult(requestMid, currentMid, generation, activeSpaceLoadGeneration)) return@launch
+                        _uiState.update { state ->
+                            if (state is SpaceUiState.Success) applySpaceSeasonArchives(state, key.id, archives) else state
+                        }
+                    }
+                    SpaceCollectionKind.SERIES -> {
+                        val archives = fetchSeriesArchives(requestMid, key.id) ?: return@launch
+                        if (!shouldApplySpaceLoadResult(requestMid, currentMid, generation, activeSpaceLoadGeneration)) return@launch
+                        _uiState.update { state ->
+                            if (state is SpaceUiState.Success) applySpaceSeriesArchives(state, key.id, archives) else state
+                        }
+                    }
+                }
+            } finally {
+                collectionArchiveJobs.remove(key, coroutineContext.job)
+            }
+        }
+        collectionArchiveJobs[key] = job
+        job.start()
     }
 
     fun setSearchMode(enabled: Boolean) {
@@ -2084,15 +2302,19 @@ class SpaceViewModel(
         if (scope == SpaceSearchScope.NONE) return
 
         if (enabled) {
-            _uiState.value = current.copy(isSearchMode = true)
+            _uiState.update { state ->
+                (state as? SpaceUiState.Success)?.copy(isSearchMode = true, pendingLocateBvid = null) ?: state
+            }
             return
         }
 
         activeSpaceSearchJob?.cancel()
-        _uiState.value = current.copy(
-            isSearchMode = false,
-            searchQuery = ""
-        )
+        _uiState.update { state ->
+            (state as? SpaceUiState.Success)?.copy(
+                isSearchMode = false,
+                searchQuery = ""
+            ) ?: state
+        }
         if (scope == SpaceSearchScope.VIDEO && currentKeyword.isNotBlank()) {
             clearVideoSearchResults()
         } else {
@@ -2108,10 +2330,12 @@ class SpaceViewModel(
         )
         if (scope == SpaceSearchScope.NONE) return
 
-        _uiState.value = current.copy(
-            isSearchMode = true,
-            searchQuery = query
-        )
+        _uiState.update { state ->
+            (state as? SpaceUiState.Success)?.copy(
+                isSearchMode = true,
+                searchQuery = query
+            ) ?: state
+        }
 
         activeSpaceSearchJob?.cancel()
         when (scope) {
@@ -2132,89 +2356,81 @@ class SpaceViewModel(
         }
     }
 
-    fun locateLastWatchedVideo() {
-        val current = _uiState.value as? SpaceUiState.Success ?: return
-        locateVideo(current.lastWatchedVideo)
-    }
-
     fun locatePlayedVideoContribution(targetBvid: String) {
         val normalizedBvid = targetBvid.trim()
         if (normalizedBvid.isBlank()) return
-        // The navigation already carries the exact BVID. Searching by the history title is
-        // ambiguous and previously replaced the contribution list with an empty result.
+        // 播放页与观看记录都提供 BVID，同标题投稿也只定位请求的那条。
         openVideoContributionPosition(normalizedBvid)
     }
 
+    private val _locateEvents = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.BUFFERED)
+    val locateEvents: kotlinx.coroutines.flow.Flow<String> = _locateEvents.receiveAsFlow()
+
     private fun openVideoContributionPosition(targetBvid: String) {
         val current = _uiState.value as? SpaceUiState.Success ?: return
+        if (current.pendingLocateBvid == targetBvid) return
         val videoTab = current.contributionTabs.firstOrNull { it.subTab == SpaceSubTab.VIDEO }
         if (videoTab == null) {
-            _uiState.value = current.copy(locateMessage = "该空间没有可定位的视频投稿")
+            _locateEvents.trySend(localizedString(R.string.w14_spc_locate_none, "该空间没有可定位的视频投稿"))
             return
         }
 
-        currentTid = 0
-        currentOrder = VideoSortOrder.PUBDATE
-        currentKeyword = ""
+        val needsHydration = shouldHydrateSpaceContributionVideos(
+            current.totalVideos, current.videos.size, pageSize, SpaceSubTab.VIDEO,
+            currentTid, currentOrder, currentKeyword,
+        )
+        val hasLoadedTarget = !needsHydration && current.videos.any { it.bvid == targetBvid }
+        val canContinueUnfilteredList = currentTid == 0 && currentOrder == VideoSortOrder.PUBDATE &&
+            !current.lastVideoPageLoadFailed &&
+            (current.isLoadingMore || !needsHydration && current.videos.isNotEmpty())
+        val reuseLoadedVideos = currentVideoSpecialType == null && currentKeyword.isBlank() &&
+            (hasLoadedTarget || canContinueUnfilteredList)
+        if (!reuseLoadedVideos) {
+            currentTid = 0
+            currentOrder = VideoSortOrder.PUBDATE
+            currentKeyword = ""
+            currentVideoSpecialType = null
+        }
         _selectedMainTab.value = mainTabToTabIndex(SpaceMainTab.CONTRIBUTION)
         savedStateHandle[KEY_SELECTED_MAIN_TAB] = _selectedMainTab.value
-        _uiState.value = current.copy(
-            selectedTid = 0,
-            sortOrder = VideoSortOrder.PUBDATE,
-            selectedSubTab = SpaceSubTab.VIDEO,
-            selectedContributionTabId = videoTab.id,
-            isSearchMode = false,
-            searchQuery = "",
-            pendingLocateBvid = targetBvid,
-            locateMessage = null,
-            lastVideoPageLoadFailed = false,
-            tabShellState = current.tabShellState.withSelectedTab(SpaceMainTab.CONTRIBUTION)
-        )
-        refreshVideoSearchResults()
-    }
-
-    private fun locateVideo(target: SpaceWatchProgress?) {
-        val current = _uiState.value as? SpaceUiState.Success ?: return
-        val targetBvid = target?.bvid?.trim().orEmpty()
-        if (targetBvid.isBlank()) {
-            _uiState.value = current.copy(locateMessage = "未找到可定位的最近观看视频")
-            return
+        _uiState.update { state ->
+            val latest = state as? SpaceUiState.Success ?: return@update state
+            latest.copy(
+                selectedTid = currentTid,
+                sortOrder = currentOrder,
+                selectedSubTab = SpaceSubTab.VIDEO,
+                selectedContributionTabId = videoTab.id,
+                isSearchMode = false,
+                searchQuery = "",
+                pendingLocateBvid = targetBvid,
+                lastVideoPageLoadFailed = reuseLoadedVideos && latest.lastVideoPageLoadFailed,
+                videos = if (reuseLoadedVideos) latest.videos else emptyList(),
+                isLoadingMore = !reuseLoadedVideos || latest.isLoadingMore,
+                tabShellState = latest.tabShellState.withSelectedTab(SpaceMainTab.CONTRIBUTION)
+            )
         }
-        openVideoContributionPosition(targetBvid)
+        if (!reuseLoadedVideos) refreshVideoSearchResults()
     }
 
     fun consumePendingLocateBvid(bvid: String) {
-        val current = _uiState.value as? SpaceUiState.Success ?: return
-        if (current.pendingLocateBvid == bvid) {
-            _uiState.value = current.copy(pendingLocateBvid = null)
-        }
+        clearPendingLocate(bvid)
     }
 
     fun reportPendingLocateBvidMissing(bvid: String) {
-        val current = _uiState.value as? SpaceUiState.Success ?: return
-        if (current.pendingLocateBvid == bvid) {
-            _uiState.value = current.copy(
-                pendingLocateBvid = null,
-                locateMessage = "未在该 UP 的投稿中找到该视频",
-            )
-        }
+        if (clearPendingLocate(bvid)) _locateEvents.trySend(localizedString(R.string.w14_spc_locate_missing, "未在该 UP 的投稿中找到该视频"))
     }
 
     fun reportPendingLocateBvidLoadFailed(bvid: String) {
-        val current = _uiState.value as? SpaceUiState.Success ?: return
-        if (current.pendingLocateBvid == bvid) {
-            _uiState.value = current.copy(
-                pendingLocateBvid = null,
-                locateMessage = "加载投稿失败，请稍后重试定位",
-            )
-        }
+        if (clearPendingLocate(bvid)) _locateEvents.trySend(localizedString(R.string.w14_spc_locate_failed, "加载投稿失败，请稍后重试定位"))
     }
 
-    fun consumeLocateMessage(message: String) {
-        val current = _uiState.value as? SpaceUiState.Success ?: return
-        if (current.locateMessage == message) {
-            _uiState.value = current.copy(locateMessage = null)
+    private fun clearPendingLocate(bvid: String): Boolean {
+        val previous = _uiState.getAndUpdate { state ->
+            if (state is SpaceUiState.Success && state.pendingLocateBvid == bvid) {
+                state.copy(pendingLocateBvid = null)
+            } else state
         }
+        return (previous as? SpaceUiState.Success)?.pendingLocateBvid == bvid
     }
 
     /**
@@ -2265,31 +2481,40 @@ class SpaceViewModel(
      * @return true if a network page was applied; false on failure / no more / cancelled.
      */
     private suspend fun fetchNextSpaceDynamicPage(): Boolean {
-        val current = _uiState.value as? SpaceUiState.Success ?: return false
-        if (current.isLoadingDynamics || !current.hasMoreDynamics) return false
         val requestMid = currentMid
         val generation = activeSpaceLoadGeneration
         val identity = TokenManager.accountIdentity.value
-        if (current.userInfo.mid != requestMid) return false
-
-        _uiState.value = current.markTabLoading(SpaceMainTab.DYNAMIC).copy(
-            isLoadingDynamics = true,
-            lastDynamicLoadFailed = false
-        )
+        var offsetToFetch = ""
+        var started = false
+        _uiState.update { state ->
+            val current = state as? SpaceUiState.Success ?: return@update state
+            if (current.isLoadingDynamics || !current.hasMoreDynamics || current.userInfo.mid != requestMid) {
+                return@update current
+            }
+            started = true
+            offsetToFetch = current.dynamicOffset
+            current.markTabLoading(SpaceMainTab.DYNAMIC).copy(
+                isLoadingDynamics = true,
+                lastDynamicLoadFailed = false
+            )
+        }
+        if (!started) return false
 
         return try {
-            val stateBefore = _uiState.value as? SpaceUiState.Success ?: return false
-            val response = spaceApi.getSpaceDynamic(requestMid, stateBefore.dynamicOffset)
+            val response = spaceApi.getSpaceDynamic(requestMid, offsetToFetch)
             if (identity != TokenManager.accountIdentity.value ||
                 !shouldApplySpaceLoadResult(requestMid, currentMid, generation, activeSpaceLoadGeneration)
             ) return false
             val responseData = response.data
             if (response.code != 0 || responseData == null) {
-                val failed = _uiState.value as? SpaceUiState.Success ?: return false
-                _uiState.value = failed.copy(
-                    isLoadingDynamics = false,
-                    lastDynamicLoadFailed = true
-                ).markTabResult(SpaceMainTab.DYNAMIC, error = "加载失败")
+                _uiState.update { state ->
+                    val failed = state as? SpaceUiState.Success ?: return@update state
+                    if (failed.userInfo.mid != requestMid) return@update failed
+                    failed.copy(
+                        isLoadingDynamics = false,
+                        lastDynamicLoadFailed = true
+                    ).markTabResult(SpaceMainTab.DYNAMIC, error = localizedString(R.string.w14_load_failed, "加载失败"))
+                }
                 return false
             }
 
@@ -2301,23 +2526,29 @@ class SpaceViewModel(
                 !shouldApplySpaceLoadResult(requestMid, currentMid, generation, activeSpaceLoadGeneration)
             ) return false
 
-            val latest = _uiState.value as? SpaceUiState.Success ?: return false
-            val merged = mergeSpaceDynamicPages(existing = latest.dynamics, incoming = incoming)
-            _uiState.value = latest.copy(
-                dynamics = merged,
-                dynamicOffset = responseData.offset,
-                hasMoreDynamics = responseData.has_more,
-                isLoadingDynamics = false,
-                hasLoadedDynamicsOnce = true,
-                lastDynamicLoadFailed = false
-            ).markTabResult(SpaceMainTab.DYNAMIC, error = null)
-            true
+            var applied = false
+            _uiState.update { state ->
+                val latest = state as? SpaceUiState.Success ?: return@update state
+                if (latest.userInfo.mid != requestMid) return@update latest
+                applied = true
+                val merged = mergeSpaceDynamicPages(existing = latest.dynamics, incoming = incoming)
+                latest.copy(
+                    dynamics = merged,
+                    dynamicOffset = responseData.offset,
+                    hasMoreDynamics = responseData.has_more,
+                    isLoadingDynamics = false,
+                    hasLoadedDynamicsOnce = true,
+                    lastDynamicLoadFailed = false
+                ).markTabResult(SpaceMainTab.DYNAMIC, error = null)
+            }
+            applied
         } catch (e: CancellationException) {
-            val cancelled = _uiState.value as? SpaceUiState.Success
-            if (cancelled != null && identity == TokenManager.accountIdentity.value &&
+            if (identity == TokenManager.accountIdentity.value &&
                 shouldApplySpaceLoadResult(requestMid, currentMid, generation, activeSpaceLoadGeneration)
             ) {
-                _uiState.value = cancelled.copy(isLoadingDynamics = false)
+                _uiState.update { state ->
+                    (state as? SpaceUiState.Success)?.copy(isLoadingDynamics = false) ?: state
+                }
             }
             throw e
         } catch (e: Exception) {
@@ -2325,11 +2556,15 @@ class SpaceViewModel(
                 !shouldApplySpaceLoadResult(requestMid, currentMid, generation, activeSpaceLoadGeneration)
             ) return false
             android.util.Log.e("SpaceVM", "fetchNextSpaceDynamicPage error: ${e.message}", e)
-            val failed = _uiState.value as? SpaceUiState.Success ?: return false
-            _uiState.value = failed.copy(
-                isLoadingDynamics = false,
-                lastDynamicLoadFailed = true
-            ).markTabResult(SpaceMainTab.DYNAMIC, error = e.message ?: "加载失败")
+            val errorMsg = e.message ?: localizedString(R.string.w14_load_failed, "加载失败")
+            _uiState.update { state ->
+                val failed = state as? SpaceUiState.Success ?: return@update state
+                if (failed.userInfo.mid != requestMid) return@update failed
+                failed.copy(
+                    isLoadingDynamics = false,
+                    lastDynamicLoadFailed = true
+                ).markTabResult(SpaceMainTab.DYNAMIC, error = errorMsg)
+            }
             false
         }
     }
@@ -2373,9 +2608,9 @@ class SpaceViewModel(
             config = PagingConfig(pageSize = 1, initialLoadSize = 1, prefetchDistance = 1, enablePlaceholders = false),
             sourceFactory = {
                 spaceContributionPagingSource<SpaceAudioItem>(itemKey = { it.id }) { number ->
-                    val response = checkNotNull(fetchSpaceAudioList(requestMid, number)) { "音频加载失败" }
-                    check(response.code == 0) { "音频加载失败：${response.code}" }
-                    val data = checkNotNull(response.data) { "音频内容响应不完整" }
+                    val response = checkNotNull(fetchSpaceAudioList(requestMid, number)) { localizedString(R.string.w14_spc_audio_err, "音频加载失败") }
+                    check(response.code == 0) { localizedString(R.string.w14_spc_audio_err_code_fmt, "音频加载失败：${response.code}", response.code) }
+                    val data = checkNotNull(response.data) { localizedString(R.string.w14_spc_audio_incomplete, "音频内容响应不完整") }
                     val items = data.data.orEmpty()
                     val more = if (data.pageCount > 0) number < data.pageCount else
                         (number.toLong() * SPACE_AUDIO_PAGE_SIZE_CONST < data.totalSize || items.size >= SPACE_AUDIO_PAGE_SIZE_CONST)
@@ -2401,7 +2636,7 @@ class SpaceViewModel(
                                 isLoadingAudios = loading,
                             )
                             if (loading) next.markTabLoading(SpaceMainTab.CONTRIBUTION) else
-                                next.markTabResult(SpaceMainTab.CONTRIBUTION, error = failure?.let { it.message ?: "音频加载失败" })
+                                next.markTabResult(SpaceMainTab.CONTRIBUTION, error = failure?.let { it.message ?: localizedString(R.string.w14_spc_audio_err, "音频加载失败") })
                         }
                     }
                 }
@@ -2411,12 +2646,10 @@ class SpaceViewModel(
         activeSpaceAudioJob = viewModelScope.launch { session.run() }
     }
 
-    fun loadSpaceArticles(refresh: Boolean = false) = startSpaceArticles(refresh, silent = false)
-
-    private fun startSpaceArticles(refresh: Boolean, silent: Boolean) {
+    fun loadSpaceArticles(refresh: Boolean = false) {
         ensureContributionAccount()
         if (_uiState.value !is SpaceUiState.Success) return
-        if (!silent) articlePagingReportsErrors = true
+        activeSpaceArticleProbeJob?.cancel()
         if (!refresh && articlePagingSession != null) {
             articlePagingSession?.appendOrRetry()
             return
@@ -2425,15 +2658,14 @@ class SpaceViewModel(
         val requestMid = currentMid
         val generation = activeSpaceLoadGeneration
         val identity = contributionAccount
-        articlePagingReportsErrors = !silent
         lateinit var session: ForwardPagingSession<Int, SpaceContributionPage<SpaceArticleItem>>
         session = ForwardPagingSession(
             config = PagingConfig(pageSize = 1, initialLoadSize = 1, prefetchDistance = 1, enablePlaceholders = false),
             sourceFactory = {
                 spaceContributionPagingSource<SpaceArticleItem>(itemKey = { it.id }) { number ->
-                    val response = checkNotNull(fetchSpaceArticleList(requestMid, number)) { "专栏加载失败" }
-                    check(response.code == 0) { "专栏加载失败：${response.code}" }
-                    val data = checkNotNull(response.data) { "专栏内容响应不完整" }
+                    val response = checkNotNull(fetchSpaceArticleList(requestMid, number)) { localizedString(R.string.w14_spc_article_err, "专栏加载失败") }
+                    check(response.code == 0) { localizedString(R.string.w14_spc_article_err_code_fmt, "专栏加载失败：${response.code}", response.code) }
+                    val data = checkNotNull(response.data) { localizedString(R.string.w14_spc_article_incomplete, "专栏内容响应不完整") }
                     SpaceContributionPage(number, data.lists, data.total, data.has_more, data.offset)
                 }
             },
@@ -2457,9 +2689,8 @@ class SpaceViewModel(
                                 articleOffset = pages.lastOrNull()?.offset ?: latest.articleOffset,
                                 contributionTabs = ensureSpaceContributionTabsForAvailableContent(latest.contributionTabs, hasArticles = items.isNotEmpty()),
                             )
-                            if (!articlePagingReportsErrors) next else
                             if (loading) next.markTabLoading(SpaceMainTab.CONTRIBUTION) else
-                                next.markTabResult(SpaceMainTab.CONTRIBUTION, error = failure?.let { it.message ?: "专栏加载失败" })
+                                next.markTabResult(SpaceMainTab.CONTRIBUTION, error = failure?.let { it.message ?: localizedString(R.string.w14_spc_article_err, "专栏加载失败") })
                         }
                     }
                 }
@@ -2470,37 +2701,36 @@ class SpaceViewModel(
     }
 
     private fun probeSpaceArticles(mid: Long, requestGeneration: Long) {
-        if (articlePagingSession != null) return
-        if (!shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)) return
-        startSpaceArticles(refresh = true, silent = true)
+        val current = _uiState.value as? SpaceUiState.Success ?: return
+        if (articlePagingSession != null || current.contributionTabs.any { it.subTab == SpaceSubTab.ARTICLE }) return
+        activeSpaceArticleProbeJob = viewModelScope.launch {
+            val response = fetchSpaceArticleList(mid, page = 1, pageSize = 1) ?: return@launch
+            if (!shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)) return@launch
+            val data = response.data
+            if (response.code != 0 || data == null || data.lists.isEmpty()) return@launch
+            _uiState.update { state ->
+                if (state !is SpaceUiState.Success) return@update state
+                state.copy(contributionTabs = ensureSpaceContributionTabsForAvailableContent(state.contributionTabs, hasArticles = true))
+            }
+        }
     }
 
     private fun probeSpaceCheese(mid: Long, requestGeneration: Long) {
-        activeSpaceCheeseJob?.cancel()
-        activeSpaceCheeseJob = viewModelScope.launch {
+        val current = _uiState.value as? SpaceUiState.Success ?: return
+        if (current.hasCheeseTab || current.hasLoadedCheeseOnce || current.isLoadingCheese) return
+        activeSpaceCheeseProbeJob = viewModelScope.launch {
             try {
-                val response = spaceApi.getSpaceCheese(mid = mid, page = 1, pageSize = 30)
-                if (!shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)) {
-                    return@launch
+                val response = spaceApi.getSpaceCheese(mid = mid, page = 1, pageSize = 1)
+                if (!shouldApplySpaceLoadResult(mid, currentMid, requestGeneration, activeSpaceLoadGeneration)) return@launch
+                if (response.code != 0 || response.data?.items.isNullOrEmpty()) return@launch
+                _uiState.update { state ->
+                    if (state !is SpaceUiState.Success) return@update state
+                    state.copy(
+                        hasCheeseTab = true,
+                        mainTabs = if (state.mainTabs.any { it.tab == SpaceMainTab.CHEESE }) state.mainTabs
+                            else state.mainTabs + SpaceMainTabItem(SpaceMainTab.CHEESE, localizedString(R.string.w14_tab_classroom, "课堂")),
+                    )
                 }
-                val currentState = _uiState.value as? SpaceUiState.Success ?: return@launch
-                val items = response.takeIf { it.code == 0 }?.data?.items.orEmpty()
-                if (items.isEmpty()) return@launch
-
-                val hasNext = response.data?.page?.next == true
-                val updatedMainTabs = if (currentState.mainTabs.none { it.tab == SpaceMainTab.CHEESE }) {
-                    currentState.mainTabs + SpaceMainTabItem(SpaceMainTab.CHEESE, "课堂")
-                } else {
-                    currentState.mainTabs
-                }
-                _uiState.value = currentState.copy(
-                    hasCheeseTab = true,
-                    cheeseItems = items,
-                    cheesePage = 1,
-                    hasMoreCheese = hasNext && items.isNotEmpty(),
-                    hasLoadedCheeseOnce = true,
-                    mainTabs = updatedMainTabs
-                ).markTabResult(SpaceMainTab.CHEESE)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2508,7 +2738,7 @@ class SpaceViewModel(
             }
         }
     }
-    
+
     private suspend fun fetchSpaceAudioList(uid: Long, page: Int): SpaceAudioResponse? {
         return try {
             spaceApi.getSpaceAudioList(uid = uid, pn = page)
@@ -2520,14 +2750,14 @@ class SpaceViewModel(
         }
     }
 
-    private suspend fun fetchSpaceArticleList(mid: Long, page: Int): SpaceArticleResponse? {
+    private suspend fun fetchSpaceArticleList(mid: Long, page: Int, pageSize: Int = 30): SpaceArticleResponse? {
         return try {
             if (!ensureWbiKeysLoaded()) return null
             val params = WbiUtils.sign(
                 mapOf(
                     "mid" to mid.toString(),
                     "pn" to page.toString(),
-                    "ps" to "30",
+                    "ps" to pageSize.toString(),
                     "sort" to "publish_time"
                 ),
                 cachedImgKey,
@@ -2550,51 +2780,42 @@ class SpaceViewModel(
     fun toggleFollow() {
         val current = _uiState.value as? SpaceUiState.Success ?: return
         if (followToggleInFlight) return
-        val isFollowing = current.userInfo.isFollowed
+        val previousFollowed = current.userInfo.isFollowed
+        val previousRelationStatus = current.userInfo.relationStatus
         val mid = current.userInfo.mid
 
         followToggleInFlight = true
         viewModelScope.launch {
-            // 1. 乐观更新 UI
-            val nextFollowed = !isFollowing
+            // 1. 乐观更新 UI（基于最新状态原子写入，避免后续请求返回后被旧快照覆盖）
+            val nextFollowed = !previousFollowed
             val nextRelationStatus = if (nextFollowed) 2 else 0
-            val newUserInfo = current.userInfo.copy(
-                isFollowed = nextFollowed,
-                relationStatus = nextRelationStatus
-            )
-            _uiState.value = current.copy(
-                userInfo = newUserInfo,
-                headerState = current.headerState.copy(userInfo = newUserInfo)
-            )
+            fun applyRelationToLatest(followed: Boolean, relationStatus: Int) {
+                _uiState.update { state ->
+                    val latest = state as? SpaceUiState.Success ?: return@update state
+                    if (latest.userInfo.mid != mid) return@update state
+                    val updatedUserInfo = latest.userInfo.copy(
+                        isFollowed = followed,
+                        relationStatus = relationStatus,
+                    )
+                    latest.copy(
+                        userInfo = updatedUserInfo,
+                        headerState = latest.headerState.copy(userInfo = updatedUserInfo),
+                    )
+                }
+            }
+            applyRelationToLatest(nextFollowed, nextRelationStatus)
             
             try {
                 // 2. 调用统一仓库逻辑
                 val result = ActionRepository.followUser(mid = mid, follow = nextFollowed)
                 if (result.isFailure) {
-                    _uiState.value = current.copy(
-                        userInfo = current.userInfo,
-                        headerState = current.headerState.copy(userInfo = current.userInfo)
-                    )
+                    applyRelationToLatest(previousFollowed, previousRelationStatus)
                     com.android.purebilibili.core.util.Logger.e(
                         "SpaceVM",
                         "toggleFollow failed: ${result.exceptionOrNull()?.message}"
                     )
                 } else {
-                    val latestState = _uiState.value as? SpaceUiState.Success
-                    if (latestState != null) {
-                        _uiState.value = latestState.copy(
-                            userInfo = latestState.userInfo.copy(
-                                isFollowed = nextFollowed,
-                                relationStatus = nextRelationStatus
-                            ),
-                            headerState = latestState.headerState.copy(
-                                userInfo = latestState.userInfo.copy(
-                                    isFollowed = nextFollowed,
-                                    relationStatus = nextRelationStatus
-                                )
-                            )
-                        )
-                    }
+                    applyRelationToLatest(nextFollowed, nextRelationStatus)
 
                     if (nextFollowed) {
                         showFollowGroupDialogForUser(mid)
@@ -2602,22 +2823,22 @@ class SpaceViewModel(
 
                     val relationStat = fetchRelationStat(mid)
                     if (relationStat != null) {
-                        val currentState = _uiState.value as? SpaceUiState.Success
-                        if (currentState != null) {
-                            _uiState.value = currentState.copy(
+                        _uiState.update { state ->
+                            val currentState = state as? SpaceUiState.Success ?: return@update state
+                            if (currentState.userInfo.mid != mid) return@update state
+                            currentState.copy(
                                 relationStat = relationStat,
                                 headerState = currentState.headerState.copy(relationStat = relationStat)
                             )
                         }
                     }
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 // 失败回滚
                 com.android.purebilibili.core.util.Logger.e("SpaceVM", "modifyRelation error: ${e.message}", e)
-                _uiState.value = current.copy(
-                    userInfo = current.userInfo,
-                    headerState = current.headerState.copy(userInfo = current.userInfo)
-                ) // Revert
+                applyRelationToLatest(previousFollowed, previousRelationStatus)
             } finally {
                 followToggleInFlight = false
             }
@@ -2758,35 +2979,44 @@ class SpaceViewModel(
     }
 
     private fun refreshVideoSearchResults() {
-        val current = _uiState.value as? SpaceUiState.Success ?: return
+        if (_uiState.value !is SpaceUiState.Success) return
         val requestGeneration = beginVideoListRequest()
+        val requestMid = currentMid
+        val identity = currentSpaceAccount
         val requestTid = currentTid
         val requestOrder = currentOrder
         val requestKeyword = currentKeyword
         val requestSpecialType = currentVideoSpecialType
+        fun isCurrentRequest(): Boolean = identity == TokenManager.accountIdentity.value &&
+            shouldApplySpaceVideoResult(
+                requestMid, currentMid, requestGeneration, activeVideoListGeneration,
+                requestTid, currentTid, requestOrder, currentOrder, requestKeyword, currentKeyword,
+            )
 
         activeVideoListJob = viewModelScope.launch {
-            val loadingState = (_uiState.value as? SpaceUiState.Success ?: current).copy(
-                videos = emptyList(),
-                isLoadingMore = true,
-                hasMoreVideos = true
-            )
-            _uiState.value = loadingState
+            _uiState.update { state ->
+                (state as? SpaceUiState.Success)?.copy(
+                    videos = emptyList(),
+                    isLoadingMore = true,
+                    hasMoreVideos = true,
+                    lastVideoPageLoadFailed = false,
+                ) ?: state
+            }
 
             try {
                 if (!ensureWbiKeysLoaded()) {
-                    if (!shouldApplySpaceVideoResult(currentMid, currentMid, requestGeneration, activeVideoListGeneration, requestTid, currentTid, requestOrder, currentOrder, requestKeyword, currentKeyword)) {
-                        return@launch
+                    if (!isCurrentRequest()) return@launch
+                    _uiState.update { state ->
+                        (state as? SpaceUiState.Success)?.copy(
+                            isLoadingMore = false,
+                            hasMoreVideos = false,
+                            lastVideoPageLoadFailed = true,
+                        ) ?: state
                     }
-                    val currentState = _uiState.value as? SpaceUiState.Success ?: return@launch
-                    _uiState.value = currentState.copy(
-                        isLoadingMore = false,
-                        hasMoreVideos = false
-                    )
                     return@launch
                 }
                 val result = fetchInitialSpaceVideos(
-                    mid = currentMid,
+                    mid = requestMid,
                     imgKey = cachedImgKey,
                     subKey = cachedSubKey,
                     tid = requestTid,
@@ -2794,37 +3024,43 @@ class SpaceViewModel(
                     keyword = requestKeyword,
                     specialType = requestSpecialType
                 )
-                if (!shouldApplySpaceVideoResult(currentMid, currentMid, requestGeneration, activeVideoListGeneration, requestTid, currentTid, requestOrder, currentOrder, requestKeyword, currentKeyword)) {
-                    return@launch
-                }
-                val currentState = _uiState.value as? SpaceUiState.Success ?: return@launch
+                if (!isCurrentRequest()) return@launch
                 if (result != null) {
                     currentPage = result.resolvedPage
-                    _uiState.value = currentState.copy(
-                        videos = result.data.list.vlist,
-                        totalVideos = result.data.page.count,
-                        hasMoreVideos = resolveNextSpaceVideoPage(
-                            order = requestOrder,
-                            currentPage = currentPage,
-                            totalCount = result.data.page.count,
-                            pageSize = pageSize
-                        ) != null,
-                        isLoadingMore = false
-                    )
+                    val hasMore = resolveNextSpaceVideoPage(
+                        order = requestOrder,
+                        currentPage = currentPage,
+                        totalCount = result.data.page.count,
+                        pageSize = pageSize
+                    ) != null
+                    _uiState.update { state ->
+                        (state as? SpaceUiState.Success)?.copy(
+                            videos = result.data.list.vlist,
+                            totalVideos = result.data.page.count,
+                            hasMoreVideos = hasMore,
+                            isLoadingMore = false
+                        ) ?: state
+                    }
                 } else {
-                    _uiState.value = currentState.copy(
-                        isLoadingMore = false,
-                        hasMoreVideos = false
-                    )
+                    _uiState.update { state ->
+                        (state as? SpaceUiState.Success)?.copy(
+                            isLoadingMore = false,
+                            hasMoreVideos = false,
+                            lastVideoPageLoadFailed = true,
+                        ) ?: state
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                if (!shouldApplySpaceVideoResult(currentMid, currentMid, requestGeneration, activeVideoListGeneration, requestTid, currentTid, requestOrder, currentOrder, requestKeyword, currentKeyword)) {
-                    return@launch
+                if (!isCurrentRequest()) return@launch
+                _uiState.update { state ->
+                    (state as? SpaceUiState.Success)?.copy(
+                        isLoadingMore = false,
+                        hasMoreVideos = false,
+                        lastVideoPageLoadFailed = true,
+                    ) ?: state
                 }
-                val currentState = _uiState.value as? SpaceUiState.Success ?: return@launch
-                _uiState.value = currentState.copy(
-                    isLoadingMore = false
-                )
             }
         }
     }

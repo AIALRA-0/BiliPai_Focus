@@ -14,11 +14,17 @@ class AppNavigationPlaybackPolicyTest {
     }
 
     @Test
-    fun relatedDetailDisablesInternalSharedTransition() {
-        assertFalse(
+    fun relatedDetailEnablesSharedTransitionWhenSourceRoutePresent() {
+        assertTrue(
             shouldEnableVideoDetailSharedTransition(
                 cardTransitionEnabled = true,
                 sourceRoute = "video/BV_PARENT",
+            )
+        )
+        assertFalse(
+            shouldEnableVideoDetailSharedTransition(
+                cardTransitionEnabled = true,
+                sourceRoute = null,
             )
         )
         assertTrue(
@@ -126,7 +132,8 @@ class AppNavigationPlaybackPolicyTest {
             ScreenRoutes.Partition.route,
             "category/1",
             "season_series_detail/series/1/2/title/owner",
-            "space/123"
+            "space/123",
+            "chat/123/1?name=朋友",
         ).forEach { route ->
             assertTrue(isVideoCardReturnTargetRoute(route), "共享元素返回应支持来源路由：$route")
         }
@@ -136,17 +143,6 @@ class AppNavigationPlaybackPolicyTest {
 
     @Test
     fun returningToHomeWithCardTransition_shouldNotDeferBottomBarReveal() {
-        assertFalse(
-            shouldDeferBottomBarRevealOnVideoReturn(
-                isReturningFromDetail = true,
-                activeBottomTabRoute = ScreenRoutes.Home.route,
-                cardTransitionEnabled = true
-            )
-        )
-    }
-
-    @Test
-    fun returningToMainHostHomeTabWithCardTransition_shouldNotDeferBottomBarReveal() {
         assertFalse(
             shouldDeferBottomBarRevealOnVideoReturn(
                 isReturningFromDetail = true,

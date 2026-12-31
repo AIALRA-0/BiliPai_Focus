@@ -25,10 +25,10 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
 import android.view.inputmethod.InputMethodManager
-import android.widget.EditText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
@@ -40,13 +40,39 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontSynthesis
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil3.asDrawable
 import coil3.imageLoader
 import coil3.request.Disposable
 import coil3.request.ImageRequest
 import coil3.request.target
+import com.android.purebilibili.core.ui.AppContentColors
+import com.android.purebilibili.core.ui.common.ClipboardSafeEditText
+import com.android.purebilibili.core.ui.common.readPrimaryClipOrNull
+import com.android.purebilibili.R
+
+internal fun resolveCommentEmoteTextColor(
+    styleColor: Color,
+    fallbackColor: Color,
+): Color = if (styleColor.isSpecified) styleColor else fallbackColor
+
+internal fun resolveCommentEmoteFontSize(
+    fontSize: TextUnit,
+    fallbackSize: TextUnit = 16.sp,
+): TextUnit = if (fontSize.isSpecified) fontSize else fallbackSize
+
+internal fun clampCommentEmoteSelection(
+    start: Int,
+    end: Int,
+    textLength: Int,
+): TextRange {
+    val maxOffset = textLength.coerceAtLeast(0)
+    return TextRange(start.coerceIn(0, maxOffset), end.coerceIn(0, maxOffset))
+}
 
 /** Image spans replace only the drawing: the editable buffer, clipboard and draft retain [doge]. */
 @Composable
@@ -56,6 +82,7 @@ internal fun CommentEmoteTextField(
     emoteUrls: Map<String, String>,
     enabled: Boolean,
     readOnly: Boolean,
+    autoShowKeyboard: Boolean = false,
     hint: String,
     textStyle: TextStyle,
     hintColor: Color,
@@ -64,7 +91,14 @@ internal fun CommentEmoteTextField(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    val textSizePx = with(density) { textStyle.fontSize.toPx() }
+    val fallbackTextColor = AppContentColors.primaryText()
+    val fallbackHintColor = AppContentColors.secondaryText()
+    val fallbackCursorColor = AppContentColors.accent()
+    val resolvedTextColor = resolveCommentEmoteTextColor(textStyle.color, fallbackTextColor)
+    val resolvedHintColor = resolveCommentEmoteTextColor(hintColor, fallbackHintColor)
+    val resolvedCursorColor = resolveCommentEmoteTextColor(cursorColor, fallbackCursorColor)
+    val resolvedFontSize = resolveCommentEmoteFontSize(textStyle.fontSize)
+    val textSizePx = with(density) { resolvedFontSize.toPx() }
     val emoteSizePx = with(density) { 22.dp.roundToPx() }
     val emotePaddingPx = with(density) { 2.dp.roundToPx() }
     val cursorWidthPx = with(density) { 2.dp.roundToPx() }
@@ -104,7 +138,7 @@ internal fun CommentEmoteTextField(
             }
             setSelection { start, end, _ ->
                 val view = editor
-                if (view == null || start !in 0..value.text.length || end !in 0..value.text.length) {
+                if (view == null || start !in 0..view.length() || end !in 0..view.length()) {
                     false
                 } else {
                     view.setSelection(start, end)
@@ -125,21 +159,22 @@ internal fun CommentEmoteTextField(
         update = { view ->
             view.setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
             view.typeface = typeface
-            view.setTextColor(textStyle.color.toArgb())
-            view.setHintTextColor(hintColor.toArgb())
-            view.highlightColor = cursorColor.copy(alpha = 0.3f).toArgb()
+            view.setTextColor(resolvedTextColor.toArgb())
+            view.setHintTextColor(resolvedHintColor.toArgb())
+            view.highlightColor = resolvedCursorColor.copy(alpha = 0.3f).toArgb()
             view.hint = hint
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val color = cursorColor.toArgb()
+                val color = resolvedCursorColor.toArgb()
                 if (view.cursorColor != color) {
                     view.textCursorDrawable = GradientDrawable().apply {
                         setColor(color)
-                        setSize(cursorWidthPx, textSizePx.toInt())
+                        setSize(cursorWidthPx, textSizePx.toInt().coerceAtLeast(1))
                     }
                     view.cursorColor = color
                 }
             }
             view.bind(value, emoteUrls, enabled, readOnly)
+            view.setAutoShowKeyboard(autoShowKeyboard)
         },
         onReset = null,
         onRelease = { it.release() },
@@ -150,7 +185,7 @@ private class CommentEmoteEditText(
     context: Context,
     private val emoteSizePx: Int,
     private val emotePaddingPx: Int,
-) : EditText(context) {
+) : ClipboardSafeEditText(context) {
     var onValueChange: ((TextFieldValue) -> Unit)? = null
     var onEditingRequested: (() -> Unit)? = null
     var cursorColor: Int? = null
@@ -164,8 +199,42 @@ private class CommentEmoteEditText(
     private var initialized = false
     private var panelReadOnly = false
     private var previousCaret = 0
+    private var autoShowKeyboard = false
+    private var keyboardShowPending = false
+    private val showKeyboard = Runnable {
+        if (keyboardShowPending && isAttachedToWindow && hasWindowFocus() && isEnabled && !panelReadOnly) {
+            if (requestFocus()) {
+                context.getSystemService(InputMethodManager::class.java).showSoftInput(this, 0)
+                keyboardShowPending = false
+            }
+        }
+    }
+
+    fun setAutoShowKeyboard(show: Boolean) {
+        if (autoShowKeyboard == show) return
+        autoShowKeyboard = show
+        keyboardShowPending = show
+        removeCallbacks(showKeyboard)
+        if (show) scheduleKeyboardShow()
+    }
+
+    private fun scheduleKeyboardShow() {
+        if (!keyboardShowPending || !isAttachedToWindow || !hasWindowFocus()) return
+        // 对实际 EditText 请求焦点；等窗口焦点分发完成后再建立输入法连接。
+        requestFocus()
+        removeCallbacks(showKeyboard)
+        post(showKeyboard)
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus) scheduleKeyboardShow()
+    }
 
     init {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            isForceDarkAllowed = false
+        }
         background = null
         setPadding(0, 0, 0, 0)
         gravity = Gravity.TOP or Gravity.START
@@ -206,8 +275,13 @@ private class CommentEmoteEditText(
         syncing = true
         try {
             if (textChanged) setText(value.text)
-            if (selectionStart != value.selection.start || selectionEnd != value.selection.end) {
-                setSelection(value.selection.start, value.selection.end)
+            val clampedSelection = clampCommentEmoteSelection(
+                start = value.selection.start,
+                end = value.selection.end,
+                textLength = length(),
+            )
+            if (selectionStart != clampedSelection.start || selectionEnd != clampedSelection.end) {
+                setSelection(clampedSelection.start, clampedSelection.end)
             }
         } finally {
             syncing = false
@@ -323,6 +397,10 @@ private class CommentEmoteEditText(
             panelReadOnly = false
             showSoftInputOnFocus = true
             isCursorVisible = true
+            // 触摸本身会由原生 EditText 请求焦点并呼起键盘，提前同步 autoShowKeyboard 避免重组时二次 showSoftInput。
+            autoShowKeyboard = true
+            keyboardShowPending = false
+            removeCallbacks(showKeyboard)
             onEditingRequested?.invoke()
         }
         return super.onTouchEvent(event)
@@ -334,13 +412,13 @@ private class CommentEmoteEditText(
             android.R.id.copy, android.R.id.cut -> {
                 val start = minOf(selectionStart, selectionEnd).coerceAtLeast(0)
                 val end = maxOf(selectionStart, selectionEnd).coerceAtLeast(0)
-                clipboard.setPrimaryClip(ClipData.newPlainText("评论", editableText.subSequence(start, end).toString()))
+                clipboard.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.w10v_comment_clip_label), editableText.subSequence(start, end).toString()))
                 if (id == android.R.id.cut && !panelReadOnly) editableText.delete(start, end)
                 return true
             }
             android.R.id.paste, android.R.id.pasteAsPlainText -> {
                 if (panelReadOnly) return false
-                val clip = clipboard.primaryClip ?: return false
+                val clip = clipboard.readPrimaryClipOrNull() ?: return false
                 if (clip.itemCount == 0) return false
                 replaceSelection(clip.getItemAt(0).coerceToText(context).toString())
                 return true
@@ -423,14 +501,18 @@ private class CommentEmoteEditText(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         updateAnimationState()
+        scheduleKeyboardShow()
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(showKeyboard)
         images.values.forEach { (it as? Animatable)?.stop() }
         super.onDetachedFromWindow()
     }
 
     fun release() {
+        keyboardShowPending = false
+        removeCallbacks(showKeyboard)
         initialized = false
         requests.values.forEach { it.dispose() }
         images.values.forEach {

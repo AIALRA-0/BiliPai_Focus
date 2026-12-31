@@ -1,13 +1,21 @@
 package com.android.purebilibili.feature.login
 
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 import com.android.purebilibili.core.ui.AppContentColors
 
 import com.android.purebilibili.core.ui.components.appSearchElasticPress
-import androidx.activity.compose.LocalActivity
+import android.app.Activity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -42,6 +50,7 @@ import com.android.purebilibili.core.ui.AppScaffold
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppIconButton
+import com.android.purebilibili.core.ui.components.AppLinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import com.android.purebilibili.core.ui.components.AppOutlinedButton
 import com.android.purebilibili.core.ui.components.AppTextButton
@@ -79,6 +88,8 @@ import com.google.zxing.qrcode.QRCodeWriter
 import android.graphics.Bitmap
 import android.graphics.Color
 import kotlinx.coroutines.launch
+import com.android.purebilibili.core.util.localizedString
+import com.android.purebilibili.core.ui.AppDialogAction
 
 enum class LoginMethod {
     /** Official Bilibili TV QR login; the phone confirms on Bilibili's servers. */
@@ -100,13 +111,12 @@ internal fun resolveAvailableLoginMethods(): List<LoginMethod> =
     }
 
 internal fun resolveQrLoginReason(): String {
-    return "推荐使用 TV 扫码登录，可获得更完整的播放登录态并解锁高画质播放能力。"
+    return localizedString(R.string.w14_login_tv_recommended_reason, "推荐使用 TV 扫码登录，可获得更完整的播放登录态并解锁高画质播放能力。")
 }
 
-private sealed interface CaptchaRequest {
+internal sealed interface CaptchaRequest {
     data class Sms(val phone: String, val countryCid: Int) : CaptchaRequest
     data class Password(val phone: String, val password: String) : CaptchaRequest
-    data object RiskSms : CaptchaRequest
 }
 
 @Composable
@@ -119,9 +129,9 @@ fun LoginScreen(
     val phoneRegions by viewModel.phoneRegions.collectAsStateWithLifecycle()
     var selectedMethod by rememberSaveable { mutableStateOf(LoginMethod.TV_QR) }
     var transferVisible by rememberSaveable { mutableStateOf(false) }
-    var captchaRequest by remember { mutableStateOf<CaptchaRequest?>(null) }
-    var captchaManager by remember { mutableStateOf<CaptchaManager?>(null) }
-    val activity = LocalActivity.current
+    val captchaRequest by viewModel.captchaRequest.collectAsStateWithLifecycle()
+    var launchedChallenge by rememberSaveable { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
 
     LaunchedEffect(state) {
         if (state is LoginState.Success) onLoginSuccess()
@@ -132,7 +142,8 @@ fun LoginScreen(
             selectedMethod = LoginMethod.TV_QR
             return@LaunchedEffect
         }
-        captchaRequest = null
+        if (launchedChallenge != null) return@LaunchedEffect
+        viewModel.setCaptchaRequest(null)
         viewModel.stopPolling()
         if (selectedMethod == LoginMethod.TV_QR) {
             viewModel.loadTvQrCode()
@@ -144,66 +155,60 @@ fun LoginScreen(
         }
     }
 
-    LaunchedEffect(state, captchaRequest, activity) {
-        val hostActivity = activity ?: return@LaunchedEffect
-
-        // Password-login risk flow uses safecenter/captcha/pre (RiskCaptchaReady).
-        val riskReady = state as? LoginState.RiskCaptchaReady
-        if (riskReady != null) {
-            captchaManager?.destroy()
-            captchaManager = CaptchaManager(hostActivity).also { manager ->
-                manager.startCaptcha(
-                    gt = riskReady.gt,
-                    challenge = riskReady.challenge,
-                    onSuccess = { validate, seccode, challenge ->
-                        viewModel.sendRiskSmsCode(validate, seccode, challenge)
-                    },
-                    onFailed = { error ->
-                        viewModel.showLoginError(error)
-                    },
-                    onCancel = {
-                        viewModel.showLoginError("已取消风控安全验证")
-                    }
-                )
+    val captchaLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val activeChallenge = launchedChallenge
+        launchedChallenge = null
+        val currentState = viewModel.state.value
+        val risk = currentState as? LoginState.RiskCaptchaReady
+        val login = currentState as? LoginState.CaptchaReady
+        val request = viewModel.captchaRequest.value
+        val expected = risk?.challenge ?: login?.captchaData?.geetest?.challenge
+        if (activeChallenge == null) return@rememberLauncherForActivityResult
+        if (activeChallenge != expected || (risk == null && request == null)) {
+            if (currentState == LoginState.Loading && request == null) {
+                viewModel.showLoginError(context.getString(R.string.login_captcha_canceled))
             }
-            return@LaunchedEffect
+            return@rememberLauncherForActivityResult
         }
-
-        val request = captchaRequest ?: return@LaunchedEffect
-        val captchaData = (state as? LoginState.CaptchaReady)?.captchaData ?: return@LaunchedEffect
-        captchaManager?.destroy()
-        captchaManager = CaptchaManager(hostActivity).also { manager ->
-            manager.startCaptcha(
-                gt = captchaData.geetest?.gt.orEmpty(),
-                challenge = captchaData.geetest?.challenge.orEmpty(),
-                onSuccess = { validate, seccode, challenge ->
-                    viewModel.saveCaptchaResult(validate, seccode, challenge)
-                    when (request) {
-                        is CaptchaRequest.Sms -> viewModel.sendSmsCode(
-                            phone = request.phone,
-                            countryCode = request.countryCid,
-                        )
-                        is CaptchaRequest.Password -> viewModel.loginByPassword(request.phone, request.password)
-                        CaptchaRequest.RiskSms -> viewModel.sendRiskSmsCode(validate, seccode, challenge)
-                    }
-                },
-                onFailed = { error ->
-                    captchaRequest = null
-                    viewModel.showLoginError(error)
-                },
-                onCancel = {
-                    captchaRequest = null
-                    viewModel.showLoginError("已取消安全验证")
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            val validate = data.getStringExtra(CaptchaWebActivity.KEY_VALIDATE).orEmpty()
+            val seccode = data.getStringExtra(CaptchaWebActivity.KEY_SECCODE).orEmpty()
+            val challenge = data.getStringExtra(CaptchaWebActivity.KEY_CHALLENGE).orEmpty()
+            if (risk != null) {
+                viewModel.sendRiskSmsCode(validate, seccode, challenge)
+            } else {
+                viewModel.saveCaptchaResult(validate, seccode, challenge)
+                viewModel.setCaptchaRequest(null)
+                when (request) {
+                    is CaptchaRequest.Sms -> viewModel.sendSmsCode(request.phone, request.countryCid)
+                    is CaptchaRequest.Password -> viewModel.loginByPassword(request.phone, request.password)
+                    null -> Unit
                 }
-            )
+            }
+        } else {
+            viewModel.setCaptchaRequest(null)
+            val message = data?.getStringExtra(CaptchaWebActivity.KEY_ERROR)
+                ?: context.getString(if (risk != null) R.string.login_risk_captcha_canceled else R.string.login_captcha_canceled)
+            viewModel.showLoginError(message)
         }
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            captchaManager?.destroy()
-            viewModel.stopPolling()
+    val riskCaptcha = state as? LoginState.RiskCaptchaReady
+    val loginCaptcha = (state as? LoginState.CaptchaReady)?.captchaData?.geetest
+    val gt = riskCaptcha?.gt ?: loginCaptcha?.gt
+    val challenge = riskCaptcha?.challenge ?: loginCaptcha?.challenge
+    LaunchedEffect(gt, challenge, captchaRequest) {
+        if (launchedChallenge == null && (riskCaptcha != null || captchaRequest != null) &&
+            gt != null && challenge != null
+        ) {
+            launchedChallenge = challenge
+            captchaLauncher.launch(CaptchaWebActivity.intent(context, gt, challenge))
         }
+    }
+
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.stopPolling() }
     }
 
     LoginPage(
@@ -214,12 +219,12 @@ fun LoginScreen(
         onClose = onClose,
         onRefreshQr = viewModel::loadTvQrCode,
         onRequestSms = { phone, countryCid ->
-            captchaRequest = CaptchaRequest.Sms(phone = phone, countryCid = countryCid)
+            viewModel.setCaptchaRequest(CaptchaRequest.Sms(phone = phone, countryCid = countryCid))
             viewModel.beginSmsCodeRequest(phone = phone, countryCode = countryCid)
         },
         onSubmitSms = viewModel::loginBySms,
         onRequestPassword = { phone, password ->
-            captchaRequest = CaptchaRequest.Password(phone, password)
+            viewModel.setCaptchaRequest(CaptchaRequest.Password(phone, password))
             viewModel.beginPasswordLogin(phone, password)
         },
         onImportCookie = viewModel::loginByCookie,
@@ -267,10 +272,13 @@ internal fun LoginPage(
             containerColor = AppSurfaceTokens.chromeBackground(),
             topBar = {
                 AppTopBar(
-                    title = "登录",
+                    title = stringResource(R.string.login_title),
                     actions = {
                         AppIconButton(onClick = onClose) {
-                            AppIcon(Icons.Outlined.Close, contentDescription = "关闭登录")
+                            AppIcon(
+                                Icons.Outlined.Close,
+                                contentDescription = stringResource(R.string.login_close_desc),
+                            )
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -289,7 +297,7 @@ internal fun LoginPage(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 560.dp)
+                        .widthIn(max = com.android.purebilibili.core.ui.AppContentWidthTokens.FormDialogMaxWidth)
                         .testTag("login_scroll_content"),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -316,7 +324,11 @@ internal fun LoginPage(
                     }
                     item {
                         when (selectedMethod) {
-                            LoginMethod.TV_QR -> TvQrLoginContent(state, onRefreshQr)
+                            LoginMethod.TV_QR -> TvQrLoginContent(
+                                state = state,
+                                onRefresh = onRefreshQr,
+                                onSwitchToSms = { onMethodSelected(LoginMethod.SMS) }
+                            )
                             LoginMethod.OFFICIAL_TV_SCAN -> AppCard(modifier = Modifier.fillMaxWidth()) {
                                 qrAuthorizationContent()
                             }
@@ -343,7 +355,7 @@ internal fun LoginPage(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             AppText(
-                                text = "继续即表示你同意用户协议和隐私政策，点击查看全文。",
+                                text = stringResource(R.string.login_agreement_notice),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = AppContentColors.secondaryText(),
                                 textAlign = TextAlign.Center,
@@ -364,10 +376,20 @@ internal fun LoginPage(
 @Composable
 private fun LoginHeader(authorizingOtherDevice: Boolean = false, modifier: Modifier = Modifier) {
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        AppText(text = if (authorizingOtherDevice) "授权其他设备登录" else "登录 BiliPai", style = MaterialTheme.typography.headlineMedium)
         AppText(
-            text = if (authorizingOtherDevice) "使用本机已登录的 B 站账号，确认其他设备的登录请求。"
-                else "选择一种方式继续，你的观看进度和账号信息会同步到当前设备。",
+            text = stringResource(
+                if (authorizingOtherDevice) R.string.login_header_authorize_title else R.string.login_header_title
+            ),
+            style = MaterialTheme.typography.headlineMedium,
+        )
+        AppText(
+            text = stringResource(
+                if (authorizingOtherDevice) {
+                    R.string.login_header_authorize_subtitle
+                } else {
+                    R.string.login_header_subtitle
+                }
+            ),
             style = MaterialTheme.typography.bodyMedium,
             color = AppContentColors.secondaryText()
         )
@@ -399,14 +421,17 @@ private fun LoginMethodTabs(
     )
 }
 
-private fun loginMethodLabel(method: LoginMethod): String = when (method) {
-    LoginMethod.TV_QR -> "扫码登录"
-    LoginMethod.OFFICIAL_TV_SCAN -> "扫码授权"
-    LoginMethod.PASSWORD -> "密码登录"
-    LoginMethod.SMS -> "短信登录"
-    LoginMethod.COOKIE_IMPORT -> "Cookie 导入"
-    LoginMethod.BILIPAI_TRANSFER -> "BiliPai 传输"
-}
+@Composable
+private fun loginMethodLabel(method: LoginMethod): String = stringResource(
+    when (method) {
+        LoginMethod.TV_QR -> R.string.login_method_qr
+        LoginMethod.OFFICIAL_TV_SCAN -> R.string.login_method_authorize
+        LoginMethod.PASSWORD -> R.string.login_method_password
+        LoginMethod.SMS -> R.string.login_method_sms
+        LoginMethod.COOKIE_IMPORT -> R.string.login_method_cookie
+        LoginMethod.BILIPAI_TRANSFER -> R.string.login_method_transfer
+    }
+)
 
 @Composable
 private fun LoginStateMessage(state: LoginState, modifier: Modifier = Modifier) {
@@ -428,15 +453,21 @@ private fun LoginStateMessage(state: LoginState, modifier: Modifier = Modifier) 
 private fun BiliPaiTransferEntry(onOpen: () -> Unit) {
     AppCard(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            AppText("在两台 BiliPai 设备之间迁移登录会话、设置与插件", style = MaterialTheme.typography.titleMedium)
-            AppText("内容只在设备端加密和解密，不经过服务器。", color = AppContentColors.secondaryText())
-            AppButton(onClick = onOpen, modifier = Modifier.fillMaxWidth()) { AppText("开始传输") }
+            AppText(stringResource(R.string.login_transfer_card_title), style = MaterialTheme.typography.titleMedium)
+            AppText(stringResource(R.string.login_transfer_card_subtitle), color = AppContentColors.secondaryText())
+            AppButton(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
+                AppText(stringResource(R.string.login_transfer_start))
+            }
         }
     }
 }
 
 @Composable
-private fun BiliPaiTransferDialog(onDismiss: () -> Unit, onContinueLogin: () -> Unit) {
+internal fun BiliPaiTransferDialog(
+    onDismiss: () -> Unit,
+    onContinueLogin: () -> Unit,
+    defaultContentOnly: Boolean = false,
+) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val session = remember(context) { BiliPaiTransferSession(context) }
@@ -449,12 +480,26 @@ private fun BiliPaiTransferDialog(onDismiss: () -> Unit, onContinueLogin: () -> 
     var pendingPayload by remember { mutableStateOf<BiliPaiTransferPayload?>(null) }
     var importReport by remember { mutableStateOf<BiliPaiTransferImportReport?>(null) }
     var chunkProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var message by remember { mutableStateOf("选择接收或发送") }
+    var missingChunks by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var autoPlayChunks by remember { mutableStateOf(true) }
+    var includeSessionOnSend by rememberSaveable(defaultContentOnly) { mutableStateOf(!defaultContentOnly) }
+    var keepCurrentAccountOnReceive by rememberSaveable(defaultContentOnly) {
+        mutableStateOf(defaultContentOnly || (TokenManager.midCache ?: 0L) > 0L)
+    }
+    var lastImportedSession by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf(context.getString(R.string.login_transfer_choose_direction)) }
     var busy by remember { mutableStateOf(false) }
     var approvals by remember { mutableStateOf<List<BiliPaiTransferPluginApproval>>(emptyList()) }
     var approvedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var inventory by remember {
-        mutableStateOf(BiliPaiTransferContentInventory(0, emptyList(), emptyList(), emptyList(), false))
+        mutableStateOf(
+            BiliPaiTransferContentInventory(
+                settingCount = 0,
+                jsPlugins = emptyList(),
+                skins = emptyList(),
+                hasJsonRules = false,
+            )
+        )
     }
     var selection by remember { mutableStateOf(BiliPaiTransferContentSelection()) }
 
@@ -477,7 +522,7 @@ private fun BiliPaiTransferDialog(onDismiss: () -> Unit, onContinueLogin: () -> 
     LaunchedEffect(receiving, restart) {
         busy = true
         requestQr = null; qrChunks = emptyList(); chunkIndex = 0; requestAccepted = false
-        pendingPayload = null; importReport = null; chunkProgress = null
+        pendingPayload = null; importReport = null; chunkProgress = null; missingChunks = emptyList()
         approvals = emptyList(); approvedKeys = emptySet()
         try {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { session.clear() }
@@ -485,16 +530,24 @@ private fun BiliPaiTransferDialog(onDismiss: () -> Unit, onContinueLogin: () -> 
                 requestQr = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     BiliPaiTransferCodec.encodeRequest(session.beginReceive())
                 }
-                "请让发送设备扫描此二维码，请求有效期 10 分钟"
+                context.getString(R.string.login_transfer_wait_sender_scan)
             } else {
-                "请扫描接收设备的请求二维码"
+                context.getString(R.string.login_transfer_scan_receiver)
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            message = error.message ?: "创建传输请求失败，请重新开始"
+            message = error.message ?: context.getString(R.string.login_transfer_create_failed)
         } finally {
             busy = false
+        }
+    }
+
+    LaunchedEffect(qrChunks, autoPlayChunks) {
+        if (qrChunks.size <= 1 || !autoPlayChunks) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(900L)
+            chunkIndex = (chunkIndex + 1) % qrChunks.size
         }
     }
 
@@ -504,7 +557,7 @@ private fun BiliPaiTransferDialog(onDismiss: () -> Unit, onContinueLogin: () -> 
                 if (importReport != null) onContinueLogin() else onDismiss()
             }
         },
-        title = { AppText("BiliPai 安全传输") },
+        title = { AppText(stringResource(R.string.login_transfer_dialog_title)) },
         text = {
             // Shared adaptive dialog: MD3, Miuix and glass use the same bounded, scrollable content.
             Column(
@@ -513,10 +566,21 @@ private fun BiliPaiTransferDialog(onDismiss: () -> Unit, onContinueLogin: () -> 
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AppOutlinedButton(onClick = { if (!receiving) { busy = true; receiving = true } }, enabled = !busy && importReport == null) { AppText("接收账号") }
-                    AppOutlinedButton(onClick = { if (receiving) { busy = true; receiving = false } }, enabled = !busy && importReport == null) { AppText("发送账号") }
+                    val receiveLabel = stringResource(
+                        if (defaultContentOnly) R.string.login_transfer_receive_backup else R.string.login_transfer_receive_account
+                    )
+                    val sendLabel = stringResource(
+                        if (defaultContentOnly) R.string.login_transfer_send_backup else R.string.login_transfer_send_account
+                    )
+                    if (receiving) {
+                        AppButton(onClick = {}, enabled = !busy && importReport == null) { AppText(receiveLabel) }
+                        AppOutlinedButton(onClick = { busy = true; receiving = false }, enabled = !busy && importReport == null) { AppText(sendLabel) }
+                    } else {
+                        AppOutlinedButton(onClick = { busy = true; receiving = true }, enabled = !busy && importReport == null) { AppText(receiveLabel) }
+                        AppButton(onClick = {}, enabled = !busy && importReport == null) { AppText(sendLabel) }
+                    }
                 }
-                AppText(if (busy) "正在处理，请稍候…" else message, textAlign = TextAlign.Center)
+                AppText(if (busy) stringResource(R.string.login_transfer_processing) else message, textAlign = TextAlign.Center)
 
                 when {
                     importReport != null -> {
@@ -531,19 +595,35 @@ private fun BiliPaiTransferDialog(onDismiss: () -> Unit, onContinueLogin: () -> 
                     }
                     pendingPayload != null -> {
                         val payload = pendingPayload!!
-                        AppText(transferPreviewText(payload), textAlign = TextAlign.Center)
+                        val receiverHasAccount = (TokenManager.midCache ?: 0L) > 0L
+                        val canSkipSession = !payload.contentOnly && (defaultContentOnly || receiverHasAccount)
+                        val willImportSession = !payload.contentOnly && !(canSkipSession && keepCurrentAccountOnReceive)
+                        AppText(transferPreviewText(payload, context), textAlign = TextAlign.Center)
+                        if (canSkipSession) {
+                            TransferCheckRow(
+                                label = stringResource(R.string.login_transfer_keep_current_account),
+                                checked = keepCurrentAccountOnReceive,
+                                enabled = !busy,
+                            ) { keepCurrentAccountOnReceive = it }
+                        }
                         if (approvals.isNotEmpty()) {
-                            AppText("插件需在本设备重新授权，未勾选的插件将跳过。JS 插件保留原设备启用状态，外部插件包导入后保持停用。",
-                                style = MaterialTheme.typography.bodySmall)
+                            AppText(
+                                stringResource(R.string.login_transfer_plugin_notice),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                             approvals.forEach { approval ->
                                 if (approval.error != null) {
                                     AppText("${approval.name}：${approval.error}", color = AppContentColors.error())
                                 } else {
                                     val permissions = com.android.purebilibili.feature.settings
                                         .resolvePluginCapabilityUiModels(approval.capabilities)
-                                        .joinToString("、") { it.label }.ifBlank { "无额外权限" }
-                                    TransferCheckRow("允许导入 ${approval.name}（$permissions）",
-                                        approval.key in approvedKeys, enabled = !busy) { checked ->
+                                        .joinToString("、") { it.label }
+                                        .ifBlank { stringResource(R.string.login_transfer_no_extra_perm) }
+                                    TransferCheckRow(
+                                        stringResource(R.string.login_transfer_allow_plugin, approval.name, permissions),
+                                        approval.key in approvedKeys,
+                                        enabled = !busy,
+                                    ) { checked ->
                                         approvedKeys = if (checked) approvedKeys + approval.key else approvedKeys - approval.key
                                     }
                                 }
@@ -551,35 +631,92 @@ private fun BiliPaiTransferDialog(onDismiss: () -> Unit, onContinueLogin: () -> 
                         }
                         AppButton(onClick = {
                             val granted = approvedKeys.toSet()
-                            runAction("导入失败") {
-                                if (session.confirmImport(payload, granted)) {
+                            runAction(context.getString(R.string.login_transfer_import_failed)) {
+                                if (session.confirmImport(payload, granted, importSession = willImportSession)) {
+                                    lastImportedSession = willImportSession
                                     importReport = (session.state as? BiliPaiTransferState.Completed)?.importReport
                                         ?: BiliPaiTransferImportReport(emptyList())
-                                    message = "账号已导入，请查看内容结果后继续登录"
+                                    message = if (willImportSession) {
+                                        context.getString(R.string.login_transfer_account_imported)
+                                    } else {
+                                        context.getString(R.string.login_transfer_backup_imported)
+                                    }
                                 } else {
-                                    message = "账号会话导入失败，请重试"
+                                    message = context.getString(R.string.login_transfer_session_import_failed)
                                 }
                             }
-                        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { AppText("确认导入 MID ${payload.session.mid}") }
+                        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                            AppText(
+                                if (willImportSession) {
+                                    stringResource(R.string.login_transfer_confirm_import_mid, payload.session.mid)
+                                } else {
+                                    stringResource(R.string.login_transfer_confirm_import_backup)
+                                }
+                            )
+                        }
                     }
                     qrChunks.isNotEmpty() -> {
                         val total = qrChunks.size
                         val index = chunkIndex.coerceIn(0, total - 1)
-                        AppText(if (total == 1) "加密二维码" else "分块 ${index + 1}/$total", style = MaterialTheme.typography.labelMedium)
-                        TransferQrImage(qrChunks[index], "BiliPai 传输二维码", Modifier.size(240.dp))
+                        AppText(
+                            if (total == 1) {
+                                stringResource(R.string.login_transfer_encrypted_qr)
+                            } else {
+                                stringResource(R.string.login_transfer_chunk_index, index + 1, total)
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        TransferQrImage(qrChunks[index], stringResource(R.string.login_transfer_qr_desc), Modifier.size(240.dp))
                         if (total > 1) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                AppOutlinedButton(onClick = { chunkIndex-- }, enabled = index > 0) { AppText("上一张") }
-                                AppOutlinedButton(onClick = { chunkIndex++ }, enabled = index < total - 1) { AppText("下一张") }
+                                AppOutlinedButton(
+                                    onClick = {
+                                        autoPlayChunks = false
+                                        chunkIndex = (index - 1).coerceAtLeast(0)
+                                    },
+                                    enabled = index > 0,
+                                ) { AppText(stringResource(R.string.login_transfer_prev_chunk)) }
+                                AppOutlinedButton(
+                                    onClick = { autoPlayChunks = !autoPlayChunks },
+                                ) {
+                                    AppText(
+                                        stringResource(
+                                            if (autoPlayChunks) R.string.login_transfer_pause_autoplay
+                                            else R.string.login_transfer_resume_autoplay
+                                        )
+                                    )
+                                }
+                                AppOutlinedButton(
+                                    onClick = {
+                                        autoPlayChunks = false
+                                        chunkIndex = (index + 1).coerceAtMost(total - 1)
+                                    },
+                                    enabled = index < total - 1,
+                                ) { AppText(stringResource(R.string.login_transfer_next_chunk)) }
                             }
-                            AppText("请让对方扫描全部分块，重复扫描不会增加进度", style = MaterialTheme.typography.labelSmall)
+                            AppText(stringResource(R.string.login_transfer_autoplay_hint), style = MaterialTheme.typography.labelSmall)
                         }
-                        AppTextButton(onClick = { qrChunks = emptyList(); chunkIndex = 0 }) { AppText("重新选择传输内容") }
+                        AppTextButton(onClick = { qrChunks = emptyList(); chunkIndex = 0 }) {
+                            AppText(stringResource(R.string.login_transfer_reselect_content))
+                        }
                     }
                     !receiving && requestAccepted -> {
+                        val hasLocalSession = (TokenManager.midCache ?: 0L) > 0L && !TokenManager.sessDataCache.isNullOrBlank()
+                        TransferCheckRow(
+                            label = stringResource(
+                                if (hasLocalSession) {
+                                    R.string.login_transfer_include_session
+                                } else {
+                                    R.string.login_transfer_include_session_logged_out
+                                }
+                            ),
+                            checked = includeSessionOnSend && hasLocalSession,
+                            enabled = !busy && hasLocalSession,
+                        ) { includeSessionOnSend = it }
                         TransferContentSelectionUi(inventory, selection) { if (!busy) selection = it }
                         AppButton(onClick = {
                             val selected = selection
+                            val sendContentOnly = !includeSessionOnSend || !hasLocalSession
                             val bundle = BiliPaiSessionBundle(
                                 mid = TokenManager.midCache ?: 0L,
                                 sessData = TokenManager.sessDataCache.orEmpty(),
@@ -589,64 +726,107 @@ private fun BiliPaiTransferDialog(onDismiss: () -> Unit, onContinueLogin: () -> 
                                 accessTokenPlatform = TokenManager.accessTokenPlatformCache,
                                 buvid3 = TokenManager.buvid3Cache.orEmpty(), isVip = TokenManager.isVipCache,
                             )
-                            runAction("生成二维码失败") {
-                                require(bundle.mid > 0 && bundle.sessData.isNotBlank()) { "当前设备没有可传输的登录会话" }
-                                val chunks = session.createEnvelope(bundle, selected)
+                            runAction(context.getString(R.string.login_transfer_generate_failed)) {
+                                if (!sendContentOnly) {
+                                    require(bundle.mid > 0 && bundle.sessData.isNotBlank()) {
+                                        context.getString(R.string.login_transfer_no_local_session)
+                                    }
+                                }
+                                val chunks = session.createEnvelope(bundle, selected, contentOnly = sendContentOnly)
                                 qrChunks = chunks; chunkIndex = 0
-                                message = if (chunks.size == 1) "请让接收设备扫描此加密二维码"
-                                    else "内容较多，已分为 ${chunks.size} 张分块二维码"
+                                message = if (chunks.size == 1) {
+                                    context.getString(R.string.login_transfer_scan_encrypted_qr)
+                                } else {
+                                    context.getString(R.string.login_transfer_multi_chunk_status, chunks.size)
+                                }
                             }
-                        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { AppText("生成加密二维码") }
+                        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                            AppText(stringResource(R.string.login_transfer_generate_qr))
+                        }
                     }
                     receiving -> {
-                        chunkProgress?.let { AppText("已接收 ${it.first}/${it.second} 个分块，请继续扫描") }
-                        requestQr?.let { TransferQrImage(it, "BiliPai 传输请求二维码", Modifier.size(220.dp)) }
+                        chunkProgress?.let { (received, total) ->
+                            val missingText = missingChunks.take(5).joinToString("、") { (it + 1).toString() }
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                AppLinearProgressIndicator(
+                                    progress = { received.toFloat() / total.coerceAtLeast(1).toFloat() },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                AppText(
+                                    text = if (missingText.isNotEmpty()) {
+                                        stringResource(R.string.login_transfer_received_missing, received, total, missingText)
+                                    } else {
+                                        stringResource(R.string.login_transfer_received_continue, received, total)
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                        requestQr?.let {
+                            TransferQrImage(it, stringResource(R.string.login_transfer_request_qr_desc), Modifier.size(220.dp))
+                        }
                         TransferScannerOrNothing(onError = { message = it }) { raw ->
-                            runAction("二维码无效") {
+                            runAction(context.getString(R.string.login_transfer_invalid_qr)) {
                                 val payload = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                                     session.acceptEnvelope(raw)
                                 }
                                 if (payload == null) {
                                     chunkProgress = session.chunkBuffer.receivedCount() to session.chunkBuffer.total
-                                    message = "分块接收中"
+                                    missingChunks = session.chunkBuffer.missingIndices()
+                                    message = context.getString(R.string.login_transfer_receiving_chunks)
                                 } else {
                                     approvals = BiliPaiTransferContent.pluginApprovals(context, payload)
                                     approvedKeys = emptySet()
-                                    pendingPayload = payload; chunkProgress = null
-                                    message = "已解密，请确认导入"
+                                    pendingPayload = payload; chunkProgress = null; missingChunks = emptyList()
+                                    message = context.getString(R.string.login_transfer_decrypted_confirm)
                                 }
                             }
                         }
                     }
                     else -> {
                         TransferScannerOrNothing(onError = { message = it }) { raw ->
-                            runAction("二维码无效") {
+                            runAction(context.getString(R.string.login_transfer_invalid_qr)) {
                                 inventory = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                     session.acceptRequest(raw)
                                     BiliPaiTransferContent.inventory(context)
                                 }
                                 selection = BiliPaiTransferContentSelection(
-                                    settings = true, jsonRules = inventory.hasJsonRules,
+                                    settings = true,
+                                    jsonRules = inventory.hasJsonRules,
+                                    keepsakes = inventory.keepsakeCount > 0,
                                     jsPluginIds = inventory.jsPlugins.mapTo(mutableSetOf()) { it.id },
+                                    bpxExtensionIds = inventory.bpxExtensions.mapTo(mutableSetOf()) { it.id },
                                     skinIds = inventory.skins.mapTo(mutableSetOf()) { it.id },
-                                    kotlinPluginIds = inventory.kotlinPlugins.mapTo(mutableSetOf()) { it.id },
                                 )
                                 requestAccepted = true
-                                message = "选择要携带的内容后生成二维码"
+                                message = context.getString(R.string.login_transfer_select_content_hint)
                             }
                         }
                     }
                 }
                 if (importReport == null) {
-                    AppTextButton(onClick = { busy = true; restart++ }, enabled = !busy) { AppText("重新开始") }
+                    AppTextButton(onClick = { busy = true; restart++ }, enabled = !busy) {
+                        AppText(stringResource(R.string.login_transfer_restart))
+                    }
                 }
             }
         },
         confirmButton = {
             if (importReport != null) {
-                AppTextButton(onClick = onContinueLogin) { AppText("继续登录") }
+                AppDialogAction(onClick = if (lastImportedSession) onContinueLogin else onDismiss) {
+                    AppText(
+                        stringResource(
+                            if (lastImportedSession) R.string.login_transfer_continue_login else R.string.common_done
+                        )
+                    )
+                }
             } else {
-                AppTextButton(onClick = onDismiss, enabled = !busy) { AppText("取消") }
+                AppDialogAction(onClick = onDismiss, enabled = !busy) { AppText(stringResource(R.string.common_cancel)) }
             }
         },
     )
@@ -654,18 +834,36 @@ private fun BiliPaiTransferDialog(onDismiss: () -> Unit, onContinueLogin: () -> 
 
 @Composable
 private fun TransferQrImage(value: String, description: String, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
     var bitmap by remember(value) { mutableStateOf<Bitmap?>(null) }
     var error by remember(value) { mutableStateOf<String?>(null) }
     LaunchedEffect(value) {
         transferCatching {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { transferQrBitmap(value) }
-        }.onSuccess { bitmap = it }.onFailure { error = it.message ?: "生成失败" }
+        }.onSuccess { bitmap = it }.onFailure {
+            error = it.message ?: context.getString(R.string.login_transfer_qr_gen_failed_short)
+        }
     }
     when {
-        bitmap != null -> Image(bitmap = bitmap!!.asImageBitmap(), contentDescription = description,
-            modifier = modifier)
-        error != null -> AppText("二维码生成失败：$error，请重新开始或减少所选内容", modifier = modifier, color = AppContentColors.error())
-        else -> AppText("正在生成二维码…", modifier = modifier)
+        bitmap != null -> Box(
+            modifier = modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(androidx.compose.ui.graphics.Color.White)
+                .padding(10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                bitmap = bitmap!!.asImageBitmap(),
+                contentDescription = description,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        error != null -> AppText(
+            stringResource(R.string.login_transfer_qr_gen_failed, error.orEmpty()),
+            modifier = modifier,
+            color = AppContentColors.error(),
+        )
+        else -> AppText(stringResource(R.string.login_transfer_generating_qr), modifier = modifier)
     }
 }
 
@@ -674,15 +872,20 @@ private fun TransferScannerOrNothing(onError: (String) -> Unit, onCode: (String)
     BiliPaiTransferScanner(onCode = onCode, onError = onError, modifier = Modifier.size(180.dp), acceptAnyQr = true)
 }
 
-private fun transferPreviewText(payload: BiliPaiTransferPayload): String = buildString {
-    append("已解密 MID ${payload.session.mid}，请确认导入")
+private fun transferPreviewText(payload: BiliPaiTransferPayload, context: android.content.Context): String = buildString {
+    if (payload.contentOnly) {
+        append(context.getString(R.string.login_transfer_preview_backup))
+    } else {
+        append(context.getString(R.string.login_transfer_preview_mid, payload.session.mid))
+    }
     val extras = mutableListOf<String>()
-    payload.settingsJson?.let { extras.add("设置") }
-    payload.jsonRules?.let { extras.add("JSON 规则插件") }
-    if (payload.jsPlugins.isNotEmpty()) extras.add("JS 插件×${payload.jsPlugins.size}")
-    if (payload.skins.isNotEmpty()) extras.add("皮肤×${payload.skins.size}")
-    if (payload.kotlinPlugins.isNotEmpty()) extras.add("插件包×${payload.kotlinPlugins.size}")
-    if (extras.isNotEmpty()) append("；携带：${extras.joinToString("、")}")
+    payload.settingsJson?.let { extras.add(context.getString(R.string.settings_title)) }
+    payload.jsonRules?.let { extras.add(context.getString(R.string.login_transfer_item_json_rules)) }
+    if (payload.keepsakes.isNotEmpty()) extras.add(context.getString(R.string.login_transfer_item_keepsakes_x, payload.keepsakes.size))
+    if (payload.jsPlugins.isNotEmpty()) extras.add(context.getString(R.string.login_transfer_item_js_plugins_x, payload.jsPlugins.size))
+    if (payload.bpxExtensions.isNotEmpty()) extras.add("BPX 扩展（${payload.bpxExtensions.size} 个）")
+    if (payload.skins.isNotEmpty()) extras.add(context.getString(R.string.login_transfer_item_skins_x, payload.skins.size))
+    if (extras.isNotEmpty()) append(context.getString(R.string.login_transfer_preview_extras_prefix, extras.joinToString("、")))
 }
 
 @Composable
@@ -692,22 +895,27 @@ private fun TransferContentSelectionUi(
     onChange: (BiliPaiTransferContentSelection) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        TransferCheckRow("共享设置（${inventory.settingCount} 项）", selection.settings) { checked ->
+        TransferCheckRow(stringResource(R.string.login_transfer_shared_settings_count, inventory.settingCount), selection.settings) { checked ->
             onChange(selection.copy(settings = checked))
         }
         if (inventory.hasJsonRules) {
-            TransferCheckRow("JSON 规则插件", selection.jsonRules) { checked ->
+            TransferCheckRow(stringResource(R.string.login_transfer_item_json_rules), selection.jsonRules) { checked ->
                 onChange(selection.copy(jsonRules = checked))
             }
         }
-        TransferGroup("JS 插件", inventory.jsPlugins, selection.jsPluginIds) { ids ->
+        if (inventory.keepsakeCount > 0) {
+            TransferCheckRow(stringResource(R.string.login_transfer_keepsakes_count, inventory.keepsakeCount), selection.keepsakes) { checked ->
+                onChange(selection.copy(keepsakes = checked))
+            }
+        }
+        TransferGroup(stringResource(R.string.login_transfer_group_js_plugins), inventory.jsPlugins, selection.jsPluginIds) { ids ->
             onChange(selection.copy(jsPluginIds = ids))
         }
-        TransferGroup("皮肤", inventory.skins, selection.skinIds) { ids ->
-            onChange(selection.copy(skinIds = ids))
+        TransferGroup("BPX 扩展（不含敏感密钥）", inventory.bpxExtensions, selection.bpxExtensionIds) { ids ->
+            onChange(selection.copy(bpxExtensionIds = ids))
         }
-        TransferGroup("外部插件包", inventory.kotlinPlugins, selection.kotlinPluginIds) { ids ->
-            onChange(selection.copy(kotlinPluginIds = ids))
+        TransferGroup(stringResource(R.string.login_transfer_group_skins), inventory.skins, selection.skinIds) { ids ->
+            onChange(selection.copy(skinIds = ids))
         }
     }
 }
@@ -738,7 +946,12 @@ private fun TransferGroup(
                     onSelected(if (checked) selected + item.id else selected - item.id)
                 },
             )
-            AppText(item.name, style = MaterialTheme.typography.bodySmall)
+            val sizeHint = if (item.bytes > 0L) {
+                " (${com.android.purebilibili.feature.settings.backup.formatBackupSize(item.bytes)})"
+            } else {
+                ""
+            }
+            AppText("${item.name}$sizeHint", style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -765,20 +978,20 @@ private fun HighQualityAuthorizationCard(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             AppText(
-                text = "基础登录已完成",
+                text = stringResource(R.string.login_hq_auth_title),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSecondaryContainer
             )
             AppText(
-                text = "当前登录未返回高画质播放凭据。扫码可补充 1080P60、4K、HDR 等画质所需授权。",
+                text = stringResource(R.string.login_hq_auth_body),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSecondaryContainer
             )
             AppButton(onClick = onAuthorize, modifier = Modifier.fillMaxWidth()) {
-                AppText("扫码授权高画质")
+                AppText(stringResource(R.string.login_hq_auth_scan))
             }
             AppOutlinedButton(onClick = onContinue, modifier = Modifier.fillMaxWidth()) {
-                AppText("稍后使用")
+                AppText(stringResource(R.string.login_hq_auth_later))
             }
         }
     }
@@ -788,37 +1001,58 @@ private fun HighQualityAuthorizationCard(
 private fun TvQrLoginContent(
     state: LoginState,
     onRefresh: () -> Unit,
+    onSwitchToSms: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var isSavingQr by remember { mutableStateOf(false) }
+    var saveFeedback by remember { mutableStateOf<String?>(null) }
+    var qrSavedToGallery by remember { mutableStateOf(false) }
+
+    val qrBitmap = when (state) {
+        is LoginState.QrCode -> state.bitmap
+        is LoginState.Scanned -> state.bitmap
+        else -> null
+    }
+    LaunchedEffect(qrBitmap) {
+        qrSavedToGallery = false
+        saveFeedback = null
+    }
+
     AppCard(modifier = modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            AppText(text = "扫码登录", style = MaterialTheme.typography.titleLarge)
+            AppText(text = stringResource(R.string.login_method_qr), style = MaterialTheme.typography.titleLarge)
             AppText(
-                text = resolveQrLoginReason(),
+                text = stringResource(R.string.login_qr_reason),
                 style = MaterialTheme.typography.bodyMedium,
                 color = AppContentColors.secondaryText(),
                 textAlign = TextAlign.Center
             )
             when (state) {
                 is LoginState.QrCode, is LoginState.Scanned -> {
-                    val bitmap = when (state) {
-                        is LoginState.QrCode -> state.bitmap
-                        is LoginState.Scanned -> state.bitmap
-                    }
+                    val bitmap = qrBitmap!!
                     Image(
                         bitmap = bitmap.asImageBitmap(),
-                        contentDescription = "登录二维码",
+                        contentDescription = stringResource(R.string.login_qr_desc),
                         modifier = Modifier.size(232.dp).testTag("login_qr_code")
                     )
                     if (state is LoginState.Scanned) {
                         AppText(
-                            text = "已扫码，请在手机上确认登录。",
+                            text = stringResource(R.string.login_qr_scanned),
                             color = AppContentColors.accent(),
                             style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center
+                        )
+                    } else {
+                        AppText(
+                            text = stringResource(R.string.login_qr_single_phone_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AppContentColors.secondaryText(),
                             textAlign = TextAlign.Center
                         )
                     }
@@ -831,13 +1065,110 @@ private fun TvQrLoginContent(
                     tint = AppContentColors.secondaryText()
                 )
             }
+            if (saveFeedback != null) {
+                AppText(
+                    text = saveFeedback!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (qrSavedToGallery) AppContentColors.accent() else AppContentColors.error(),
+                    textAlign = TextAlign.Center
+                )
+            }
+            if (qrBitmap != null) {
+                if (qrSavedToGallery) {
+                    AppButton(
+                        onClick = {
+                            if (!launchOfficialBilibiliApp(context)) {
+                                saveFeedback = context.getString(R.string.login_qr_bili_not_installed)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        AppText(stringResource(R.string.login_qr_open_bili))
+                    }
+                } else {
+                    AppButton(
+                        onClick = {
+                            if (isSavingQr) return@AppButton
+                            isSavingQr = true
+                            scope.launch {
+                                val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    saveLoginQrBitmapToGallery(context, qrBitmap)
+                                }
+                                isSavingQr = false
+                                qrSavedToGallery = saved
+                                saveFeedback = if (saved) {
+                                    context.getString(R.string.login_qr_saved_to_gallery)
+                                } else {
+                                    context.getString(R.string.login_qr_save_failed)
+                                }
+                            }
+                        },
+                        enabled = !isSavingQr,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        AppText(
+                            stringResource(
+                                if (isSavingQr) R.string.login_qr_saving else R.string.login_qr_save_to_gallery
+                            )
+                        )
+                    }
+                }
+            }
             AppOutlinedButton(onClick = onRefresh, modifier = Modifier.fillMaxWidth()) {
                 AppIcon(Icons.Outlined.Refresh, contentDescription = null)
                 Spacer(Modifier.size(8.dp))
-                AppText("刷新二维码")
+                AppText(stringResource(R.string.login_qr_refresh))
+            }
+            AppTextButton(onClick = onSwitchToSms, modifier = Modifier.fillMaxWidth()) {
+                AppText(
+                    text = stringResource(R.string.login_qr_switch_to_sms),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppContentColors.secondaryText()
+                )
             }
         }
     }
+}
+
+private fun saveLoginQrBitmapToGallery(context: android.content.Context, bitmap: Bitmap): Boolean {
+    return runCatching {
+        val resolver = context.contentResolver
+        val fileName = "BiliPai_Login_QR_${System.currentTimeMillis()}.png"
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, fileName)
+            put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/BiliPai")
+                put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: return false
+        val wrote = resolver.openOutputStream(uri)?.use { stream ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+        } == true
+        if (!wrote) {
+            resolver.delete(uri, null, null)
+            return false
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            values.clear()
+            values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        }
+        true
+    }.getOrDefault(false)
+}
+
+private fun launchOfficialBilibiliApp(context: android.content.Context): Boolean {
+    val packages = listOf("tv.danmaku.bili", "com.bilibili.app.in")
+    for (pkg in packages) {
+        val intent = context.packageManager.getLaunchIntentForPackage(pkg) ?: continue
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        return true
+    }
+    return false
 }
 
 @Composable
@@ -862,21 +1193,27 @@ private fun PasswordLoginContent(
         ?: (state as? LoginState.RiskCaptchaReady)?.hideTel
     val inRiskFlow = riskHideTel != null
 
-    LoginFormCard(title = if (inRiskFlow) "安全验证" else "密码登录", modifier = modifier) {
+    LoginFormCard(
+        title = stringResource(
+            if (inRiskFlow) R.string.login_security_verify else R.string.login_method_password
+        ),
+        modifier = modifier,
+    ) {
         if (inRiskFlow) {
             AppText(
                 text = riskRequired?.message
-                    ?: "本次登录环境存在风险，需验证绑定手机号。",
+                    ?: stringResource(R.string.login_risk_default_message),
                 style = MaterialTheme.typography.bodyMedium,
                 color = AppContentColors.secondaryText()
             )
             AppText(
-                text = "绑定手机：${riskHideTel.orEmpty()}",
+                text = stringResource(R.string.login_risk_bound_phone, riskHideTel.orEmpty()),
                 style = MaterialTheme.typography.titleMedium,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
             )
             if (riskSmsSent != null) {
+                val smsCodeLabel = stringResource(R.string.login_sms_code_label)
                 AppOutlinedTextField(
                     value = riskCode,
                     onValueChange = { value ->
@@ -884,8 +1221,8 @@ private fun PasswordLoginContent(
                             riskCode = value
                         }
                     },
-                    labelText = "短信验证码",
-                    label = { AppText("短信验证码") },
+                    labelText = smsCodeLabel,
+                    label = { AppText(smsCodeLabel) },
                     leadingIcon = { AppIcon(Icons.Outlined.Lock, contentDescription = null) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
@@ -903,7 +1240,7 @@ private fun PasswordLoginContent(
                     enabled = riskCode.length == 6 && !isLoading,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    AppText("确认验证并登录")
+                    AppText(stringResource(R.string.login_verify_and_login_confirm))
                 }
                 AppOutlinedButton(
                     onClick = {
@@ -913,7 +1250,7 @@ private fun PasswordLoginContent(
                     enabled = !isLoading,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    AppText("重新发送验证码")
+                    AppText(stringResource(R.string.login_resend_code))
                 }
             } else {
                 riskRequired?.errorMessage?.let { err ->
@@ -928,20 +1265,26 @@ private fun PasswordLoginContent(
                     enabled = !isLoading,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    AppText(if (isLoading) "准备验证中…" else "发送短信验证码")
+                    AppText(
+                        stringResource(
+                            if (isLoading) R.string.login_preparing_verify else R.string.login_send_sms_code
+                        )
+                    )
                 }
                 AppText(
-                    text = "将向绑定手机发送验证码。若收不到短信，请改用扫码或 Cookie 导入。",
+                    text = stringResource(R.string.login_risk_sms_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppContentColors.secondaryText()
                 )
             }
         } else {
+            val accountInputLabel = stringResource(R.string.login_account_input_label)
+            val passwordLabel = stringResource(R.string.login_password_label)
             AppOutlinedTextField(
                 value = username,
                 onValueChange = { username = it.filterNot(Char::isWhitespace) },
-                labelText = "邮箱 / 手机号",
-                label = { AppText("邮箱 / 手机号") },
+                labelText = accountInputLabel,
+                label = { AppText(accountInputLabel) },
                 leadingIcon = { AppIcon(Icons.Outlined.Phone, contentDescription = null) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                 singleLine = true,
@@ -950,14 +1293,16 @@ private fun PasswordLoginContent(
             AppOutlinedTextField(
                 value = password,
                 onValueChange = { password = it },
-                labelText = "密码",
-                label = { AppText("密码") },
+                labelText = passwordLabel,
+                label = { AppText(passwordLabel) },
                 leadingIcon = { AppIcon(Icons.Outlined.Lock, contentDescription = null) },
                 trailingIcon = {
                     AppIconButton(onClick = { passwordVisible = !passwordVisible }) {
                         AppIcon(
                             if (passwordVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                            contentDescription = if (passwordVisible) "隐藏密码" else "显示密码"
+                            contentDescription = stringResource(
+                                if (passwordVisible) R.string.login_hide_password else R.string.login_show_password
+                            )
                         )
                     }
                 },
@@ -967,7 +1312,7 @@ private fun PasswordLoginContent(
                 modifier = Modifier.fillMaxWidth()
             )
             AppText(
-                text = "提交前需要完成安全验证。若触发环境风控，将引导绑定手机二次验证。",
+                text = stringResource(R.string.login_password_captcha_hint),
                 style = MaterialTheme.typography.bodySmall,
                 color = AppContentColors.secondaryText()
             )
@@ -976,7 +1321,7 @@ private fun PasswordLoginContent(
                 enabled = username.isNotBlank() && password.isNotBlank() && !isLoading,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                AppText("验证并登录")
+                AppText(stringResource(R.string.login_verify_and_login))
             }
         }
     }
@@ -1014,7 +1359,9 @@ private fun SmsLoginContent(
         }
     }
 
-    LoginFormCard(title = "短信验证码登录", modifier = modifier) {
+    LoginFormCard(title = stringResource(R.string.login_sms_title), modifier = modifier) {
+        val phoneLabel = stringResource(R.string.login_phone_label)
+        val smsCodeLabel = stringResource(R.string.login_sms_code_label)
         // 国家/地区选择：Material3 底部表 + 搜索，数据来自 passport 官方列表。
         AppOutlinedButton(
             onClick = { showRegionPicker = true },
@@ -1035,8 +1382,8 @@ private fun SmsLoginContent(
                     phone = digits
                 }
             },
-            labelText = "手机号",
-            label = { AppText("手机号") },
+            labelText = phoneLabel,
+            label = { AppText(phoneLabel) },
             prefix = { AppText("${selectedRegion.dialingCode} ") },
             leadingIcon = { AppIcon(Icons.Outlined.Phone, contentDescription = null) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
@@ -1044,9 +1391,13 @@ private fun SmsLoginContent(
             supportingText = {
                 AppText(
                     text = if (phone.isNotBlank() && !phoneEligible) {
-                        "号码长度需为 ${selectedRegion.minDigits}-${selectedRegion.maxDigits} 位"
+                        stringResource(
+                            R.string.login_phone_length_hint,
+                            selectedRegion.minDigits,
+                            selectedRegion.maxDigits,
+                        )
                     } else {
-                        "支持国际区号，区号列表来自 B 站官方接口"
+                        stringResource(R.string.login_phone_region_hint)
                     },
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -1057,8 +1408,8 @@ private fun SmsLoginContent(
             AppOutlinedTextField(
                 value = code,
                 onValueChange = { code = it.filter(Char::isDigit).take(6) },
-                labelText = "短信验证码",
-                label = { AppText("短信验证码") },
+                labelText = smsCodeLabel,
+                label = { AppText(smsCodeLabel) },
                 leadingIcon = { AppIcon(Icons.Outlined.Lock, contentDescription = null) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                 singleLine = true,
@@ -1066,7 +1417,7 @@ private fun SmsLoginContent(
             )
         }
         AppText(
-            text = "发送验证码前需要完成安全验证。验证码有效期与发送频率以服务端规则为准。",
+            text = stringResource(R.string.login_sms_captcha_hint),
             style = MaterialTheme.typography.bodySmall,
             color = AppContentColors.secondaryText()
         )
@@ -1076,7 +1427,7 @@ private fun SmsLoginContent(
                 enabled = code.length == 6 && !isLoading,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                AppText("登录")
+                AppText(stringResource(R.string.login_title))
             }
         } else {
             AppButton(
@@ -1084,7 +1435,7 @@ private fun SmsLoginContent(
                 enabled = phoneEligible && !isLoading,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                AppText("获取验证码")
+                AppText(stringResource(R.string.login_get_code))
             }
         }
     }
@@ -1128,15 +1479,16 @@ private fun PhoneRegionPickerSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            val searchRegionLabel = stringResource(R.string.login_search_region_hint)
             AppText(
-                text = "选择国家或地区",
+                text = stringResource(R.string.login_select_region_title),
                 style = MaterialTheme.typography.titleMedium,
             )
             AppOutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                labelText = "搜索名称或区号",
-                label = { AppText("搜索名称或区号") },
+                labelText = searchRegionLabel,
+                label = { AppText(searchRegionLabel) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().appSearchElasticPress(),
             )
@@ -1149,8 +1501,8 @@ private fun PhoneRegionPickerSheet(
                 if (common.isNotEmpty()) {
                     item {
                         AppText(
-                            text = "常用",
-                            style = MaterialTheme.typography.labelLarge,
+                            text = stringResource(R.string.login_region_common),
+                            style = com.android.purebilibili.core.ui.appSectionLabelTextStyle(),
                             color = AppContentColors.secondaryText(),
                             modifier = Modifier.padding(vertical = 4.dp),
                         )
@@ -1167,8 +1519,8 @@ private fun PhoneRegionPickerSheet(
                 if (others.isNotEmpty()) {
                     item {
                         AppText(
-                            text = "全部",
-                            style = MaterialTheme.typography.labelLarge,
+                            text = stringResource(R.string.login_region_all),
+                            style = com.android.purebilibili.core.ui.appSectionLabelTextStyle(),
                             color = AppContentColors.secondaryText(),
                             modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                         )
@@ -1185,7 +1537,7 @@ private fun PhoneRegionPickerSheet(
                 if (filtered.isEmpty()) {
                     item {
                         AppText(
-                            text = "无匹配地区",
+                            text = stringResource(R.string.login_region_empty),
                             style = MaterialTheme.typography.bodyMedium,
                             color = AppContentColors.secondaryText(),
                             modifier = Modifier.padding(vertical = 24.dp),
@@ -1235,7 +1587,7 @@ private fun PhoneRegionPickerRow(
             }
             if (selected) {
                 AppText(
-                    text = "已选",
+                    text = stringResource(R.string.login_region_selected),
                     style = MaterialTheme.typography.labelMedium,
                     color = AppContentColors.accent(),
                 )
@@ -1253,9 +1605,9 @@ private fun CookieImportContent(
     var cookieHeader by rememberSaveable { mutableStateOf("") }
     val isLoading = state is LoginState.Loading
 
-    LoginFormCard(title = "Cookie 导入", modifier = modifier) {
+    LoginFormCard(title = stringResource(R.string.login_method_cookie), modifier = modifier) {
         AppText(
-            text = "粘贴浏览器中的完整 Cookie 字符串。导入前会先验证账号，验证失败不会覆盖当前登录状态。",
+            text = stringResource(R.string.login_cookie_hint),
             style = MaterialTheme.typography.bodyMedium,
             color = AppContentColors.secondaryText()
         )
@@ -1273,7 +1625,7 @@ private fun CookieImportContent(
             enabled = cookieHeader.isNotBlank() && !isLoading,
             modifier = Modifier.fillMaxWidth()
         ) {
-            AppText("验证并导入")
+            AppText(stringResource(R.string.login_verify_and_import))
         }
     }
 }

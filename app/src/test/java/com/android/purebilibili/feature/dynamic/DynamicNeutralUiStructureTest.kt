@@ -23,17 +23,6 @@ class DynamicNeutralUiStructureTest {
     }
 
     @Test
-    fun `dynamic cards consume neutral surface values without vendor branching`() {
-        val source = File(sourceRoot, "components/DynamicComponents.kt").readText()
-
-        assertTrue(source.contains("rememberContentCardSurfaceSpec()"))
-        assertTrue(source.contains("AppSurfaceTokens.surfaceContainer()"))
-        assertTrue(source.contains("AppSurfaceTokens.surface()"))
-        assertTrue(source.contains("AppSurfaceTokens.divider()"))
-        assertFalse(source.contains("useMiuixTokens"))
-    }
-
-    @Test
     fun `dynamic overlays use neutral dialog and sheet entry points`() {
         val cardSource = File(sourceRoot, "components/DynamicCard.kt").readText()
         val commentSource = File(sourceRoot, "components/DynamicCommentSheet.kt").readText()
@@ -61,21 +50,18 @@ class DynamicNeutralUiStructureTest {
         val actionSource = File(sourceRoot, "components/ActionButton.kt").readText()
         val cardSource = File(sourceRoot, "components/DynamicCard.kt").readText()
 
-        assertTrue(actionSource.contains("rememberAppShareIcon()"))
-        assertTrue(actionSource.contains("Icons.Outlined.ChatBubbleOutline"))
         assertTrue(actionSource.contains("rememberAppLikeIcon()"))
         assertTrue(actionSource.contains("rememberAppLikeFilledIcon()"))
         assertFalse(cardSource.contains("icon = io.github.alexzhirkevich.cupertino"))
     }
 
     @Test
-    fun `dynamic native action buttons reserve width for complete labels`() {
+    fun `dynamic native action buttons reserve width and minimum touch targets`() {
         val actionSource = File(sourceRoot, "components/ActionButton.kt").readText()
 
         assertTrue(actionSource.contains("insideMargin = PaddingValues("))
         assertTrue(actionSource.contains("horizontal = AppSpacingTokens.Small"))
-        assertTrue(actionSource.contains("useFilledShell = !isComment && LocalAppUiStyle.current != AppUiStyle.MATERIAL3"))
-        assertTrue(actionSource.contains("if (isForward && LocalAppUiStyle.current == AppUiStyle.MIUIX)"))
+        assertTrue(actionSource.contains("AppChromeSizeTokens.MinimumTouchTarget"))
         assertFalse(actionSource.contains("FilledTonalButton("))
         assertFalse(actionSource.contains("shape = AppShapes.container(ContainerLevel.Card)"))
     }
@@ -85,9 +71,9 @@ class DynamicNeutralUiStructureTest {
         val cardSource = File(sourceRoot, "components/DynamicCard.kt").readText()
 
         assertTrue(cardSource.contains("AppWindowActionMenu("))
-        assertTrue(cardSource.contains("label = \"复制链接\""))
-        assertTrue(cardSource.contains("label = \"分享动态\""))
-        assertTrue(cardSource.contains("label = \"屏蔽该 UP 主\""))
+        assertTrue(cardSource.contains("label = stringResource(R.string.w11_copy_link)"))
+        assertTrue(cardSource.contains("label = stringResource(R.string.w11_share_dynamic)"))
+        assertTrue(cardSource.contains("label = stringResource(R.string.w11_block_this_up)"))
         assertFalse(cardSource.contains("AppDropdownMenu("))
         assertFalse(cardSource.contains("AppDropdownMenuItem("))
     }

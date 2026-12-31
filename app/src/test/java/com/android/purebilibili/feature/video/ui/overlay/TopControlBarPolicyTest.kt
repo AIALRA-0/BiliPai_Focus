@@ -6,9 +6,8 @@ import kotlin.test.assertTrue
 
 class TopControlBarPolicyTest {
     @Test
-    fun portraitInline_showsHomeAndPlayerActions() {
+    fun portraitInline_showsAudioAndCastWithoutTitleOrStatus() {
         val policy = resolveTopControlBarLayoutPolicy(isPortrait = true, isFullscreen = false)
-        assertTrue(policy.showHome)
         assertFalse(policy.showTitle)
         assertFalse(policy.showStatus)
         assertTrue(policy.showAudio)
@@ -20,7 +19,6 @@ class TopControlBarPolicyTest {
     @Test
     fun portraitFullscreen_showsTitleDanmakuAndSecondRowEngagement() {
         val policy = resolveTopControlBarLayoutPolicy(isPortrait = true, isFullscreen = true)
-        assertFalse(policy.showHome)
         assertTrue(policy.showTitle)
         assertFalse(policy.showStatus)
         assertFalse(policy.showAudio)
@@ -33,7 +31,6 @@ class TopControlBarPolicyTest {
     @Test
     fun landscapeInline_horizontalScreen_hidesTitleStatusAndEngagement() {
         val policy = resolveTopControlBarLayoutPolicy(isPortrait = false, isFullscreen = false)
-        assertTrue(policy.showHome)
         assertFalse(policy.showTitle)
         assertFalse(policy.showStatus)
         assertTrue(policy.showAudio)
@@ -43,13 +40,12 @@ class TopControlBarPolicyTest {
     }
 
     @Test
-    fun landscapeFullscreen_showsTitleStatusAndEngagementWithoutCastOrAudio() {
+    fun landscapeFullscreen_showsCastAlongsideOtherVideoActions() {
         val policy = resolveTopControlBarLayoutPolicy(isPortrait = false, isFullscreen = true)
-        assertTrue(policy.showHome)
         assertTrue(policy.showTitle)
         assertTrue(policy.showStatus)
-        assertFalse(policy.showAudio)
-        assertFalse(policy.showCast)
+        assertTrue(policy.showAudio)
+        assertTrue(policy.showCast)
         assertTrue(policy.showDanmakuActions)
         assertTrue(policy.showEngagement)
     }
@@ -105,5 +101,44 @@ class TopControlBarPolicyTest {
                 kotlin.test.assertEquals(expected, shouldPollTopControlBarBattery(visible, started))
             }
         }
+    }
+
+    @Test
+    fun fullscreenTopBarItemVisibility_appliesToSingleVideoPortraitFullscreenWithoutAffectingInlineOrSimplified() {
+        val visible = setOf(com.android.purebilibili.core.store.FullscreenTopBarItem.HOME)
+        // 单视频竖屏全屏与横屏全屏均使用完整顶栏（simplifiedPortrait = false），遵循全屏顶栏按钮显示配置。
+        assertTrue(
+            shouldShowFullscreenTopBarItem(
+                isFullscreen = true,
+                simplifiedPortrait = false,
+                item = com.android.purebilibili.core.store.FullscreenTopBarItem.HOME,
+                visibleTopBarItems = visible,
+            )
+        )
+        assertFalse(
+            shouldShowFullscreenTopBarItem(
+                isFullscreen = true,
+                simplifiedPortrait = false,
+                item = com.android.purebilibili.core.store.FullscreenTopBarItem.PIP,
+                visibleTopBarItems = visible,
+            )
+        )
+        // 非全屏与精简竖屏不受全屏顶栏按钮开关隐藏。
+        assertTrue(
+            shouldShowFullscreenTopBarItem(
+                isFullscreen = false,
+                simplifiedPortrait = false,
+                item = com.android.purebilibili.core.store.FullscreenTopBarItem.PIP,
+                visibleTopBarItems = visible,
+            )
+        )
+        assertTrue(
+            shouldShowFullscreenTopBarItem(
+                isFullscreen = true,
+                simplifiedPortrait = true,
+                item = com.android.purebilibili.core.store.FullscreenTopBarItem.PIP,
+                visibleTopBarItems = visible,
+            )
+        )
     }
 }

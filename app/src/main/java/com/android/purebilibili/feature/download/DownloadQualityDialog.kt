@@ -1,39 +1,54 @@
 package com.android.purebilibili.feature.download
 
-import com.android.purebilibili.core.ui.AppContentColors
-import com.android.purebilibili.core.ui.components.AppIcon
-import com.android.purebilibili.core.ui.AppSurfaceTokens
-import com.android.purebilibili.core.ui.components.AppSingleChoiceRow
-import com.android.purebilibili.core.ui.components.AppText
-import com.android.purebilibili.core.ui.AppSpacingTokens
-
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
-import androidx.compose.foundation.lazy.items
-//  Material Icons
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.rememberScrollState
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import com.android.purebilibili.core.ui.appContentDialogWidth
-import com.android.purebilibili.core.ui.components.AppCheckbox
-import com.android.purebilibili.core.ui.components.AppIconButton
-import com.android.purebilibili.core.ui.components.AppOutlinedButton
-import com.android.purebilibili.core.ui.components.AppSurface
-import com.android.purebilibili.core.ui.resolveAppContentDialogLayoutPolicy
-import com.android.purebilibili.core.ui.resolveAppContentDialogProperties
+import com.android.purebilibili.core.ui.AppAlertDialog
+import com.android.purebilibili.core.ui.AppContentColors
+import com.android.purebilibili.core.ui.AppDialogAction
 import com.android.purebilibili.core.ui.AppShapes
-import com.android.purebilibili.core.ui.AppPopupSurface
-import com.android.purebilibili.core.ui.AppPopupSurfaceType
+import com.android.purebilibili.core.ui.AppSpacingTokens
+import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.ContainerLevel
+import com.android.purebilibili.core.ui.components.AppSingleChoiceRow
+import com.android.purebilibili.core.ui.components.AppSurface
+import com.android.purebilibili.core.ui.components.AppText
+import com.android.purebilibili.core.ui.components.AppTextButton
+import com.android.purebilibili.core.ui.resolveAppContentDialogLayoutPolicy
+import kotlinx.coroutines.launch
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+
+internal fun requiresDownloadVipQuality(
+    qualityId: Int,
+    vipQualityIds: Set<Int> = emptySet(),
+): Boolean = qualityId > 0 && (qualityId in vipQualityIds || qualityId == 100 || qualityId >= 112)
+
+@Composable
+internal fun DownloadVipBadge(modifier: Modifier = Modifier) {
+    AppSurface(
+        color = MaterialTheme.colorScheme.tertiary,
+        shape = AppShapes.container(ContainerLevel.Tag),
+        modifier = modifier,
+    ) {
+        AppText(
+            text = stringResource(R.string.w9v_quality_requires_vip),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onTertiary,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
 
 /**
  *  下载画质选择对话框
@@ -44,87 +59,38 @@ fun DownloadQualityDialog(
     qualityOptions: List<Pair<Int, String>>,  // (qualityId, qualityLabel)
     currentQuality: Int,
     onQualitySelected: (Int, DownloadOptions) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    vipQualityIds: Set<Int>,
 ) {
-    var includeDanmaku by remember { mutableStateOf(true) }
-    val dialogLayout = remember { resolveAppContentDialogLayoutPolicy(maxWidthDp = 420) }
-    Dialog(
+    val preferences = rememberDownloadPreferenceState(qualityOptions, currentQuality) ?: return
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    AppAlertDialog(
         onDismissRequest = onDismiss,
-        properties = resolveAppContentDialogProperties(
-            usePlatformDefaultWidth = dialogLayout.usePlatformDefaultWidth,
-        ),
-    ) {
-        com.android.purebilibili.core.ui.ModalWindowBlurBehindEffect()
-        AppPopupSurface(
-            type = AppPopupSurfaceType.DIALOG,
-            modifier = Modifier.appContentDialogWidth(policy = dialogLayout),
-            shape = AppShapes.container(ContainerLevel.Card),
-            containerColor = MaterialTheme.colorScheme.surface,
-        ) {
-            Column(modifier = Modifier.padding(AppSpacingTokens.Large)) {
-                // 标题行
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AppText(
-                        text = "选择下载画质",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = AppContentColors.primaryText()
-                    )
-                    AppIconButton(onClick = onDismiss) {
-                        AppIcon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "取消",
-                            tint = AppContentColors.secondaryText()
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
-
-                // 视频标题
+        contentLayout = remember { resolveAppContentDialogLayoutPolicy(maxWidthDp = 420) },
+        title = { AppText(stringResource(R.string.w13_dl_choose_quality)) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            ) {
                 AppText(
                     text = title,
-                    style = MaterialTheme.typography.bodyMedium,
                     color = AppContentColors.secondaryText(),
-                    maxLines = 2
+                    maxLines = 2,
                 )
-
                 Spacer(modifier = Modifier.height(AppSpacingTokens.Large))
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(AppShapes.container(ContainerLevel.Chip))
-                        .clickable { includeDanmaku = !includeDanmaku }
-                        .padding(vertical = AppSpacingTokens.Small),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AppCheckbox(
-                        checked = includeDanmaku,
-                        onCheckedChange = { includeDanmaku = it }
-                    )
-                    AppText(
-                        text = "同时缓存弹幕",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = AppContentColors.primaryText()
-                    )
-                }
+                DownloadPreferenceControls(preferences, Modifier.fillMaxWidth())
 
                 Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
 
                 // 画质列表
                 qualityOptions.forEach { (qualityId, qualityLabel) ->
-                    val isSelected = qualityId == currentQuality
-                    val isVip = qualityLabel.contains("4K") || qualityLabel.contains("HDR") || qualityLabel.contains("杜比")
+                    val isSelected = qualityId == preferences.selectedQuality
 
                     AppSingleChoiceRow(
                         selected = isSelected,
                         onClick = {
-                            onQualitySelected(qualityId, DownloadOptions(includeDanmaku = includeDanmaku))
+                            preferences.selectedQuality = qualityId
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -134,37 +100,28 @@ fun DownloadQualityDialog(
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                 color = AppSurfaceTokens.onSurfaceContainerHigh()
                             )
-                            if (isVip) {
+                            if (requiresDownloadVipQuality(qualityId, vipQualityIds)) {
                                 Spacer(modifier = Modifier.width(AppSpacingTokens.Small))
-                                AppSurface(
-                                    color = MaterialTheme.colorScheme.tertiary,
-                                    shape = AppShapes.container(ContainerLevel.Tag)
-                                ) {
-                                    AppText(
-                                        text = "VIP",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onTertiary,
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                                    )
-                                }
+                                DownloadVipBadge()
                             }
                         }
                     }
                     Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
                 }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // 取消按钮
-                AppOutlinedButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = AppShapes.container(ContainerLevel.Chip)
-                ) {
-                    AppText("取消")
-                }
             }
-        }
-    }
+        },
+        confirmButton = {
+            AppDialogAction(
+                onClick = {
+                    scope.launch { preferences.confirm(context, onQualitySelected) }
+                },
+                enabled = !preferences.saving && qualityOptions.any { it.first == preferences.selectedQuality },
+            ) {
+                AppText(stringResource(R.string.w13_dl_add_to_queue))
+            }
+        },
+        dismissButton = {
+            AppDialogAction(onClick = onDismiss) { AppText(stringResource(R.string.w13_cancel)) }
+        },
+    )
 }

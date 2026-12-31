@@ -1,5 +1,6 @@
 package com.android.purebilibili.core.ui.wallpaper
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import android.graphics.drawable.Animatable
 import android.net.Uri
 import android.view.LayoutInflater
@@ -24,10 +25,11 @@ import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
+import com.android.purebilibili.core.player.withDynamicScheduling
+import com.android.purebilibili.feature.video.state.withCompactPreviewLoadControl
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil3.asDrawable
-import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.android.purebilibili.R
@@ -55,20 +57,12 @@ internal fun WallpaperMedia(
     onSourceSize: (IntSize) -> Unit = {},
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val coordinator = LocalWallpaperPlaybackCoordinator.current
     val lease = remember(uri) { Any() }
-    var foreground by remember(lifecycleOwner) {
-        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
-    }
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, _ ->
-            foreground = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    val eligible = foreground && playbackEnabled && LocalWindowInfo.current.isWindowFocused
+    val playbackGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
+        respectComponentMotion = false,
+    )
+    val eligible = playbackEnabled && playbackGate.active
     val sourceSize = remember(uri) { mutableStateOf(IntSize.Zero) }
     var loadState by remember(uri) { mutableStateOf(WallpaperMediaLoadState.LOADING) }
     val latestLoadCallback by rememberUpdatedState(onLoadState)
@@ -90,11 +84,17 @@ internal fun WallpaperMedia(
             Box(mediaModifier)
         } else if (resolvedVideo == true) {
             val player = remember(context, uri) {
-                ExoPlayer.Builder(context).build().apply {
-                    volume = 0f
-                    repeatMode = Player.REPEAT_MODE_ONE
-                    setMediaItem(MediaItem.fromUri(Uri.parse(uri)))
-                }
+                ExoPlayer.Builder(context)
+                    .withCompactPreviewLoadControl()
+                    .withDynamicScheduling()
+                    .build().apply {
+                        volume = 0f
+                        repeatMode = Player.REPEAT_MODE_ONE
+                        trackSelectionParameters = trackSelectionParameters.buildUpon()
+                            .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO, true)
+                            .build()
+                        setMediaItem(MediaItem.fromUri(Uri.parse(uri)))
+                    }
             }
             DisposableEffect(player) {
                 val listener = object : Player.Listener {
@@ -139,7 +139,17 @@ internal fun WallpaperMedia(
                         importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
                     }
                 },
-                update = { it.player = player },
+                update = { view ->
+                    view.player = player
+                    val expectedResizeMode = if (transformProvider == null) {
+                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    } else {
+                        AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                    if (view.resizeMode != expectedResizeMode) {
+                        view.resizeMode = expectedResizeMode
+                    }
+                },
                 onRelease = { it.player = null },
             )
         } else {
@@ -154,7 +164,7 @@ internal fun WallpaperMedia(
                     current?.stop()
                 }
             }
-            AsyncImage(
+            PageAwareAsyncImage(
                 model = imageModel,
                 contentDescription = null,
                 contentScale = if (transformProvider == null) ContentScale.Crop else ContentScale.Fit,
@@ -171,13 +181,14 @@ internal fun WallpaperMedia(
             )
         }
     }
+    val gatedModifier = modifier.then(playbackGate.modifier)
     if (transformProvider == null) {
-        media(modifier)
+        media(gatedModifier)
     } else {
         // Fit the full source inside a viewport-sized child, then transform its layer to
         // the shared crop rect. Never resize a TextureView to a giant zoomed bitmap size.
         // All gesture/state reads stay in the layer phase, outside composition and layout.
-        Box(modifier = modifier.clipToBounds()) {
+        Box(modifier = gatedModifier.clipToBounds()) {
             media(Modifier.fillMaxSize().graphicsLayer {
                 val source = sourceSize.value
                 val width = size.width.coerceAtLeast(1f)

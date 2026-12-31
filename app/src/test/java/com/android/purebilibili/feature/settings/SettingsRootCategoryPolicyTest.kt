@@ -2,13 +2,15 @@ package com.android.purebilibili.feature.settings
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 
 class SettingsRootCategoryPolicyTest {
 
     @Test
-    fun `mobile and tablet settings share eight direct category entries`() {
+    fun `mobile and tablet settings share the same root categories`() {
         val expected = listOf(
             SettingsRootCategory.APPEARANCE_THEME,
+            SettingsRootCategory.ANIMATION_HAPTICS,
             SettingsRootCategory.PLAYBACK_QUALITY,
             SettingsRootCategory.HOME_RECOMMENDATION,
             SettingsRootCategory.NAVIGATION_INTERACTION,
@@ -26,13 +28,15 @@ class SettingsRootCategoryPolicyTest {
     fun `root categories expose the agreed user facing titles`() {
         assertEquals(
             listOf(
-                "外观与动画",
+                "界面外观",
+                "动效与反馈",
                 "播放设置",
                 "首页与动态",
                 "导航布局",
                 "隐私与权限",
                 "下载与备份",
                 "插件中心",
+                "手柄控制",
                 "帮助与关于",
             ),
             resolveSettingsRootCategoryOrder().map { it.title },
@@ -58,8 +62,7 @@ class SettingsRootCategoryPolicyTest {
             resolveSettingsRootCategoryForSearchTarget(SettingsSearchTarget.INTERACTION_COMMENT),
         )
         assertEquals(
-            // 动画与触感页的导航父级是外观设置,搜索归属保持一致
-            SettingsRootCategory.APPEARANCE_THEME,
+            SettingsRootCategory.ANIMATION_HAPTICS,
             resolveSettingsRootCategoryForSearchTarget(SettingsSearchTarget.ANIMATION),
         )
         assertEquals(
@@ -69,6 +72,10 @@ class SettingsRootCategoryPolicyTest {
         assertEquals(
             SettingsRootCategory.PLUGINS_EXTENSIONS,
             resolveSettingsRootCategoryForSearchTarget(SettingsSearchTarget.PLUGINS),
+        )
+        assertEquals(
+            SettingsRootCategory.PLUGINS_EXTENSIONS,
+            resolveSettingsRootCategoryForSearchTarget(SettingsSearchTarget.GAMEPAD_CONTROL),
         )
         assertEquals(
             SettingsRootCategory.SYSTEM_ABOUT,
@@ -82,6 +89,8 @@ class SettingsRootCategoryPolicyTest {
             SettingsRootCategory.SYSTEM_ABOUT,
             resolveSettingsRootCategoryForSearchTarget(SettingsSearchTarget.EXPORT_LOGS),
         )
+        assertFalse(SettingsRootCategory.PLUGINS_EXTENSIONS.title.contains("Beta", ignoreCase = true))
+        assertFalse(SettingsRootCategory.PLUGINS_EXTENSIONS.subtitle.contains("Beta", ignoreCase = true))
     }
 
     @Suppress("DEPRECATION")

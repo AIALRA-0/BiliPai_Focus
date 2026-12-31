@@ -15,6 +15,21 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class BlurRenderEffectCacheTest {
     @Test
+    fun blurEffectCacheReusesAnUnchangedRadiusAndDropsTheEffectWhenCleared() {
+        val cache = BlurRenderEffectCache()
+        val original = cache.resolve(8f)
+        assertNotNull(original)
+        assertSame(original, cache.resolve(8f))
+        assertNotSame(original, cache.resolve(12f))
+        assertNull(cache.resolve(0f))
+        assertSame(original, cache.resolve(8f))
+        cache.clear()
+        val recreated = cache.resolve(8f)
+        assertNotNull(recreated)
+        assertNotSame(original, recreated)
+    }
+
+    @Test
     fun unchangedRadiusRetainsTheCurrentEffect() {
         val cache = BlurRenderEffectCache()
         val effect = cache.resolve(8f)
@@ -23,7 +38,7 @@ class BlurRenderEffectCacheTest {
     }
 
     @Test
-    fun radiusChangesReplaceTheSingleRetainedEffect() {
+    fun returningToAnEarlierRadiusReusesItsCachedEffect() {
         val cache = BlurRenderEffectCache()
         val first = cache.resolve(8f)
         val second = cache.resolve(16f)
@@ -34,7 +49,7 @@ class BlurRenderEffectCacheTest {
 
         val returned = cache.resolve(8f)
         assertNotNull(returned)
-        assertNotSame(first, returned)
+        assertSame(first, returned)
         assertNotSame(second, returned)
         assertSame(returned, cache.resolve(8f))
     }
@@ -48,6 +63,22 @@ class BlurRenderEffectCacheTest {
             assertNull(cache.resolve(radius))
         }
         assertSame(effect, cache.resolve(8f))
+    }
+
+    @Test
+    fun unboundedAndClampedTileModesCacheSeparately() {
+        val cache = BlurRenderEffectCache()
+        val clamped = cache.resolve(8f, unbounded = false)
+        val unbounded = cache.resolve(8f, unbounded = true)
+        assertNotNull(clamped)
+        assertNotNull(unbounded)
+        assertNotSame(clamped, unbounded)
+        assertSame(clamped, cache.resolve(8f, unbounded = false))
+        assertSame(unbounded, cache.resolve(8f, unbounded = true))
+        assertSame(
+            BlurRenderEffectCache.resolveShared(10f, unbounded = true),
+            BlurRenderEffectCache.resolveShared(10f, unbounded = true),
+        )
     }
 
     @Test

@@ -15,7 +15,6 @@ internal enum class SettingsBackTarget {
     RELEASE_DISCLAIMER_DIALOG,
     UPDATE_RESULT,
     CHANGELOG_RESULT,
-    BLOCKED_LIST,
 }
 
 internal data class SettingsBottomBarScrollState(
@@ -91,9 +90,7 @@ internal fun resolveSettingsBackTarget(
     showReleaseDisclaimerDialog: Boolean = false,
     showUpdateResult: Boolean = false,
     showChangelogResult: Boolean = false,
-    showBlockedList: Boolean = false,
 ): SettingsBackTarget = when {
-    showBlockedList -> SettingsBackTarget.BLOCKED_LIST
     showChangelogResult -> SettingsBackTarget.CHANGELOG_RESULT
     showUpdateResult -> SettingsBackTarget.UPDATE_RESULT
     showReleaseDisclaimerDialog -> SettingsBackTarget.RELEASE_DISCLAIMER_DIALOG

@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.android.bilipai.brandmotion"
-    compileSdk { version = release(37) { minorApiLevel = 0 } }
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
     defaultConfig { minSdk = 26 }
     buildFeatures { compose = true }
     compileOptions {
@@ -15,10 +15,13 @@ android {
     kotlin { jvmToolchain(21) }
 }
 
+composeCompiler {
+    stabilityConfigurationFiles.add(
+        rootProject.layout.projectDirectory.file("compose_stability.conf")
+    )
+}
+
 dependencies {
     api(platform(libs.androidx.compose.bom))
-    implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.ui:ui")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
-    implementation("com.airbnb.android:lottie-compose:6.7.1")
 }

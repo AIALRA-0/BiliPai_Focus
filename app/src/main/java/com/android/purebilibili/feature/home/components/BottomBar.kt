@@ -1,12 +1,17 @@
 // 文件路径: feature/home/components/BottomBar.kt
 package com.android.purebilibili.feature.home.components
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.android.purebilibili.core.ui.liquidglass.primitives.withGlassCorners
+import com.android.purebilibili.core.ui.liquidglass.primitives.drawGlassFrontRim
+
 import com.android.purebilibili.core.ui.animation.rememberLiquidIndicatorWobble
 import com.android.purebilibili.core.ui.animation.liquidWobbleScaleX
 import com.android.purebilibili.core.ui.animation.liquidWobbleScaleY
 
 
 import com.android.purebilibili.core.ui.AppContentColors
+import com.android.purebilibili.core.ui.AppInteractionColors
 
 import com.android.purebilibili.core.ui.resolveMatchedLiquidIndicatorHeightDp
 import com.android.purebilibili.core.ui.AppIconStyle
@@ -16,7 +21,6 @@ import com.android.purebilibili.core.ui.rememberResolvedAppIconStyle
 import com.android.purebilibili.core.ui.AppChromeSizeTokens
 import com.android.purebilibili.core.ui.AppBottomNavigationHost
 import com.android.purebilibili.core.ui.AppSpacingTokens
-import com.android.purebilibili.core.ui.motion.AppMotionTokens
 import com.android.purebilibili.core.ui.components.AppNavigationBar
 import com.android.purebilibili.core.ui.components.AppNavigationBarItem
 import com.android.purebilibili.core.ui.components.AppPlatformNavigationBar
@@ -31,8 +35,16 @@ import android.os.SystemClock
 import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -43,6 +55,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi // [新增]
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.border
@@ -53,6 +67,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuOpen
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.History
@@ -62,6 +77,7 @@ import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.WatchLater
 import androidx.compose.material.icons.outlined.CollectionsBookmark
@@ -77,10 +93,6 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.WatchLater
 import com.android.purebilibili.core.ui.components.AppIcon
-import com.android.purebilibili.core.ui.components.AppButton
-import com.android.purebilibili.core.ui.components.AppIconButton
-import com.android.purebilibili.core.ui.components.AppFilledIconButton
-import com.android.purebilibili.core.ui.components.AppIconButtonDefaults
 import com.android.purebilibili.core.ui.components.appSearchElasticPress
 import com.android.purebilibili.core.ui.components.appElasticPress
 import androidx.compose.material3.LocalContentColor
@@ -96,7 +108,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.TextButton
 import com.android.purebilibili.core.ui.components.AppText
-import com.android.purebilibili.core.ui.components.AppTextButton
 import com.android.purebilibili.core.ui.components.appTabularNumberTextStyle
 import com.android.purebilibili.core.ui.appTextStyleWithLineHeightStyle
 import androidx.compose.runtime.*
@@ -111,8 +122,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -120,7 +131,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer  //  晃动动画
@@ -128,6 +141,10 @@ import androidx.compose.ui.graphics.shadow.Shadow as ComposeShadow
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -140,6 +157,21 @@ import com.android.purebilibili.navigation.ScreenRoutes
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.collectLatest
 import com.android.purebilibili.core.ui.rememberDecorativeAnimationGate
+import com.android.purebilibili.core.ui.ProvideAppGlassPopupContentColors
+import com.android.purebilibili.core.ui.components.AppGlassMenu
+import com.android.purebilibili.core.ui.components.AppGlassMenuPlacement
+import com.android.purebilibili.core.ui.components.appGlassMenuAvailable
+import com.android.purebilibili.core.ui.performance.isLowBlurBudgetForced
+import com.android.purebilibili.core.ui.popup.PopupAnchorOverlap
+import com.android.purebilibili.core.ui.popup.resolveAppGlassSurfaceColor
+import com.android.purebilibili.core.util.Logger
+import com.android.purebilibili.feature.search.BOTTOM_SUGGEST_DIAG_TAG
+import com.android.purebilibili.feature.search.BottomBarSearchPanelViewModel
+import com.android.purebilibili.feature.search.SearchSuggestionList
+import com.android.purebilibili.feature.search.SearchSuggestionUiModel
+import com.android.purebilibili.feature.search.SearchSuggestionSurfaceMode
+import com.android.purebilibili.feature.search.resolveSearchSuggestionMenuPolicy
+import com.android.purebilibili.feature.search.resolveSearchSuggestionSurfaceMode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -198,33 +230,23 @@ import kotlin.math.sign
 import top.yukonga.miuix.kmp.blur.Backdrop as MiuixBackdrop
 import top.yukonga.miuix.kmp.blur.blur as miuixBlur
 import top.yukonga.miuix.kmp.blur.drawBackdrop as miuixDrawBackdrop
-import top.yukonga.miuix.kmp.blur.highlight.BloomStroke
-import top.yukonga.miuix.kmp.blur.highlight.Highlight as MiuixHighlight
-import top.yukonga.miuix.kmp.blur.highlight.LightPosition
-import top.yukonga.miuix.kmp.blur.highlight.LightSource
+import top.yukonga.miuix.kmp.material.EdgeLightSource
+import top.yukonga.miuix.kmp.material.EdgePeak
+import top.yukonga.miuix.kmp.material.EdgeStroke
+import com.android.purebilibili.core.ui.liquidglass.optical.drawGlassEdgeStroke
 import top.yukonga.miuix.kmp.blur.layerBackdrop as miuixLayerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop as rememberMiuixLayerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Search
+import com.android.purebilibili.core.ui.toCachedImageVector
+import top.yukonga.miuix.kmp.icon.symbol.Search
 import top.yukonga.miuix.kmp.basic.NavigationBarDefaults as MiuixNavigationBarDefaults
-private val iosIndicatorSpecular: MiuixHighlight = MiuixHighlight(
+private val iosIndicatorSpecular = EdgeStroke(
     width = AppSpacingTokens.Micro / 2,
-    alpha = 1f,
-    style = BloomStroke(
-        color = OpticalContrastPalette.Highlight.copy(alpha = 0.12f),
-        innerBlurRadius = AppSpacingTokens.Micro,
-        primaryLight = LightSource(
-            position = LightPosition(0.5f, -0.3f, -0.05f),
-            color = OpticalContrastPalette.Highlight,
-            intensity = 1f
-        ),
-        secondaryLight = LightSource(
-            position = LightPosition(0.5f, 0.8f, -0.5f),
-            color = OpticalContrastPalette.Highlight,
-            intensity = 0.4f
-        ),
-        dualPeak = true
-    )
+    bevel = AppSpacingTokens.Micro,
+    color = OpticalContrastPalette.Highlight.copy(alpha = 0.12f),
+    primary = EdgeLightSource(0.5f, -0.3f, -0.05f, OpticalContrastPalette.Highlight),
+    secondary = EdgeLightSource(0.5f, 0.8f, -0.5f, OpticalContrastPalette.Highlight, intensity = 0.4f),
+    peak = EdgePeak.Dual,
 )
 
 /**
@@ -252,7 +274,7 @@ enum class BottomNavItem(
         ScreenRoutes.Dynamic.route
     ),
     STORY(
-        "短视频",
+        "刷视频",
         R.string.bottom_nav_story,
         R.string.bottom_nav_story,
         emptyList(),
@@ -286,6 +308,20 @@ enum class BottomNavItem(
         listOf("收藏夹"),
         ScreenRoutes.Favorite.route
     ),
+    FAVORITE_SUBSCRIBED(
+        "合集订阅",
+        R.string.bottom_nav_favorite_subscribed,
+        R.string.bottom_nav_favorite_subscribed_desc,
+        listOf("订阅合集", "订阅收藏夹"),
+        ScreenRoutes.FavoriteSubscribed.route
+    ),
+    SUBSCRIPTIONS(
+        "订阅",
+        R.string.bottom_nav_subscriptions,
+        R.string.bottom_nav_subscriptions_desc,
+        listOf("订阅源", "RSS"),
+        ScreenRoutes.Subscriptions.route
+    ),
     LIVE(
         "直播",
         R.string.bottom_nav_live,
@@ -314,10 +350,6 @@ enum class BottomNavItem(
         listOf("插件中心"),
         ScreenRoutes.PluginsSettings.createRoute()
     )
-}
-
-private object BottomBarBackdropLayoutSpec {
-    const val FallbackBlurRadiusDp = 25f
 }
 
 @Composable
@@ -372,27 +404,6 @@ internal data class MaterialDockedBottomBarItemColors(
     val unselectedIconColor: Color,
     val unselectedTextColor: Color
 )
-
-private data class NativeBottomBarSelectionColors(
-    val container: Color,
-    val content: Color,
-)
-
-/** 原生底栏选中态绑定当前主色，避免独立的次级色角色让指示器回到灰色。 */
-@Composable
-private fun rememberNativeBottomBarSelectionColors(): NativeBottomBarSelectionColors {
-    val accent = AppContentColors.accent()
-    val surface = AppSurfaceTokens.chromeBackground()
-    return remember(accent, surface) {
-        val container = com.android.purebilibili.core.theme.opaqueCompositeOver(
-            accent.copy(alpha = 0.14f), surface,
-        )
-        NativeBottomBarSelectionColors(
-            container = container,
-            content = com.android.purebilibili.core.theme.resolveCustomSelectionContentColor(accent, container),
-        )
-    }
-}
 
 internal fun resolveMaterialDockedBottomBarItemColors(
     themePrimary: Color,
@@ -570,6 +581,36 @@ internal fun resolveBiliPaiBottomBarSearchFieldExpanded(
     return searchExpanded && searchLayoutMode == BottomBarSearchLayoutMode.HOME_AND_SEARCH
 }
 
+/**
+ * 「底栏搜索联想」开启后，点底栏搜索必须在原位展开胶囊输入框，而不是跳搜索页。
+ *
+ * 真机日志佐证：旧逻辑在默认 FULL_DOCK 模式下让点击走 `onSearchClick()` 进入
+ * SearchScreen，输入发生在搜索页顶层输入框，底栏胶囊从未进入输入态，
+ * 因此 BottomSuggestDiag 的 input/gate/path 链路一条都不会出现。
+ */
+internal fun resolveBottomBarSearchExpansionOverrideOnSuggestionClick(
+    suggestionEnabled: Boolean,
+    currentItem: BottomNavItem,
+    searchEnabled: Boolean,
+): BottomBarSearchExpansionOverride? = if (
+    suggestionEnabled && searchEnabled && currentItem == BottomNavItem.HOME
+) {
+    BottomBarSearchExpansionOverride.EXPANDED
+} else {
+    null
+}
+
+/**
+ * 视觉展开态：布局模式原有判据之外，联想开关开启时真实输入展开态也要展开输入框。
+ * FULL_DOCK 默认不会把胶囊变成输入框，单靠 [resolveBottomBarSuggestionGateExpanded]
+ * 只放开数据门控，用户仍然看不到可输入的胶囊。
+ */
+internal fun resolveBottomBarInlineSearchFieldExpanded(
+    layoutAwareExpanded: Boolean,
+    inlineSuggestionActive: Boolean,
+    effectiveExpanded: Boolean,
+): Boolean = layoutAwareExpanded || (inlineSuggestionActive && effectiveExpanded)
+
 internal fun resolveBiliPaiBottomBarSearchLayout(
     containerWidth: Dp,
     itemCount: Int,
@@ -578,7 +619,9 @@ internal fun resolveBiliPaiBottomBarSearchLayout(
     searchExpanded: Boolean,
     labelMode: Int = 0,
     cornerRadius: Dp = AppSpacingTokens.DoubleExtraLarge,
-    searchLayoutMode: BottomBarSearchLayoutMode = BottomBarSearchLayoutMode.FULL_DOCK
+    searchLayoutMode: BottomBarSearchLayoutMode = BottomBarSearchLayoutMode.FULL_DOCK,
+    /** 联想开关开启时，FULL_DOCK 也需要给原位展开的输入框分配展开宽度。 */
+    forceExpandedSearchWidth: Boolean = false
 ): BiliPaiBottomBarSearchLayout {
     val baseDockWidth = resolveBiliPaiFloatingBottomBarWidth(
         containerWidth = containerWidth,
@@ -614,7 +657,8 @@ internal fun resolveBiliPaiBottomBarSearchLayout(
         )
     )
     val useCompactLayout = searchLayoutMode == BottomBarSearchLayoutMode.HOME_AND_SEARCH
-    val targetSearchWidth = if (useCompactLayout && searchExpanded) {
+    val useExpandedSearchWidth = searchExpanded && (useCompactLayout || forceExpandedSearchWidth)
+    val targetSearchWidth = if (useExpandedSearchWidth) {
         expandedSearchWidth
     } else {
         collapsedSearchWidth
@@ -656,7 +700,7 @@ internal fun resolveBiliPaiBottomBarDockHeight(
 ): Dp {
     // 联动宿主与内层原生导航共用此行高，避免父级仍按旧胶囊高度约束图文。
     return if (nativeMiuixNavigation && !hasUiSkinDecoration) {
-        MiuixNavigationBarDefaults.ItemHeight
+        52.dp
     } else if (hasUiSkinDecoration) {
         // Search width changes must not compress the skin's icon/label stack.
         resolveBottomBarSkinDockHeight()
@@ -804,8 +848,12 @@ internal fun shouldResetBottomBarSearchExpansionOverride(
     currentItem: BottomNavItem,
     bottomBarSearchEnabled: Boolean,
     shouldAutoExpand: Boolean,
-    isPastTopThreshold: Boolean
+    isPastTopThreshold: Boolean,
+    inlineSuggestionActive: Boolean = false
 ): Boolean {
+    // 联想开关开启且用户主动点开内联胶囊时，不能被滚动阈值重置回 FOLLOW_AUTO，
+    // 否则下滑后点按会瞬间收起，输入框和联想框都来不及出现。
+    if (inlineSuggestionActive) return false
     return !bottomBarSearchEnabled ||
         currentItem != BottomNavItem.HOME ||
         (currentItem == BottomNavItem.HOME && !shouldAutoExpand && isPastTopThreshold)
@@ -837,6 +885,58 @@ internal fun shouldDismissBottomBarSearchImeOnScroll(
     isScrolling: Boolean,
     isSearchExpanded: Boolean
 ): Boolean = isScrolling && isSearchExpanded
+
+/** 胶囊上沿到联想框下沿的间距。 */
+internal val BottomBarSuggestionGap = 12.dp
+
+/**
+ * 联想框显示条件：开关开启 + 胶囊展开 + 有输入 + 未被用户关闭。
+ * 与联想数据加载解耦，便于开关关闭时完全不弹。
+ */
+internal fun shouldShowBottomBarSuggestions(
+    suggestionEnabled: Boolean,
+    expanded: Boolean,
+    query: String,
+    dismissed: Boolean,
+): Boolean = suggestionEnabled && expanded && query.isNotBlank() && !dismissed
+
+/**
+ * 联想显示用的“展开”判据只能认胶囊真实输入展开态（effectiveExpanded）。
+ *
+ * 历史 bug：调用点把 visualSearchExpanded 传给联想门控，而 visualSearchExpanded
+ * 还额外要求 searchLayoutMode == HOME_AND_SEARCH；FULL_DOCK（默认模式）下即使
+ * 胶囊已展开、正在输入，联想显示判据也恒为 false，真机表现为“能输入但上方
+ * 永远不弹联想”。[searchLayoutMode] 保留为显式策略契约，便于单测逐模式覆盖。
+ */
+@Suppress("UNUSED_PARAMETER")
+internal fun resolveBottomBarSuggestionGateExpanded(
+    effectiveExpanded: Boolean,
+    searchLayoutMode: BottomBarSearchLayoutMode,
+): Boolean = effectiveExpanded
+
+/**
+ * 同窗菜单按 ANCHOR_END 定位：x = anchor.right - width，y = anchor.top - overlap。
+ * 注意 y 是弹窗「上沿」，要让弹窗下沿悬于胶囊上方，必须减去弹窗高度：
+ *   anchor.top - overlap + popupHeight = capsule.top - gap
+ * 实际内容高度由宿主按 maxHeight 收紧，取 maxHeight 作为上界可保证任何内容量
+ * 都不会向下盖住胶囊；内容不足时弹窗下沿离胶囊更远一点。
+ */
+internal fun resolveBottomBarSuggestionAnchor(
+    capsuleLeft: Float,
+    capsuleTop: Float,
+    capsuleRight: Float,
+    gapPx: Float,
+    overlapPx: Float,
+    popupHeightPx: Float,
+): Rect {
+    val anchorTop = capsuleTop - gapPx + overlapPx - popupHeightPx
+    return Rect(
+        left = capsuleLeft,
+        top = anchorTop,
+        right = capsuleRight,
+        bottom = anchorTop,
+    )
+}
 
 internal fun shouldRenderBottomBarRefractionCapture(
     glassEnabled: Boolean,
@@ -1049,6 +1149,7 @@ internal fun Modifier.biliPaiMiuixFloatingDockSurface(
     liquidGlassPreset: BottomBarLiquidGlassPreset = BottomBarLiquidGlassPreset.BILIPAI_TUNED,
     isScrolling: Boolean = false,
     materialScrollProgress: Float = 0f,
+    materialScrollProgressProvider: (() -> Float)? = null,
     materialMotionProgress: Float = 0f,
     interactionState: com.android.purebilibili.core.ui.components.AppElasticPressState? = null,
     materialPressProgress: Float = 0f,
@@ -1102,53 +1203,69 @@ internal fun Modifier.biliPaiMiuixFloatingDockSurface(
 
     // Keep optical callbacks stable when navigation or unrelated rim animation
     // recomposes chrome. Each callback is keyed only by the inputs it draws.
-    val backdropShape = remember(shape) { { shape } }
+    val qualityTierState = com.android.purebilibili.core.ui.liquidglass.policy.LocalGlassQualityTier.current
+    val shellShape = remember(shape, renderGlassEffects) {
+        if (renderGlassEffects) shape.withGlassCorners() else shape
+    }
+    val backdropShape = remember(shellShape) { { shellShape } }
     val backdropEffects = remember(
         materialBlur, renderGlassEffects, blurEnabled, blurRadius, drawShellLens, inheritShellOptics,
         effectiveShellLensIntensity, materialSpec.vibrancy, materialSpec.blurRadiusDp,
         materialSpec.shellRefractionHeightDp, materialSpec.shellRefractionAmountDp,
-        materialSpec.shellChromaticAberration, liquidGlassTuning.saturation,
+        materialSpec.shellChromaticAberration, liquidGlassTuning.saturation, qualityTierState,
     ) {
         val block: top.yukonga.miuix.kmp.blur.BackdropEffectScope.() -> Unit = {
             if (renderGlassEffects) {
-                val resolvedShellRefractionAmountDp = if (drawShellLens) {
-                    materialSpec.shellRefractionAmountDp *
-                        effectiveShellLensIntensity
-                } else {
-                    0f
-                }
-                padding = maxOf(
-                    padding,
-                    resolveFloatingDockEffectPaddingDp(
-                        refractionAmountDp = resolvedShellRefractionAmountDp,
-                        pressBloomDp = AppSpacingTokens.Large.value,
-                    ).dp.toPx(),
-                )
-                if (materialSpec.vibrancy && !inheritShellOptics) {
-                    miuixVibrancy(liquidGlassTuning.saturation)
-                }
-                if (!inheritShellOptics) {
-                    val resolvedBlurRadius =
-                        materialSpec.blurRadiusDp?.dp ?: AppSpacingTokens.ExtraSmall
-                    materialBlur(resolvedBlurRadius.toPx())
-                }
-                if (
-                    drawShellLens &&
-                    effectiveShellLensIntensity > 0f &&
-                    materialSpec.shellRefractionHeightDp > 0f &&
-                    materialSpec.shellRefractionAmountDp > 0f
-                ) {
-                    miuixLens(
-                        refractionHeight = (
-                            materialSpec.shellRefractionHeightDp *
-                                effectiveShellLensIntensity
-                            ).dp.toPx(),
-                        refractionAmount = (
-                            materialSpec.shellRefractionAmountDp *
-                                effectiveShellLensIntensity
-                            ).dp.toPx(),
-                        chromaticAberration = materialSpec.shellChromaticAberration
+                val tier = qualityTierState.value
+                if (tier.allowsRealtimeBackdrop) {
+                    val allowLens = drawShellLens && tier.allowsRefraction
+                    val resolvedShellRefractionAmountDp = if (allowLens) {
+                        materialSpec.shellRefractionAmountDp *
+                            effectiveShellLensIntensity
+                    } else {
+                        0f
+                    }
+                    padding = maxOf(
+                        padding,
+                        resolveFloatingDockEffectPaddingDp(
+                            refractionAmountDp = resolvedShellRefractionAmountDp,
+                            pressBloomDp = AppSpacingTokens.Large.value,
+                        ).dp.toPx(),
                     )
+                    if (materialSpec.vibrancy && !inheritShellOptics) {
+                        miuixVibrancy(liquidGlassTuning.saturation)
+                    }
+                    if (!inheritShellOptics) {
+                        val blurScale = when (tier) {
+                            com.android.purebilibili.core.ui.liquidglass.policy.GlassQualityTier.T3_FULL -> 1f
+                            com.android.purebilibili.core.ui.liquidglass.policy.GlassQualityTier.T2_FAST -> 0.9f
+                            com.android.purebilibili.core.ui.liquidglass.policy.GlassQualityTier.T1_LIGHT -> 0.65f
+                            com.android.purebilibili.core.ui.liquidglass.policy.GlassQualityTier.T0_SAFE -> 0f
+                        }
+                        val resolvedBlurRadius =
+                            materialSpec.blurRadiusDp?.dp ?: AppSpacingTokens.ExtraSmall
+                        materialBlur(resolvedBlurRadius.toPx() * blurScale)
+                    }
+                    if (
+                        allowLens &&
+                        effectiveShellLensIntensity > 0f &&
+                        materialSpec.shellRefractionHeightDp > 0f &&
+                        materialSpec.shellRefractionAmountDp > 0f
+                    ) {
+                        miuixLens(
+                            refractionHeight = (
+                                materialSpec.shellRefractionHeightDp *
+                                    effectiveShellLensIntensity
+                                ).dp.toPx(),
+                            refractionAmount = (
+                                materialSpec.shellRefractionAmountDp *
+                                    effectiveShellLensIntensity
+                                ).dp.toPx(),
+                            chromaticAberration = if (tier.allowsDispersion) {
+                                materialSpec.shellChromaticAberration
+                            } else 0f,
+                        )
+                    }
                 }
             } else if (blurEnabled) {
                 val resolvedBlurRadius = maxOf(blurRadius, 25.dp)
@@ -1158,18 +1275,17 @@ internal fun Modifier.biliPaiMiuixFloatingDockSurface(
         }
         block
     }
-    val backdropHighlight = remember(
-        baseHighlight, renderGlassEffects, materialSpec.highlightWidthScale, effectiveShellLensIntensity,
+    val drawBackdropRim = remember(
+        baseHighlight, renderGlassEffects, materialSpec.highlightWidthScale, effectiveShellLensIntensity, backdropShape,
     ) {
-        val block: top.yukonga.miuix.kmp.blur.BackdropEffectScope.() -> MiuixHighlight? = {
-            baseHighlight?.value?.copy(
-                alpha = if (renderGlassEffects) {
-                    0.75f * materialSpec.highlightWidthScale *
-                        effectiveShellLensIntensity
-                } else {
-                    0f
-                }
-            )
+        val block: DrawScope.() -> Unit = {
+            if (renderGlassEffects && baseHighlight != null) {
+                drawGlassEdgeStroke(
+                    backdropShape(),
+                    baseHighlight.value,
+                    0.75f * materialSpec.highlightWidthScale * effectiveShellLensIntensity,
+                )
+            }
         }
         block
     }
@@ -1215,7 +1331,7 @@ internal fun Modifier.biliPaiMiuixFloatingDockSurface(
             if (hasHazeBlur) {
                 Modifier.unifiedBlur(
                     hazeState = hazeState,
-                    shape = shape,
+                    shape = shellShape,
                     surfaceType = BlurSurfaceType.BOTTOM_BAR,
                     motionTier = motionTier,
                     isScrolling = false,
@@ -1230,7 +1346,7 @@ internal fun Modifier.biliPaiMiuixFloatingDockSurface(
             if (hasBackdrop) {
                 this
                     .dropShadow(
-                        shape = shape,
+                        shape = shellShape,
                         shadow = ComposeShadow(
                             radius = AppSpacingTokens.Small + AppSpacingTokens.Micro,
                             color = OpticalContrastPalette.Shadow,
@@ -1242,14 +1358,22 @@ internal fun Modifier.biliPaiMiuixFloatingDockSurface(
                         backdrop = samplingBackdrop,
                         shape = backdropShape,
                         effects = backdropEffects,
-                        highlight = backdropHighlight,
                         layerBlock = backdropLayer,
                         onDrawSurface = backdropSurface
                     )
+                    .drawGlassFrontRim(drawBackdropRim)
                     .run {
                         val innerRimGlow = materialSpec.innerRimGlow
                         if (renderGlassEffects && innerRimGlow != null) {
-                            miuixInnerShadow(shape = shape) {
+                            miuixInnerShadow(shape = shellShape) {
+                                val resolvedAlpha = if (
+                                    materialScrollProgressProvider != null &&
+                                    liquidGlassPreset == BottomBarLiquidGlassPreset.IOS26_REFINED
+                                ) {
+                                    lerp(0.09f, 0.16f, materialScrollProgressProvider().coerceIn(0f, 1f))
+                                } else {
+                                    innerRimGlow.alpha
+                                }
                                 MiuixInnerShadow(
                                     radius = innerRimGlow.radiusDp.dp,
                                     color = if (isDarkTheme) {
@@ -1257,7 +1381,7 @@ internal fun Modifier.biliPaiMiuixFloatingDockSurface(
                                     } else {
                                         OpticalContrastPalette.Shadow
                                     },
-                                    alpha = innerRimGlow.alpha
+                                    alpha = resolvedAlpha
                                 )
                             }
                         } else {
@@ -1267,7 +1391,7 @@ internal fun Modifier.biliPaiMiuixFloatingDockSurface(
             } else if (hasHazeBlur) {
                 this
                     .dropShadow(
-                        shape = shape,
+                        shape = shellShape,
                         shadow = ComposeShadow(
                             radius = AppSpacingTokens.Small + AppSpacingTokens.Micro,
                             color = OpticalContrastPalette.Shadow,
@@ -1275,21 +1399,21 @@ internal fun Modifier.biliPaiMiuixFloatingDockSurface(
                                 materialSpec.shadowAlphaScale
                         )
                     )
-                    .background(containerColor.copy(alpha = 0.65f), shape)
+                    .background(containerColor.copy(alpha = 0.65f), shellShape)
             } else {
                 this
                     .dropShadow(
-                        shape = shape,
+                        shape = shellShape,
                         shadow = ComposeShadow(
                             radius = AppSpacingTokens.Small + AppSpacingTokens.Micro,
                             color = OpticalContrastPalette.Shadow,
                             alpha = if (isDarkTheme) 0.2f else 0.12f
                         )
                     )
-                    .background(containerColor.copy(alpha = 1f), shape)
+                    .background(containerColor.copy(alpha = 1f), shellShape)
             }
         }
-        .clip(shape)
+        .clip(shellShape)
 }
 
 internal fun resolveAndroidNativeIndicatorSpec(
@@ -1331,8 +1455,23 @@ internal data class BottomBarSkinContentColors(
 
 internal fun resolveFloatingBottomBarLabelColor(
     contentColor: Color,
-    hasSkinArtwork: Boolean,
-): Color = if (hasSkinArtwork) OpticalContrastPalette.Highlight else contentColor
+    @Suppress("UNUSED_PARAMETER") hasSkinArtwork: Boolean,
+): Color = contentColor
+
+internal fun resolveEffectiveSkinBackdropReferenceColor(
+    skinTrimTint: Color?,
+    sampledTailLuminance: Float?,
+): Color? {
+    if (sampledTailLuminance != null) {
+        val neutralSample = Color(sampledTailLuminance, sampledTailLuminance, sampledTailLuminance, 1f)
+        return if (skinTrimTint != null && skinTrimTint != Color.Unspecified) {
+            lerpColor(neutralSample, skinTrimTint.copy(alpha = 1f), 0.22f)
+        } else {
+            neutralSample
+        }
+    }
+    return skinTrimTint?.takeUnless { it == Color.Unspecified }
+}
 
 internal fun resolveBottomBarSkinContentColors(
     selectedColor: Color,
@@ -1741,15 +1880,19 @@ internal fun resolveBottomBarIndicatorLayerTransform(
 @Composable
 internal fun rememberBottomBarIndicatorDragScaleProgress(
     isDragging: Boolean
-): Float {
+): androidx.compose.runtime.State<Float> {
     val progress = remember { Animatable(0f) }
     LaunchedEffect(isDragging) {
         progress.animateTo(
             targetValue = if (isDragging) 1f else 0f,
-            animationSpec = AppMotionTokens.floatingDockIndicatorProgressSpring()
+            animationSpec = spring(
+                dampingRatio = 0.6f,
+                stiffness = 250f,
+                visibilityThreshold = 0.001f
+            )
         )
     }
-    return progress.value
+    return progress.asState()
 }
 
 /**
@@ -1764,7 +1907,7 @@ internal fun rememberBottomBarIndicatorDragScaleProgress(
 internal fun rememberBottomBarIndicatorLayerScaleTransform(
     active: Boolean,
     target: Float = BOTTOM_BAR_INDICATOR_DRAG_SCALE_TARGET
-): BottomBarIndicatorLayerTransform {
+): androidx.compose.runtime.State<BottomBarIndicatorLayerTransform> {
     val scaleX = remember { Animatable(1f) }
     val scaleY = remember { Animatable(1f) }
     LaunchedEffect(active, target) {
@@ -1772,7 +1915,9 @@ internal fun rememberBottomBarIndicatorLayerScaleTransform(
         launch { scaleX.animateTo(resolvedTarget, com.android.purebilibili.core.ui.animation.LiquidIndicatorMotion.scaleXSpec()) }
         launch { scaleY.animateTo(resolvedTarget, com.android.purebilibili.core.ui.animation.LiquidIndicatorMotion.scaleYSpec()) }
     }
-    return BottomBarIndicatorLayerTransform(scaleX = scaleX.value, scaleY = scaleY.value)
+    return remember(scaleX, scaleY) {
+        derivedStateOf { BottomBarIndicatorLayerTransform(scaleX = scaleX.value, scaleY = scaleY.value) }
+    }
 }
 
 internal fun resolveBottomBarVisualIndicatorPosition(
@@ -2203,6 +2348,7 @@ fun FrostedBottomBar(
     onDynamicDoubleTap: () -> Unit = {},
     onSearchClick: () -> Unit = {},
     onSearchKeywordSubmit: (String) -> Unit = {},
+    bottomBarSearchSuggestionEnabled: Boolean = false,
     searchLaunchKey: Int = 0,
     onSearchLaunchTransitionFinished: (Int) -> Unit = {},
     visibleItems: List<BottomNavItem> = listOf(
@@ -2231,7 +2377,12 @@ fun FrostedBottomBar(
     linkedDockPhase: LinkedDockPhase? = null,
     onLinkedDockPhaseChange: ((LinkedDockPhase) -> Unit)? = null,
     isTopLevelDestination: Boolean = true,
+    isSearchSelected: Boolean = false,
     animateNowPlayingPresence: Boolean = true,
+    phoneDockPlacement: com.android.purebilibili.core.store.navigation.PhoneDockPlacement =
+        com.android.purebilibili.core.store.navigation.PhoneDockPlacement.Horizontal,
+    dockInteractive: Boolean = true,
+    hasIndependentSideDockPlayback: Boolean = false,
 ) {
     val foldPosture = com.android.purebilibili.core.util.LocalAppWindowAdaptiveInfo.current.posture
     val forceBottomNavigation = foldPosture == com.android.purebilibili.core.util.AppFoldPosture.Tabletop
@@ -2263,10 +2414,10 @@ fun FrostedBottomBar(
                     lastHomeClickMs = 0L
                     onHomeDoubleTap()
                 }
-                HomeSideBarClickAction.NAVIGATE -> onItemClick(item)
-            }
-            if (item == BottomNavItem.HOME) {
-                lastHomeClickMs = nowMs
+                HomeSideBarClickAction.NAVIGATE -> {
+                    lastHomeClickMs = if (item == BottomNavItem.HOME) nowMs else 0L
+                    onItemClick(item)
+                }
             }
             if (item == BottomNavItem.DYNAMIC) {
                 lastDynamicClickMs = nowMs
@@ -2274,9 +2425,54 @@ fun FrostedBottomBar(
         }
     }
     ProvideBottomBarSkinMotion(uiSkinDecoration) {
+        val renderVerticalDock: @Composable (SharedFloatingBottomBarIconStyle, Boolean) -> Unit =
+            { iconStyle, sharedLiquidGlassEnabled ->
+                VerticalPhoneDock(
+                    placement = phoneDockPlacement,
+                    currentItem = currentItem,
+                    onItemClick = resolvedItemClick,
+                    onSearchClick = onSearchClick,
+                    onSearchKeywordSubmit = onSearchKeywordSubmit,
+                    visibleItems = visibleItems,
+                    itemLabels = itemLabels,
+                    itemColorIndices = itemColorIndices,
+                    dynamicUnreadCount = dynamicUnreadCount,
+                    homeSettings = homeSettings,
+                    labelMode = labelMode,
+                    iconStyle = iconStyle,
+                    sharedLiquidGlassEnabled = sharedLiquidGlassEnabled,
+                    uiSkinDecoration = uiSkinDecoration,
+                    isSearchSelected = isSearchSelected,
+                    interactive = dockInteractive,
+                    isTopLevelDestination = isTopLevelDestination,
+                    nowPlayingContent = nowPlayingContent,
+                    hasIndependentPlayback = hasIndependentSideDockPlayback,
+                    animateNowPlayingPresence = animateNowPlayingPresence,
+                    collapseLinkedDock = collapseLinkedDock,
+                    linkedDockPhase = linkedDockPhase,
+                    onLinkedDockPhaseChange = onLinkedDockPhaseChange,
+                    indicatorPositionProvider = indicatorPositionProvider,
+                    isPagerScrollInProgressProvider = isPagerScrollInProgressProvider ?: { false },
+                    isPagerDraggingProvider = isPagerDraggingProvider,
+                    pagerTargetPositionProvider = pagerTargetPositionProvider,
+                    isPagerNavigatingProvider = isPagerNavigatingProvider,
+                    motionTier = motionTier,
+                    forceLowBlurBudget = forceLowBlurBudget,
+                    backdrop = miuixBackdrop,
+                    hazeState = hazeState,
+                    modifier = modifier,
+                )
+            }
         AppBottomNavigationHost(
             androidNativeLiquidGlassEnabled = homeSettings.bottomDockGlassEnabled,
             materialContent = { policy ->
+                if (phoneDockPlacement != com.android.purebilibili.core.store.navigation.PhoneDockPlacement.Horizontal) {
+                    renderVerticalDock(
+                        SharedFloatingBottomBarIconStyle.MATERIAL,
+                        policy.liquidGlassEnabled,
+                    )
+                    return@AppBottomNavigationHost
+                }
                 MaterialBottomBar(
                     currentItem = currentItem,
                     nowPlayingContent = nowPlayingContent,
@@ -2295,6 +2491,7 @@ fun FrostedBottomBar(
                     homeSettings = homeSettings,
                     onSearchClick = onSearchClick,
                     onSearchKeywordSubmit = onSearchKeywordSubmit,
+                    bottomBarSearchSuggestionEnabled = bottomBarSearchSuggestionEnabled,
                     motionTier = motionTier,
                     isTransitionRunning = isTransitionRunning,
                     forceLowBlurBudget = forceLowBlurBudget,
@@ -2310,10 +2507,18 @@ fun FrostedBottomBar(
                     linkedDockPhase = linkedDockPhase,
                     onLinkedDockPhaseChange = onLinkedDockPhaseChange,
                     isTopLevelDestination = isTopLevelDestination,
+                    isSearchSelected = isSearchSelected,
                     animateNowPlayingPresence = animateNowPlayingPresence,
                 )
             },
             platformContent = { policy ->
+                if (phoneDockPlacement != com.android.purebilibili.core.store.navigation.PhoneDockPlacement.Horizontal) {
+                    renderVerticalDock(
+                        SharedFloatingBottomBarIconStyle.MIUIX,
+                        policy.liquidGlassEnabled,
+                    )
+                    return@AppBottomNavigationHost
+                }
                 MiuixBottomBar(
                     currentItem = currentItem,
                     nowPlayingContent = nowPlayingContent,
@@ -2332,6 +2537,7 @@ fun FrostedBottomBar(
                     homeSettings = homeSettings,
                     onSearchClick = onSearchClick,
                     onSearchKeywordSubmit = onSearchKeywordSubmit,
+                    bottomBarSearchSuggestionEnabled = bottomBarSearchSuggestionEnabled,
                     searchLaunchKey = searchLaunchKey,
                     onSearchLaunchTransitionFinished = onSearchLaunchTransitionFinished,
                     motionTier = motionTier,
@@ -2349,6 +2555,7 @@ fun FrostedBottomBar(
                     linkedDockPhase = linkedDockPhase,
                     onLinkedDockPhaseChange = onLinkedDockPhaseChange,
                     isTopLevelDestination = isTopLevelDestination,
+                    isSearchSelected = isSearchSelected,
                     animateNowPlayingPresence = animateNowPlayingPresence,
                 )
             },
@@ -2375,6 +2582,7 @@ private fun MaterialBottomBar(
     homeSettings: com.android.purebilibili.core.store.HomeSettings,
     onSearchClick: () -> Unit,
     onSearchKeywordSubmit: (String) -> Unit,
+    bottomBarSearchSuggestionEnabled: Boolean = false,
     searchLaunchKey: Int = 0,
     onSearchLaunchTransitionFinished: (Int) -> Unit = {},
     motionTier: MotionTier,
@@ -2392,6 +2600,7 @@ private fun MaterialBottomBar(
     linkedDockPhase: LinkedDockPhase? = null,
     onLinkedDockPhaseChange: ((LinkedDockPhase) -> Unit)? = null,
     isTopLevelDestination: Boolean = true,
+    isSearchSelected: Boolean = false,
     animateNowPlayingPresence: Boolean = true,
 ) {
     val haptic = rememberHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.NAVIGATION)
@@ -2453,11 +2662,16 @@ private fun MaterialBottomBar(
             blurIntensity = blurIntensity
         )
     }
-    val nativeSelectionColors = rememberNativeBottomBarSelectionColors()
+    val nativeSelectionColors = AppInteractionColors.rememberMaterialNavigationSelection()
     val dockedItemColors = resolveMaterialDockedBottomBarItemColors(
-        themePrimary = if (glassEnabled) AppContentColors.accent() else nativeSelectionColors.content,
+        themePrimary = if (glassEnabled) AppContentColors.accent() else nativeSelectionColors.contentColor,
         onSurfaceVariant = AppContentColors.secondaryText(),
-        secondaryContainer = if (glassEnabled) MaterialTheme.colorScheme.secondaryContainer else nativeSelectionColors.container,
+        secondaryContainer = if (glassEnabled) MaterialTheme.colorScheme.secondaryContainer else nativeSelectionColors.backgroundColor,
+    )
+    val sampledDockedTailLum by com.android.purebilibili.core.plugin.skin.rememberSkinRegionLuminance(
+        filePath = uiSkinDecoration?.bottomTrimImagePath,
+        topFraction = 0.35f,
+        bottomFraction = 1f,
     )
     val skinDockedItemColors = resolveBottomBarSkinContentColors(
         selectedColor = uiSkinDecoration?.bottomSelectedTint
@@ -2466,7 +2680,10 @@ private fun MaterialBottomBar(
         unselectedColor = uiSkinDecoration?.bottomUnselectedTint
             ?.takeUnless { it == Color.Unspecified }
             ?: dockedItemColors.unselectedIconColor,
-        skinTrimTint = uiSkinDecoration?.bottomTrimTint
+        skinTrimTint = resolveEffectiveSkinBackdropReferenceColor(
+            skinTrimTint = uiSkinDecoration?.bottomTrimTint,
+            sampledTailLuminance = sampledDockedTailLum,
+        )
     )
     val dockedIndicatorColor = resolveDockedBottomBarIndicatorColor(
         defaultColor = dockedItemColors.indicatorColor,
@@ -2474,7 +2691,7 @@ private fun MaterialBottomBar(
     )
 
     if (
-        !uiSkinDecoration.usesIllustratedNavigation(isTablet) && shouldUseOfficialMd3FloatingToolbar(
+        uiSkinDecoration == null && shouldUseOfficialMd3FloatingToolbar(
             isFloating = isFloating,
             liquidGlassEnabled = glassEnabled,
         )
@@ -2482,6 +2699,7 @@ private fun MaterialBottomBar(
         val searchEnabled = shouldReserveBottomBarSearchLayout(
             bottomBarSearchEnabled = homeSettings.isBottomBarSearchEnabled,
         )
+        val searchInsideDock = searchEnabled && homeSettings.bottomBarSearchInsideDock
         val mergeOnScrollDownEnabled = homeSettings.linkedDockMergeOnScrollEnabled
         // 播放条关闭后继续保留同一个 Dock，避免切换组件使展开动画丢失。
         var hasHostedNowPlaying by remember { mutableStateOf(nowPlayingContent != null) }
@@ -2491,13 +2709,9 @@ private fun MaterialBottomBar(
         if (searchEnabled || nowPlayingContent != null || hasHostedNowPlaying || homeSettings.bottomBarScrollCompactEnabled) {
             LinkedBottomDock(
                 currentItem = currentItem,
-                firstItem = bottomBarVisibleItems.firstOrNull() ?: BottomNavItem.HOME,
-                firstLabel = resolveBottomNavItemLabel(
-                    bottomBarVisibleItems.firstOrNull() ?: BottomNavItem.HOME,
-                    itemLabels
-                ),
                 searchEnabled = searchEnabled,
-                isFeedScrollInProgress = isFeedScrollInProgress,
+                bottomBarSearchSuggestionEnabled = bottomBarSearchSuggestionEnabled,
+                searchInsideDock = searchInsideDock,
                 collapseRequested = collapseLinkedDock,
                 onSearchClick = onSearchClick,
                 onSearchKeywordSubmit = onSearchKeywordSubmit,
@@ -2508,25 +2722,30 @@ private fun MaterialBottomBar(
                 glassEnabled = false,
                 liquidGlassTuning = liquidGlassTuning,
                 iconStyle = SharedFloatingBottomBarIconStyle.MATERIAL,
-                navigationItemCount = bottomBarVisibleItems.size + if (isTablet && onToggleSidebar != null) 1 else 0,
+                navigationItemCount = bottomBarVisibleItems.size +
+                    (if (isTablet && onToggleSidebar != null) 1 else 0) +
+                    (if (searchInsideDock) 1 else 0),
                 navigationLabelMode = normalizedLabelMode,
                 navigationMinEdgePadding = androidNativeTuning.outerHorizontalPaddingDp.dp,
                 nowPlayingContent = nowPlayingContent,
                 dockPhase = linkedDockPhase,
                 onDockPhaseChange = onLinkedDockPhaseChange,
                 isTopLevelDestination = isTopLevelDestination,
+                isSearchSelected = isSearchSelected,
                 mergeOnScrollDownEnabled = mergeOnScrollDownEnabled,
                 compactOnScrollEnabled = homeSettings.bottomBarScrollCompactEnabled,
                 currentLabel = resolveBottomNavItemLabel(currentItem, itemLabels),
                 animateNowPlayingPresence = animateNowPlayingPresence,
                 modifier = modifier,
-                navigationContent = {
+                navigationContent = { _, onInlineSearchClick ->
                     OfficialMd3FloatingToolbarContent(
                         currentItem = currentItem,
                         onItemClick = onItemClick,
                         visibleItems = bottomBarVisibleItems,
                         itemLabels = itemLabels,
                         onToggleSidebar = onToggleSidebar,
+                        onInlineSearchClick = onInlineSearchClick,
+                        isSearchSelected = isSearchSelected,
                         dynamicUnreadCount = dynamicUnreadCount,
                         isTablet = isTablet,
                         showIcon = showIcon,
@@ -2538,7 +2757,7 @@ private fun MaterialBottomBar(
                         modifier = Modifier
                             .fillMaxSize()
                             .then(
-                                if (searchEnabled) Modifier.wrapContentWidth(Alignment.End)
+                                if (searchEnabled && !searchInsideDock) Modifier.wrapContentWidth(Alignment.End)
                                 else Modifier
                             ),
                         blurEnabled = blurEnabled,
@@ -2601,12 +2820,14 @@ private fun MaterialBottomBar(
             navigationIconCrossScaleEnabled = homeSettings.navigationIconCrossScaleEnabled,
             haptic = haptic,
             bottomBarSearchEnabled = homeSettings.isBottomBarSearchEnabled,
+            bottomBarSearchInsideDock = homeSettings.bottomBarSearchInsideDock,
             mergeOnScrollDownEnabled = homeSettings.linkedDockMergeOnScrollEnabled,
             compactOnScrollEnabled = homeSettings.bottomBarScrollCompactEnabled,
             bottomBarSearchAutoExpandMode = homeSettings.bottomBarSearchAutoExpandMode,
             bottomBarSearchLayoutMode = homeSettings.bottomBarSearchLayoutMode,
             onSearchClick = onSearchClick,
             onSearchKeywordSubmit = onSearchKeywordSubmit,
+            bottomBarSearchSuggestionEnabled = bottomBarSearchSuggestionEnabled,
             searchLaunchKey = searchLaunchKey,
             onSearchLaunchTransitionFinished = onSearchLaunchTransitionFinished,
             isFeedScrollInProgress = isFeedScrollInProgress,
@@ -2620,6 +2841,7 @@ private fun MaterialBottomBar(
             linkedDockPhase = linkedDockPhase,
             onLinkedDockPhaseChange = onLinkedDockPhaseChange,
             isTopLevelDestination = isTopLevelDestination,
+            isSearchSelected = isSearchSelected,
             animateNowPlayingPresence = animateNowPlayingPresence,
         )
         return
@@ -2644,16 +2866,21 @@ private fun MaterialBottomBar(
             ),
         tonalElevation = if (blurEnabled) AppSpacingTokens.None else AppSpacingTokens.ExtraSmall - AppSpacingTokens.Micro / 2,
         shadowElevation = AppSpacingTokens.None,
-        color = containerColor
+        color = if (uiSkinDecoration != null && (glassEnabled || blurEnabled)) {
+            Color.Transparent
+        } else {
+            containerColor
+        }
     ) {
         DockedBottomBarSkinContainer(
-            decoration = uiSkinDecoration
+            decoration = uiSkinDecoration,
+            liquidGlassEnabled = glassEnabled,
+            blurEnabled = blurEnabled,
         ) {
             AppNavigationBar(
                 containerColor = Color.Transparent,
                 tonalElevation = AppSpacingTokens.None,
-                // 贴底原生栏只由组件消费系统导航区；常规字阶收紧内容行，大字体保留原生行高。
-                // 悬浮玻璃、Miuix 与皮肤导航在各自入口处理，不借此改变它们的几何。
+                // 贴底原生栏只由组件消费当前可见的系统导航区；关闭系统小横条时自然下沉贴底。
                 windowInsets = WindowInsets.navigationBars,
                 modifier = if (uiSkinDecoration == null) {
                     val rowHeight = (64f + 16f * (LocalDensity.current.fontScale - 1f).coerceIn(0f, 1f)).dp
@@ -2663,7 +2890,11 @@ private fun MaterialBottomBar(
                 bottomBarVisibleItems.forEach { item ->
                     val itemLabel = resolveBottomNavItemLabel(item, itemLabels)
                     val itemContentDescription = resolveBottomNavItemContentDescription(item)
-                    val skinIconPath = uiSkinDecoration?.iconPathFor(item, selected = currentItem == item)
+                    val skinIconPath = uiSkinDecoration?.iconPathFor(
+                        item,
+                        selected = currentItem == item,
+                        visibleItems = bottomBarVisibleItems,
+                    )
                     AppNavigationBarItem(
                         selected = currentItem == item,
                         onClick = {
@@ -2721,7 +2952,7 @@ private fun MaterialBottomBar(
                     )
                 }
 
-                if (isTablet && onToggleSidebar != null) {
+            if (isTablet && onToggleSidebar != null) {
                     val sidebarLabel = stringResource(R.string.sidebar_toggle)
                     AppNavigationBarItem(
                         selected = false,
@@ -2777,6 +3008,8 @@ private fun OfficialMd3FloatingToolbarContent(
     visibleItems: List<BottomNavItem>,
     itemLabels: Map<String, String>,
     onToggleSidebar: (() -> Unit)?,
+    onInlineSearchClick: (() -> Unit)? = null,
+    isSearchSelected: Boolean = false,
     dynamicUnreadCount: Int,
     isTablet: Boolean,
     showIcon: Boolean,
@@ -2791,10 +3024,10 @@ private fun OfficialMd3FloatingToolbarContent(
     isTransitionRunning: Boolean = false,
     forceLowBlurBudget: Boolean = false,
 ) {
-    val selectionColors = rememberNativeBottomBarSelectionColors()
+    val selectionColors = AppInteractionColors.rememberMaterialNavigationSelection()
     val buttonColors = ButtonDefaults.filledTonalButtonColors(
-        containerColor = selectionColors.container,
-        contentColor = selectionColors.content,
+        containerColor = selectionColors.backgroundColor,
+        contentColor = selectionColors.contentColor,
     )
     val useBlur = blurEnabled && (hazeState != null || backdrop != null)
     val toolbarShape = MaterialTheme.shapes.extraLarge
@@ -2821,8 +3054,13 @@ private fun OfficialMd3FloatingToolbarContent(
     ) {
         val density = LocalDensity.current
         val labelMeasurer = androidx.compose.ui.text.rememberTextMeasurer()
-        val selectedLabel = resolveBottomNavItemLabel(currentItem, itemLabels)
-        val selectedLabelWidth = if (showIcon && showText && currentItem in visibleItems) {
+        val searchLabel = stringResource(R.string.common_search)
+        val selectedLabel = when {
+            isSearchSelected && onInlineSearchClick != null -> searchLabel
+            currentItem in visibleItems -> resolveBottomNavItemLabel(currentItem, itemLabels)
+            else -> null
+        }
+        val selectedLabelWidth = if (showIcon && showText && selectedLabel != null) {
             with(density) {
                 labelMeasurer.measure(
                     text = selectedLabel,
@@ -2834,12 +3072,14 @@ private fun OfficialMd3FloatingToolbarContent(
         } else null
         val fit = resolveMd3BottomBarFit(
             availableWidthDp = maxWidth.value,
-            itemCount = visibleItems.size + if (isTablet && onToggleSidebar != null) 1 else 0,
+            itemCount = visibleItems.size +
+                (if (isTablet && onToggleSidebar != null) 1 else 0) +
+                (if (onInlineSearchClick != null) 1 else 0),
             selectedLabelWidthDp = selectedLabelWidth,
         )
         val toolbarContent: @Composable RowScope.() -> Unit = {
             visibleItems.forEach { item ->
-                val selected = currentItem == item
+                val selected = !isSearchSelected && currentItem == item
                 val label = resolveBottomNavItemLabel(item, itemLabels)
                 val onClick = {
                     performMaterialBottomBarTap(
@@ -2874,19 +3114,22 @@ private fun OfficialMd3FloatingToolbarContent(
                     // 官方 M3 点按动画：指示底色在选中槽位原地 40%→100% 生长（fastSpatial 弹簧），
                     // 透明度与内容色交叉淡化（defaultEffects），不做跨槽位滑动。
                     showIcon -> {
-                        val indicatorProgress by animateFloatAsState(
+                        val indicatorProgressState = animateFloatAsState(
                             targetValue = if (selected) 1f else 0f,
                             animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
                             label = "md3FloatingSelectionIndicatorProgress",
                         )
-                        val indicatorAlpha by animateFloatAsState(
+                        val indicatorAlphaState = animateFloatAsState(
                             targetValue = if (selected) 1f else 0f,
                             animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
                             label = "md3FloatingSelectionIndicatorAlpha",
                         )
+                        val showIndicator by remember(indicatorProgressState) {
+                            derivedStateOf { indicatorProgressState.value > 0f }
+                        }
                         val selectionContentColor by animateColorAsState(
                             targetValue = if (selected) {
-                                selectionColors.content
+                                selectionColors.contentColor
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
@@ -2899,18 +3142,18 @@ private fun OfficialMd3FloatingToolbarContent(
                                 colors = IconButtonDefaults.iconButtonColors(contentColor = selectionContentColor),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    if (indicatorProgress > 0f) {
+                                    if (showIndicator) {
                                         Box(
                                             modifier = Modifier
                                                 .size(40.dp)
                                                 .graphicsLayer {
-                                                    val scale = 0.4f + 0.6f * indicatorProgress
+                                                    val scale = 0.4f + 0.6f * indicatorProgressState.value
                                                     scaleX = scale
                                                     scaleY = scale
-                                                    alpha = indicatorAlpha
+                                                    alpha = indicatorAlphaState.value
                                                 }
                                                 .clip(CircleShape)
-                                                .background(selectionColors.container),
+                                                .background(selectionColors.backgroundColor),
                                         )
                                     }
                                     AppIcon(
@@ -2953,6 +3196,78 @@ private fun OfficialMd3FloatingToolbarContent(
                         imageVector = Icons.AutoMirrored.Outlined.MenuOpen,
                         contentDescription = stringResource(R.string.sidebar_toggle),
                     )
+                }
+            }
+            if (onInlineSearchClick != null) {
+                val searchLabel = stringResource(R.string.common_search)
+                when {
+                    showIcon && showText && fit.showSelectedLabel && isSearchSelected -> FilledTonalButton(
+                        onClick = onInlineSearchClick,
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        colors = buttonColors,
+                    ) {
+                        AppIcon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = null,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        AppText(text = searchLabel, maxLines = 1)
+                    }
+                    showIcon -> {
+                        val indicatorProgressState = animateFloatAsState(
+                            targetValue = if (isSearchSelected) 1f else 0f,
+                            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                            label = "md3FloatingSearchIndicatorProgress",
+                        )
+                        val indicatorAlphaState = animateFloatAsState(
+                            targetValue = if (isSearchSelected) 1f else 0f,
+                            animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+                            label = "md3FloatingSearchIndicatorAlpha",
+                        )
+                        val showIndicator by remember(indicatorProgressState) {
+                            derivedStateOf { indicatorProgressState.value > 0f }
+                        }
+                        val selectionContentColor by animateColorAsState(
+                            targetValue = if (isSearchSelected) {
+                                selectionColors.contentColor
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+                            label = "md3FloatingSearchContentColor",
+                        )
+                        IconButton(
+                            onClick = onInlineSearchClick,
+                            colors = IconButtonDefaults.iconButtonColors(contentColor = selectionContentColor),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                if (showIndicator) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .graphicsLayer {
+                                                val scale = 0.4f + 0.6f * indicatorProgressState.value
+                                                scaleX = scale
+                                                scaleY = scale
+                                                alpha = indicatorAlphaState.value
+                                            }
+                                            .clip(CircleShape)
+                                            .background(selectionColors.backgroundColor),
+                                    )
+                                }
+                                AppIcon(
+                                    imageVector = Icons.Outlined.Search,
+                                    contentDescription = searchLabel,
+                                )
+                            }
+                        }
+                    }
+                    isSearchSelected -> FilledTonalButton(onClick = onInlineSearchClick, colors = buttonColors) {
+                        AppText(text = searchLabel, maxLines = 1)
+                    }
+                    else -> TextButton(onClick = onInlineSearchClick) {
+                        AppText(text = searchLabel, maxLines = 1)
+                    }
                 }
             }
         }
@@ -3093,6 +3408,7 @@ private fun MiuixBottomBar(
     homeSettings: com.android.purebilibili.core.store.HomeSettings,
     onSearchClick: () -> Unit,
     onSearchKeywordSubmit: (String) -> Unit,
+    bottomBarSearchSuggestionEnabled: Boolean = false,
     searchLaunchKey: Int = 0,
     onSearchLaunchTransitionFinished: (Int) -> Unit = {},
     motionTier: MotionTier,
@@ -3110,18 +3426,15 @@ private fun MiuixBottomBar(
     linkedDockPhase: LinkedDockPhase? = null,
     onLinkedDockPhaseChange: ((LinkedDockPhase) -> Unit)? = null,
     isTopLevelDestination: Boolean = true,
+    isSearchSelected: Boolean = false,
     animateNowPlayingPresence: Boolean = true,
 ) {
     val haptic = rememberHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.NAVIGATION)
     val normalizedLabelMode = normalizeBottomBarLabelMode(labelMode)
     val showIcon = shouldShowBottomBarIcon(normalizedLabelMode)
     val showText = shouldShowBottomBarText(normalizedLabelMode)
-    val resolvedIconStyle = rememberResolvedAppIconStyle()
-    val sharedBarIconStyle = if (resolvedIconStyle == AppIconStyle.MD3_STANDARD) {
-        SharedFloatingBottomBarIconStyle.MATERIAL
-    } else {
-        SharedFloatingBottomBarIconStyle.MIUIX
-    }
+    // Miuix 主题底栏固定跟随 Miuix 官方图标，不因全局单色线性（MD3）图标选项回退到 Material 字形。
+    val sharedBarIconStyle = SharedFloatingBottomBarIconStyle.MIUIX
     val bottomBarVisibleItems = remember(
         visibleItems,
         homeSettings.isBottomBarSearchEnabled,
@@ -3208,10 +3521,12 @@ private fun MiuixBottomBar(
             forceLowBlurBudget = forceLowBlurBudget,
             compactOnScrollEnabled = homeSettings.bottomBarScrollCompactEnabled,
             bottomBarSearchEnabled = homeSettings.isBottomBarSearchEnabled,
+            bottomBarSearchInsideDock = homeSettings.bottomBarSearchInsideDock,
             bottomBarSearchAutoExpandMode = homeSettings.bottomBarSearchAutoExpandMode,
             bottomBarSearchLayoutMode = homeSettings.bottomBarSearchLayoutMode,
             onSearchClick = onSearchClick,
             onSearchKeywordSubmit = onSearchKeywordSubmit,
+            bottomBarSearchSuggestionEnabled = bottomBarSearchSuggestionEnabled,
             searchLaunchKey = searchLaunchKey,
             onSearchLaunchTransitionFinished = onSearchLaunchTransitionFinished,
             isFeedScrollInProgress = isFeedScrollInProgress,
@@ -3225,6 +3540,7 @@ private fun MiuixBottomBar(
             linkedDockPhase = linkedDockPhase,
             onLinkedDockPhaseChange = onLinkedDockPhaseChange,
             isTopLevelDestination = isTopLevelDestination,
+            isSearchSelected = isSearchSelected,
             animateNowPlayingPresence = animateNowPlayingPresence,
         )
         return
@@ -3249,11 +3565,21 @@ private fun MiuixBottomBar(
 
     DockedBottomBarSkinContainer(
         decoration = uiSkinDecoration,
-        modifier = barModifier.background(containerColor)
+        liquidGlassEnabled = sharedLiquidGlassEnabled,
+        blurEnabled = blurEnabled,
+        modifier = barModifier.background(
+            if (uiSkinDecoration != null && (sharedLiquidGlassEnabled || blurEnabled)) {
+                Color.Transparent
+            } else {
+                containerColor
+            }
+        )
     ) {
         AppPlatformNavigationBar(
             modifier = Modifier
                 .fillMaxWidth()
+                // 原生组件按可见导航区（defaultWindowInsetsPadding = true）自动避让，
+                // 关闭系统小横条时自然下沉贴底，不再补齐隐藏导航栏高度。
                 .then(
                     if (uiSkinDecoration != null) {
                         Modifier.heightIn(min = resolveBottomBarSkinDockHeight())
@@ -3266,26 +3592,64 @@ private fun MiuixBottomBar(
             defaultWindowInsetsPadding = true,
             mode = displayMode
         ) {
+            val useNativeSelection = !sharedLiquidGlassEnabled && uiSkinDecoration == null
+            val dockedInlineSearch = homeSettings.isBottomBarSearchEnabled && homeSettings.bottomBarSearchInsideDock
+            val selectedIndex = if (isSearchSelected && dockedInlineSearch) {
+                bottomBarVisibleItems.size
+            } else {
+                bottomBarVisibleItems.indexOf(currentItem)
+            }
+            val indicator = if (useNativeSelection && selectedIndex >= 0) {
+                rememberMiuixBottomBarSelection(
+                    selectedIndex = selectedIndex,
+                    itemCount = bottomBarVisibleItems.size + (if (dockedInlineSearch) 1 else 0),
+                    onSelected = { index ->
+                        performMaterialBottomBarTap(haptic = haptic) {
+                            if (dockedInlineSearch && index == bottomBarVisibleItems.size) {
+                                onSearchClick()
+                            } else {
+                                onItemClick(bottomBarVisibleItems[index])
+                            }
+                        }
+                    },
+                )
+            } else null
             val selectedItemColor = AppContentColors.selectionAccent(sharedLiquidGlassEnabled)
             val unselectedItemColor = AppContentColors.secondaryText()
             val dockedIndicatorColor = resolveDockedBottomBarIndicatorColor(
-                defaultColor = if (!sharedLiquidGlassEnabled) AppSurfaceTokens.selectionContainer()
-                    else MaterialTheme.colorScheme.secondaryContainer,
+                defaultColor = when {
+                    useNativeSelection -> AppInteractionColors.miuixNavigationBarIndicatorColor()
+                    !sharedLiquidGlassEnabled -> AppSurfaceTokens.selectionContainer()
+                    else -> MaterialTheme.colorScheme.secondaryContainer
+                },
                 hasUiSkinDecoration = uiSkinDecoration != null,
+            )
+            val sampledMiuixTailLum by com.android.purebilibili.core.plugin.skin.rememberSkinRegionLuminance(
+                filePath = uiSkinDecoration?.bottomTrimImagePath,
+                topFraction = 0.35f,
+                bottomFraction = 1f,
             )
             val skinItemColors = resolveBottomBarSkinContentColors(
                 selectedColor = uiSkinDecoration?.bottomSelectedTint
                     ?.takeUnless { it == Color.Unspecified }
                     ?: selectedItemColor,
-            unselectedColor = uiSkinDecoration?.bottomUnselectedTint
-                ?.takeUnless { it == Color.Unspecified }
-                ?: unselectedItemColor,
-                skinTrimTint = uiSkinDecoration?.bottomTrimTint
+                unselectedColor = uiSkinDecoration?.bottomUnselectedTint
+                    ?.takeUnless { it == Color.Unspecified }
+                    ?: unselectedItemColor,
+                skinTrimTint = resolveEffectiveSkinBackdropReferenceColor(
+                    skinTrimTint = uiSkinDecoration?.bottomTrimTint,
+                    sampledTailLuminance = sampledMiuixTailLum,
+                )
             )
 
-            bottomBarVisibleItems.forEach { item ->
+            bottomBarVisibleItems.forEachIndexed { index, item ->
                 val itemLabel = resolveBottomNavItemLabel(item, itemLabels)
-                val skinIconPath = uiSkinDecoration?.iconPathFor(item, selected = currentItem == item)
+                val itemSelected = !isSearchSelected && currentItem == item
+                val skinIconPath = uiSkinDecoration?.iconPathFor(
+                    item,
+                    selected = itemSelected,
+                    visibleItems = bottomBarVisibleItems,
+                )
                 val reminderBadgeText = formatBottomBarDynamicReminderBadge(
                     if (shouldShowBottomBarDynamicReminderBadge(item, dynamicUnreadCount)) {
                         dynamicUnreadCount
@@ -3306,15 +3670,16 @@ private fun MiuixBottomBar(
                     )
                 ) {
                     AppPlatformNavigationBarItem(
-                        selected = currentItem == item,
+                        selected = itemSelected,
                         onClick = onItemTap,
                         icon = resolveSharedBottomBarIcon(
                             item = item,
-                            selected = currentItem == item,
+                            selected = itemSelected,
                             iconStyle = sharedBarIconStyle
                         ),
                         label = itemLabel,
-                        colors = if (com.android.purebilibili.core.ui.isMiuixNonGlassEnabled() && uiSkinDecoration == null) {
+                        modifier = indicator?.itemModifier(index, dockedIndicatorColor) ?: Modifier,
+                        colors = if (useNativeSelection) {
                             MiuixNavigationBarDefaults.navigationBarItemColors()
                         } else MiuixNavigationBarDefaults.navigationBarItemColors(
                             unselectedContentColor = skinItemColors.unselectedColor,
@@ -3328,11 +3693,11 @@ private fun MiuixBottomBar(
                     )
                 } else {
                     MiuixDockedBottomBarItem(
-                        selected = currentItem == item,
+                        selected = itemSelected,
                         onClick = onItemTap,
                         icon = resolveSharedBottomBarIcon(
                             item = item,
-                            selected = currentItem == item,
+                            selected = itemSelected,
                             iconStyle = sharedBarIconStyle
                         ),
                         label = itemLabel,
@@ -3345,6 +3710,52 @@ private fun MiuixBottomBar(
                         indicatorColor = dockedIndicatorColor,
                         skinIconPath = skinIconPath,
                         reminderBadgeText = reminderBadgeText
+                    )
+                }
+            }
+
+            if (dockedInlineSearch) {
+                val searchIcon = com.android.purebilibili.core.ui.rememberAppPhosphorIconOrNull("Search")
+                    ?: if (sharedBarIconStyle == SharedFloatingBottomBarIconStyle.MIUIX) {
+                        MiuixIcons.Symbol.Search.toCachedImageVector()
+                    } else {
+                        Icons.Outlined.Search
+                    }
+                val onSearchTap = {
+                    performMaterialBottomBarTap(
+                        haptic = haptic,
+                        onClick = onSearchClick,
+                    )
+                }
+                if (shouldUseMiuixOfficialNavigationBarItem(skinIconPath = null, labelScrimAlpha = skinItemColors.labelScrimAlpha)) {
+                    AppPlatformNavigationBarItem(
+                        selected = isSearchSelected,
+                        onClick = onSearchTap,
+                        icon = searchIcon,
+                        label = stringResource(R.string.common_search),
+                        modifier = indicator?.itemModifier(bottomBarVisibleItems.size, dockedIndicatorColor) ?: Modifier,
+                        colors = if (useNativeSelection) {
+                            MiuixNavigationBarDefaults.navigationBarItemColors()
+                        } else MiuixNavigationBarDefaults.navigationBarItemColors(
+                            unselectedContentColor = skinItemColors.unselectedColor,
+                            selectedContentColor = skinItemColors.selectedColor,
+                        ),
+                    )
+                } else {
+                    MiuixDockedBottomBarItem(
+                        selected = isSearchSelected,
+                        onClick = onSearchTap,
+                        icon = searchIcon,
+                        label = stringResource(R.string.common_search),
+                        showIcon = showIcon,
+                        showText = showText,
+                        selectedColor = skinItemColors.selectedColor,
+                        unselectedColor = skinItemColors.unselectedColor,
+                        labelScrimColor = skinItemColors.labelScrimColor,
+                        labelScrimAlpha = skinItemColors.labelScrimAlpha,
+                        indicatorColor = dockedIndicatorColor,
+                        skinIconPath = null,
+                        reminderBadgeText = null,
                     )
                 }
             }
@@ -3387,12 +3798,20 @@ internal fun IllustratedSkinBottomBar(
     showText: Boolean = true,
     includeNavigationInset: Boolean = true,
 ) {
+    val sampledIllustratedTailLum by com.android.purebilibili.core.plugin.skin.rememberSkinRegionLuminance(
+        filePath = decoration.bottomTrimImagePath,
+        topFraction = 0.35f,
+        bottomFraction = 1f,
+    )
     val colors = resolveBottomBarSkinContentColors(
         selectedColor = decoration.bottomSelectedTint.takeUnless { it == Color.Unspecified }
             ?: AppContentColors.accent(),
         unselectedColor = decoration.bottomUnselectedTint.takeUnless { it == Color.Unspecified }
             ?: AppContentColors.primaryText(),
-        skinTrimTint = decoration.bottomTrimTint,
+        skinTrimTint = resolveEffectiveSkinBackdropReferenceColor(
+            skinTrimTint = decoration.bottomTrimTint,
+            sampledTailLuminance = sampledIllustratedTailLum,
+        ),
     )
     BoxWithConstraints(modifier = modifier) {
         val preferredIconSize = resolveIllustratedSkinIconSize(maxWidth / visibleItems.size.coerceAtLeast(1))
@@ -3406,7 +3825,7 @@ internal fun IllustratedSkinBottomBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (includeNavigationInset) Modifier.navigationBarsPadding() else Modifier)
+                    .then(if (includeNavigationInset) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
                     .height(resolveBottomBarSkinDockHeight())
                     .selectableGroup(),
             ) {
@@ -3414,7 +3833,7 @@ internal fun IllustratedSkinBottomBar(
                     val selected = item == currentItem
                     val label = resolveBottomNavItemLabel(item, itemLabels)
                     val contentColor = if (selected) colors.selectedColor else colors.unselectedColor
-                    val iconPath = decoration.illustratedIconPathFor(item, selected)
+                    val iconPath = decoration.illustratedIconPathFor(item, selected, visibleItems)
                     val badge = formatBottomBarDynamicReminderBadge(
                         if (shouldShowBottomBarDynamicReminderBadge(item, dynamicUnreadCount)) {
                             dynamicUnreadCount
@@ -3428,11 +3847,18 @@ internal fun IllustratedSkinBottomBar(
                         contentAlignment = Alignment.Center,
                     ) {
                         if (showIcon) {
+                            val iconTopPadding = if (!showText) {
+                                0.dp
+                            } else if (iconPath != null) {
+                                resolveBottomBarSkinDockIconTopPadding()
+                            } else {
+                                8.dp
+                            }
                             BottomBarReminderBadgeAnchor(
                                 badgeText = badge,
                                 modifier = Modifier
                                     .align(if (showText) Alignment.TopCenter else Alignment.Center)
-                                    .padding(top = if (showText) resolveBottomBarSkinDockIconTopPadding() else 0.dp),
+                                    .padding(top = iconTopPadding),
                             ) {
                                 if (iconPath != null) {
                                     BottomBarSkinIcon(
@@ -3448,7 +3874,7 @@ internal fun IllustratedSkinBottomBar(
                                         ),
                                         contentDescription = if (showText) null else label,
                                         tint = contentColor,
-                                        modifier = Modifier.size(32.dp),
+                                        modifier = Modifier.size(24.dp),
                                     )
                                 }
                             }
@@ -3458,7 +3884,10 @@ internal fun IllustratedSkinBottomBar(
                                 text = label,
                                 color = contentColor,
                                 style = appTextStyleWithLineHeightStyle(DockLabelLineHeightStyle),
-                                fontSize = resolveBottomBarSkinDockLabelFontSize(LocalDensity.current.fontScale),
+                                fontSize = resolveBottomBarSkinDockLabelFontSize(
+                                    fontScale = LocalDensity.current.fontScale,
+                                    typography = MaterialTheme.typography,
+                                ),
                                 lineHeight = resolveBottomBarSkinDockLabelLineHeight(LocalDensity.current.fontScale),
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
@@ -3480,11 +3909,15 @@ internal fun IllustratedSkinBottomBar(
 private fun DockedBottomBarSkinContainer(
     decoration: BottomBarUiSkinDecoration?,
     modifier: Modifier = Modifier,
+    liquidGlassEnabled: Boolean = false,
+    blurEnabled: Boolean = false,
     content: @Composable BoxScope.() -> Unit
 ) {
     Box(modifier = modifier) {
         BottomBarSkinDecorativeTrim(
             decoration = decoration,
+            liquidGlassEnabled = liquidGlassEnabled,
+            blurEnabled = blurEnabled,
             modifier = Modifier.matchParentSize()
         )
         content()
@@ -3572,7 +4005,7 @@ private fun RowScope.MiuixDockedBottomBarItem(
                     if (showIndicator) {
                         Box(
                             modifier = Modifier
-                                .clip(AppShapes.container(ContainerLevel.Pill))
+                                .clip(RoundedCornerShape(50))
                                 .background(indicatorColor)
                                 .padding(
                                     horizontal = AppSpacingTokens.Large,
@@ -3615,6 +4048,54 @@ private fun RowScope.MiuixDockedBottomBarItem(
     }
 }
 
+internal data class FloatingBottomBarSelectionColors(
+    val selectedContent: Color,
+    val unselectedContent: Color,
+    val indicatorSurface: Color?,
+    val nativeMiuixNavigation: Boolean,
+    val themedMiuixSelection: Boolean,
+)
+
+@Composable
+internal fun rememberFloatingBottomBarSelectionColors(
+    glassEnabled: Boolean,
+    iconStyle: SharedFloatingBottomBarIconStyle,
+    hasSkinDecoration: Boolean = false,
+): FloatingBottomBarSelectionColors {
+    val nativeNavigationColors = com.android.purebilibili.core.ui.AppInteractionColors.nativeNavigation(
+        com.android.purebilibili.core.ui.AppNavigationColorRole.BAR,
+    )
+    val useNativeMiuixNavigation = com.android.purebilibili.core.ui.isMiuixNonGlassEnabled() && !hasSkinDecoration
+    val themedMiuixSelection = LocalAppUiStyle.current == AppUiStyle.MIUIX &&
+        !glassEnabled && !hasSkinDecoration
+    val themedMd3Selection = LocalAppUiStyle.current == AppUiStyle.MATERIAL3 &&
+        !glassEnabled && !hasSkinDecoration
+    val nativeSelectionColors = AppInteractionColors.rememberMaterialNavigationSelection()
+    val baseSelectedColor = when {
+        useNativeMiuixNavigation -> nativeNavigationColors?.selectedContent
+            ?: top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.onSurfaceContainer
+        themedMd3Selection -> nativeSelectionColors.contentColor
+        else -> AppContentColors.selectionAccent(glassEnabled)
+    }
+    val baseUnselectedColor = if (!glassEnabled && !themedMiuixSelection && iconStyle == SharedFloatingBottomBarIconStyle.MATERIAL) {
+        AppContentColors.secondaryText()
+    } else {
+        AppContentColors.primaryText()
+    }
+    val indicatorSurface = when {
+        themedMiuixSelection -> AppInteractionColors.miuixNavigationBarIndicatorColor()
+        themedMd3Selection -> nativeSelectionColors.backgroundColor
+        else -> null
+    }
+    return FloatingBottomBarSelectionColors(
+        selectedContent = baseSelectedColor,
+        unselectedContent = baseUnselectedColor,
+        indicatorSurface = indicatorSurface,
+        nativeMiuixNavigation = useNativeMiuixNavigation,
+        themedMiuixSelection = themedMiuixSelection,
+    )
+}
+
 @Composable
 private fun BiliPaiFloatingBottomBar(
     currentItem: BottomNavItem,
@@ -3645,12 +4126,14 @@ private fun BiliPaiFloatingBottomBar(
     isTransitionRunning: Boolean = false,
     forceLowBlurBudget: Boolean = false,
     bottomBarSearchEnabled: Boolean = false,
+    bottomBarSearchInsideDock: Boolean = false,
     bottomBarSearchAutoExpandMode: BottomBarSearchAutoExpandMode =
         BottomBarSearchAutoExpandMode.EXPAND_AT_HOME_TOP,
     bottomBarSearchLayoutMode: BottomBarSearchLayoutMode =
         BottomBarSearchLayoutMode.FULL_DOCK,
     onSearchClick: () -> Unit = {},
     onSearchKeywordSubmit: (String) -> Unit = {},
+    bottomBarSearchSuggestionEnabled: Boolean = false,
     searchLaunchKey: Int = 0,
     onSearchLaunchTransitionFinished: (Int) -> Unit = {},
     isFeedScrollInProgress: Boolean = false,
@@ -3664,6 +4147,7 @@ private fun BiliPaiFloatingBottomBar(
     linkedDockPhase: LinkedDockPhase? = null,
     onLinkedDockPhaseChange: ((LinkedDockPhase) -> Unit)? = null,
     isTopLevelDestination: Boolean = true,
+    isSearchSelected: Boolean = false,
     mergeOnScrollDownEnabled: Boolean = true,
     compactOnScrollEnabled: Boolean = false,
     animateNowPlayingPresence: Boolean = true,
@@ -3673,19 +4157,20 @@ private fun BiliPaiFloatingBottomBar(
         if (nowPlayingContent != null) hasHostedNowPlaying = true
     }
     if (bottomBarSearchEnabled || nowPlayingContent != null || hasHostedNowPlaying || compactOnScrollEnabled) {
+        val searchInsideDock = bottomBarSearchEnabled && bottomBarSearchInsideDock
         LinkedBottomDock(
             currentItem = currentItem,
-            firstItem = visibleItems.firstOrNull() ?: BottomNavItem.HOME,
-            firstLabel = resolveBottomNavItemLabel(visibleItems.firstOrNull() ?: BottomNavItem.HOME, itemLabels),
             dockPhase = linkedDockPhase,
             onDockPhaseChange = onLinkedDockPhaseChange,
             isTopLevelDestination = isTopLevelDestination,
+            isSearchSelected = isSearchSelected,
             mergeOnScrollDownEnabled = mergeOnScrollDownEnabled,
             compactOnScrollEnabled = compactOnScrollEnabled,
             currentLabel = resolveBottomNavItemLabel(currentItem, itemLabels),
             animateNowPlayingPresence = animateNowPlayingPresence,
             searchEnabled = bottomBarSearchEnabled,
-            isFeedScrollInProgress = isFeedScrollInProgress,
+            bottomBarSearchSuggestionEnabled = bottomBarSearchSuggestionEnabled,
+            searchInsideDock = searchInsideDock,
             collapseRequested = collapseLinkedDock,
             onSearchClick = onSearchClick,
             onSearchKeywordSubmit = onSearchKeywordSubmit,
@@ -3696,13 +4181,17 @@ private fun BiliPaiFloatingBottomBar(
             glassEnabled = glassEnabled && !forceLowBlurBudget,
             liquidGlassTuning = liquidGlassTuning,
             iconStyle = iconStyle,
-            navigationItemCount = visibleItems.size + if (isTablet && onToggleSidebar != null) 1 else 0,
+            navigationItemCount = visibleItems.size +
+                (if (isTablet && onToggleSidebar != null) 1 else 0) +
+                (if (searchInsideDock) 1 else 0),
             navigationLabelMode = labelMode,
             navigationMinEdgePadding = tuning.outerHorizontalPaddingDp.dp,
             hasUiSkinDecoration = uiSkinDecoration != null,
+            uiSkinDecoration = uiSkinDecoration,
+            visibleItems = visibleItems,
             nowPlayingContent = nowPlayingContent,
             modifier = modifier,
-            navigationContent = {
+            navigationContent = { allocatedWidth, onInlineSearchClick ->
                 BiliPaiFloatingBottomBarChrome(
                     currentItem = currentItem,
                     onItemClick = onItemClick,
@@ -3712,6 +4201,8 @@ private fun BiliPaiFloatingBottomBar(
                     itemColorIndices = itemColorIndices,
                     dynamicUnreadCount = dynamicUnreadCount,
                     onToggleSidebar = onToggleSidebar,
+                    onInlineSearchClick = onInlineSearchClick,
+                    isSearchSelected = isSearchSelected,
                     isTablet = isTablet,
                     showIcon = showIcon,
                     showText = showText,
@@ -3735,6 +4226,7 @@ private fun BiliPaiFloatingBottomBar(
                     bottomBarSearchLayoutMode = bottomBarSearchLayoutMode,
                     onSearchClick = onSearchClick,
                     onSearchKeywordSubmit = onSearchKeywordSubmit,
+                    bottomBarSearchSuggestionEnabled = bottomBarSearchSuggestionEnabled,
                     searchLaunchKey = searchLaunchKey,
                     onSearchLaunchTransitionFinished = onSearchLaunchTransitionFinished,
                     isFeedScrollInProgress = isFeedScrollInProgress,
@@ -3744,7 +4236,7 @@ private fun BiliPaiFloatingBottomBar(
                     pagerTargetPositionProvider = pagerTargetPositionProvider,
                     isPagerNavigatingProvider = isPagerNavigatingProvider,
                     uiSkinDecoration = uiSkinDecoration,
-                    embeddedDock = true,
+                    embeddedDockWidth = allocatedWidth,
                 )
             },
         )
@@ -3799,12 +4291,14 @@ private fun BiliPaiFloatingBottomBarChrome(
     currentItem: BottomNavItem,
     onItemClick: (BottomNavItem) -> Unit,
     modifier: Modifier = Modifier,
-    embeddedDock: Boolean = false,
+    embeddedDockWidth: Dp? = null,
     visibleItems: List<BottomNavItem>,
     itemLabels: Map<String, String> = emptyMap(),
     itemColorIndices: Map<String, Int> = emptyMap(),
     dynamicUnreadCount: Int = 0,
     onToggleSidebar: (() -> Unit)?,
+    onInlineSearchClick: (() -> Unit)? = null,
+    isSearchSelected: Boolean = false,
     isTablet: Boolean,
     showIcon: Boolean,
     showText: Boolean,
@@ -3830,6 +4324,7 @@ private fun BiliPaiFloatingBottomBarChrome(
         BottomBarSearchLayoutMode.FULL_DOCK,
     onSearchClick: () -> Unit = {},
     onSearchKeywordSubmit: (String) -> Unit = {},
+    bottomBarSearchSuggestionEnabled: Boolean = false,
     searchLaunchKey: Int = 0,
     onSearchLaunchTransitionFinished: (Int) -> Unit = {},
     isFeedScrollInProgress: Boolean = false,
@@ -3842,6 +4337,7 @@ private fun BiliPaiFloatingBottomBarChrome(
 ) {
     // BiliPai 对齐：材质/动效由 FloatingBottomBar 三层结构承担；
     // 本函数仅编排 BiliPai 特性（search / skin / badge / tablet sidebar）。
+    val suggestionConfig = LocalBottomBarSuggestionConfig.current
     val isDarkTheme = resolveBottomBarDarkTheme(AppSurfaceTokens.background())
     val effectiveGlassEnabled = shouldRenderBottomBarLiquidGlassEffects(
         glassEnabled = glassEnabled,
@@ -3853,34 +4349,36 @@ private fun BiliPaiFloatingBottomBarChrome(
         darkTheme = isDarkTheme,
         liquidGlassTuning = liquidGlassTuning
     )
-    val allItems = remember(visibleItems, isTablet, onToggleSidebar) {
+    val hasSidebarToggle = isTablet && onToggleSidebar != null
+    val hasInlineSearch = onInlineSearchClick != null
+    val sidebarToggleIndex = if (hasSidebarToggle) visibleItems.size else -1
+    val inlineSearchIndex = if (hasInlineSearch) visibleItems.size + (if (hasSidebarToggle) 1 else 0) else -1
+    val allItems = remember(visibleItems, hasSidebarToggle, hasInlineSearch) {
         buildList {
             addAll(visibleItems)
-            if (isTablet && onToggleSidebar != null) add(null)
+            if (hasSidebarToggle) add(null)
+            if (hasInlineSearch) add(null)
         }
     }
-    val selectedIndex = visibleItems.indexOf(currentItem).coerceAtLeast(0)
-    val isValidSelection = currentItem in visibleItems
-    val nativeNavigationColors = com.android.purebilibili.core.ui.AppInteractionColors.nativeNavigation(
-        com.android.purebilibili.core.ui.AppNavigationColorRole.BAR,
+    val selectedIndex = when {
+        isSearchSelected && hasInlineSearch -> inlineSearchIndex
+        else -> visibleItems.indexOf(currentItem).coerceAtLeast(0)
+    }
+    val isValidSelection = (isSearchSelected && hasInlineSearch) || (currentItem in visibleItems)
+    val selection = rememberFloatingBottomBarSelectionColors(
+        glassEnabled = effectiveGlassEnabled,
+        iconStyle = iconStyle,
+        hasSkinDecoration = uiSkinDecoration != null,
     )
-    val useNativeMiuixNavigation = com.android.purebilibili.core.ui.isMiuixNonGlassEnabled() && uiSkinDecoration == null
-    val themedMiuixSelection = LocalAppUiStyle.current == AppUiStyle.MIUIX &&
-        !effectiveGlassEnabled && uiSkinDecoration == null
-    val themedMd3Selection = LocalAppUiStyle.current == AppUiStyle.MATERIAL3 &&
-        !effectiveGlassEnabled && uiSkinDecoration == null
-    val nativeSelectionColors = rememberNativeBottomBarSelectionColors()
-    val baseSelectedColor = when {
-        useNativeMiuixNavigation -> nativeNavigationColors?.selectedContent
-            ?: top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.onSurfaceContainer
-        themedMd3Selection -> nativeSelectionColors.content
-        else -> AppContentColors.selectionAccent(effectiveGlassEnabled)
-    }
-    val baseUnselectedColor = if (!effectiveGlassEnabled && (themedMiuixSelection || iconStyle == SharedFloatingBottomBarIconStyle.MATERIAL)) {
-        AppContentColors.secondaryText()
-    } else {
-        AppContentColors.primaryText()
-    }
+    val useNativeMiuixNavigation = selection.nativeMiuixNavigation
+    val themedMiuixSelection = selection.themedMiuixSelection
+    val baseSelectedColor = selection.selectedContent
+    val baseUnselectedColor = selection.unselectedContent
+    val sampledFloatingTailLum by com.android.purebilibili.core.plugin.skin.rememberSkinRegionLuminance(
+        filePath = uiSkinDecoration?.bottomTrimImagePath,
+        topFraction = 0.35f,
+        bottomFraction = 1f,
+    )
     val skinContentColors = resolveBottomBarSkinContentColors(
         selectedColor = uiSkinDecoration?.bottomSelectedTint
             ?.takeUnless { it == Color.Unspecified }
@@ -3888,16 +4386,23 @@ private fun BiliPaiFloatingBottomBarChrome(
         unselectedColor = uiSkinDecoration?.bottomUnselectedTint
             ?.takeUnless { it == Color.Unspecified }
             ?: baseUnselectedColor,
-        skinTrimTint = uiSkinDecoration?.bottomTrimTint
+        skinTrimTint = resolveEffectiveSkinBackdropReferenceColor(
+            skinTrimTint = uiSkinDecoration?.bottomTrimTint,
+            sampledTailLuminance = sampledFloatingTailLum,
+        )
     )
     val readableContentColor = AppContentColors.primaryText()
     // Keep the moving capsule's captured glyphs in the selected theme/skin color.
     val selectedColor = skinContentColors.selectedColor
-    val unselectedColor = lerpColor(
-        skinContentColors.unselectedColor,
-        readableContentColor,
-        if (themedMiuixSelection) 0f else liquidGlassTuning.contentReadabilityBoost,
-    ).copy(alpha = 1f)
+    val unselectedColor = if (uiSkinDecoration != null) {
+        skinContentColors.unselectedColor
+    } else {
+        lerpColor(
+            skinContentColors.unselectedColor,
+            readableContentColor,
+            if (themedMiuixSelection) 0f else liquidGlassTuning.contentReadabilityBoost,
+        ).copy(alpha = 1f)
+    }
     val totalItems = allItems.size.coerceAtLeast(1)
 
     var searchExpansionOverride by remember {
@@ -3912,6 +4417,8 @@ private fun BiliPaiFloatingBottomBarChrome(
     val searchLayoutReserved = shouldReserveBottomBarSearchLayout(
         bottomBarSearchEnabled = bottomBarSearchEnabled
     )
+    val inlineSuggestionSearch =
+        bottomBarSearchSuggestionEnabled && searchEnabled && currentItem == BottomNavItem.HOME
     val homeScrollOffset = LocalHomeScrollOffset.current
     val isPastSearchAutoExpandTopThreshold by remember(homeScrollOffset) {
         derivedStateOf {
@@ -3954,7 +4461,8 @@ private fun BiliPaiFloatingBottomBarChrome(
             currentItem = currentItem,
             bottomBarSearchEnabled = searchEnabled,
             shouldAutoExpand = shouldAutoExpandSearch,
-            isPastTopThreshold = isPastSearchAutoExpandTopThreshold
+            isPastTopThreshold = isPastSearchAutoExpandTopThreshold,
+            inlineSuggestionActive = inlineSuggestionSearch
         )
         if (shouldResetSearchOverride) {
             searchExpansionOverride = BottomBarSearchExpansionOverride.FOLLOW_AUTO
@@ -3982,11 +4490,14 @@ private fun BiliPaiFloatingBottomBarChrome(
         mode = floatingMode,
         hasUiSkinDecoration = uiSkinDecoration != null,
     )
-    // Share the theme-tinted selection fill with opaque top tabs and category rails.
+    val hasIllustratedSkinIcons = uiSkinDecoration?.bottomBarIconPaths?.isNotEmpty() == true
     val themedIndicatorContainerColor = when {
-        themedMiuixSelection -> nativeNavigationColors?.selectedContainer ?: AppSurfaceTokens.selectionContainer()
-        themedMd3Selection -> nativeSelectionColors.container
-        else -> null
+        hasIllustratedSkinIcons -> if (isDarkTheme) {
+            OpticalContrastPalette.Highlight.copy(alpha = 0.08f)
+        } else {
+            OpticalContrastPalette.Highlight.copy(alpha = 0.34f)
+        }
+        else -> selection.indicatorSurface
     }
     val floatingColors = FloatingBottomBarColors(
         containerColor = floatingContainerColor,
@@ -4038,40 +4549,44 @@ private fun BiliPaiFloatingBottomBarChrome(
                     onItemClick(item)
                 }
             }
-            isTablet && onToggleSidebar != null && index == visibleItems.size -> onToggleSidebar()
+            hasSidebarToggle && index == sidebarToggleIndex -> onToggleSidebar?.invoke()
+            hasInlineSearch && index == inlineSearchIndex -> onInlineSearchClick?.invoke()
         }
     }
 
     Box(
         modifier = modifier.fillMaxWidth(),
-        contentAlignment = Alignment.BottomCenter
+        contentAlignment = Alignment.BottomCenter,
     ) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    bottom = if (embeddedDock) AppSpacingTokens.None else AppSpacingTokens.Medium +
-                        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                )
-        ) {
+        val chromeContent: @Composable BoxScope.(Dp) -> Unit = { containerWidth ->
             val searchLayoutState = rememberBiliPaiBottomBarSearchLayoutState(
-                containerWidth = maxWidth,
+                containerWidth = containerWidth,
                 itemCount = totalItems,
                 minEdgePadding = tuning.outerHorizontalPaddingDp.dp,
                 searchEnabled = searchLayoutReserved,
                 searchExpanded = effectiveSearchExpanded,
                 labelMode = labelMode,
                 searchLayoutMode = bottomBarSearchLayoutMode,
+                forceExpandedSearchWidth = inlineSuggestionSearch,
                 hasUiSkinDecoration = uiSkinDecoration != null,
-                fillAllocatedDockWidth = embeddedDock,
+                fillAllocatedDockWidth = embeddedDockWidth != null,
                 nativeMiuixNavigation = useNativeMiuixNavigation,
                 glassMotionEnabled = effectiveGlassEnabled,
             )
             val compactSearchLayout =
                 bottomBarSearchLayoutMode == BottomBarSearchLayoutMode.HOME_AND_SEARCH
-            val visualSearchExpanded = resolveBiliPaiBottomBarSearchFieldExpanded(
-                searchExpanded = effectiveSearchExpanded,
-                searchLayoutMode = bottomBarSearchLayoutMode
+            val visualSearchExpanded = resolveBottomBarInlineSearchFieldExpanded(
+                layoutAwareExpanded = resolveBiliPaiBottomBarSearchFieldExpanded(
+                    searchExpanded = effectiveSearchExpanded,
+                    searchLayoutMode = bottomBarSearchLayoutMode
+                ),
+                inlineSuggestionActive = inlineSuggestionSearch,
+                effectiveExpanded = effectiveSearchExpanded,
+            )
+            // 联想门控用真实输入展开态；胶囊视觉仍用 visualSearchExpanded，保持 FULL_DOCK 外形不变。
+            val suggestionExpanded = resolveBottomBarSuggestionGateExpanded(
+                effectiveExpanded = effectiveSearchExpanded,
+                searchLayoutMode = bottomBarSearchLayoutMode,
             )
             val animatedDockContentAlpha = animateFloatAsState(
                 targetValue = if (compactSearchLayout && effectiveSearchExpanded) 0f else 1f,
@@ -4145,12 +4660,20 @@ private fun BiliPaiFloatingBottomBarChrome(
                         // Allow reminder badges to paint slightly outside the dock band.
                         .graphicsLayer { clip = false }
                 ) {
-                    // Skin trim behind the BiliPai glass dock so it never steals hits.
-                    BottomBarSkinDecorativeTrim(
-                        decoration = uiSkinDecoration,
-                        modifier = Modifier.matchParentSize(),
-                        clipShape = resolveSharedBottomBarCapsuleShape()
-                    )
+                    // 装扮饰面注入到胶囊外壳内部（位于玻璃 backdrop 模糊层之上、图标与文字之下），
+                    // 避免外层 drawBackdrop 实心覆盖底部导致开启液态玻璃时 tail_bg 完全消失。
+                    val skinShellOverlay: (@Composable BoxScope.() -> Unit)? = if (uiSkinDecoration != null) {
+                        {
+                            BottomBarSkinDecorativeTrim(
+                                decoration = uiSkinDecoration,
+                                modifier = Modifier.matchParentSize(),
+                                clipShape = null,
+                                isFloating = true,
+                                liquidGlassEnabled = floatingMode == FloatingBottomBarMode.LiquidGlass,
+                                blurEnabled = floatingMode == FloatingBottomBarMode.Blur,
+                            )
+                        }
+                    } else null
                     if (shouldComposeDockContent) {
                         val dockModifier = Modifier
                             .bottomBarAnimatedSize(
@@ -4164,16 +4687,17 @@ private fun BiliPaiFloatingBottomBarChrome(
                         val dockContent: @Composable RowScope.() -> Unit = {
                             visibleItems.forEachIndexed { index, item ->
                                 val label = resolveBottomNavItemLabel(item, itemLabels)
-                                val routeSelected = currentItem == item
-                                // Export filled accent glyphs for every slot. The moving
-                                // capsule reveals the active copy at its current position;
-                                // the base row continues to reflect the selected route.
-                                val selected = index == selectedIndexForBar ||
+                                val routeSelected = !isSearchSelected && index == selectedIndexForBar
+                                // 矢量图标允许在液态玻璃隐藏捕获层提前渲染选中态以配合透镜滑入染色；
+                                // 装扮插画 PNG 前后造型迥异（如角色头与皇冠），必须严格绑定真实选中项，防止滑动/折射时串图跳变。
+                                val vectorSelected = routeSelected ||
                                     LocalFloatingBottomBarActiveContent.current
                                 val skinIconPath = uiSkinDecoration?.iconPathFor(
                                     item,
-                                    selected = routeSelected
+                                    selected = routeSelected,
+                                    visibleItems = visibleItems,
                                 )
+                                val effectiveSelected = if (skinIconPath != null) routeSelected else vectorSelected
                                 val reminderBadgeText = formatBottomBarDynamicReminderBadge(
                                     if (shouldShowBottomBarDynamicReminderBadge(item, dynamicUnreadCount)) {
                                         dynamicUnreadCount
@@ -4183,14 +4707,14 @@ private fun BiliPaiFloatingBottomBarChrome(
                                 )
                                 FloatingBottomBarItem(
                                     onClick = { handleBottomBarItemClick(index, item) },
-                                    selected = index == selectedIndexForBar,
+                                    selected = routeSelected,
                                     itemIndex = index,
-                                    iconCrossScaleEnabled = navigationIconCrossScaleEnabled,
+                                    iconCrossScaleEnabled = navigationIconCrossScaleEnabled && skinIconPath == null,
                                 ) {
                                     FloatingBottomBarTabVisual(
                                         item = item,
                                         label = label,
-                                        selected = selected,
+                                        selected = effectiveSelected,
                                         showIcon = showIcon,
                                         showText = showText,
                                         iconStyle = iconStyle,
@@ -4204,12 +4728,12 @@ private fun BiliPaiFloatingBottomBarChrome(
                                 }
                             }
 
-                            if (isTablet && onToggleSidebar != null) {
+                            if (hasSidebarToggle) {
                                 val sidebarLabel = stringResource(R.string.sidebar_toggle)
                                 FloatingBottomBarItem(
                                     onClick = ::handleBottomBarSidebarClick,
                                     selected = false,
-                                    itemIndex = visibleItems.size,
+                                    itemIndex = sidebarToggleIndex,
                                     iconCrossScaleEnabled = navigationIconCrossScaleEnabled,
                                 ) {
                                     FloatingBottomBarTabVisual(
@@ -4228,63 +4752,39 @@ private fun BiliPaiFloatingBottomBarChrome(
                                     )
                                 }
                             }
-                        }
-                        if (useNativeMiuixNavigation) {
-                            val nativeShape = resolveSharedBottomBarCapsuleShape()
-                            val nativeSurfaceColor = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.surfaceContainer
-                            val useNativeBlur = blurEnabled && (miuixBackdrop != null || hazeState != null)
-                            AppPlatformNavigationBar(
-                                modifier = dockModifier
-                                    .clip(nativeShape)
-                                    .then(
-                                        if (useNativeBlur) {
-                                            // 原生悬浮导航保留自身布局，磨砂由壳层绘制；内部底色必须透明。
-                                            // 此分支仅用于关闭液态玻璃后的 Miuix，不改变 MD3 或玻璃材质。
-                                            Modifier.biliPaiMiuixFloatingDockSurface(
-                                                shape = nativeShape,
-                                                backdrop = miuixBackdrop,
-                                                containerColor = nativeSurfaceColor,
-                                                blurEnabled = true,
-                                                glassEnabled = false,
-                                                blurRadius = tuning.shellBlurRadiusDp.dp,
-                                                hazeState = hazeState,
-                                                motionTier = motionTier,
-                                                isTransitionRunning = isTransitionRunning,
-                                                forceLowBlurBudget = forceLowBlurBudget,
-                                            )
-                                        } else {
-                                            Modifier
-                                        }
-                                    ),
-                                color = if (useNativeBlur) Color.Transparent else nativeSurfaceColor,
-                                showDivider = false,
-                                defaultWindowInsetsPadding = false,
-                                mode = resolveMd3BottomBarDisplayMode(labelMode).toAppPlatformNavigationDisplayMode(),
-                            ) {
-                                visibleItems.forEach { item ->
-                                    val badgeText = formatBottomBarDynamicReminderBadge(
-                                        if (shouldShowBottomBarDynamicReminderBadge(item, dynamicUnreadCount)) dynamicUnreadCount else 0,
-                                    )
-                                    AppPlatformNavigationBarItem(
-                                        selected = currentItem == item,
-                                        onClick = { handleBottomBarItemClick(visibleItems.indexOf(item), item) },
-                                        icon = resolveSharedBottomBarIcon(item, currentItem == item, iconStyle),
-                                        label = resolveBottomNavItemLabel(item, itemLabels),
-                                        badge = badgeText?.let { text ->
-                                            { BottomBarReminderBadge(badgeText = text) }
-                                        },
-                                    )
-                                }
-                                if (isTablet && onToggleSidebar != null) {
-                                    AppPlatformNavigationBarItem(
-                                        selected = false,
-                                        onClick = ::handleBottomBarSidebarClick,
-                                        icon = resolveSharedBottomBarSidebarIcon(iconStyle),
-                                        label = stringResource(R.string.sidebar_toggle),
+
+                            if (hasInlineSearch && onInlineSearchClick != null) {
+                                val inlineSearchIcon = com.android.purebilibili.core.ui.rememberAppPhosphorIconOrNull("Search")
+                                    ?: if (iconStyle == SharedFloatingBottomBarIconStyle.MIUIX) {
+                                        MiuixIcons.Symbol.Search.toCachedImageVector()
+                                    } else {
+                                        Icons.Outlined.Search
+                                    }
+                                FloatingBottomBarItem(
+                                    onClick = onInlineSearchClick,
+                                    selected = isSearchSelected,
+                                    itemIndex = inlineSearchIndex,
+                                    iconCrossScaleEnabled = navigationIconCrossScaleEnabled,
+                                ) {
+                                    FloatingBottomBarTabVisual(
+                                        item = null,
+                                        label = stringResource(R.string.common_search),
+                                        selected = isSearchSelected || LocalFloatingBottomBarActiveContent.current,
+                                        showIcon = showIcon,
+                                        showText = showText,
+                                        iconStyle = iconStyle,
+                                        skinIconPath = null,
+                                        dynamicUnreadCount = 0,
+                                        labelScrimColor = skinContentColors.labelScrimColor,
+                                        labelScrimAlpha = skinContentColors.labelScrimAlpha,
+                                        hasSkinArtwork = !uiSkinDecoration?.bottomTrimImagePath.isNullOrBlank(),
+                                        reminderBadgeText = null,
+                                        customIcon = inlineSearchIcon,
                                     )
                                 }
                             }
-                        } else if (usePlainMiuixFloatingBar) {
+                        }
+                        if (usePlainMiuixFloatingBar) {
                             PlainMiuixFloatingBottomBar(
                                 selectedIndex = selectedIndexForBar,
                                 onSelected = floatingOnSelected,
@@ -4294,10 +4794,21 @@ private fun BiliPaiFloatingBottomBarChrome(
                                 colors = floatingColors,
                                 indicatorContainerColor = themedIndicatorContainerColor
                                     ?: floatingColors.indicatorColor.copy(alpha = 0.14f),
+                                shellOverlay = skinShellOverlay,
                                 content = dockContent,
                             )
                         } else {
                             BottomBarDockHeightContent(searchLayoutState.dockHeight) { dockHeight ->
+                                val contentHorizontalPadding = when {
+                                    floatingMode == FloatingBottomBarMode.LiquidGlass ->
+                                        com.android.purebilibili.core.ui.resolveLiquidGlassIndicatorHorizontalInsetDp(
+                                            requestedInsetDp = 12f,
+                                            liquidGlassEnabled = true,
+                                        ).dp
+                                    iconStyle == SharedFloatingBottomBarIconStyle.MIUIX ->
+                                        resolveFloatingDockRestIndicatorVerticalInsetDp(dockHeight.value).dp
+                                    else -> 12.dp
+                                }
                                 FloatingBottomBar(
                                     selectedIndex = floatingSelectedIndex,
                                     onSelected = floatingOnSelected,
@@ -4306,12 +4817,7 @@ private fun BiliPaiFloatingBottomBarChrome(
                                     tabsCount = totalItems,
                                     modifier = dockModifier,
                                     mode = floatingMode,
-                                    // Glass-only breathing room; native path follows the
-                                    // floating-dock 12dp content padding (glass clamps to 4dp for the lens).
-                                    contentHorizontalPadding = com.android.purebilibili.core.ui.resolveLiquidGlassIndicatorHorizontalInsetDp(
-                                        requestedInsetDp = 12f,
-                                        liquidGlassEnabled = floatingMode == FloatingBottomBarMode.LiquidGlass,
-                                    ).dp,
+                                    contentHorizontalPadding = contentHorizontalPadding,
                                     colors = floatingColors,
                                     indicatorIdleSurfaceColorOverride = themedIndicatorContainerColor,
                                     shellHeight = dockHeight,
@@ -4320,13 +4826,14 @@ private fun BiliPaiFloatingBottomBarChrome(
                                     // Derive the inset capsule from the current dock height;
                                     // reserving search width must not independently flatten it.
                                     proportionalIndicatorReferenceWidth = null,
-                                    indicatorPositionProvider = indicatorPositionProvider,
-                                    externalPagerMotionEffectsEnabled = indicatorPositionProvider != null,
+                                    indicatorPositionProvider = if (isSearchSelected) null else indicatorPositionProvider,
+                                    externalPagerMotionEffectsEnabled = !isSearchSelected && indicatorPositionProvider != null,
                                     isScrollInProgressProvider = isPagerScrollInProgressProvider,
                                     isPagerDraggingProvider = isPagerDraggingProvider,
                                     pagerTargetPositionProvider = pagerTargetPositionProvider,
                                     isPagerNavigatingProvider = isPagerNavigatingProvider,
                                     liquidGlassTuning = liquidGlassTuning,
+                                    shellOverlay = skinShellOverlay,
                                 ) {
                                     dockContent()
                                 }
@@ -4374,7 +4881,8 @@ private fun BiliPaiFloatingBottomBarChrome(
                         ) {
                             val homeSkinIconPath = uiSkinDecoration?.iconPathFor(
                                 BottomNavItem.HOME,
-                                selected = currentItem == BottomNavItem.HOME
+                                selected = currentItem == BottomNavItem.HOME,
+                                visibleItems = visibleItems,
                             )
                             if (homeSkinIconPath != null) {
                                 BottomBarSkinIcon(
@@ -4422,15 +4930,30 @@ private fun BiliPaiFloatingBottomBarChrome(
                     visible = searchLayoutReserved,
                     layoutState = searchLayoutState,
                     expanded = visualSearchExpanded,
+                    suggestionExpanded = suggestionExpanded,
+                    searchLayoutMode = bottomBarSearchLayoutMode,
                     query = searchQuery,
                     onQueryChange = { searchQuery = it },
                     onCompactClick = {
-                        val searchOverride = resolveBottomBarSearchExpansionOverrideOnSearchClick(
-                            currentItem = currentItem,
-                            bottomBarSearchEnabled = searchEnabled,
-                            effectiveSearchExpanded = effectiveSearchExpanded,
-                            searchLayoutMode = bottomBarSearchLayoutMode
-                        )
+                        Logger.w(BOTTOM_SUGGEST_DIAG_TAG) {
+                            "stage=click, enabled=$bottomBarSearchSuggestionEnabled, " +
+                                "inline=$inlineSuggestionSearch, " +
+                                "effExpanded=$effectiveSearchExpanded, " +
+                                "mode=$bottomBarSearchLayoutMode"
+                        }
+                        val suggestionOverride =
+                            resolveBottomBarSearchExpansionOverrideOnSuggestionClick(
+                                suggestionEnabled = bottomBarSearchSuggestionEnabled,
+                                currentItem = currentItem,
+                                searchEnabled = searchEnabled,
+                            )
+                        val searchOverride = suggestionOverride
+                            ?: resolveBottomBarSearchExpansionOverrideOnSearchClick(
+                                currentItem = currentItem,
+                                bottomBarSearchEnabled = searchEnabled,
+                                effectiveSearchExpanded = effectiveSearchExpanded,
+                                searchLayoutMode = bottomBarSearchLayoutMode
+                            )
                         if (searchOverride != null) {
                             searchExpansionOverride = searchOverride
                         } else {
@@ -4441,13 +4964,27 @@ private fun BiliPaiFloatingBottomBarChrome(
                         val keyword = searchQuery.trim()
                         searchQuery = ""
                         if (keyword.isEmpty()) {
-                            onSearchClick()
+                            // 联想模式下空词提交只收起内联胶囊，不再跳搜索页。
+                            if (inlineSuggestionSearch) {
+                                searchExpansionOverride =
+                                    BottomBarSearchExpansionOverride.COLLAPSED
+                            } else {
+                                onSearchClick()
+                            }
                         } else {
                             onSearchKeywordSubmit(keyword)
                             resolveBottomBarSearchExpansionOverrideAfterSubmit(
                                 hasKeyword = true
                             )?.let { searchExpansionOverride = it }
                         }
+                    },
+                    suggestionEnabled = bottomBarSearchSuggestionEnabled,
+                    onSuggestionSubmit = { suggestion ->
+                        searchQuery = ""
+                        suggestionConfig.onSuggestionClick(suggestion)
+                        resolveBottomBarSearchExpansionOverrideAfterSubmit(
+                            hasKeyword = true
+                        )?.let { searchExpansionOverride = it }
                     },
                     shape = resolveSharedBottomBarCapsuleShape(),
                     miuixBackdrop = miuixBackdrop,
@@ -4476,6 +5013,19 @@ private fun BiliPaiFloatingBottomBarChrome(
                 )
             }
         }
+        if (embeddedDockWidth != null) {
+            // 合并底栏已分配导航行宽度；只在独立底栏中通过约束取得窗口宽度。
+            Box(Modifier.fillMaxWidth()) { chromeContent(embeddedDockWidth) }
+        } else {
+            BoxWithConstraints(
+                Modifier.fillMaxWidth().padding(
+                    bottom = AppSpacingTokens.ExtraLarge +
+                        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+                ),
+            ) {
+                chromeContent(maxWidth)
+            }
+        }
     }
 }
 
@@ -4496,7 +5046,8 @@ private fun ColumnScope.FloatingBottomBarTabVisual(
     labelScrimColor: Color,
     labelScrimAlpha: Float,
     hasSkinArtwork: Boolean,
-    reminderBadgeText: String?
+    reminderBadgeText: String?,
+    customIcon: ImageVector? = null,
 ) {
     val localColor = LocalFloatingBottomBarContentColor.current
     val selectedContentColor = LocalFloatingBottomBarSelectedContentColor.current
@@ -4534,6 +5085,12 @@ private fun ColumnScope.FloatingBottomBarTabVisual(
                         selected = selected,
                     )
                 }
+            } else if (customIcon != null) {
+                AppIcon(
+                    imageVector = customIcon,
+                    contentDescription = label,
+                    tint = contentColor
+                )
             } else if (item == null) {
                 AppIcon(
                     imageVector = if (iconStyle == SharedFloatingBottomBarIconStyle.MIUIX) {
@@ -4574,23 +5131,33 @@ private fun ColumnScope.FloatingBottomBarTabVisual(
                 showIcon = showIcon,
                 showText = showText,
                 fontScale = LocalDensity.current.fontScale,
+                typography = MaterialTheme.typography,
             ),
             lineHeight = resolveFloatingDockLabelLineHeight(
                 showIcon = showIcon,
                 fontScale = LocalDensity.current.fontScale,
+                typography = MaterialTheme.typography,
             ),
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
             style = appTextStyleWithLineHeightStyle(DockLabelLineHeightStyle).let { baseStyle ->
-                if (hasSkinArtwork) baseStyle.copy(
-                    shadow = androidx.compose.ui.graphics.Shadow(
-                        color = OpticalContrastPalette.Shadow.copy(alpha = 0.9f),
-                        offset = Offset(0f, 1f),
-                        blurRadius = 3f,
+                val resolvedLabelColor = resolveFloatingBottomBarLabelColor(contentColor, hasSkinArtwork)
+                if (hasSkinArtwork) {
+                    val haloColor = if (resolvedLabelColor.luminance() > 0.52f) {
+                        OpticalContrastPalette.Shadow.copy(alpha = 0.62f)
+                    } else {
+                        OpticalContrastPalette.Highlight.copy(alpha = 0.78f)
+                    }
+                    baseStyle.copy(
+                        shadow = androidx.compose.ui.graphics.Shadow(
+                            color = haloColor,
+                            offset = Offset(0f, 0.6f),
+                            blurRadius = 2.2f,
+                        )
                     )
-                ) else baseStyle
+                } else baseStyle
             },
             modifier = Modifier.bottomBarSkinLabelScrim(
                 color = labelScrimColor,
@@ -4599,6 +5166,37 @@ private fun ColumnScope.FloatingBottomBarTabVisual(
         )
     }
 }
+
+@Composable
+internal fun ColumnScope.SharedBottomBarTabVisual(
+    item: BottomNavItem?,
+    label: String,
+    selected: Boolean,
+    showIcon: Boolean,
+    showText: Boolean,
+    iconStyle: SharedFloatingBottomBarIconStyle,
+    skinIconPath: String?,
+    dynamicUnreadCount: Int,
+    labelScrimColor: Color,
+    labelScrimAlpha: Float,
+    hasSkinArtwork: Boolean,
+    reminderBadgeText: String?,
+    customIcon: ImageVector? = null,
+) = FloatingBottomBarTabVisual(
+    item = item,
+    label = label,
+    selected = selected,
+    showIcon = showIcon,
+    showText = showText,
+    iconStyle = iconStyle,
+    skinIconPath = skinIconPath,
+    dynamicUnreadCount = dynamicUnreadCount,
+    labelScrimColor = labelScrimColor,
+    labelScrimAlpha = labelScrimAlpha,
+    hasSkinArtwork = hasSkinArtwork,
+    reminderBadgeText = reminderBadgeText,
+    customIcon = customIcon,
+)
 
 @Composable
 internal fun BoxScope.BiliPaiMiuixBottomBarIndicatorLayer(
@@ -4730,16 +5328,26 @@ internal fun BoxScope.BiliPaiMiuixBottomBarIndicatorLayer(
     val gravityGate = if (glassEnabled) {
         com.android.purebilibili.core.ui.rememberDecorativeAnimationGate()
     } else null
+    val latestOpticalProgress = rememberUpdatedState(opticalProgressProvider)
+    val highlightActive = if (glassEnabled) {
+        if (swapMotionAxes) {
+            effectivePressProgress > 0.001f
+        } else {
+            remember {
+                derivedStateOf { latestOpticalProgress.value() > 0.001f }
+            }.value
+        }
+    } else false
     val pillHighlight = if (glassEnabled) {
         rememberBiliPaiGravityHighlight(
             iosIndicatorSpecular,
-            extraDegrees = if (swapMotionAxes) 0f else 90f,
+            extraDegrees = 90f,
             width = resolveDockPillHighlightWidthDp(
                 indicatorWidthDp = if (swapMotionAxes) indicatorHeight.value else indicatorWidth.value,
                 indicatorHeightDp = if (swapMotionAxes) indicatorWidth.value else indicatorHeight.value,
             ).dp,
             active = indicatorBackdrop != null && dockContentAlpha > 0f &&
-                effectivePressProgress > 0.001f && gravityGate?.active == true,
+                highlightActive && gravityGate?.active == true,
         )
     } else {
         null
@@ -4773,9 +5381,8 @@ internal fun BoxScope.BiliPaiMiuixBottomBarIndicatorLayer(
                 if (indicatorBackdrop != null) {
                     floatingDockIndicatorOptics(
                         backdrop = indicatorBackdrop,
-                        shape = shellShape,
-                        width = indicatorWidth,
-                        height = indicatorHeight,
+                        shape = shellShape.withGlassCorners(glassEnabled),
+                        thickness = if (swapMotionAxes) indicatorWidth else indicatorHeight,
                         shellExtent = if (swapMotionAxes) {
                             (opticalShellExtentDp ?: (indicatorWidth.value * 64f / 56f)).dp
                         } else (indicatorHeight.value * 64f / 56f).dp,
@@ -4785,9 +5392,16 @@ internal fun BoxScope.BiliPaiMiuixBottomBarIndicatorLayer(
                         scaleXProvider = layerScaleX,
                         scaleYProvider = layerScaleY,
                         vertical = swapMotionAxes,
-                        highlightProvider = {
-                            if (glassEnabled) pillHighlight?.value?.copy(alpha = effectivePressProgress)
-                            else if (isDragging) pillHighlight?.value?.copy(alpha = opticalProgress) else null
+                        // 仅玻璃材质取消缝隙遮罩，原生路径保留共享默认行为。
+                        gapOnlyDispersion = !glassEnabled,
+                        highlightProvider = { pillHighlight?.value },
+                        highlightAlphaProvider = {
+                            when {
+                                swapMotionAxes -> effectivePressProgress.coerceIn(0f, 1f)
+                                glassEnabled -> opticalProgressProvider()
+                                isDragging -> opticalProgress
+                                else -> 0f
+                            }
                         },
                         idleColor = indicatorIdleSurfaceColor,
                     )
@@ -4802,7 +5416,11 @@ internal fun BoxScope.BiliPaiMiuixBottomBarIndicatorLayer(
 private fun BiliPaiBottomBarSearchSlot(
     visible: Boolean,
     layoutState: BiliPaiBottomBarSearchLayoutState,
+    /** 胶囊视觉展开态（受布局模式约束），只驱动输入框/图标外观。 */
     expanded: Boolean,
+    /** 联想门控展开态（胶囊真实输入展开态），与布局模式无关。 */
+    suggestionExpanded: Boolean,
+    searchLayoutMode: BottomBarSearchLayoutMode,
     query: String,
     onQueryChange: (String) -> Unit,
     onCompactClick: () -> Unit,
@@ -4826,9 +5444,67 @@ private fun BiliPaiBottomBarSearchSlot(
     materialMotionProgress: Float,
     materialPressProgress: Float,
     liquidGlassTuning: LiquidGlassTuning,
-    iconStyle: SharedFloatingBottomBarIconStyle
+    iconStyle: SharedFloatingBottomBarIconStyle,
+    suggestionEnabled: Boolean = false,
+    onSuggestionSubmit: (SearchSuggestionUiModel) -> Unit = {}
 ) {
     if (!visible) return
+    val viewModel = rememberBottomBarSuggestionViewModel()
+    val suggestionConfig = LocalBottomBarSuggestionConfig.current
+    val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
+    var capsuleBounds by remember { mutableStateOf<Rect?>(null) }
+    var suggestionDismissed by remember { mutableStateOf(false) }
+    val lowBlurBudgetForced = isLowBlurBudgetForced()
+    val surfaceMode = resolveSearchSuggestionSurfaceMode(
+        glassEnabled = glassEnabled,
+        hasBackdrop = miuixBackdrop != null,
+        sdkInt = Build.VERSION.SDK_INT,
+        lowBlurBudgetForced = lowBlurBudgetForced,
+    )
+    val glassActive = surfaceMode == SearchSuggestionSurfaceMode.LIQUID_GLASS
+    val glassMenuAvailable = appGlassMenuAvailable()
+    val shouldShow = shouldShowBottomBarSuggestions(
+        suggestionEnabled = suggestionEnabled,
+        expanded = suggestionExpanded,
+        query = query,
+        dismissed = suggestionDismissed,
+    )
+    val hasSuggestions = suggestions.isNotEmpty()
+    val showSuggestions = shouldShow && hasSuggestions
+
+    // 临时真机诊断：门控四个入参 + 数据态 + 最终判据。不要在日志里写 query 原文。
+    LaunchedEffect(
+        suggestionEnabled,
+        suggestionExpanded,
+        expanded,
+        query,
+        suggestionDismissed,
+        hasSuggestions,
+        suggestions.size,
+        surfaceMode,
+        glassActive,
+        glassMenuAvailable,
+        searchLayoutMode,
+    ) {
+        Logger.w(BOTTOM_SUGGEST_DIAG_TAG) {
+            "stage=gate, enabled=$suggestionEnabled, effExpanded=$suggestionExpanded, " +
+                "visExpanded=$expanded, mode=$searchLayoutMode, " +
+                "qLen=${query.length}, qBlank=${query.isBlank()}, dismissed=$suggestionDismissed, " +
+                "hasSuggestions=$hasSuggestions, size=${suggestions.size}, show=$showSuggestions, " +
+                "surface=$surfaceMode, glassActive=$glassActive, menuAvail=$glassMenuAvailable"
+        }
+    }
+
+    LaunchedEffect(suggestionExpanded, suggestionEnabled) {
+        if (!suggestionExpanded || !suggestionEnabled) {
+            suggestionDismissed = false
+            viewModel.clear()
+        }
+    }
+    LaunchedEffect(query) {
+        suggestionDismissed = false
+    }
+
     Spacer(modifier = Modifier.bottomBarAnimatedSize(width = layoutState.launchAdjustedSearchGap))
     Box(
         modifier = Modifier
@@ -4837,9 +5513,24 @@ private fun BiliPaiBottomBarSearchSlot(
         BiliPaiBottomBarSearchCapsule(
             expanded = expanded,
             query = query,
-            onQueryChange = onQueryChange,
+            onQueryChange = { next ->
+                // 临时真机诊断：输入到达 + 此刻各门控量的快照。
+                Logger.w(BOTTOM_SUGGEST_DIAG_TAG) {
+                    "stage=input, enabled=$suggestionEnabled, qLen=${next.length}, " +
+                        "qBlank=${next.isBlank()}, effExpanded=$suggestionExpanded, " +
+                        "visExpanded=$expanded, mode=$searchLayoutMode, surface=$surfaceMode"
+                }
+                onQueryChange(next)
+                suggestionDismissed = false
+                if (suggestionEnabled) viewModel.updateQuery(next) else viewModel.clear()
+            },
             onCompactClick = onCompactClick,
-            onSubmit = onSubmit,
+            onSubmit = {
+                viewModel.clear()
+                suggestionDismissed = true
+                onSubmit()
+            },
+            onBoundsChanged = { capsuleBounds = it },
             shape = shape,
             miuixBackdrop = miuixBackdrop,
             containerColor = containerColor,
@@ -4861,6 +5552,209 @@ private fun BiliPaiBottomBarSearchSlot(
             liquidGlassTuning = liquidGlassTuning,
             iconStyle = iconStyle
         )
+        BottomBarSuggestionOverlay(
+            suggestions = suggestions,
+            capsuleBounds = capsuleBounds,
+            show = showSuggestions,
+            containerColor = containerColor,
+            liquidGlassTuning = liquidGlassTuning,
+            surfaceMode = surfaceMode,
+            lowBlurBudgetForced = lowBlurBudgetForced,
+            onDismiss = { suggestionDismissed = true },
+            onSuggestionSubmit = { suggestion ->
+                viewModel.clear()
+                suggestionDismissed = true
+                onSuggestionSubmit(suggestion)
+            },
+        )
+    }
+}
+
+/**
+ * 底栏胶囊联想浮层：玻璃场景交给 AppGlassMenu 同窗宿主，其余走独立窗口 Popup，
+ * 两种路径都把内容锚在胶囊上方。
+ *
+ * Chrome 内嵌胶囊与 LinkedBottomDock 胶囊共用本组件：首页搜索开启时胶囊实际由
+ * LinkedBottomDock 渲染，Chrome 里的 [BiliPaiBottomBarSearchSlot] 不会组合，
+ * 两条实现必须都接同一套弹层，避免“能输入但上方永远不弹联想”。
+ */
+@Composable
+internal fun BottomBarSuggestionOverlay(
+    suggestions: List<SearchSuggestionUiModel>,
+    capsuleBounds: Rect?,
+    show: Boolean,
+    containerColor: Color,
+    liquidGlassTuning: LiquidGlassTuning,
+    surfaceMode: SearchSuggestionSurfaceMode,
+    lowBlurBudgetForced: Boolean,
+    onDismiss: () -> Unit,
+    onSuggestionSubmit: (SearchSuggestionUiModel) -> Unit,
+) {
+    val density = LocalDensity.current
+    val bounds = capsuleBounds
+    if (show && (bounds == null || bounds.width <= 0f || bounds.height <= 0f)) {
+        Logger.w(BOTTOM_SUGGEST_DIAG_TAG) {
+            "stage=anchorBlocked, boundsNull=${bounds == null}, " +
+                "boundsW=${bounds?.width ?: 0f}, boundsH=${bounds?.height ?: 0f}, " +
+                "size=${suggestions.size}"
+        }
+    }
+    if (!show || bounds == null || bounds.width <= 0f || bounds.height <= 0f) return
+    val fieldWidth = with(density) { bounds.width.toDp() }
+    val gapPx = with(density) { BottomBarSuggestionGap.toPx() }
+    val overlapPx = with(density) { PopupAnchorOverlap.toPx() }
+    val suggestionMaxHeight = 320.dp
+    val popupHeightPx = with(density) { suggestionMaxHeight.toPx() }
+    val anchor = resolveBottomBarSuggestionAnchor(
+        capsuleLeft = bounds.left,
+        capsuleTop = bounds.top,
+        capsuleRight = bounds.right,
+        gapPx = gapPx,
+        overlapPx = overlapPx,
+        popupHeightPx = popupHeightPx,
+    )
+    val scrollState = rememberScrollState()
+    val menuPolicy = resolveSearchSuggestionMenuPolicy()
+    val glassActive = surfaceMode == SearchSuggestionSurfaceMode.LIQUID_GLASS
+    val glassMenuAvailable = appGlassMenuAvailable()
+    val hostAvailable = glassActive && glassMenuAvailable
+    val takenOver = if (hostAvailable) {
+        val surfaceColor = resolveAppGlassSurfaceColor(
+            darkTheme = resolveBottomBarDarkTheme(containerColor),
+            lowBlurBudget = lowBlurBudgetForced,
+            interactivePanel = false,
+            mediaBackdrop = false,
+            tuning = liquidGlassTuning,
+        )
+        AppGlassMenu(
+            expanded = true,
+            onDismissRequest = onDismiss,
+            anchorBounds = anchor,
+            placement = AppGlassMenuPlacement.ANCHOR_END,
+            minWidth = fieldWidth,
+            maxWidth = fieldWidth,
+            maxHeight = suggestionMaxHeight,
+            scrollState = scrollState,
+            fillContentWidth = menuPolicy.fillContentWidth,
+            showScrollbar = menuPolicy.showScrollbar,
+            showScrollHint = menuPolicy.showScrollHint,
+            fitWholeItems = menuPolicy.fitWholeItems,
+            content = {
+                ProvideAppGlassPopupContentColors(surfaceColor) {
+                    SearchSuggestionList(
+                        suggestions = suggestions,
+                        onSuggestionClick = onSuggestionSubmit,
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
+                }
+            },
+        )
+    } else {
+        false
+    }
+    Logger.w(BOTTOM_SUGGEST_DIAG_TAG) {
+        "stage=path, glassActive=$glassActive, menuAvail=$glassMenuAvailable, " +
+            "hostAvailable=$hostAvailable, surface=$surfaceMode, " +
+            "bounds=${bounds.width.roundToInt()}x${bounds.height.roundToInt()}" +
+            "@${bounds.left.roundToInt()},${bounds.top.roundToInt()}, " +
+            "takenOver=$takenOver, path=${if (takenOver) "AppGlassMenu" else "Inline"}, " +
+            "size=${suggestions.size}"
+    }
+    if (!takenOver) {
+        // 兜底必须离开底栏壳体的组合：FloatingBottomBar 的玻璃外壳会裁剪子内容，
+        // 负 y 的联想框挂在壳内时会被整块裁掉，真机表现就是“能输入但上方什么都看不到”。
+        Popup(
+            onDismissRequest = onDismiss,
+            properties = PopupProperties(clippingEnabled = false, focusable = false),
+            popupPositionProvider = object : PopupPositionProvider {
+                override fun calculatePosition(
+                    anchorBounds: IntRect,
+                    windowSize: IntSize,
+                    layoutDirection: LayoutDirection,
+                    popupContentSize: IntSize
+                ): IntOffset = IntOffset(
+                    x = (bounds.right.roundToInt() - popupContentSize.width).coerceIn(
+                        0,
+                        (windowSize.width - popupContentSize.width).coerceAtLeast(0),
+                    ),
+                    y = (bounds.top.roundToInt() - gapPx.roundToInt() - popupContentSize.height)
+                        .coerceIn(0, (windowSize.height - popupContentSize.height).coerceAtLeast(0)),
+                )
+            },
+        ) {
+            AppSurface(
+                modifier = Modifier.width(fieldWidth),
+                shape = RoundedCornerShape(20.dp),
+                color = AppSurfaceTokens.surface(),
+                tonalElevation = 8.dp,
+                shadowElevation = 10.dp,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    SearchSuggestionList(
+                        suggestions = suggestions,
+                        onSuggestionClick = onSuggestionSubmit,
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 玻璃关闭或宿主不可用时的兜底联想框：贴在胶囊上沿之外，不裁进胶囊的玻璃壳。 */
+@Composable
+private fun BottomBarSuggestionInline(
+    suggestions: List<SearchSuggestionUiModel>,
+    onSuggestionClick: (SearchSuggestionUiModel) -> Unit,
+    width: Dp,
+    gapPx: Int,
+    maxHeightPx: Int,
+) {
+    // 真机 bug 修复：负 y 偏移必须落在一个「不裁切的普通 Box」上，不能直接挂在 AppSurface 上。
+    // AppSurface 在 shadowElevation > 0 时会用 graphicsLayer(clip = true) 裁到自身形状；
+    // 旧实现把 layout(width, 0) 直接挂在 Surface 上，Surface 自身高度是 0，
+    // 子节点又被放到 -height-gap 的负坐标，等于整个内容都落在自己的 clip 区域之外，
+    // 真机表现就是「胶囊能输入但上方完全看不到联想框」。
+    // 现在由外层 Box 承载零高度 + 负偏移（Box 自身不裁剪），Surface 用自己完整的
+    // 内容高度测量和绘制，从而绕过自身 clip；同时把高度上限从胶囊高度放宽到 320.dp。
+    Box(
+        modifier = Modifier.layout { measurable, constraints ->
+            val widthPx = width.roundToPx()
+            val placeable = measurable.measure(
+                constraints.copy(
+                    minWidth = widthPx,
+                    maxWidth = widthPx,
+                    minHeight = 0,
+                    maxHeight = maxHeightPx,
+                )
+            )
+            layout(placeable.width, 0) {
+                placeable.placeRelative(0, -placeable.height - gapPx)
+            }
+        },
+    ) {
+        AppSurface(
+            shape = RoundedCornerShape(20.dp),
+            color = AppSurfaceTokens.surface(),
+            tonalElevation = 8.dp,
+            shadowElevation = 10.dp,
+        ) {
+            Box(
+                modifier = Modifier
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                SearchSuggestionList(
+                    suggestions = suggestions,
+                    onSuggestionClick = onSuggestionClick,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            }
+        }
     }
 }
 
@@ -4871,6 +5765,7 @@ private fun BiliPaiBottomBarSearchCapsule(
     onQueryChange: (String) -> Unit,
     onCompactClick: () -> Unit,
     onSubmit: () -> Unit,
+    onBoundsChanged: (Rect) -> Unit = {},
     shape: androidx.compose.ui.graphics.Shape,
     miuixBackdrop: MiuixBackdrop?,
     containerColor: Color,
@@ -4928,6 +5823,7 @@ private fun BiliPaiBottomBarSearchCapsule(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .onGloballyPositioned { onBoundsChanged(it.boundsInWindow()) }
             .appElasticPress(enabled = !expanded)
             .biliPaiMiuixFloatingDockSurface(
                 shape = shape,
@@ -4958,9 +5854,10 @@ private fun BiliPaiBottomBarSearchCapsule(
                         },
                     )
                 } else {
+                    val searchInputDesc = stringResource(R.string.home_search_input_desc)
                     Modifier
                         .semantics {
-                            contentDescription = "搜索输入框"
+                            contentDescription = searchInputDesc
                         }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -5063,25 +5960,30 @@ internal fun BiliPaiBottomBarSearchVisualContent(
                 ),
             contentAlignment = Alignment.Center
         ) {
+            val phosphorSearch = com.android.purebilibili.core.ui.rememberAppPhosphorIconOrNull("Search")
             AppIcon(
-                imageVector = if (iconStyle == SharedFloatingBottomBarIconStyle.MIUIX) {
-                    MiuixIcons.Search
+                imageVector = phosphorSearch ?: if (iconStyle == SharedFloatingBottomBarIconStyle.MIUIX) {
+                    MiuixIcons.Symbol.Search.toCachedImageVector()
                 } else {
                     Icons.Outlined.Search
                 },
-                contentDescription = "搜索",
+                contentDescription = stringResource(R.string.common_search),
                 tint = contentColor,
                 modifier = Modifier
                     .size(AppSpacingTokens.ExtraLarge)
                     .graphicsLayer {
                         // Miuix 的 Search 字形占满视口，与 Material 字形同框偏大，统一光学补偿。
-                        val glyphScale = resolveAppSearchGlyphOpticalScale(
-                            if (iconStyle == SharedFloatingBottomBarIconStyle.MIUIX) {
-                                AppSemanticIconFamily.MIUIX
-                            } else {
-                                AppSemanticIconFamily.MATERIAL
-                            }
-                        )
+                        val glyphScale = if (phosphorSearch != null) {
+                            1f
+                        } else {
+                            resolveAppSearchGlyphOpticalScale(
+                                if (iconStyle == SharedFloatingBottomBarIconStyle.MIUIX) {
+                                    AppSemanticIconFamily.MIUIX
+                                } else {
+                                    AppSemanticIconFamily.MATERIAL
+                                }
+                            )
+                        }
                         val scale = iconScale() * glyphScale
                         scaleX = scale
                         scaleY = scale
@@ -5091,32 +5993,34 @@ internal fun BiliPaiBottomBarSearchVisualContent(
         if (showFieldContent) {
             Spacer(modifier = Modifier.width(if (glassSearchVisuals) 4.dp else AppSpacingTokens.Small + AppSpacingTokens.Micro))
             if (interactive) {
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = contentColor),
-                    cursorBrush = SolidColor(accentColor),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { submitWithFeedback() }),
-                    modifier = Modifier
-                        .focusRequester(focusRequester)
-                        .weight(1f)
-                        .graphicsLayer { alpha = fieldAlpha() },
-                    decorationBox = { innerTextField ->
-                        Box(contentAlignment = Alignment.CenterStart) {
-                            if (query.isBlank()) {
-                                AppText(
-                                    text = "搜索",
-                                    color = contentColor.copy(alpha = 0.45f),
-                                    maxLines = 1,
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
+                com.android.purebilibili.core.ui.ProvideAppHapticScene(com.android.purebilibili.core.ui.AppHapticScene.TEXT) {
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = contentColor),
+                        cursorBrush = SolidColor(accentColor),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { submitWithFeedback() }),
+                        modifier = Modifier
+                            .focusRequester(focusRequester)
+                            .weight(1f)
+                            .graphicsLayer { alpha = fieldAlpha() },
+                        decorationBox = { innerTextField ->
+                            Box(contentAlignment = Alignment.CenterStart) {
+                                if (query.isBlank()) {
+                                    AppText(
+                                        text = stringResource(R.string.common_search),
+                                        color = contentColor.copy(alpha = 0.45f),
+                                        maxLines = 1,
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                                innerTextField()
                             }
-                            innerTextField()
                         }
-                    }
-                )
+                    )
+                }
             } else {
                 Box(
                     modifier = Modifier
@@ -5125,7 +6029,7 @@ internal fun BiliPaiBottomBarSearchVisualContent(
                     contentAlignment = Alignment.CenterStart
                 ) {
                     AppText(
-                        text = query.ifBlank { "搜索" },
+                        text = query.ifBlank { stringResource(R.string.common_search) },
                         color = if (query.isBlank()) {
                             contentColor.copy(alpha = 0.45f)
                         } else {
@@ -5265,10 +6169,12 @@ private fun RowScope.AndroidNativeBottomBarItem(
                     color = contentColor,
                     style = appTextStyleWithLineHeightStyle(DockLabelLineHeightStyle),
                     fontSize = resolveBottomBarSkinDockLabelFontSize(
-                        fontScale = LocalDensity.current.fontScale
+                        fontScale = LocalDensity.current.fontScale,
+                        typography = MaterialTheme.typography,
                     ),
                     lineHeight = resolveBottomBarSkinDockLabelLineHeight(
-                        fontScale = LocalDensity.current.fontScale
+                        fontScale = LocalDensity.current.fontScale,
+                        typography = MaterialTheme.typography,
                     ),
                     fontWeight = FontWeight.Medium,
                     textAlign = TextAlign.Center,
@@ -5377,6 +6283,7 @@ private fun RowScope.AndroidNativeBottomBarItem(
     }
 }
 
+@Composable
 internal fun resolveMaterialBottomBarIcon(
     item: BottomNavItem,
     selected: Boolean
@@ -5388,7 +6295,9 @@ internal fun resolveMaterialBottomBarIcon(
     BottomNavItem.LISTEN_VIDEO -> if (selected) Icons.Filled.LibraryMusic else Icons.Outlined.LibraryMusic
     BottomNavItem.PROFILE -> if (selected) Icons.Filled.Person else Icons.Outlined.Person
     BottomNavItem.FAVORITE -> if (selected) Icons.Filled.CollectionsBookmark else Icons.Outlined.CollectionsBookmark
-    BottomNavItem.LIVE -> if (selected) Icons.Filled.LiveTv else Icons.Outlined.LiveTv
+    BottomNavItem.FAVORITE_SUBSCRIBED -> if (selected) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder
+    BottomNavItem.SUBSCRIPTIONS -> ImageVector.vectorResource(R.drawable.ms_rss_feed_24)
+    BottomNavItem.LIVE -> if (selected) BottomBarLiveIconFilled else BottomBarLiveIconOutlined
     BottomNavItem.WATCHLATER -> if (selected) Icons.Filled.WatchLater else Icons.Outlined.WatchLater
     BottomNavItem.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
     BottomNavItem.PLUGINS -> if (selected) Icons.Filled.Extension else Icons.Outlined.Extension
@@ -5401,13 +6310,18 @@ internal fun resolveHomeNavigationBarIcon(
 ): ImageVector = resolveMiuixBottomNavigationIcon(item, selected)
 
 @Composable
-private fun resolveSharedBottomBarIcon(
+internal fun resolveSharedBottomBarIcon(
     item: BottomNavItem,
     selected: Boolean,
     iconStyle: SharedFloatingBottomBarIconStyle
-): ImageVector = when (iconStyle) {
-    SharedFloatingBottomBarIconStyle.MATERIAL -> resolveMaterialBottomBarIcon(item, selected)
-    SharedFloatingBottomBarIconStyle.MIUIX -> resolveHomeNavigationBarIcon(item, selected)
+): ImageVector {
+    if (com.android.purebilibili.core.ui.LocalAppPhosphorDrawableResolver.current != null) {
+        return ImageVector.vectorResource(resolvePhosphorBottomNavigationResource(item, selected))
+    }
+    return when (iconStyle) {
+        SharedFloatingBottomBarIconStyle.MATERIAL -> resolveMaterialBottomBarIcon(item, selected)
+        SharedFloatingBottomBarIconStyle.MIUIX -> resolveHomeNavigationBarIcon(item, selected)
+    }
 }
 
 @Composable
@@ -5494,7 +6408,7 @@ private fun BottomBarBlendedMaterialIcon(
 }
 
 @Composable
-private fun BottomBarReminderBadgeAnchor(
+internal fun BottomBarReminderBadgeAnchor(
     item: BottomNavItem?,
     unreadCount: Int = 0,
     modifier: Modifier = Modifier,

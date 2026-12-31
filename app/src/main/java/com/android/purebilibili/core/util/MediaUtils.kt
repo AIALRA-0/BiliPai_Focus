@@ -16,7 +16,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
+import com.android.purebilibili.core.store.PlayerSettingsCache
 import java.util.concurrent.ConcurrentHashMap
+
+internal fun isHardwareVideoDecoderInfo(
+    codecName: String,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+    isHardwareAcceleratedApi29: Boolean = false,
+): Boolean {
+    if (sdkInt >= Build.VERSION_CODES.Q) return isHardwareAcceleratedApi29
+    val lower = codecName.lowercase()
+    return !lower.startsWith("omx.google.") &&
+        !lower.startsWith("c2.android.") &&
+        !lower.startsWith("omx.ffmpeg.")
+}
 
 data class DolbyAudioCapabilities(
     val isDolbyAudioSupported: Boolean,
@@ -34,9 +47,13 @@ internal fun resolveDolbyAudioCapabilities(
 object MediaUtils {
     // 解码器探测结果缓存：codecInfos 在进程生命周期内不变，避免每次切画质都重新枚举
     private val decoderSupportCache = ConcurrentHashMap<String, Boolean>()
-    private val dolbySoftwareDecoderProbe = CachedAsyncBooleanProbe(Dispatchers.IO) {
-        queryDolbySoftwareDecoderSupport()
-    }
+    private val softwareDolbyAvailable by lazy { queryDolbySoftwareDecoderSupport() }
+    private val dolbySoftwareDecoderProbe = CachedAsyncBooleanProbe(Dispatchers.IO) { softwareDolbyAvailable }
+
+    fun isDolbySoftwareAudioDecoderSupported(): Boolean = softwareDolbyAvailable
+
+    fun isDolbySoftwareAudioDecoderRequired(): Boolean =
+        !isPlatformDolbyAudioDecoderSupported() && softwareDolbyAvailable
 
     // FfmpegLibrary 属 media3 unstable API：应用在稳定能力查询封装后消费，opt-in 标记不会扩散到调用方。
     @SuppressLint("UnsafeOptInUsageError")
@@ -56,11 +73,47 @@ object MediaUtils {
     }
 
     /**
+     * Check if hardware-accelerated HEVC (H.265) decoder is supported
+     */
+    fun isHardwareHevcSupported(): Boolean {
+        return hasHardwareDecoder("video/hevc")
+    }
+
+    /**
      * Check if AV1 decoder is supported
      */
     fun isAv1Supported(): Boolean {
         // AV1 support is limited on older devices
         return hasDecoder("video/av01")
+    }
+
+    /**
+     * Check if hardware-accelerated AV1 decoder is supported
+     */
+    fun isHardwareAv1Supported(): Boolean {
+        return hasHardwareDecoder("video/av01")
+    }
+
+    /** 硬件优先模式下仅把具备硬解能力的编码视为推荐支持，软件优先模式允许软件解码。 */
+    fun isHevcSupportedForPlayback(preferHardware: Boolean): Boolean =
+        if (preferHardware) isHardwareHevcSupported() else isHevcSupported()
+
+    fun isHevcSupportedForPlayback(context: Context?): Boolean =
+        isHevcSupportedForPlayback(
+            preferHardware = context?.let { PlayerSettingsCache.isHwDecodeEnabled(it) } ?: true,
+        )
+
+    fun isAv1SupportedForPlayback(preferHardware: Boolean): Boolean =
+        if (preferHardware) isHardwareAv1Supported() else isAv1Supported()
+
+    fun isAv1SupportedForPlayback(context: Context?): Boolean =
+        isAv1SupportedForPlayback(
+            preferHardware = context?.let { PlayerSettingsCache.isHwDecodeEnabled(it) } ?: true,
+        )
+
+    /** 检查平台或应用内置 FFmpeg 是否能够解码 E-AC-3/JOC 音轨。 */
+    fun isDolbyAtmosAudioSupported(): Boolean {
+        return isPlatformDolbyAudioDecoderSupported() || isDolbySoftwareAudioDecoderSupported()
     }
 
     /** 平台解码器可用时保留 Dolby JOC/Atmos 渲染链路。 */
@@ -163,17 +216,33 @@ object MediaUtils {
 
     private fun hasDecoder(mimeType: String): Boolean {
         decoderSupportCache[mimeType]?.let { return it }
-        val supported = queryDecoderSupport(mimeType)
+        val supported = queryDecoderSupport(mimeType, requireHardware = false)
         decoderSupportCache[mimeType] = supported
         return supported
     }
 
-    private fun queryDecoderSupport(mimeType: String): Boolean {
+    private fun hasHardwareDecoder(mimeType: String): Boolean {
+        val cacheKey = "hw:$mimeType"
+        decoderSupportCache[cacheKey]?.let { return it }
+        val supported = queryDecoderSupport(mimeType, requireHardware = true)
+        decoderSupportCache[cacheKey] = supported
+        return supported
+    }
+
+    private fun queryDecoderSupport(mimeType: String, requireHardware: Boolean): Boolean {
         try {
             val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
             val codecs = list.codecInfos
             for (codec in codecs) {
                 if (codec.isEncoder) continue
+                if (requireHardware) {
+                    val isHardware = isHardwareVideoDecoderInfo(
+                        codecName = codec.name,
+                        sdkInt = Build.VERSION.SDK_INT,
+                        isHardwareAcceleratedApi29 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && codec.isHardwareAccelerated,
+                    )
+                    if (!isHardware) continue
+                }
                 val types = codec.supportedTypes
                 for (type in types) {
                     if (type.equals(mimeType, ignoreCase = true)) {
@@ -182,7 +251,7 @@ object MediaUtils {
                 }
             }
         } catch (e: Exception) {
-            Logger.e("MediaUtils", "Failed to check decoder support for $mimeType", e)
+            Logger.e("MediaUtils", "Failed to check decoder support for $mimeType (requireHardware=$requireHardware)", e)
         }
         return false
     }

@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -32,7 +31,10 @@ import androidx.compose.ui.unit.dp
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppIconButton
+import com.android.purebilibili.core.ui.components.AppMorphingPlayPauseIcon
 import com.android.purebilibili.core.ui.components.AppText
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 /**
  * 播放器折叠导航栏 (对齐 PiliPlus 的下滑收起播放器交互)
@@ -51,25 +53,29 @@ fun BangumiCollapsedPlayerBar(
     onBack: () -> Unit,
     onPlayClick: () -> Unit,
     modifier: Modifier = Modifier,
+    scrollRatioProvider: (() -> Float)? = null,
 ) {
-    if (scrollRatio <= 0f) return
-
-    val scrimAlpha = (scrollRatio * 0.85f).coerceIn(0f, 1f)
-    val contentAlpha = ((scrollRatio - 0.2f) / 0.8f).coerceIn(0f, 1f)
+    if (scrollRatioProvider == null && scrollRatio <= 0f) return
 
     Box(
         modifier = modifier
             .drawBehind {
-                drawRect(
-                    color = Color.Black,
-                    alpha = scrimAlpha,
-                )
+                val ratio = (scrollRatioProvider?.invoke() ?: scrollRatio).coerceIn(0f, 1f)
+                if (ratio > 0f) {
+                    drawRect(
+                        color = Color.Black,
+                        alpha = (ratio * 0.85f).coerceIn(0f, 1f),
+                    )
+                }
             }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .graphicsLayer { alpha = contentAlpha }
+                .graphicsLayer {
+                    val ratio = (scrollRatioProvider?.invoke() ?: scrollRatio).coerceIn(0f, 1f)
+                    alpha = ((ratio - 0.2f) / 0.8f).coerceIn(0f, 1f)
+                }
         ) {
             if (topInset > 0.dp) {
                 Spacer(
@@ -98,7 +104,7 @@ fun BangumiCollapsedPlayerBar(
                     ) {
                         AppIcon(
                             Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "返回",
+                            contentDescription = stringResource(R.string.w12_back),
                             tint = AppContentColors.primaryText(),
                         )
                     }
@@ -109,18 +115,20 @@ fun BangumiCollapsedPlayerBar(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.PlayArrow,
+                    AppMorphingPlayPauseIcon(
+                        isPlaying = isPlaying && !isCompleted,
                         contentDescription = null,
                         tint = AppContentColors.accent(),
                         modifier = Modifier.size(22.dp)
                     )
-                    val playLabel = when {
-                        !hasPlayed -> "立即播放"
-                        isCompleted -> "重新播放"
-                        isPlaying -> "暂停播放"
-                        else -> "继续播放"
-                    }
+                    val playLabel = stringResource(
+                        when {
+                            !hasPlayed -> R.string.w12_play_now
+                            isCompleted -> R.string.w12_replay
+                            isPlaying -> R.string.w12_pause_playback
+                            else -> R.string.w12_resume_playback
+                        }
+                    )
                     AppText(
                         text = playLabel,
                         color = AppContentColors.accent(),

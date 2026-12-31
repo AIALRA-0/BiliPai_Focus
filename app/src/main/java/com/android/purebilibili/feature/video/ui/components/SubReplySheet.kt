@@ -12,10 +12,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Rect
+import com.android.purebilibili.core.theme.AppUiStyle
+import com.android.purebilibili.core.theme.LocalAppUiStyle
 import com.android.purebilibili.core.ui.CommentWindowNavigation
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
-import com.android.purebilibili.core.ui.motion.AppMotionTokens
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.NavigationEventTransitionState
@@ -26,6 +29,11 @@ import com.android.purebilibili.feature.dynamic.components.ImagePreviewTextConte
 import com.android.purebilibili.feature.dynamic.components.ImagePreviewSourceAnchor
 import com.android.purebilibili.feature.video.viewmodel.SubReplySortMode
 import com.android.purebilibili.feature.video.viewmodel.SubReplyUiState
+
+internal fun shouldShowSubReplySheetWindow(
+    visible: Boolean,
+    navEntryContentVisible: Boolean,
+): Boolean = visible && navEntryContentVisible
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,53 +65,75 @@ fun SubReplySheet(
     onUrlClick: ((String) -> Unit)? = null,
     showIdentityDecorations: Boolean = true,
     onAvatarClick: ((String) -> Unit)? = null,
+    pinnedReplyIds: Set<Long> = emptySet(),
+    menuCallbacks: ReplyMenuCallbacks? = null,
     onCoveredBlurProgressChange: ((Float) -> Unit)? = null,
+    sheetSurfaceModifier: Modifier = Modifier,
 ) {
-    if (state.visible) {
+    val navEntryContentVisible = top.yukonga.miuix.kmp.nav.core.LocalNavEntryContentVisible.current
+    if (shouldShowSubReplySheetWindow(state.visible, navEntryContentVisible)) {
         val rootReply = state.rootReply
         val backState = rememberNavigationEventState(NavigationEventInfo.None)
-        val transition = backState.transitionState as? NavigationEventTransitionState.InProgress
-        val backProgress by animateFloatAsState(
-            targetValue = transition?.latestEvent?.progress ?: 0f,
-            animationSpec = if (transition != null) snap() else {
-                AppMotionTokens.fastOutSlowInTweenSpec(durationMillis = 180)
-            },
-            label = "standalone_comment_predictive_back",
+        val latestPredictiveBackEnabled = rememberUpdatedState(
+            com.android.purebilibili.core.ui.LocalPredictiveBackGestureEnabled.current
         )
+        val backProgress = remember(backState) { Animatable(0f) }
+        LaunchedEffect(backState) {
+            snapshotFlow { backState.transitionState }.collectLatest { state ->
+                val transition = (state as? NavigationEventTransitionState.InProgress)
+                    .takeIf { latestPredictiveBackEnabled.value }
+                val target = transition?.latestEvent?.progress ?: 0f
+                if (transition != null) {
+                    backProgress.snapTo(target)
+                } else if (backProgress.value != target) {
+                    backProgress.animateTo(target, tween(180))
+                }
+            }
+        }
         val threadDrag = rememberCommentThreadDrag(
             visible = state.visible,
             rootReplyId = state.threadRootId.takeIf { it > 0L },
             onDismiss = onDismiss,
         )
-        val coveredBlurProgress = resolveCommentThreadCoveredBlurProgress(
-            maxOf(backProgress, threadDrag.revealProgress)
-        )
-        SideEffect {
-            onCoveredBlurProgressChange?.invoke(coveredBlurProgress)
+        val latestOnCoveredBlurProgressChange = rememberUpdatedState(onCoveredBlurProgressChange)
+        LaunchedEffect(backProgress, threadDrag) {
+            snapshotFlow {
+                resolveCommentThreadCoveredBlurProgress(
+                    maxOf(backProgress.value, threadDrag.revealProgress)
+                )
+            }.distinctUntilChanged().collect { progress ->
+                latestOnCoveredBlurProgressChange.value?.invoke(progress)
+            }
         }
         DisposableEffect(Unit) {
             onDispose {
-                onCoveredBlurProgressChange?.invoke(0f)
+                latestOnCoveredBlurProgressChange.value?.invoke(0f)
             }
         }
         val panelColor = rememberVideoCommentAppearance().panelColor
+        val useMiuixSheet = LocalAppUiStyle.current == AppUiStyle.MIUIX
         com.android.purebilibili.core.ui.AppModalBottomSheet(
             onDismissRequest = onDismiss,
             dismissOnBackPress = false,
+            // 楼中楼看评论时保持背后视频画面清晰，不触发全窗背景模糊。
+            backdropPolicy = com.android.purebilibili.core.ui.AppSheetBackdropPolicy.FORCE_SHARP,
             // 外壳与内容安全区使用同一实色，避免底部露出下层页面材质。
             containerColor = panelColor,
             // 底部安全区由评论面板统一绘制，保留共享弹层与原生材质默认行为。
             windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top),
-            sheetSurfaceModifier = Modifier
+            // Miuix WindowBottomSheet 内部按 wrapContentHeight + heightIn(max = windowHeight - topInset) 贴底排版；
+            // 若在外层 modifier 施加 fillMaxHeight，会把受限面板在全屏高度内垂直居中，导致顶部侵占状态栏且底部露出半个状态栏高度。
+            sheetSurfaceModifier = sheetSurfaceModifier
+                .then(if (useMiuixSheet) Modifier.fillMaxHeight(maxHeightFraction) else Modifier)
                 .background(panelColor)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
-            modifier = Modifier.fillMaxHeight(maxHeightFraction)
+            modifier = (if (useMiuixSheet) Modifier else Modifier.fillMaxHeight(maxHeightFraction))
                 .then(threadDrag.containerModifier)
                 .graphicsLayer {
                     translationY = threadDrag.offsetPx.value +
-                        resolveCommentThreadPredictiveBackOffsetY(backProgress, size.height)
+                        resolveCommentThreadPredictiveBackOffsetY(backProgress.value, size.height)
                 },
-            scrimColor = Color.Black.copy(alpha = scrimAlpha * (1f - maxOf(backProgress, threadDrag.revealProgress)))
+            scrimColor = Color.Black.copy(alpha = scrimAlpha * (1f - threadDrag.revealProgress))
         ) {
             CommentWindowNavigation {
                 NavigationBackHandler(
@@ -157,6 +187,8 @@ fun SubReplySheet(
                     onUrlClick = onUrlClick,
                     showIdentityDecorations = showIdentityDecorations,
                     onAvatarClick = onAvatarClick,
+                    pinnedReplyIds = pinnedReplyIds,
+                    menuCallbacks = menuCallbacks,
                     targetReplyId = state.targetReplyId
                 )
                 }

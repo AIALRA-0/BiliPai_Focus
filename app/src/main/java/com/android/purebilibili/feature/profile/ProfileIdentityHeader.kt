@@ -1,32 +1,50 @@
 /** 居中资料头部及姓名、UID 的滚动布局。 */
 package com.android.purebilibili.feature.profile
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.FlingBehavior
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.android.purebilibili.core.ui.AppHapticScene
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.UserLevelBadge
 import com.android.purebilibili.core.ui.components.UserVipBadge
+import com.android.purebilibili.core.ui.rememberAppHapticFeedback
 import com.android.purebilibili.feature.home.UserState
 import kotlin.math.roundToInt
+import com.android.purebilibili.R
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 @Composable
 internal fun ProfileIdentityHeader(
@@ -42,17 +60,45 @@ internal fun ProfileIdentityHeader(
     flingBehavior: FlingBehavior,
     onAvatarClick: () -> Unit,
     avatarSourceRect: androidx.compose.runtime.MutableState<androidx.compose.ui.geometry.Rect?>,
+    avatarEntranceScale: () -> Float,
     modifier: Modifier = Modifier,
     photoState: ProfileAvatarExpansionState? = null,
     photoFractionProvider: () -> Float = { 0f },
     photoBottomProvider: () -> Float = statsTopProvider,
     photoScrollConnection: NestedScrollConnection? = null,
     onCollapsePhoto: () -> Unit = {},
+    onHeaderBackgroundClick: (() -> Unit)? = null,
 ) {
+    val context = LocalContext.current
+    val textHaptics = rememberAppHapticFeedback(AppHapticScene.TEXT)
+    val heroTextShadow = remember(heroChrome.textColor) {
+        if (heroChrome.textColor == Color.White) {
+            Shadow(
+                color = Color.Black.copy(alpha = 0.52f),
+                offset = Offset(0f, 2f),
+                blurRadius = 10f,
+            )
+        } else {
+            null
+        }
+    }
     val measuredIdentityHeights = remember(LocalDensity.current, statusBarTopPadding) {
         intArrayOf(-1, -1)
     }
-    Box(modifier = modifier) {
+    val headerTapModifier = if (onHeaderBackgroundClick != null) {
+        Modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = {
+                if (expandedFractionProvider() > 0.35f && photoFractionProvider() <= 0.05f) {
+                    onHeaderBackgroundClick()
+                }
+            },
+        )
+    } else {
+        Modifier
+    }
+    Box(modifier = modifier.then(headerTapModifier)) {
         ProfileAvatarEffect(
             user = user,
             expandedFractionProvider = expandedFractionProvider,
@@ -62,6 +108,7 @@ internal fun ProfileIdentityHeader(
             flingBehavior = flingBehavior,
             onAvatarClick = onAvatarClick,
             avatarSourceRect = avatarSourceRect,
+            avatarEntranceScale = avatarEntranceScale,
             photoScrollConnection = photoScrollConnection,
             modifier = Modifier
                 .matchParentSize()
@@ -77,6 +124,8 @@ internal fun ProfileIdentityHeader(
                 listState = listState,
                 flingBehavior = flingBehavior,
                 onCollapse = onCollapsePhoto,
+                photoScrollConnection = photoScrollConnection,
+                avatarSourceRect = avatarSourceRect,
                 modifier = Modifier.matchParentSize(),
             )
         }
@@ -91,8 +140,8 @@ internal fun ProfileIdentityHeader(
                         AppText(
                             text = user.name,
                             color = heroChrome.textColor,
-                            fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleLarge.copy(shadow = heroTextShadow),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.graphicsLayer { alpha = expandedFractionProvider() * (1f - photoFractionProvider()) },
@@ -100,7 +149,7 @@ internal fun ProfileIdentityHeader(
                         AppText(
                             text = user.name,
                             color = Color.White,
-                            fontSize = 20.sp,
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -111,7 +160,7 @@ internal fun ProfileIdentityHeader(
                         AppText(
                             text = user.name,
                             color = collapsedTextColor,
-                            fontSize = 20.sp,
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -120,21 +169,31 @@ internal fun ProfileIdentityHeader(
                                 .clearAndSetSemantics {},
                         )
                     }
-                    UserLevelBadge(level = user.level)
+                    UserLevelBadge(level = user.level, isSeniorMember = user.isSeniorMember)
                     if (user.isVip) UserVipBadge(label = user.vipLabel, compact = true)
                 }
-                Box {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            clipboard?.setPrimaryClip(ClipData.newPlainText("UID", user.mid.toString()))
+                            textHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            AppStatusPillBus.showOrToast(context, context.getString(R.string.w14_prof_copied_uid_fmt, user.mid))
+                        }
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                ) {
                     AppText(
                         text = "UID ${user.mid}",
-                        color = heroChrome.secondaryTextColor,
-                        fontSize = 13.sp,
+                        color = if (heroChrome.textColor == Color.White) Color.White.copy(alpha = 0.90f) else heroChrome.secondaryTextColor,
+                        style = MaterialTheme.typography.bodySmall.copy(shadow = heroTextShadow),
                         maxLines = 1,
                         modifier = Modifier.graphicsLayer { alpha = 1f - photoFractionProvider() },
                     )
                     AppText(
                         text = "UID ${user.mid}",
-                        color = Color.White.copy(alpha = 0.7f),
-                        fontSize = 13.sp,
+                        color = Color.White.copy(alpha = 0.80f),
+                        style = MaterialTheme.typography.bodySmall.copy(shadow = heroTextShadow),
                         maxLines = 1,
                         modifier = Modifier
                             .graphicsLayer { alpha = photoFractionProvider() }

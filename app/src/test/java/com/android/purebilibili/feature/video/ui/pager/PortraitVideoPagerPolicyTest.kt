@@ -59,40 +59,23 @@ class PortraitVideoPagerPolicyTest {
     }
 
     @Test
-    fun sharedPlayerSurfaceRebindPolicy_requiresCurrentReadyPageWithVideoFrame() {
+    fun sharedPlayerSurfaceRebindPolicy_allowsCurrentReadyPage() {
         assertTrue(
             shouldRebindSharedPlayerSurfaceOnAttach(
                 isCurrentPage = true,
                 isPlayerReadyForThisVideo = true,
                 hasPlayerView = true,
-                videoWidth = 720,
-                videoHeight = 1280
             )
         )
     }
 
     @Test
-    fun sharedPlayerSurfaceRebindPolicy_allowsCurrentPageRebindBeforeVideoSizeAvailable() {
-        assertTrue(
-            shouldRebindSharedPlayerSurfaceOnAttach(
-                isCurrentPage = true,
-                isPlayerReadyForThisVideo = true,
-                hasPlayerView = true,
-                videoWidth = 0,
-                videoHeight = 1280
-            )
-        )
-    }
-
-    @Test
-    fun sharedPlayerSurfaceRebindPolicy_skipsWhenPageIsNotReady() {
+    fun sharedPlayerSurfaceRebindPolicy_skipsInactivePage() {
         assertFalse(
             shouldRebindSharedPlayerSurfaceOnAttach(
                 isCurrentPage = false,
                 isPlayerReadyForThisVideo = true,
                 hasPlayerView = true,
-                videoWidth = 720,
-                videoHeight = 1280
             )
         )
     }
@@ -124,6 +107,21 @@ class PortraitVideoPagerPolicyTest {
     }
 
     @Test
+    fun reenteringPortraitUsesThePlayingVideoAspectEvenWithoutAnotherSizeEvent() {
+        assertEquals(
+            9f / 16f,
+            resolvePortraitInitialVideoAspectRatio(
+                itemBvid = "BV_CURRENT",
+                currentPlayingBvid = "BV_CURRENT",
+                playerVideoWidth = 1440,
+                playerVideoHeight = 1920,
+                pixelWidthHeightRatio = 0.75f,
+                knownVideoAspectRatio = 0.55f,
+            )
+        )
+    }
+
+    @Test
     fun runtimeAspectRatio_keepsKnownPortraitAspectWhenPlayerReportsRotatedLandscapeSize() {
         assertEquals(
             9f / 16f,
@@ -145,6 +143,50 @@ class PortraitVideoPagerPolicyTest {
                 playerVideoHeight = 1280
             )
         )
+    }
+
+    @Test
+    fun runtimeAspectRatio_keepsCatalogAspectWhenPlayerPortraitSizeDrifts() {
+        assertEquals(
+            9f / 16f,
+            resolvePortraitRuntimeVideoAspectRatio(
+                knownVideoAspectRatio = 9f / 16f,
+                playerVideoWidth = 1080,
+                playerVideoHeight = 2400,
+            )
+        )
+    }
+
+    @Test
+    fun displayedPlayerAspect_appliesSampleAspectAndUnappliedRotation() {
+        assertEquals(
+            9f / 16f,
+            resolveDisplayedPlayerVideoAspect(
+                width = 1440,
+                height = 1920,
+                pixelWidthHeightRatio = 0.75f,
+            )
+        )
+        assertEquals(
+            9f / 16f,
+            resolveDisplayedPlayerVideoAspect(
+                width = 1920,
+                height = 1080,
+                unappliedRotationDegrees = 90,
+            )
+        )
+    }
+
+    @Test
+    fun portraitViewport_fitsVerticalVideoToFullWidthOfATallerWindow() {
+        val layout = resolvePortraitVideoViewportSize(
+            containerWidth = 1080,
+            containerHeight = 2400,
+            currentVideoAspect = 9f / 16f,
+            fillContainer = false,
+        )
+        assertEquals(1080, layout.width)
+        assertEquals(1920, layout.height)
     }
 
     @Test
@@ -219,6 +261,17 @@ class PortraitVideoPagerPolicyTest {
             resolvePortraitOverlayControlsVisible(
                 portraitOverlayVisible = true,
                 showDetailSheet = false
+            )
+        )
+    }
+
+    @Test
+    fun commentAndAuthorSheetsHideUnderlyingControls() {
+        assertFalse(
+            resolvePortraitOverlayControlsVisible(
+                portraitOverlayVisible = true,
+                showDetailSheet = false,
+                otherSheetVisible = true,
             )
         )
     }
@@ -332,6 +385,24 @@ class PortraitVideoPagerPolicyTest {
             resolvePortraitDanmakuSurfaceMode(
                 upperRegionAvailable = false,
                 displayAreaMode = PortraitDanmakuDisplayAreaMode.SCREEN_TOP,
+            )
+        )
+    }
+
+    @Test
+    fun portraitDanmakuSurface_usesFullScreenRegardlessOfUpperRegionAvailability() {
+        assertEquals(
+            PortraitDanmakuSurfaceMode.FullScreen,
+            resolvePortraitDanmakuSurfaceMode(
+                upperRegionAvailable = true,
+                displayAreaMode = PortraitDanmakuDisplayAreaMode.FULL_SCREEN,
+            )
+        )
+        assertEquals(
+            PortraitDanmakuSurfaceMode.FullScreen,
+            resolvePortraitDanmakuSurfaceMode(
+                upperRegionAvailable = false,
+                displayAreaMode = PortraitDanmakuDisplayAreaMode.FULL_SCREEN,
             )
         )
     }

@@ -1,5 +1,7 @@
 package com.android.purebilibili.feature.message.feed
 
+import com.android.purebilibili.app.rememberStatusBarLazyListState
+
 import com.android.purebilibili.core.ui.AppContentColors
 
 import androidx.compose.foundation.layout.Arrangement
@@ -10,13 +12,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
+import com.android.purebilibili.core.util.responsiveContentWidth
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.android.purebilibili.core.ui.components.AppIcon
 import androidx.compose.material3.MaterialTheme
 import com.android.purebilibili.core.ui.components.AppText
-import androidx.compose.foundation.combinedClickable
+import com.android.purebilibili.core.ui.components.asyncListItemMotion
+import com.android.purebilibili.core.ui.components.rememberAsyncListMotionPhase
+import com.android.purebilibili.core.ui.components.appCombinedClickable
 import androidx.compose.runtime.*
 import com.android.purebilibili.feature.message.*
 import com.android.purebilibili.data.repository.MessageManagementRepository
@@ -24,8 +29,10 @@ import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import android.widget.Toast
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -40,25 +47,38 @@ import com.android.purebilibili.core.ui.AppTopBar
 import com.android.purebilibili.core.ui.AdaptivePullToRefreshBox
 import com.android.purebilibili.core.ui.rememberAppBackIcon
 import com.android.purebilibili.core.ui.components.AppIconButton
+import com.android.purebilibili.core.ui.components.LocalAppBulletinController
+import com.android.purebilibili.core.ui.components.showOrToast
 import com.android.purebilibili.data.model.response.SystemNoticeItem
 import com.android.purebilibili.data.repository.MessageRepository
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import com.android.purebilibili.core.coroutines.AccountScopedRequests
 import com.android.purebilibili.core.store.TokenManager
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
 
+@Immutable
 data class SystemNoticeUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val isLoadingMore: Boolean = false,
-    val items: List<SystemNoticeItem> = emptyList(),
+    val items: ImmutableList<SystemNoticeItem> = persistentListOf(),
     val cursor: Long? = null,
     val hasMore: Boolean = false,
     val error: String? = null,
-    val operationError: String? = null,
     val operationBusy: Boolean = false,
     val loadMoreError: String? = null,
 )
@@ -66,6 +86,8 @@ data class SystemNoticeUiState(
 class SystemNoticeViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(SystemNoticeUiState())
     val uiState: StateFlow<SystemNoticeUiState> = _uiState.asStateFlow()
+    private val _events = Channel<String>(Channel.BUFFERED)
+    val events: Flow<String> = _events.receiveAsFlow()
     private val accountRequests = AccountScopedRequests(viewModelScope)
     private var listJob: Job? = null
     private var moreJob: Job? = null
@@ -83,23 +105,29 @@ class SystemNoticeViewModel : ViewModel() {
     fun loadInitial() {
         listJob?.cancel()
         moreJob?.cancel()
-        requestVersion++
+        val version = ++requestVersion
         listJob = accountRequests.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true, isLoadingMore = false, error = null, loadMoreError = null)
+            _uiState.update { it.copy(isLoading = true, isLoadingMore = false, error = null, loadMoreError = null) }
             MessageRepository.getSystemNotices().fold(
                 onSuccess = { items ->
+                    if (version != requestVersion) return@fold
                     items.firstOrNull()?.cursor?.takeIf { it > 0 }?.let {
                         MessageRepository.updateSystemNoticeCursor(it)
                     }
-                    _uiState.value = _uiState.value.copy(
-                        isLoading = false,
-                        items = items,
-                        cursor = items.lastOrNull()?.cursor,
-                        hasMore = items.isNotEmpty()
-                    )
+                    val immutableItems = items.toImmutableList()
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            items = immutableItems,
+                            cursor = immutableItems.lastOrNull()?.cursor,
+                            hasMore = immutableItems.isNotEmpty()
+                        )
+                    }
                 },
                 onFailure = { error ->
-                    _uiState.value = _uiState.value.copy(isLoading = false, error = error.message ?: "加载失败")
+                    if (error is CancellationException) throw error
+                    if (version != requestVersion) return@fold
+                    _uiState.update { it.copy(isLoading = false, error = error.message ?: localizedString(R.string.w14_load_failed, "加载失败")) }
                 }
             )
         }
@@ -108,60 +136,86 @@ class SystemNoticeViewModel : ViewModel() {
     fun refresh() {
         listJob?.cancel()
         moreJob?.cancel()
-        requestVersion++
+        val version = ++requestVersion
         listJob = accountRequests.launch {
-            _uiState.value = _uiState.value.copy(isRefreshing = true, isLoadingMore = false, error = null, loadMoreError = null)
+            _uiState.update { it.copy(isRefreshing = true, isLoadingMore = false, error = null, loadMoreError = null) }
             MessageRepository.getSystemNotices().fold(
                 onSuccess = { items ->
+                    if (version != requestVersion) return@fold
                     items.firstOrNull()?.cursor?.takeIf { it > 0 }?.let {
                         MessageRepository.updateSystemNoticeCursor(it)
                     }
-                    _uiState.value = _uiState.value.copy(
-                        isRefreshing = false,
-                        items = items,
-                        cursor = items.lastOrNull()?.cursor,
-                        hasMore = items.isNotEmpty()
-                    )
+                    val immutableItems = items.toImmutableList()
+                    _uiState.update {
+                        it.copy(
+                            isRefreshing = false,
+                            items = immutableItems,
+                            cursor = immutableItems.lastOrNull()?.cursor,
+                            hasMore = immutableItems.isNotEmpty()
+                        )
+                    }
                 },
                 onFailure = { error ->
-                    _uiState.value = _uiState.value.copy(isRefreshing = false, error = error.message ?: "刷新失败")
+                    if (error is CancellationException) throw error
+                    if (version != requestVersion) return@fold
+                    _uiState.update { it.copy(isRefreshing = false, error = error.message ?: localizedString(R.string.w14_refresh_failed, "刷新失败")) }
                 }
             )
         }
     }
 
     fun remove(id: Int) {
-        if (_uiState.value.operationBusy) return
-        _uiState.value = _uiState.value.copy(operationBusy = true, operationError = null)
+        var started = false
+        _uiState.update { current ->
+            if (current.operationBusy) current
+            else {
+                started = true
+                current.copy(operationBusy = true)
+            }
+        }
+        if (!started) return
         accountRequests.launch {
-            MessageManagementRepository.deleteSystemNotice(id.toLong()).fold(
-                onSuccess = { _uiState.value = _uiState.value.copy(items = _uiState.value.items.filterNot { it.id == id }) },
-                onFailure = { error -> _uiState.value = _uiState.value.copy(operationError = error.message ?: "删除通知失败") },
-            )
-            _uiState.value = _uiState.value.copy(operationBusy = false)
+            try {
+                MessageManagementRepository.deleteSystemNotice(id.toLong()).fold(
+                    onSuccess = {
+                        _uiState.update { state ->
+                            state.copy(items = state.items.filterNot { it.id == id }.toImmutableList())
+                        }
+                    },
+                    onFailure = { error ->
+                        if (error is CancellationException) throw error
+                        _events.trySend(error.message ?: localizedString(R.string.w14_msg_delete_sys_failed, "删除通知失败"))
+                    },
+                )
+            } finally {
+                _uiState.update { it.copy(operationBusy = false) }
+            }
         }
     }
-    fun clearOperationError() { _uiState.value = _uiState.value.copy(operationError = null) }
 
     fun loadMore() {
         val current = _uiState.value
         if (current.isLoadingMore || current.isLoading || current.isRefreshing || !current.hasMore) return
         val version = requestVersion
+        val requestCursor = current.cursor
         moreJob = accountRequests.launch {
-            _uiState.value = current.copy(isLoadingMore = true, loadMoreError = null)
-            MessageRepository.getSystemNotices(cursor = current.cursor).fold(
+            _uiState.update { it.copy(isLoadingMore = true, loadMoreError = null) }
+            MessageRepository.getSystemNotices(cursor = requestCursor).fold(
                 onSuccess = { items ->
                     if (version != requestVersion) return@fold
-                    _uiState.value = _uiState.value.copy(
-                        isLoadingMore = false,
-                        items = (_uiState.value.items + items).distinctBy { it.id },
-                        cursor = items.lastOrNull()?.cursor ?: current.cursor,
-                        hasMore = items.isNotEmpty() && items.lastOrNull()?.cursor != current.cursor
-                    )
+                    _uiState.update { state ->
+                        state.copy(
+                            isLoadingMore = false,
+                            items = (state.items + items).distinctBy { it.id }.toImmutableList(),
+                            cursor = items.lastOrNull()?.cursor ?: requestCursor,
+                            hasMore = items.isNotEmpty() && items.lastOrNull()?.cursor != requestCursor
+                        )
+                    }
                 },
                 onFailure = { error ->
+                    if (error is CancellationException) throw error
                     if (version != requestVersion) return@fold
-                    _uiState.value = _uiState.value.copy(isLoadingMore = false, loadMoreError = error.message ?: "加载更多失败")
+                    _uiState.update { it.copy(isLoadingMore = false, loadMoreError = error.message ?: localizedString(R.string.w14_load_more_failed, "加载更多失败")) }
                 }
             )
         }
@@ -175,19 +229,28 @@ fun SystemNoticeScreen(
     onOpenLink: (String) -> Unit,
     viewModel: SystemNoticeViewModel = viewModel(key = "message_SystemNotice_" + TokenManager.accountIdentity.collectAsStateWithLifecycle().value)
 ) {
+    val context = LocalContext.current
+    val bulletinController = com.android.purebilibili.core.ui.components.LocalAppBulletinController.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var pendingDelete by remember(TokenManager.accountIdentity.collectAsStateWithLifecycle().value) { mutableStateOf<Int?>(null) }
-    pendingDelete?.let { id -> MessageConfirmDialog("删除通知", "确定删除该通知？", onDismiss = { pendingDelete = null }) { pendingDelete = null; viewModel.remove(id) } }
-    uiState.operationError?.let { error -> MessageConfirmDialog("操作失败", error, onDismiss = viewModel::clearOperationError, onConfirm = viewModel::clearOperationError) }
+    pendingDelete?.let { id -> MessageConfirmDialog(stringResource(R.string.w14_msg_delete_notice_title), stringResource(R.string.w14_msg_delete_notice_confirm), onDismiss = { pendingDelete = null }) { pendingDelete = null; viewModel.remove(id) } }
+    LaunchedEffect(viewModel, context, bulletinController) {
+        viewModel.events.collect { message ->
+            bulletinController.showOrToast(
+                context = context,
+                message = message,
+            )
+        }
+    }
 
     AppScaffold(
         blurContentReady = !uiState.isLoading,
         topBar = {
             AppTopBar(
-                title = "系统通知",
+                title = stringResource(R.string.w14_msg_sys_notice),
                 navigationIcon = {
                     AppIconButton(onClick = onBack) {
-                        AppIcon(rememberAppBackIcon(), contentDescription = "返回")
+                        AppIcon(rememberAppBackIcon(), contentDescription = stringResource(R.string.w14_back))
                     }
                 }
             )
@@ -206,8 +269,14 @@ fun SystemNoticeScreen(
                 indicatorTopInset = paddingValues.calculateTopPadding(),
                 modifier = Modifier.fillMaxSize()
             ) {
+                val listMotionPhase = rememberAsyncListMotionPhase(
+                    scopeKey = Unit,
+                    showSkeleton = uiState.isLoading,
+                    contentAvailable = uiState.items.isNotEmpty(),
+                )
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    state = rememberStatusBarLazyListState(),
+                    modifier = Modifier.fillMaxSize().responsiveContentWidth(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = paddingValues.calculateTopPadding() + 12.dp, bottom = paddingValues.calculateBottomPadding() + 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -220,7 +289,7 @@ fun SystemNoticeScreen(
                             ) { index ->
                                 MessageFeedNoticeSkeleton(
                                     slotIndex = index,
-                                    modifier = Modifier.animateItem(),
+                                    modifier = asyncListItemMotion(listMotionPhase),
                                 )
                             }
                         }
@@ -228,7 +297,7 @@ fun SystemNoticeScreen(
                         uiState.error != null -> {
                             item(key = "system_notice_error") {
                                 MessageFeedError(
-                                    text = uiState.error ?: "加载失败",
+                                    text = uiState.error ?: stringResource(R.string.w14_load_failed),
                                     onRetry = viewModel::loadInitial,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -240,7 +309,7 @@ fun SystemNoticeScreen(
                         uiState.items.isEmpty() -> {
                             item(key = "system_notice_empty") {
                                 MessageFeedEmpty(
-                                    text = "暂无系统通知",
+                                    text = stringResource(R.string.w14_msg_no_sys_notices),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .fillParentMaxHeight(0.6f)
@@ -255,8 +324,8 @@ fun SystemNoticeScreen(
                                 contentType = { MESSAGE_FEED_CARD_CONTENT_TYPE }
                             ) { item ->
                                 val annotatedContent = rememberSystemNoticeAnnotatedContent(item.content)
-                                MessageFeedCard(modifier = Modifier.fillMaxWidth().animateItem()
-                                    .combinedClickable(onClick = {}, onLongClick = { pendingDelete = item.id })
+                                MessageFeedCard(modifier = asyncListItemMotion(listMotionPhase).fillMaxWidth()
+                                    .appCombinedClickable(onClick = {}, onLongClick = { pendingDelete = item.id })
                                     .messageSecondaryClick { pendingDelete = item.id }) {
                                     Column(
                                         modifier = Modifier.padding(14.dp),

@@ -1,7 +1,11 @@
 package com.android.purebilibili.feature.video.ui.section
 
+import androidx.compose.ui.unit.IntSize
+import androidx.lifecycle.Lifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackParameters
+import com.android.purebilibili.core.util.AppDisplayContext
+import com.android.purebilibili.core.util.AppFoldableDisplayRole
 import com.android.purebilibili.feature.video.playback.session.PlaybackSeekSessionState
 import com.android.purebilibili.feature.video.playback.session.startPlaybackSeekInteraction
 import com.android.purebilibili.feature.video.playback.session.syncPlaybackSeekSession
@@ -13,6 +17,84 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class VideoPlayerSectionPolicyTest {
+    @Test
+    fun predictiveBackCancelKeepsTheRenderedSurfaceUntilItsGenerationChanges() {
+        val output = RenderedVideoOutput()
+        val first = 42 to 1L
+        assertTrue(output.needsRebind(true, true, first))
+        output.identity = first
+        assertFalse(output.needsRebind(true, true, 42 to 1L))
+        assertTrue(output.needsRebind(true, true, 42 to 3L))
+        assertTrue(output.needsRebind(true, true, null))
+        assertTrue(output.needsRebind(false, true, first))
+        assertTrue(output.needsRebind(true, false, first))
+    }
+
+    @Test
+    fun predictiveBackCancelRetainsAPausedTextureButRecoversAReplacedTexture() {
+        val output = RenderedVideoOutput().apply { identity = 51 }
+        assertFalse(output.needsRebind(true, true, 51))
+        assertTrue(output.needsRebind(true, true, 52))
+    }
+
+    @Test
+    fun danmakuPausesForTransitionOnlyWhenTheLiveSurfaceIsNotVisible() {
+        assertFalse(
+            shouldPauseDanmakuForTransition(
+                suppressOverlayControlsForTransition = true,
+                effectiveSharedSurfaceVisible = true,
+            )
+        )
+        assertTrue(
+            shouldPauseDanmakuForTransition(
+                suppressOverlayControlsForTransition = true,
+                effectiveSharedSurfaceVisible = false,
+            )
+        )
+        assertFalse(
+            shouldPauseDanmakuForTransition(
+                suppressOverlayControlsForTransition = false,
+                effectiveSharedSurfaceVisible = false,
+            )
+        )
+    }
+
+
+    @Test
+    fun `paused video recovers after stop or output replacement even with known dimensions`() {
+        for ((stopped, lost) in listOf(true to false, false to true, true to true)) {
+            val recover = shouldRestorePausedVideo(
+                directVideo = true, playWhenReady = false, stopped = stopped, outputLost = lost,
+            )
+            assertTrue(shouldStartForegroundSurfaceRecovery(
+                hasPlayerView = true, shouldBindInlinePlayerView = true, isInPipMode = false,
+                needsSurfaceRecovery = recover, videoWidth = 1920, videoHeight = 1080,
+            ))
+        }
+        assertFalse(shouldRestorePausedVideo(true, false, stopped = false, outputLost = false))
+        assertFalse(shouldRestorePausedVideo(false, false, stopped = true, outputLost = true))
+        assertFalse(shouldRestorePausedVideo(true, true, stopped = true, outputLost = true))
+    }
+
+    @Test
+    fun `only advancing playback without a frame on the same output needs another bind`() {
+        assertTrue(shouldRecoverMissingPausedOutput(true, false, true, true))
+        assertFalse(shouldRecoverMissingPausedOutput(false, false, true, true))
+        assertFalse(shouldRecoverMissingPausedOutput(true, true, true, true))
+        assertFalse(shouldRecoverMissingPausedOutput(true, false, false, true))
+        assertFalse(shouldRecoverMissingPausedOutput(true, false, true, false))
+    }
+
+    @Test
+    fun `portrait preview accepts shared entry and exact pager part but rejects stale selections`() {
+        assertTrue(matchesPortraitExitMedia("BV1", 12L, "BV1"))
+        assertTrue(matchesPortraitExitMedia("BV1", 12L, "BV1#12"))
+        assertFalse(matchesPortraitExitMedia("BV1", 12L, "BV1#13"))
+        assertFalse(matchesPortraitExitMedia("BV1", 12L, "BV2#12"))
+        assertFalse(matchesPortraitExitMedia("BV1", 0L, "BV1"))
+        assertFalse(matchesPortraitExitMedia("BV1", 12L, null))
+    }
+
 
     @Test
     fun inlineAmbientCapture_stopsWhenPortraitFullscreenOwnsPlayback() {
@@ -111,21 +193,6 @@ class VideoPlayerSectionPolicyTest {
 
 
     @Test
-    fun autoFullscreen_snapshotDoesNotReenterAfterFullscreenPlayerIsRecreated() {
-        assertFalse(
-            shouldToggleAutoFullscreenForCurrentPlaybackSnapshot(
-                autoEnterFullscreenEnabled = true,
-                autoExitFullscreenEnabled = false,
-                allowPlaybackStateAutoFullscreen = true,
-                playbackState = Player.STATE_READY,
-                playWhenReady = true,
-                hasAutoEnteredFullscreen = false,
-                isFullscreen = false,
-            )
-        )
-    }
-
-    @Test
     fun coverCorner_sharedReturnKeepsFrozenSourceCardCorner() {
         assertEquals(
             18,
@@ -207,6 +274,38 @@ class VideoPlayerSectionPolicyTest {
         assertFalse(shouldIgnoreVideoPlayerHorizontalEdgeDragStart(20f, 1_000f, false, 48f))
     }
 
+    @Test
+    fun fullscreenHiddenControls_appliesDedicatedBottomSystemGestureExclusion() {
+        val exclusions = resolveVideoPlayerGestureVerticalExclusions(
+            containerHeightPx = 400f,
+            isFullscreen = true,
+            controlsVisible = false,
+            requestedBottomControlsExclusionPx = 0f,
+            inlineTopExclusionPx = INLINE_PLAYER_TOP_GESTURE_EXCLUSION_DP.toFloat(),
+            inlineBottomExclusionPx = INLINE_PLAYER_BOTTOM_GESTURE_EXCLUSION_DP.toFloat(),
+            fullscreenEdgeExclusionPx = FULLSCREEN_PLAYER_EDGE_GESTURE_EXCLUSION_DP.toFloat(),
+            fullscreenBottomExclusionPx = FULLSCREEN_PLAYER_BOTTOM_GESTURE_EXCLUSION_DP.toFloat(),
+        )
+        assertEquals(FULLSCREEN_PLAYER_EDGE_GESTURE_EXCLUSION_DP.toFloat(), exclusions.topPx, 0.001f)
+        assertEquals(FULLSCREEN_PLAYER_BOTTOM_GESTURE_EXCLUSION_DP.toFloat(), exclusions.bottomPx, 0.001f)
+        assertTrue(
+            shouldIgnoreVideoPlayerDragStart(
+                offsetY = 348f,
+                containerHeightPx = 400f,
+                topGestureExclusionPx = exclusions.topPx,
+                bottomGestureExclusionPx = exclusions.bottomPx,
+            )
+        )
+        assertFalse(
+            shouldIgnoreVideoPlayerDragStart(
+                offsetY = 320f,
+                containerHeightPx = 400f,
+                topGestureExclusionPx = exclusions.topPx,
+                bottomGestureExclusionPx = exclusions.bottomPx,
+            )
+        )
+    }
+
 
     @Test
     fun dragStart_ignoresProgressPreviewZoneAboveBottomControls() {
@@ -221,19 +320,44 @@ class VideoPlayerSectionPolicyTest {
     }
 
     @Test
-    fun inlineGestureExclusions_keepHalfOfShortPlayerInteractive() {
-        val exclusions = resolveVideoPlayerGestureVerticalExclusions(
-            containerHeightPx = 120f,
+    fun inlineGestureExclusions_allowLowerVideoZoneWhileKeepingHalfOfShortPlayerInteractive() {
+        val defaultInlineExclusions = resolveVideoPlayerGestureVerticalExclusions(
+            containerHeightPx = 220f,
+            isFullscreen = false,
+            controlsVisible = false,
+            requestedBottomControlsExclusionPx = 0f,
+            inlineTopExclusionPx = INLINE_PLAYER_TOP_GESTURE_EXCLUSION_DP.toFloat(),
+            inlineBottomExclusionPx = INLINE_PLAYER_BOTTOM_GESTURE_EXCLUSION_DP.toFloat(),
+            fullscreenEdgeExclusionPx = FULLSCREEN_PLAYER_EDGE_GESTURE_EXCLUSION_DP.toFloat()
+        )
+        assertFalse(
+            shouldIgnoreVideoPlayerDragStart(
+                offsetY = 200f,
+                containerHeightPx = 220f,
+                topGestureExclusionPx = defaultInlineExclusions.topPx,
+                bottomGestureExclusionPx = defaultInlineExclusions.bottomPx
+            )
+        )
+        assertTrue(
+            shouldIgnoreVideoPlayerDragStart(
+                offsetY = 212f,
+                containerHeightPx = 220f,
+                topGestureExclusionPx = defaultInlineExclusions.topPx,
+                bottomGestureExclusionPx = defaultInlineExclusions.bottomPx
+            )
+        )
+
+        val shortPlayerExclusions = resolveVideoPlayerGestureVerticalExclusions(
+            containerHeightPx = 60f,
             isFullscreen = false,
             controlsVisible = true,
             requestedBottomControlsExclusionPx = 100f,
-            inlineTopExclusionPx = 24f,
-            inlineBottomExclusionPx = 48f,
-            fullscreenEdgeExclusionPx = 48f
+            inlineTopExclusionPx = INLINE_PLAYER_TOP_GESTURE_EXCLUSION_DP.toFloat(),
+            inlineBottomExclusionPx = INLINE_PLAYER_BOTTOM_GESTURE_EXCLUSION_DP.toFloat(),
+            fullscreenEdgeExclusionPx = FULLSCREEN_PLAYER_EDGE_GESTURE_EXCLUSION_DP.toFloat()
         )
-
-        assertEquals(20f, exclusions.topPx, 0.001f)
-        assertEquals(40f, exclusions.bottomPx, 0.001f)
+        assertEquals(20f, shortPlayerExclusions.topPx, 0.001f)
+        assertEquals(10f, shortPlayerExclusions.bottomPx, 0.001f)
     }
 
     @Test
@@ -350,6 +474,62 @@ class VideoPlayerSectionPolicyTest {
     }
 
     @Test
+    fun incrementalLevelGestureValue_tracksContinuouslyAndReversesImmediatelyAtBounds() {
+        val pushedPastMax = resolveIncrementalLevelGestureValue(
+            currentFraction = 0.90f,
+            dragDeltaY = -500f,
+            gestureHeightPx = 1_000f,
+            gestureSensitivity = 1.0f,
+        )
+        assertEquals(1f, pushedPastMax, 0.0001f)
+
+        // Reversing downward from 100% responds immediately with zero dead air.
+        val reversedDown = resolveIncrementalLevelGestureValue(
+            currentFraction = pushedPastMax,
+            dragDeltaY = 20f,
+            gestureHeightPx = 1_000f,
+            gestureSensitivity = 1.0f,
+        )
+        assertEquals(0.98f, reversedDown, 0.0001f)
+
+        val pushedPastMin = resolveIncrementalLevelGestureValue(
+            currentFraction = 0.05f,
+            dragDeltaY = 400f,
+            gestureHeightPx = 1_000f,
+            gestureSensitivity = 1.0f,
+        )
+        assertEquals(0f, pushedPastMin, 0.0001f)
+
+        val reversedUp = resolveIncrementalLevelGestureValue(
+            currentFraction = pushedPastMin,
+            dragDeltaY = -15f,
+            gestureHeightPx = 1_000f,
+            gestureSensitivity = 1.0f,
+        )
+        assertEquals(0.015f, reversedUp, 0.0001f)
+    }
+
+    @Test
+    fun continuousVolumeFraction_alignsMuteIconZeroAndAudibleOnePercent() {
+        assertEquals(0, resolveVolumeStreamStepFromContinuousFraction(0f, maxVolumeStep = 15))
+        assertEquals(0, resolveVolumeStreamStepFromContinuousFraction(0.004f, maxVolumeStep = 15))
+        assertEquals(1, resolveVolumeStreamStepFromContinuousFraction(0.006f, maxVolumeStep = 15))
+        assertEquals(10, resolveVolumeStreamStepFromContinuousFraction(0.65f, maxVolumeStep = 15))
+        assertEquals(15, resolveVolumeStreamStepFromContinuousFraction(1f, maxVolumeStep = 15))
+        assertEquals(0, resolveVolumeStreamStepFromContinuousFraction(0.65f, maxVolumeStep = 0))
+    }
+
+    @Test
+    fun brightnessWriteGate_throttlesNoiseButAlwaysCommitsZeroAndFullEndpoints() {
+        assertFalse(shouldApplyGestureBrightnessUpdate(targetFraction = 0.504f, lastAppliedFraction = 0.50f))
+        assertTrue(shouldApplyGestureBrightnessUpdate(targetFraction = 0.511f, lastAppliedFraction = 0.50f))
+        assertTrue(shouldApplyGestureBrightnessUpdate(targetFraction = 0f, lastAppliedFraction = 0.004f))
+        assertFalse(shouldApplyGestureBrightnessUpdate(targetFraction = 0f, lastAppliedFraction = 0f))
+        assertTrue(shouldApplyGestureBrightnessUpdate(targetFraction = 1f, lastAppliedFraction = 0.996f))
+        assertFalse(shouldApplyGestureBrightnessUpdate(targetFraction = 1f, lastAppliedFraction = 1f))
+    }
+
+    @Test
     fun pinchExitFullscreen_onlyTriggersForInwardPinchWithoutConflictingGestures() {
         assertTrue(
             shouldTriggerPinchExitFullscreen(
@@ -399,7 +579,11 @@ class VideoPlayerSectionPolicyTest {
                 playbackState = Player.STATE_BUFFERING
             )
         )
-        assertTrue(
+    }
+
+    @Test
+    fun keepScreenAwake_releasesWhileReadyPlaybackIsSuppressed() {
+        assertFalse(
             shouldKeepVideoPlaybackAwake(
                 playWhenReady = true,
                 isPlaying = false,
@@ -564,6 +748,21 @@ class VideoPlayerSectionPolicyTest {
                 hostLifecycleStarted = true
             )
         )
+    }
+
+    @Test
+    fun danmakuKeepsRenderingInVisibleSplitScreenAndPip() {
+        assertTrue(shouldRunDanmakuRenderWork(true, Lifecycle.State.RESUMED, false, false))
+        assertTrue(shouldRunDanmakuRenderWork(true, Lifecycle.State.STARTED, false, true))
+        assertTrue(shouldRunDanmakuRenderWork(true, Lifecycle.State.STARTED, true, false))
+    }
+
+    @Test
+    fun danmakuStopsWhenCoveredInSingleWindowOrOffscreen() {
+        assertFalse(shouldRunDanmakuRenderWork(true, Lifecycle.State.STARTED, false, false))
+        assertFalse(shouldRunDanmakuRenderWork(true, Lifecycle.State.CREATED, false, true))
+        assertFalse(shouldRunDanmakuRenderWork(true, Lifecycle.State.CREATED, true, false))
+        assertFalse(shouldRunDanmakuRenderWork(false, Lifecycle.State.STARTED, false, true))
     }
 
     @Test
@@ -748,6 +947,14 @@ class VideoPlayerSectionPolicyTest {
 
     @Test
     fun foregroundSurfaceRecovery_kicksPlaybackOnlyWhenRenderChainLooksStuck() {
+        assertFalse(
+            shouldKickPlaybackAfterSurfaceRecovery(
+                playWhenReady = true,
+                isPlaying = false,
+                playbackState = Player.STATE_READY,
+                suppressionReason = Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS,
+            )
+        )
         assertTrue(
             shouldKickPlaybackAfterSurfaceRecovery(
                 playWhenReady = true,
@@ -1089,6 +1296,21 @@ class VideoPlayerSectionPolicyTest {
     }
 
     @Test
+    fun longPressStart_keepsLockedCustomSpeed_whenLockAlreadyActive() {
+        val decision = resolveLongPressSpeedStartDecision(
+            currentPlaybackParameters = PlaybackParameters(3.0f, 1.0f),
+            previousOriginalPlaybackParameters = PlaybackParameters(1.0f, 1.0f),
+            longPressSpeedLocked = true,
+            requestedSpeed = 2.0f,
+            currentAudioQuality = 30280
+        )
+
+        assertEquals(PlaybackParameters(1.0f, 1.0f), decision.originalPlaybackParameters)
+        assertEquals(PlaybackParameters(3.0f, 1.0f), decision.targetPlaybackParameters)
+        assertFalse(decision.clearExistingLock)
+    }
+
+    @Test
     fun longPressCompatHint_showsOnlyWhenRuntimeSpeedIsReducedFirstTime() {
         assertTrue(
             shouldShowHiResLongPressCompatHint(
@@ -1132,83 +1354,17 @@ class VideoPlayerSectionPolicyTest {
     }
 
     @Test
-    fun playbackReadyAutoFullscreen_enabledForPhonesInOrientationDrivenMode() {
-        assertTrue(
-            shouldAllowPlaybackStateAutoFullscreen(
-                hasValidWindow = true
-            )
-        )
-    }
-
-    @Test
-    fun playbackReadyAutoFullscreen_allowsTabletsBecauseSettingIsExplicit() {
-        assertTrue(
-            shouldAllowPlaybackStateAutoFullscreen(
-                hasValidWindow = true
-            )
-        )
-    }
-
-    @Test
-    fun playbackStateAutoFullscreen_triggersWhenAttachedAfterPlaybackAlreadyStarted() {
-        // 快照路径刻意恒 false：退出全屏后的重组会把「重新组合」误认成「开始播放」，
-        // 自动全屏只能由 Player 的实际状态事件补发（见 shouldToggleAutoFullscreenForPlaybackEvent）。
-        assertFalse(
-            shouldToggleAutoFullscreenForCurrentPlaybackSnapshot(
-                autoEnterFullscreenEnabled = true,
-                autoExitFullscreenEnabled = true,
-                allowPlaybackStateAutoFullscreen = true,
-                playbackState = Player.STATE_READY,
-                playWhenReady = true,
-                hasAutoEnteredFullscreen = false,
-                isFullscreen = false
-            )
-        )
-
-        // 事件路径在挂载后采样时补发自动全屏（播放已开始、无 playWhenReady 跳变）
-        assertTrue(
-            shouldToggleAutoFullscreenForPlaybackEvent(
-                autoEnterFullscreenEnabled = true,
-                autoExitFullscreenEnabled = true,
-                allowPlaybackStateAutoFullscreen = true,
-                playbackState = Player.STATE_READY,
-                playWhenReady = true,
-                hasAutoEnteredFullscreen = false,
-                isFullscreen = false,
-                previousPlayWhenReady = true,
-            )
-        )
-    }
-
-    @Test
-    fun playbackSnapshot_doesNotAutoExitFullscreenFromStaleEndedStateDuringContinuousPlayback() {
-        assertFalse(
-            shouldToggleAutoFullscreenForCurrentPlaybackSnapshot(
-                autoEnterFullscreenEnabled = false,
-                autoExitFullscreenEnabled = true,
-                allowPlaybackStateAutoFullscreen = true,
-                playbackState = Player.STATE_ENDED,
-                playWhenReady = true,
-                hasAutoEnteredFullscreen = true,
-                isFullscreen = true,
-                willContinueToNextItem = false,
-            )
-        )
-    }
-
-    @Test
-    fun playbackStateAutoFullscreen_triggersWhenReadyStartsPlayingInline() {
-        assertTrue(
-            shouldToggleAutoFullscreenForPlaybackEvent(
-                autoEnterFullscreenEnabled = true,
-                autoExitFullscreenEnabled = true,
-                allowPlaybackStateAutoFullscreen = true,
-                playbackState = Player.STATE_READY,
-                playWhenReady = true,
-                hasAutoEnteredFullscreen = false,
-                isFullscreen = false
-            )
-        )
+    fun autoFullscreenRequiresANewPlaybackEventAndOnlyEntersOnce() {
+        fun enter(changed: Boolean = true, state: Int = Player.STATE_READY, play: Boolean = true,
+                  enabled: Boolean = true, fullscreen: Boolean = false, entered: Boolean = false) =
+            shouldEnterFullscreenOnPlaybackEvent(changed, state, play, enabled, fullscreen, entered)
+        assertTrue(enter())
+        assertFalse(enter(changed = false))
+        assertFalse(enter(state = Player.STATE_BUFFERING))
+        assertFalse(enter(play = false))
+        assertFalse(enter(enabled = false))
+        assertFalse(enter(fullscreen = true))
+        assertFalse(enter(entered = true))
     }
 
     @Test
@@ -1235,69 +1391,6 @@ class VideoPlayerSectionPolicyTest {
                 isFullscreen = true,
                 playbackState = Player.STATE_ENDED,
                 willContinueToNextItem = true,
-            )
-        )
-    }
-
-    @Test
-    fun willContinueAfterCurrentItem_detectsMultiPartAndSeason() {
-        assertTrue(
-            resolveWillContinuePlaybackAfterCurrentItem(
-                pageCount = 3,
-                currentPageIndex = 0,
-                hasUgcSeasonNext = false,
-                hasPlaylistNext = false,
-                completionAdvancesToNext = true,
-            )
-        )
-        assertFalse(
-            resolveWillContinuePlaybackAfterCurrentItem(
-                pageCount = 3,
-                currentPageIndex = 2,
-                hasUgcSeasonNext = false,
-                hasPlaylistNext = false,
-                completionAdvancesToNext = true,
-            )
-        )
-        assertTrue(
-            resolveWillContinuePlaybackAfterCurrentItem(
-                pageCount = 1,
-                currentPageIndex = 0,
-                hasUgcSeasonNext = true,
-                hasPlaylistNext = false,
-                completionAdvancesToNext = true,
-            )
-        )
-    }
-
-    @Test
-    fun playbackStateAutoFullscreen_triggersWhenPlayWhenReadyTurnsTrueAfterReady() {
-        assertTrue(
-            shouldToggleAutoFullscreenForPlaybackEvent(
-                autoEnterFullscreenEnabled = true,
-                autoExitFullscreenEnabled = true,
-                allowPlaybackStateAutoFullscreen = true,
-                playbackState = Player.STATE_READY,
-                playWhenReady = true,
-                hasAutoEnteredFullscreen = false,
-                isFullscreen = false,
-                previousPlayWhenReady = false
-            )
-        )
-    }
-
-    @Test
-    fun playbackStateAutoFullscreen_ignoresRepeatedPlayWhenReadyTrueEventsAfterEntering() {
-        assertFalse(
-            shouldToggleAutoFullscreenForPlaybackEvent(
-                autoEnterFullscreenEnabled = true,
-                autoExitFullscreenEnabled = true,
-                allowPlaybackStateAutoFullscreen = true,
-                playbackState = Player.STATE_READY,
-                playWhenReady = true,
-                hasAutoEnteredFullscreen = true,
-                isFullscreen = false,
-                previousPlayWhenReady = false
             )
         )
     }
@@ -1544,6 +1637,17 @@ class VideoPlayerSectionPolicyTest {
                 density = density,
             ),
         )
+        assertEquals(
+            144,
+            resolveSubtitleBottomOffsetPx(
+                isFullscreen = false,
+                controlsVisible = false,
+                navigationInsetPx = 0,
+                bottomControlsHeightPx = 0,
+                density = density,
+                persistentBottomOverlayHeightPx = 120,
+            ),
+        )
     }
 
     @Test
@@ -1651,6 +1755,7 @@ class VideoPlayerSectionPolicyTest {
             shouldUnlockLockedLongPressSpeedFromRightDownDrag(
                 longPressSpeedLocked = true,
                 isLongPressing = true,
+                lockedAtGestureStart = true,
                 startX = 720f,
                 startY = 300f,
                 currentY = 380f,
@@ -1663,6 +1768,20 @@ class VideoPlayerSectionPolicyTest {
             shouldUnlockLockedLongPressSpeedFromRightDownDrag(
                 longPressSpeedLocked = true,
                 isLongPressing = true,
+                lockedAtGestureStart = false,
+                startX = 720f,
+                startY = 300f,
+                currentY = 380f,
+                containerWidthPx = 1_000f,
+                holdDurationMs = 1_100L,
+                minDownDragPx = 56f
+            )
+        )
+        assertFalse(
+            shouldUnlockLockedLongPressSpeedFromRightDownDrag(
+                longPressSpeedLocked = true,
+                isLongPressing = true,
+                lockedAtGestureStart = true,
                 startX = 420f,
                 startY = 300f,
                 currentY = 380f,
@@ -1675,6 +1794,7 @@ class VideoPlayerSectionPolicyTest {
             shouldUnlockLockedLongPressSpeedFromRightDownDrag(
                 longPressSpeedLocked = true,
                 isLongPressing = true,
+                lockedAtGestureStart = true,
                 startX = 720f,
                 startY = 300f,
                 currentY = 340f,
@@ -1687,6 +1807,7 @@ class VideoPlayerSectionPolicyTest {
             shouldUnlockLockedLongPressSpeedFromRightDownDrag(
                 longPressSpeedLocked = true,
                 isLongPressing = true,
+                lockedAtGestureStart = true,
                 startX = 720f,
                 startY = 300f,
                 currentY = 380f,
@@ -1781,32 +1902,22 @@ class VideoPlayerSectionPolicyTest {
     }
 
     @Test
-    fun longPressSpeedGesture_disabledWhenScreenLockedOrVideoScaled() {
+    fun longPressSpeedGesture_disabledWhenScreenLockedOrMultipleFingersAreDown() {
         assertFalse(
             shouldEnableLongPressSpeedGesture(
                 isScreenLocked = true,
-                scale = 1f,
                 isMultiTouchActive = false
             )
         )
         assertFalse(
             shouldEnableLongPressSpeedGesture(
                 isScreenLocked = false,
-                scale = 1.2f,
-                isMultiTouchActive = false
-            )
-        )
-        assertFalse(
-            shouldEnableLongPressSpeedGesture(
-                isScreenLocked = false,
-                scale = 1f,
                 isMultiTouchActive = true
             )
         )
         assertTrue(
             shouldEnableLongPressSpeedGesture(
                 isScreenLocked = false,
-                scale = 1f,
                 isMultiTouchActive = false
             )
         )
@@ -1837,6 +1948,38 @@ class VideoPlayerSectionPolicyTest {
             )
         )
         assertFalse(shouldEnableViewportTransformGesture(false, false, false, false))
+    }
+
+    @Test
+    fun playerScreenLock_clearsOutsideLandscapeFullscreenAndDuringPip() {
+        assertFalse(
+            shouldClearPlayerScreenLock(
+                isFullscreen = true,
+                isInPipMode = false,
+                isPortraitFullscreen = false,
+            )
+        )
+        assertTrue(
+            shouldClearPlayerScreenLock(
+                isFullscreen = false,
+                isInPipMode = false,
+                isPortraitFullscreen = false,
+            )
+        )
+        assertTrue(
+            shouldClearPlayerScreenLock(
+                isFullscreen = true,
+                isInPipMode = true,
+                isPortraitFullscreen = false,
+            )
+        )
+        assertTrue(
+            shouldClearPlayerScreenLock(
+                isFullscreen = true,
+                isInPipMode = false,
+                isPortraitFullscreen = true,
+            )
+        )
     }
 
     @Test
@@ -2069,5 +2212,392 @@ class VideoPlayerSectionPolicyTest {
                 hasPlayerView = false,
             )
         )
+    }
+
+    @Test
+    fun `landscape tablet fullscreen takes the placed viewport while phone and multiwindow use native layout`() {
+        val tablet = AppDisplayContext(
+            currentWindowWidthDp = 1164,
+            currentWindowHeightDp = 777,
+            maximumWindowWidthDp = 1163,
+            maximumWindowHeightDp = 776,
+            smallestScreenWidthDp = 776,
+        )
+        val phone = AppDisplayContext(
+            currentWindowWidthDp = 850,
+            currentWindowHeightDp = 400,
+            smallestScreenWidthDp = 400,
+        )
+
+        assertTrue(shouldUsePlacedLandscapeFullscreenViewport(tablet, isLandscape = true))
+        assertFalse(shouldUsePlacedLandscapeFullscreenViewport(tablet, isLandscape = false))
+        assertFalse(shouldUsePlacedLandscapeFullscreenViewport(phone, isLandscape = true))
+        assertFalse(
+            shouldUsePlacedLandscapeFullscreenViewport(
+                tablet.copy(isInMultiWindowMode = true),
+                isLandscape = true,
+            )
+        )
+        assertFalse(
+            shouldUsePlacedLandscapeFullscreenViewport(
+                tablet.copy(foldableDisplayRole = AppFoldableDisplayRole.Cover),
+                isLandscape = true,
+            )
+        )
+    }
+
+    @Test
+    fun `companion fullscreen and return reject the previous host even when it has a nonzero size`() {
+        val pane = IntSize(1024, 658)
+        val window = IntSize(1893, 1280)
+        for (entering in listOf(true, false)) {
+            val oldSize = if (entering) pane else window
+            val target = if (entering) window else pane
+            val pending = PlayerViewportPlacement(
+                resolvePlayerViewportSource(
+                    isFullscreen = entering,
+                    companionFillsWindow = !entering,
+                    usePlacedLandscapeViewport = true,
+                )
+            )
+            assertEquals(PlayerViewportSource.AwaitingPane, pending.source)
+            pending.onPlaced(oldSize)
+            assertEquals(IntSize.Zero, pending.size)
+
+            val settled = PlayerViewportPlacement(
+                resolvePlayerViewportSource(
+                    isFullscreen = entering,
+                    companionFillsWindow = entering,
+                    usePlacedLandscapeViewport = false,
+                )
+            )
+            assertEquals(PlayerViewportSource.Placed, settled.source)
+            settled.onPlaced(IntSize(0, target.height))
+            assertEquals(IntSize.Zero, settled.size)
+            settled.onPlaced(target)
+            pending.onPlaced(oldSize)
+            assertEquals(target, settled.size)
+            val resized = IntSize(target.width - 80, target.height)
+            settled.onPlaced(resized)
+            assertEquals(resized, settled.size)
+        }
+    }
+
+    @Test
+    fun `vertical video uses independent placements on entry and return`() {
+        fun source(fullscreen: Boolean, companion: Boolean? = null) = resolvePlayerViewportSource(
+            isFullscreen = fullscreen,
+            companionFillsWindow = companion,
+            usePlacedLandscapeViewport = false,
+            usePlacedPortraitViewport = true,
+        )
+        val inline = PlayerViewportPlacement(source(false))
+        assertEquals(PlayerViewportSource.Placed, inline.source)
+        assertEquals(PlayerViewportSource.AwaitingPane, source(false, true))
+        assertEquals(PlayerViewportSource.AwaitingPane, source(true, false))
+        val viewport = PlayerViewportPlacement(source(true))
+        assertEquals(PlayerViewportSource.Placed, viewport.source)
+        viewport.onPlaced(IntSize(922, 0))
+        assertEquals(IntSize.Zero, viewport.size)
+        viewport.onPlaced(IntSize(922, 2048))
+        assertEquals(IntSize(922, 2048), viewport.size)
+        viewport.onPlaced(IntSize(922, 1840))
+        assertEquals(IntSize(922, 1840), viewport.size)
+        inline.onPlaced(IntSize(922, 1331))
+        viewport.onPlaced(IntSize(922, 2048))
+        assertEquals(IntSize(922, 1331), inline.size)
+    }
+
+    @Test
+    fun `landscape placement remains limited to eligible fullscreen hosts`() {
+        assertEquals(PlayerViewportSource.Native, resolvePlayerViewportSource(false, null, true))
+        assertEquals(PlayerViewportSource.Native, resolvePlayerViewportSource(true, null, false))
+        assertEquals(PlayerViewportSource.Placed, resolvePlayerViewportSource(true, null, true))
+    }
+
+    @Test
+    fun `fullscreen toggle triggers surface rebind only on active transition`() {
+        assertTrue(
+            shouldRebindInlineSurfaceAfterFullscreenToggle(
+                wasFullscreen = true,
+                isFullscreen = false,
+                isPortraitFullscreen = false,
+                isInPipMode = false,
+                shouldBindInlinePlayerView = true,
+                hasPlayerView = true,
+            )
+        )
+        assertTrue(
+            shouldRebindInlineSurfaceAfterFullscreenToggle(
+                wasFullscreen = false,
+                isFullscreen = true,
+                isPortraitFullscreen = false,
+                isInPipMode = false,
+                shouldBindInlinePlayerView = true,
+                hasPlayerView = true,
+            )
+        )
+        assertFalse(
+            shouldRebindInlineSurfaceAfterFullscreenToggle(
+                wasFullscreen = false,
+                isFullscreen = false,
+                isPortraitFullscreen = false,
+                isInPipMode = false,
+                shouldBindInlinePlayerView = true,
+                hasPlayerView = true,
+            )
+        )
+        assertFalse(
+            shouldRebindInlineSurfaceAfterFullscreenToggle(
+                wasFullscreen = true,
+                isFullscreen = false,
+                isPortraitFullscreen = true,
+                isInPipMode = false,
+                shouldBindInlinePlayerView = true,
+                hasPlayerView = true,
+            )
+        )
+        assertFalse(
+            shouldRebindInlineSurfaceAfterFullscreenToggle(
+                wasFullscreen = true,
+                isFullscreen = false,
+                isPortraitFullscreen = false,
+                isInPipMode = true,
+                shouldBindInlinePlayerView = true,
+                hasPlayerView = true,
+            )
+        )
+        assertFalse(
+            shouldRebindInlineSurfaceAfterFullscreenToggle(
+                wasFullscreen = true,
+                isFullscreen = false,
+                isPortraitFullscreen = false,
+                isInPipMode = false,
+                shouldBindInlinePlayerView = false,
+                hasPlayerView = true,
+            )
+        )
+        assertFalse(
+            shouldRebindInlineSurfaceAfterFullscreenToggle(
+                wasFullscreen = true,
+                isFullscreen = false,
+                isPortraitFullscreen = false,
+                isInPipMode = false,
+                shouldBindInlinePlayerView = true,
+                hasPlayerView = false,
+            )
+        )
+    }
+
+    @Test
+    fun resolveVideoPlayerCoverMotionSpec_enablesSmoothFadeForFullscreenSwitchEvenWithoutSurfaceCrossfade() {
+        val spec = resolveVideoPlayerCoverMotionSpec(
+            forceCoverDuringReturnAnimation = false,
+            holdEntryCoverUnderlay = true,
+            surfaceRevealDurationMillis = 140,
+            surfaceCanCrossfade = false,
+            isFullscreenSwitch = true,
+        )
+        assertTrue(spec.shouldAnimateFade)
+        assertTrue(spec.enterFadeDurationMillis >= 160)
+        assertTrue(spec.exitFadeDurationMillis >= 220)
+    }
+
+    @Test
+    fun resolveVerticalGestureMode_switchesToSwipeSwitchEpisodeOnlyInFullscreenWhenCollectionAvailable() {
+        assertEquals(
+            VideoGestureMode.SwipeSwitchEpisode,
+            resolveVerticalGestureMode(
+                isFullscreen = true,
+                isSwipeUp = true,
+                startX = 500f,
+                leftZoneEnd = 300f,
+                rightZoneStart = 700f,
+                portraitSwipeToFullscreenEnabled = true,
+                centerSwipeToFullscreenEnabled = true,
+                fullscreenCollectionSwipeSwitchAvailable = true,
+            )
+        )
+        // Portrait inline keeps SwipeToFullscreen even when collection swipe is enabled.
+        assertEquals(
+            VideoGestureMode.SwipeToFullscreen,
+            resolveVerticalGestureMode(
+                isFullscreen = false,
+                isSwipeUp = true,
+                startX = 500f,
+                leftZoneEnd = 300f,
+                rightZoneStart = 700f,
+                portraitSwipeToFullscreenEnabled = true,
+                centerSwipeToFullscreenEnabled = true,
+                fullscreenCollectionSwipeSwitchAvailable = true,
+            )
+        )
+        // Fullscreen single video (no collection/multi-P) keeps SwipeToFullscreen.
+        assertEquals(
+            VideoGestureMode.SwipeToFullscreen,
+            resolveVerticalGestureMode(
+                isFullscreen = true,
+                isSwipeUp = false,
+                startX = 500f,
+                leftZoneEnd = 300f,
+                rightZoneStart = 700f,
+                portraitSwipeToFullscreenEnabled = true,
+                centerSwipeToFullscreenEnabled = true,
+                fullscreenCollectionSwipeSwitchAvailable = false,
+            )
+        )
+        // Side zones remain Brightness / Volume.
+        assertEquals(
+            VideoGestureMode.Brightness,
+            resolveVerticalGestureMode(
+                isFullscreen = true,
+                isSwipeUp = true,
+                startX = 100f,
+                leftZoneEnd = 300f,
+                rightZoneStart = 700f,
+                portraitSwipeToFullscreenEnabled = true,
+                centerSwipeToFullscreenEnabled = true,
+                fullscreenCollectionSwipeSwitchAvailable = true,
+            )
+        )
+        assertEquals(
+            VideoGestureMode.Volume,
+            resolveVerticalGestureMode(
+                isFullscreen = true,
+                isSwipeUp = true,
+                startX = 900f,
+                leftZoneEnd = 300f,
+                rightZoneStart = 700f,
+                portraitSwipeToFullscreenEnabled = true,
+                centerSwipeToFullscreenEnabled = true,
+                fullscreenCollectionSwipeSwitchAvailable = true,
+            )
+        )
+    }
+
+    @Test
+    fun resolveFullscreenSwipeEpisodeTarget_traversesMultiPageBeforeSeasonAndRespectsReverseOrder() {
+        val pages = listOf(
+            com.android.purebilibili.data.model.response.Page(cid = 201L, page = 1, part = "Part 1"),
+            com.android.purebilibili.data.model.response.Page(cid = 202L, page = 2, part = "Part 2"),
+        )
+        val season = com.android.purebilibili.data.model.response.UgcSeason(
+            id = 1L,
+            title = "My Season",
+            sections = listOf(
+                com.android.purebilibili.data.model.response.UgcSection(
+                    episodes = listOf(
+                        com.android.purebilibili.data.model.response.UgcEpisode(bvid = "BV_EP1", cid = 100L, title = "Episode 1"),
+                        com.android.purebilibili.data.model.response.UgcEpisode(bvid = "BV_EP2", cid = 201L, title = "Episode 2"),
+                        com.android.purebilibili.data.model.response.UgcEpisode(bvid = "BV_EP3", cid = 300L, title = "Episode 3"),
+                    )
+                )
+            )
+        )
+
+        // From EP2 P1, swipe up goes to EP2 P2.
+        val nextPart = resolveFullscreenSwipeEpisodeTarget(
+            pages = pages,
+            ugcSeason = season,
+            currentBvid = "BV_EP2",
+            currentCid = 201L,
+            reverseSeason = false,
+            hasExternalPlaylist = false,
+            isSwipeUp = true,
+        )
+        assertEquals(1, nextPart?.entry?.pageIndex)
+        assertEquals("P2 · Part 2", nextPart?.displayLabel)
+
+        // From EP2 P2, swipe up crosses into EP3.
+        val nextSeason = resolveFullscreenSwipeEpisodeTarget(
+            pages = pages,
+            ugcSeason = season,
+            currentBvid = "BV_EP2",
+            currentCid = 202L,
+            reverseSeason = false,
+            hasExternalPlaylist = false,
+            isSwipeUp = true,
+        )
+        assertEquals("BV_EP3", nextSeason?.entry?.bvid)
+        assertEquals("Episode 3", nextSeason?.displayLabel)
+
+        // With reverseSeason=true, from EP2 P2, swipe up crosses into EP1.
+        val reversedNext = resolveFullscreenSwipeEpisodeTarget(
+            pages = pages,
+            ugcSeason = season,
+            currentBvid = "BV_EP2",
+            currentCid = 202L,
+            reverseSeason = true,
+            hasExternalPlaylist = false,
+            isSwipeUp = true,
+        )
+        assertEquals("BV_EP1", reversedNext?.entry?.bvid)
+
+        // At last episode with no next, returns null.
+        val atEnd = resolveFullscreenSwipeEpisodeTarget(
+            pages = emptyList(),
+            ugcSeason = season,
+            currentBvid = "BV_EP3",
+            currentCid = 300L,
+            reverseSeason = false,
+            hasExternalPlaylist = false,
+            isSwipeUp = true,
+        )
+        assertEquals(null, atEnd)
+
+        // External playlist takes precedence and disables collection swipe target.
+        val externalBlocked = resolveFullscreenSwipeEpisodeTarget(
+            pages = pages,
+            ugcSeason = season,
+            currentBvid = "BV_EP2",
+            currentCid = 201L,
+            reverseSeason = false,
+            hasExternalPlaylist = true,
+            isSwipeUp = true,
+        )
+        assertEquals(null, externalBlocked)
+
+        // Preserves original pages index even if an invalid cid=0 entry precedes the target page.
+        val sparsePages = listOf(
+            com.android.purebilibili.data.model.response.Page(cid = 0L, page = 0, part = "Invalid"),
+            com.android.purebilibili.data.model.response.Page(cid = 201L, page = 1, part = "Part 1"),
+            com.android.purebilibili.data.model.response.Page(cid = 202L, page = 2, part = "Part 2"),
+        )
+        val sparseNext = resolveFullscreenSwipeEpisodeTarget(
+            pages = sparsePages,
+            ugcSeason = null,
+            currentBvid = "BV_EP2",
+            currentCid = 201L,
+            reverseSeason = false,
+            hasExternalPlaylist = false,
+            isSwipeUp = true,
+        )
+        assertEquals(2, sparseNext?.entry?.pageIndex)
+        assertEquals("P2 · Part 2", sparseNext?.displayLabel)
+    }
+
+    @Test
+    fun resolveSwipeSwitchEpisodeTranslationYPx_followsDirectionWithTighterBoundaryResistance() {
+        val upWithTarget = resolveSwipeSwitchEpisodeTranslationYPx(
+            totalDragDistanceY = -200f,
+            containerHeightPx = 1000f,
+            hasTarget = true,
+        )
+        val downWithTarget = resolveSwipeSwitchEpisodeTranslationYPx(
+            totalDragDistanceY = 200f,
+            containerHeightPx = 1000f,
+            hasTarget = true,
+        )
+        val upAtBoundary = resolveSwipeSwitchEpisodeTranslationYPx(
+            totalDragDistanceY = -200f,
+            containerHeightPx = 1000f,
+            hasTarget = false,
+        )
+        assertEquals(-200f, upWithTarget, 0.01f)
+        assertEquals(200f, downWithTarget, 0.01f)
+        assertTrue(kotlin.math.abs(upAtBoundary) < kotlin.math.abs(upWithTarget))
+        assertTrue(kotlin.math.abs(upAtBoundary) <= 80f)
+        assertTrue(shouldCommitFullscreenSwipeEpisode(-210f, 1000f, 100f))
+        assertFalse(shouldCommitFullscreenSwipeEpisode(-150f, 1000f, 100f))
     }
 }

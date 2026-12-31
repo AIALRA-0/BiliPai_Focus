@@ -1,6 +1,28 @@
 package com.android.purebilibili.core.util
 
 import android.content.pm.ActivityInfo
+import androidx.compose.runtime.compositionLocalOf
+import com.android.purebilibili.core.store.AppOrientationPolicy
+
+internal val LocalAppOrientationPolicy = compositionLocalOf { AppOrientationPolicy.AUTO }
+
+internal fun resolveAppBaseRequestedOrientation(
+    appOrientationPolicy: AppOrientationPolicy,
+): Int = when (appOrientationPolicy) {
+    AppOrientationPolicy.LOCK_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    AppOrientationPolicy.AUTO,
+    AppOrientationPolicy.FOLLOW_SYSTEM -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+}
+
+internal fun resolveEffectiveHorizontalAdaptationEnabled(
+    horizontalAdaptationEnabled: Boolean,
+    appOrientationPolicy: AppOrientationPolicy,
+): Boolean = horizontalAdaptationEnabled || appOrientationPolicy == AppOrientationPolicy.LOCK_LANDSCAPE
+
+internal fun resolveEffectiveAutoRotateSensorEnabled(
+    autoRotateEnabled: Boolean,
+    appOrientationPolicy: AppOrientationPolicy,
+): Boolean = autoRotateEnabled && appOrientationPolicy == AppOrientationPolicy.AUTO
 
 /**
  * Shared player presentation for ordinary video, bangumi, live, offline, and the
@@ -27,10 +49,13 @@ internal fun shouldUsePhonePlayerOrientation(
 ): Boolean {
     if (displayContext.usesInWindowFullscreen) return false
     return when (displayContext.foldableDisplayRole) {
-        AppFoldableDisplayRole.Inner,
         AppFoldableDisplayRole.UnknownFoldable -> false
         AppFoldableDisplayRole.Cover -> true
+        AppFoldableDisplayRole.Inner,
         AppFoldableDisplayRole.Standard -> {
+            // 方向策略按稳定设备短边识别大屏（平板与横折大内屏 >= 600dp）；
+            // 竖折小折叠（如 MIX Flip 系列）展开后的内屏短边仍小于 600dp，必须走手机横屏全屏。
+            if (displayContext.smallestScreenWidthDp >= LARGE_SCREEN_SMALLEST_WIDTH_DP) return false
             val maxShortSideDp = if (
                 displayContext.maximumWindowWidthDp != null &&
                 displayContext.maximumWindowHeightDp != null
@@ -56,10 +81,19 @@ internal fun resolvePlayerPresentationPolicy(
     userFullscreenIntent: Boolean,
     prefersManualFullscreen: Boolean,
     isInMultiWindowMode: Boolean,
+    horizontalAdaptationEnabled: Boolean = false,
+    appOrientationPolicy: AppOrientationPolicy = AppOrientationPolicy.AUTO,
 ): PlayerPresentationPolicy {
+    val effectiveHorizontalAdaptation = resolveEffectiveHorizontalAdaptationEnabled(
+        horizontalAdaptationEnabled = horizontalAdaptationEnabled,
+        appOrientationPolicy = appOrientationPolicy,
+    )
     val usesInWindowFullscreen = displayContext.usesInWindowFullscreen
+    val isTabletopPosture = displayContext.foldPosture == AppFoldPosture.Tabletop
     val isOrientationDriven = !prefersManualFullscreen &&
+        !effectiveHorizontalAdaptation &&
         !usesInWindowFullscreen &&
+        !isTabletopPosture &&
         shouldUsePhonePlayerOrientation(displayContext)
     val isFullscreen = if (!isOrientationDriven) {
         userFullscreenIntent
@@ -76,7 +110,7 @@ internal fun resolvePlayerPresentationPolicy(
         isOrientationDriven = isOrientationDriven,
         isFullscreen = isFullscreen,
         shouldHandleBackAsExitFullscreen = isFullscreen,
-        shouldSuppressAxisOrientationRequest = usesInWindowFullscreen,
+        shouldSuppressAxisOrientationRequest = usesInWindowFullscreen || isTabletopPosture,
         foldableDisplayRole = displayContext.foldableDisplayRole,
     )
 }

@@ -123,4 +123,3 @@ Mitigation: keep the new flag focused on realtime blur now, but place the effect
 
 - Defaulting the new flag to `true` keeps existing users visually unchanged after update.
 - The toggle name should communicate that it is a master switch, not a replacement for bottom bar-only blur.
-

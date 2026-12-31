@@ -4,6 +4,7 @@ import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.android.purebilibili.core.util.BilibiliNavigationTarget
 import com.android.purebilibili.data.model.response.ReplyMember
 import com.android.purebilibili.data.model.response.ReplyCardLabel
 import com.android.purebilibili.data.model.response.ReplyContent
@@ -20,6 +21,8 @@ import com.android.purebilibili.data.model.response.ReplySailingPendant
 import com.android.purebilibili.data.model.response.ReplyPicture
 import com.android.purebilibili.data.model.response.ReplyUpAction
 import com.android.purebilibili.data.model.response.ReplyUserSailing
+import com.android.purebilibili.navigation.BilibiliLinkNavigationAction
+import com.android.purebilibili.navigation.resolveBilibiliLinkNavigationAction
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import kotlin.test.assertContentEquals
@@ -165,10 +168,92 @@ class ReplyComponentsPolicyTest {
     }
 
     @Test
+    fun `resolveReplyLikeCountSlot reserves width for both like states`() {
+        // 0 赞未点赞：不显示数字，但为点赞后的 "1" 预留宽度。
+        assertEquals(
+            ReplyLikeCountSlot(shownText = null, reservedTexts = listOf("1")),
+            resolveReplyLikeCountSlot(displayLikeCount = 0, isLiked = false)
+        )
+        // 自己点赞后变成 1：槽位与点赞前一致。
+        assertEquals(
+            ReplyLikeCountSlot(shownText = "1", reservedTexts = listOf("1")),
+            resolveReplyLikeCountSlot(displayLikeCount = 1, isLiked = true)
+        )
+        // 9↔10 进位：两种状态都预留，宽度取较宽者。
+        assertEquals(
+            ReplyLikeCountSlot(shownText = "9", reservedTexts = listOf("9", "10")),
+            resolveReplyLikeCountSlot(displayLikeCount = 9, isLiked = false)
+        )
+        assertEquals(
+            ReplyLikeCountSlot(shownText = "10", reservedTexts = listOf("9", "10")),
+            resolveReplyLikeCountSlot(displayLikeCount = 10, isLiked = true)
+        )
+    }
+
+    @Test
+    fun `resolveReplyLikeCountSlot always contains the shown text`() {
+        for (count in 0..120) {
+            for (liked in listOf(false, true)) {
+                if (liked && count == 0) continue
+                val slot = resolveReplyLikeCountSlot(displayLikeCount = count, isLiked = liked)
+                slot.shownText?.let { assertTrue(it in slot.reservedTexts) }
+                assertTrue(slot.reservedTexts.isNotEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun `resolveReplyLocationBadgeLabel strips verbose ip prefixes`() {
+        assertEquals("上海", resolveReplyLocationBadgeLabel("IP属地：上海"))
+        assertEquals("内蒙古", resolveReplyLocationBadgeLabel("IP归属地：内蒙古"))
+        assertEquals("北京", resolveReplyLocationBadgeLabel("北京"))
+        assertEquals("Guangdong", resolveReplyLocationBadgeLabel("IP Location: Guangdong"))
+        assertNull(resolveReplyLocationBadgeLabel("IP属地："))
+        assertNull(resolveReplyLocationBadgeLabel(""))
+    }
+
+    @Test
     fun `resolveReplyLocationText normalizes non empty values`() {
         assertEquals("IP归属地：上海", resolveReplyLocationText("IP属地：上海"))
         assertEquals("IP归属地：北京", resolveReplyLocationText("北京"))
         assertNull(resolveReplyLocationText(""))
+    }
+
+    @Test
+    fun `resolveReplyMetadataText keeps sex after ip and respects toggles`() {
+        assertEquals(
+            "IP归属地：上海 男",
+            resolveReplyMetadataText("IP属地：上海", "男", showLocation = true, showSex = true)
+        )
+        assertEquals(
+            "IP归属地：北京 保密",
+            resolveReplyMetadataText("北京", "保密", showLocation = true, showSex = true)
+        )
+        assertEquals(
+            "女",
+            resolveReplyMetadataText(null, "女", showLocation = true, showSex = true)
+        )
+        assertEquals(
+            "IP归属地：上海",
+            resolveReplyMetadataText("IP属地：上海", "男", showLocation = true, showSex = false)
+        )
+        assertEquals(
+            "男",
+            resolveReplyMetadataText("IP属地：上海", "男", showLocation = false, showSex = true)
+        )
+        assertEquals(
+            "IP归属地：上海",
+            resolveReplyMetadataText("IP属地：上海", "", showLocation = true, showSex = true)
+        )
+        assertNull(
+            resolveReplyMetadataText(null, "保密", showLocation = false, showSex = false)
+        )
+        assertNull(
+            resolveReplyMetadataText(null, "未知", showLocation = true, showSex = true)
+        )
+        assertNull(
+            resolveReplyMetadataText(null, null, showLocation = true, showSex = true)
+        )
     }
 
     @Test
@@ -334,6 +419,38 @@ class ReplyComponentsPolicyTest {
     }
 
     @Test
+    fun `primary tap replies before opening a thread when reply action exists`() {
+        assertEquals(
+            ReplyPrimaryTapTarget.Reply,
+            resolveReplyPrimaryTapTarget(
+                hasReplyAction = true,
+                hasThread = true,
+            )
+        )
+        assertEquals(
+            ReplyPrimaryTapTarget.Reply,
+            resolveReplyPrimaryTapTarget(
+                hasReplyAction = true,
+                hasThread = false,
+            )
+        )
+        assertEquals(
+            ReplyPrimaryTapTarget.Thread,
+            resolveReplyPrimaryTapTarget(
+                hasReplyAction = false,
+                hasThread = true,
+            )
+        )
+        assertEquals(
+            ReplyPrimaryTapTarget.Default,
+            resolveReplyPrimaryTapTarget(
+                hasReplyAction = false,
+                hasThread = false,
+            )
+        )
+    }
+
+    @Test
     fun `buildReplyCommentShareText includes author message and comment url`() {
         val text = buildReplyCommentShareText(
             ReplyItem(
@@ -388,6 +505,43 @@ class ReplyComponentsPolicyTest {
                 topActionLabel = "置顶"
             )
         )
+    }
+
+    @Test
+    fun `comment menu exposes body and nickname block actions without block user permission`() {
+        val actions = buildReplyActionSheetActions(
+            canCheckFraud = false,
+            canReport = false,
+            canShare = false,
+            canBlockUser = false,
+            canBlockCommentKeyword = true,
+            canBlockCommentNickname = true,
+        )
+        assertTrue(ReplyActionSheetAction.BLOCK_COMMENT_KEYWORD in actions)
+        assertTrue(ReplyActionSheetAction.BLOCK_COMMENT_NICKNAME in actions)
+        assertFalse(ReplyActionSheetAction.BLOCK_USER in actions)
+    }
+
+    @Test
+    fun `long press menu keeps reply available`() {
+        assertTrue(ReplyActionSheetAction.REPLY in LONG_PRESS_MENU_ACTIONS)
+    }
+
+    @Test
+    fun `comment menu never includes the author uid shortcut`() {
+        val actions = buildReplyActionSheetActions(
+            canCheckFraud = false,
+            canReport = false,
+            canShare = false,
+            canBlockUser = true,
+            canBlockCommentKeyword = true,
+            canBlockCommentNickname = true,
+        )
+        val actionNames = actions.map { it.name }
+        assertFalse(actionNames.any { it.startsWith("BLOCK_COMMENT_AUTHOR") })
+        assertTrue(ReplyActionSheetAction.BLOCK_COMMENT_KEYWORD in actions)
+        assertTrue(ReplyActionSheetAction.BLOCK_COMMENT_NICKNAME in actions)
+        assertTrue(ReplyActionSheetAction.BLOCK_USER in actions)
     }
 
     @Test
@@ -482,6 +636,59 @@ class ReplyComponentsPolicyTest {
     }
 
     @Test
+    fun `video title short link with a BV path opens the native video`() {
+        val link = "https://b23.tv/BV1QasF6mE3w?spm_id_from=333.1368.comment.all.click"
+        val title = "【绘画】恋歌不止，爱意难却"
+        val annotated = buildRichCommentAnnotatedString(
+            text = link,
+            richUrls = mapOf(
+                link to ReplyContentUrl(
+                    title = title,
+                    appUrlSchema = "bilibili://video/117623836709363"
+                )
+            )
+        )
+
+        assertEquals(title, annotated.text)
+        val destination = assertNotNull(annotated.firstCommentLinkTag(RICH_COMMENT_LINK_URL_PREFIX))
+        assertEquals(
+            BilibiliLinkNavigationAction.NativeTarget(BilibiliNavigationTarget.Video("BV1QasF6mE3w")),
+            resolveBilibiliLinkNavigationAction(destination)
+        )
+    }
+
+    @Test
+    fun `resolved rich url title stays clickable when the token is already replaced`() {
+        val columnTitle = "后续专栏标题"
+        val columnUrl = "https://www.bilibili.com/read/cv8905947"
+        val column = buildRichCommentAnnotatedString(
+            text = columnTitle,
+            richUrls = mapOf(columnUrl to ReplyContentUrl(title = columnTitle)),
+        )
+        assertEquals(columnTitle, column.text)
+        val columnDestination = assertNotNull(column.firstCommentLinkTag(RICH_COMMENT_LINK_URL_PREFIX))
+        assertEquals(columnUrl, columnDestination)
+        assertEquals(
+            BilibiliLinkNavigationAction.NativeTarget(BilibiliNavigationTarget.Article(8905947L)),
+            resolveBilibiliLinkNavigationAction(columnDestination),
+        )
+
+        val videoTitle = "视频标题"
+        val videoUrl = "https://www.bilibili.com/video/BV1xx411c7mD"
+        val video = buildRichCommentAnnotatedString(
+            text = videoTitle,
+            richUrls = mapOf(videoUrl to ReplyContentUrl(title = videoTitle)),
+        )
+        assertEquals(videoTitle, video.text)
+        val videoDestination = assertNotNull(video.firstCommentLinkTag(RICH_COMMENT_LINK_URL_PREFIX))
+        assertEquals(videoUrl, videoDestination)
+        assertEquals(
+            BilibiliLinkNavigationAction.NativeTarget(BilibiliNavigationTarget.Video("BV1xx411c7mD")),
+            resolveBilibiliLinkNavigationAction(videoDestination),
+        )
+    }
+
+    @Test
     fun `shopping web destination wins over source video schema`() {
         val destination = "https://mall.bilibili.com/detail.html?itemsId=123&from=BV1xx411c7mD"
         assertEquals(
@@ -525,14 +732,14 @@ class ReplyComponentsPolicyTest {
     fun `resolveReplyContentUrlNavigationUrl prefers dynamic web url over misleading video schema`() {
         val url = ReplyContentUrl(
             title = "动态",
-            url = "https://t.bilibili.com/1199344045210468386",
+            url = "//www.bilibili.com/opus/1199344045210468386",
             appUrlSchema = "bilibili://video/1199344045210468386"
         )
 
         assertEquals(
-            "https://t.bilibili.com/1199344045210468386",
+            "https://www.bilibili.com/opus/1199344045210468386",
             resolveReplyContentUrlNavigationUrl(
-                rawToken = "https://t.bilibili.com/1199344045210468386",
+                rawToken = "https://b23.tv/opus",
                 url = url
             )
         )
@@ -552,6 +759,47 @@ class ReplyComponentsPolicyTest {
         assertEquals(
             resolveReplyContentUrlPrefixInlineId(token),
             resolveReplyContentUrlPrefixInlineId(token)
+        )
+    }
+
+    @Test
+    fun `buildRichCommentAnnotatedString hides search keyword links when enabled and preserves normal links`() {
+        val urls = mapOf(
+            "光固化" to ReplyContentUrl(
+                title = "光固化",
+                url = "https://search.bilibili.com/all?keyword=%E5%85%89%E5%9B%BA%E5%8C%96",
+                appUrlSchema = "bilibili://search?keyword=%E5%85%89%E5%9B%BA%E5%8C%96",
+                prefixIcon = "https://i0.hdslb.com/bfs/activity-plat/static/search.png"
+            ),
+            "https://b23.tv/demo" to ReplyContentUrl(
+                title = "参考视频",
+                url = "https://www.bilibili.com/video/BV1xx411c7mD"
+            )
+        )
+        val hiddenAnnotated = buildRichCommentAnnotatedString(
+            text = "光固化比较毒 https://b23.tv/demo",
+            richUrls = urls,
+            hideSearchKeywords = true
+        )
+        val shownAnnotated = buildRichCommentAnnotatedString(
+            text = "光固化比较毒 https://b23.tv/demo",
+            richUrls = urls,
+            hideSearchKeywords = false
+        )
+
+        val hiddenLinks = hiddenAnnotated.getLinkAnnotations(0, hiddenAnnotated.length)
+        assertEquals(1, hiddenLinks.size)
+        assertEquals(
+            RichCommentLinkAction.Url("https://www.bilibili.com/video/BV1xx411c7mD"),
+            resolveRichCommentLinkAction((hiddenLinks.single().item as LinkAnnotation.Clickable).tag)
+        )
+        assertTrue(hiddenAnnotated.text.startsWith("光固化比较毒 参考视频"))
+
+        val shownLinks = shownAnnotated.getLinkAnnotations(0, shownAnnotated.length)
+        assertEquals(2, shownLinks.size)
+        assertEquals(
+            RichCommentLinkAction.Url("https://search.bilibili.com/all?keyword=%E5%85%89%E5%9B%BA%E5%8C%96"),
+            resolveRichCommentLinkAction((shownLinks.first().item as LinkAnnotation.Clickable).tag)
         )
     }
 
@@ -712,7 +960,7 @@ class ReplyComponentsPolicyTest {
         assertEquals(12, policy.horizontalPaddingDp)
         assertEquals(36, policy.avatarSizeDp)
         assertEquals(8, policy.avatarContentSpacingDp)
-        assertEquals(40, policy.actionButtonSizeDp)
+        assertEquals(48, policy.actionButtonSizeDp)
         assertEquals(64, policy.decorationWidthReserveDp)
         assertEquals(56, policy.dividerStartPaddingDp)
         assertEquals(
@@ -720,11 +968,11 @@ class ReplyComponentsPolicyTest {
             resolveReplyItemTextColumnWidthDp(containerWidthDp = 360, policy = policy)
         )
         assertEquals(
-            40,
+            48,
             resolveReplyItemHeaderEndPaddingDp(hasBiliPaiDecoration = false, policy = policy)
         )
         assertEquals(
-            104,
+            112,
             resolveReplyItemHeaderEndPaddingDp(hasBiliPaiDecoration = true, policy = policy)
         )
         assertEquals(
@@ -1081,6 +1329,39 @@ class ReplyComponentsPolicyTest {
             urlColor = Color.Red
         )
 
+        assertTrue(annotated.getLinkAnnotations(0, annotated.length).isEmpty())
+    }
+
+    @Test
+    fun `buildRichCommentAnnotatedString marks inline cv and rl ids as clickable article urls`() {
+        val annotated = buildRichCommentAnnotatedString(
+            text = "推荐看 cv15386865 和文集 RL123，完整链接 https://www.bilibili.com/read/cv8905947",
+            renderableEmoteKeys = emptySet(),
+            color = Color.Black,
+            timestampColor = Color.Blue,
+            urlColor = Color.Red,
+        )
+        val urls = annotated.getLinkAnnotations(0, annotated.length)
+            .mapNotNull { (it.item as? LinkAnnotation.Clickable)?.tag?.removePrefix(RICH_COMMENT_LINK_URL_PREFIX) }
+        assertEquals(
+            listOf(
+                "https://www.bilibili.com/read/cv15386865",
+                "https://www.bilibili.com/read/readlist/rl123",
+                "https://www.bilibili.com/read/cv8905947",
+            ),
+            urls,
+        )
+    }
+
+    @Test
+    fun `buildRichCommentAnnotatedString ignores invalid or embedded cv and rl tokens`() {
+        val annotated = buildRichCommentAnnotatedString(
+            text = "opencv123 url123 cv0 rl0 acv123x",
+            renderableEmoteKeys = emptySet(),
+            color = Color.Black,
+            timestampColor = Color.Blue,
+            urlColor = Color.Red,
+        )
         assertTrue(annotated.getLinkAnnotations(0, annotated.length).isEmpty())
     }
 

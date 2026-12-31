@@ -13,6 +13,9 @@ import com.android.purebilibili.feature.video.ui.feedback.canSubmitVideoFollowAc
 import com.android.purebilibili.feature.video.ui.feedback.canSubmitVideoTripleAction
 import com.android.purebilibili.feature.video.usecase.TripleActionResult
 import com.android.purebilibili.feature.video.usecase.VideoInteractionUseCase
+import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentSetOf
+import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,7 +33,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
-private class VideoEngagementAccountScope(private val value: Any) {
+@androidx.compose.runtime.Immutable
+class VideoEngagementAccountScope internal constructor(private val value: Any) {
     fun matches(session: Any): Boolean = value == session
     override fun equals(other: Any?): Boolean = other is VideoEngagementAccountScope && value == other.value
     override fun hashCode(): Int = value.hashCode()
@@ -39,7 +43,7 @@ private class VideoEngagementAccountScope(private val value: Any) {
 
 internal fun videoEngagementAccountScope(
     session: Any = com.android.purebilibili.data.repository.ActionRepository.interactionSession(),
-): Any = VideoEngagementAccountScope(session)
+): VideoEngagementAccountScope = VideoEngagementAccountScope(session)
 
 internal fun matchesVideoEngagementAccount(
     marker: Any,
@@ -58,6 +62,7 @@ data class VideoEngagementSeed(
     val isDisliked: Boolean = false,
     val likeCount: Int = 0,
     val coinCount: Int = 0,
+    val totalCoinCount: Int = 0,
     val favoriteCount: Int = 0,
     val isInWatchLater: Boolean = false,
     val isRepost: Boolean = false,
@@ -77,14 +82,15 @@ internal fun VideoEngagementUiState.authoritativeSnapshot(): VideoEngagementAuth
         isLiked = isLiked, likeStatusKnown = likeStatusKnown,
         isFollowing = isFollowing, followStatusKnown = followStatusKnown,
         relationshipStatusKnown = true, isDisliked = isDisliked, isFavorited = isFavorited,
-        likeCount = likeCount, favoriteCount = favoriteCount, coinCount = coinCount,
+        likeCount = likeCount, favoriteCount = favoriteCount, coinCount = coinCount, totalCoinCount = totalCoinCount,
         isInWatchLater = isInWatchLater, isRepost = isRepost,
         followingMids = if (isFollowing) setOf(owner.ownerMid) else emptySet(),
     ))
 }
 
-enum class VideoMaidAction { DISLIKE, SHARE, COIN }
+enum class VideoActionIndicator { DISLIKE, SHARE, COIN }
 
+@androidx.compose.runtime.Immutable
 data class VideoEngagementUiState(
     val subject: VideoSubjectSnapshot? = null,
     val isLoggedIn: Boolean = false,
@@ -95,23 +101,24 @@ data class VideoEngagementUiState(
     val likeStatusKnown: Boolean = false,
     val followStatusKnown: Boolean = false,
     val relationshipStatusKnown: Boolean = false,
-    val accountSession: Any = videoEngagementAccountScope(),
+    val accountSession: VideoEngagementAccountScope = videoEngagementAccountScope(),
     val isFollowSubmitting: Boolean = false,
     val isTripleSubmitting: Boolean = false,
     val isDisliked: Boolean = false,
     val likeCount: Int = 0,
     val coinCount: Int = 0,
+    val totalCoinCount: Int = 0,
     val favoriteCount: Int = 0,
     val isInWatchLater: Boolean = false,
     val isRepost: Boolean = false,
-    val followingMids: Set<Long> = emptySet(),
+    val followingMids: ImmutableSet<Long> = persistentSetOf(),
     val userCoinBalance: Double? = null,
     val coinDialogVisible: Boolean = false,
     val likeBurstVisible: Boolean = false,
     // 每次成功点赞自增；overlay 以此为 key 重挂动画，连续点赞也能重播
     val likeBurstId: Long = 0L,
-    val maidAction: VideoMaidAction? = null,
-    val maidActionId: Long = 0L,
+    val actionIndicator: VideoActionIndicator? = null,
+    val actionIndicatorId: Long = 0L,
     val tripleCelebrationVisible: Boolean = false,
     val tripleCelebrationId: Long = 0L,
     val tripleCelebrationFinished: Boolean = false
@@ -121,7 +128,10 @@ data class VideoEngagementUiState(
 }
 
 sealed interface VideoEngagementEvent {
-    data class Message(val text: String) : VideoEngagementEvent
+    data class Message(
+        val text: String,
+        val isLikeFeedback: Boolean = false,
+    ) : VideoEngagementEvent
     data class CoinSucceeded(
         val subject: VideoSubjectSnapshot,
         val accountSession: Any,
@@ -285,7 +295,7 @@ class VideoEngagementViewModel(
         _uiState.value = VideoEngagementUiState(
             subject = subject,
             likeBurstId = previous.likeBurstId,
-            maidActionId = previous.maidActionId,
+            actionIndicatorId = previous.actionIndicatorId,
             isLoggedIn = seed.isLoggedIn,
             isVip = seed.isVip,
             isFollowing = seed.isFollowing,
@@ -298,10 +308,11 @@ class VideoEngagementViewModel(
             isDisliked = seed.isDisliked,
             likeCount = seed.likeCount,
             coinCount = seed.coinCount,
+            totalCoinCount = seed.totalCoinCount,
             favoriteCount = seed.favoriteCount,
             isInWatchLater = seed.isInWatchLater,
             isRepost = seed.isRepost,
-            followingMids = seed.followingMids
+            followingMids = seed.followingMids.toImmutableSet()
         )
         handoffSnapshots[subject.bvid to subject.aid]?.let { applyAuthoritativeSnapshot(it) }
     }
@@ -326,10 +337,11 @@ class VideoEngagementViewModel(
                 likeCount = if (VideoEngagementField.LIKE in locallyModifiedFields) current.likeCount else seed.likeCount,
                 coinCount = if (VideoEngagementField.COIN in locallyModifiedFields ||
                     (current.relationshipStatusKnown && !seed.relationshipStatusKnown)) current.coinCount else seed.coinCount,
+                totalCoinCount = if (VideoEngagementField.COIN in locallyModifiedFields) current.totalCoinCount else seed.totalCoinCount,
                 isInWatchLater = if (VideoEngagementField.WATCH_LATER in locallyModifiedFields) current.isInWatchLater else seed.isInWatchLater,
                 isRepost = seed.isRepost,
                 followingMids = if (VideoEngagementField.FOLLOWING_MIDS in locallyModifiedFields ||
-                    (current.followStatusKnown && !seed.followStatusKnown)) current.followingMids else seed.followingMids
+                    (current.followStatusKnown && !seed.followStatusKnown)) current.followingMids else seed.followingMids.toImmutableSet()
             )
         }
     }
@@ -358,44 +370,52 @@ class VideoEngagementViewModel(
     }
 
     private fun applyAuthoritativeSnapshot(snapshot: VideoEngagementAuthoritativeSnapshot) {
-        val target = _uiState.value
-        val targetSubject = target.subject ?: return
         val owner = snapshot.subject
         val source = snapshot.seed
-        if (handoffSession != interactionSession() || boundSession != handoffSession ||
-            targetSubject.bvid != owner.bvid || targetSubject.aid != owner.aid) return
+        if (handoffSession != interactionSession() || boundSession != handoffSession) return
+        val targetSubject = _uiState.value.subject ?: return
+        if (targetSubject.bvid != owner.bvid || targetSubject.aid != owner.aid) return
         val sameOwner = targetSubject.ownerMid == owner.ownerMid
         locallyModifiedFields = locallyModifiedFields + setOf(
             VideoEngagementField.LIKE, VideoEngagementField.DISLIKE,
             VideoEngagementField.FAVORITE, VideoEngagementField.COIN,
         ) + if (sameOwner) setOf(VideoEngagementField.FOLLOWING, VideoEngagementField.FOLLOWING_MIDS) else emptySet()
-        _uiState.value = target.copy(
-            isLiked = source.isLiked,
-            likeStatusKnown = source.likeStatusKnown,
-            isDisliked = source.isDisliked,
-            isFavorited = source.isFavorited,
-            likeCount = source.likeCount,
-            favoriteCount = source.favoriteCount,
-            coinCount = source.coinCount,
-            relationshipStatusKnown = true,
-            isRepost = source.isRepost,
-            isFollowing = if (sameOwner) source.isFollowing else target.isFollowing,
-            followStatusKnown = if (sameOwner) source.followStatusKnown else target.followStatusKnown,
-            followingMids = if (sameOwner) {
-                (target.followingMids - owner.ownerMid) + if (source.isFollowing) setOf(owner.ownerMid) else emptySet()
-            } else target.followingMids,
-        )
+        _uiState.update { target ->
+            val currentSubject = target.subject ?: return@update target
+            if (currentSubject.bvid != owner.bvid || currentSubject.aid != owner.aid) return@update target
+            val currentSameOwner = currentSubject.ownerMid == owner.ownerMid
+            target.copy(
+                isLiked = source.isLiked,
+                likeStatusKnown = source.likeStatusKnown,
+                isDisliked = source.isDisliked,
+                isFavorited = source.isFavorited,
+                likeCount = source.likeCount,
+                favoriteCount = source.favoriteCount,
+                coinCount = source.coinCount,
+                totalCoinCount = source.totalCoinCount,
+                relationshipStatusKnown = true,
+                isRepost = source.isRepost,
+                isFollowing = if (currentSameOwner) source.isFollowing else target.isFollowing,
+                followStatusKnown = if (currentSameOwner) source.followStatusKnown else target.followStatusKnown,
+                followingMids = if (currentSameOwner) {
+                    ((target.followingMids - owner.ownerMid) + if (source.isFollowing) setOf(owner.ownerMid) else emptySet()).toImmutableSet()
+                } else target.followingMids,
+            )
+        }
     }
 
     internal fun applyFavoriteFolderResult(aid: Long, favorited: Boolean) {
         val current = _uiState.value
         if (current.subject?.aid != aid || !isCurrent(current, boundSession)) return
         locallyModifiedFields = locallyModifiedFields + VideoEngagementField.FAVORITE
-        _uiState.value = current.copy(
-            isFavorited = favorited,
-            favoriteCount = (current.favoriteCount +
-                if (favorited == current.isFavorited) 0 else if (favorited) 1 else -1).coerceAtLeast(0),
-        )
+        _uiState.update { latest ->
+            if (latest.subject?.aid != aid || !isCurrent(latest, boundSession)) return@update latest
+            latest.copy(
+                isFavorited = favorited,
+                favoriteCount = (latest.favoriteCount +
+                    if (favorited == latest.isFavorited) 0 else if (favorited) 1 else -1).coerceAtLeast(0),
+            )
+        }
     }
 
     internal fun notifyFavoriteFoldersChanged() {
@@ -411,7 +431,7 @@ class VideoEngagementViewModel(
         if (state.subject == null) return
         val session = interactionSession()
         if (state.coinCount >= state.coinLimit) {
-            emitMessage(if (state.isRepost) "转载视频最多投1个硬币" else "已投满2个硬币")
+            emitMessage(if (state.isRepost) w10bStr(com.android.purebilibili.R.string.w10b_coin_repost_max_1, "转载视频最多投1个硬币") else w10bStr(com.android.purebilibili.R.string.w10b_coin_max_2, "已投满2个硬币"))
             return
         }
         _uiState.update { it.copy(coinDialogVisible = true, userCoinBalance = null) }
@@ -459,7 +479,7 @@ class VideoEngagementViewModel(
                             query = { actions.queryFollowStatus(targetMid) },
                         ).getOrElse {
                             it.rethrowCancellation()
-                            if (isCurrent(state, session)) emitMessage("关注状态获取失败，请稍后重试")
+                            if (isCurrent(state, session)) emitMessage(w10bStr(com.android.purebilibili.R.string.w10b_follow_status_failed, "关注状态获取失败，请稍后重试"))
                             return@withLock
                         }
                         if (!isCurrent(state, session)) return@withLock
@@ -470,7 +490,7 @@ class VideoEngagementViewModel(
                             current.copy(
                                 isFollowing = following,
                                 followStatusKnown = true,
-                                followingMids = if (following) current.followingMids + targetMid else current.followingMids - targetMid,
+                                followingMids = (if (following) current.followingMids + targetMid else current.followingMids - targetMid).toImmutableSet(),
                             )
                         }
                     }
@@ -479,7 +499,7 @@ class VideoEngagementViewModel(
                             ?: actions.queryFollowStatus(targetMid)
                                 .getOrElse {
                                     it.rethrowCancellation()
-                                    if (isCurrent(state, session)) emitMessage("关注状态尚未确认，请稍后重试")
+                                    if (isCurrent(state, session)) emitMessage(w10bStr(com.android.purebilibili.R.string.w10b_follow_status_unconfirmed, "关注状态尚未确认，请稍后重试"))
                                     return@withLock
                                 }
                     }
@@ -496,18 +516,18 @@ class VideoEngagementViewModel(
                                 current.copy(
                                     isFollowing = if (isOwner) following else current.isFollowing,
                                     followStatusKnown = current.followStatusKnown || isOwner,
-                                    followingMids = if (following) {
+                                    followingMids = (if (following) {
                                         current.followingMids + targetMid
                                     } else {
                                         current.followingMids - targetMid
-                                    }
+                                    }).toImmutableSet()
                                 )
                             }
                             if (following) _events.send(VideoEngagementEvent.OpenFollowGroups(targetMid))
                         }
                         .onFailure {
                             it.rethrowCancellation()
-                            if (isCurrent(state, session)) emitMessage(it.message ?: "操作失败")
+                            if (isCurrent(state, session)) emitMessage(it.message ?: w10bStr(com.android.purebilibili.R.string.w10b_op_failed, "操作失败"))
                         }
                 }
             } finally {
@@ -542,7 +562,12 @@ class VideoEngagementViewModel(
                         query = { actions.queryLikeStatus(targetAid) },
                     ).getOrElse {
                         it.rethrowCancellation()
-                        if (isCurrent(state, session)) emitMessage("点赞状态获取失败，请稍后重试")
+                        if (isCurrent(state, session)) {
+                            emitMessage(
+                                w10bStr(com.android.purebilibili.R.string.w10b_like_status_failed, "点赞状态获取失败，请稍后重试"),
+                                isLikeFeedback = true,
+                            )
+                        }
                         return@withLock
                     }
                     if (!isCurrent(state, session)) return@withLock
@@ -569,20 +594,29 @@ class VideoEngagementViewModel(
                                 likeCount = (current.likeCount + if (liked == current.isLiked) 0 else if (liked) 1 else -1)
                                     .coerceAtLeast(0),
                                 likeBurstVisible = liked,
-                                maidAction = null,
+                                actionIndicator = null,
                                 likeBurstId = if (liked) current.likeBurstId + 1 else current.likeBurstId
                             )
                         }
                         onResult?.invoke(liked)
-                        val easterEggEnabled = appContext?.let(SettingsManager::isEasterEggEnabledSync) == true
-                        emitMessage(
-                            if (liked && easterEggEnabled) EasterEggs.getLikeMessage()
-                            else if (liked) "已点赞" else "已取消点赞"
-                        )
+                        if (appContext?.let(SettingsManager::isLikeFeedbackBannerEnabledSync) == true) {
+                            val easterEggEnabled = appContext?.let(SettingsManager::isEasterEggEnabledSync) == true
+                            val message = when {
+                                liked && easterEggEnabled -> EasterEggs.getLikeMessage()
+                                liked -> w10bStr(com.android.purebilibili.R.string.w10b_liked, "已点赞")
+                                else -> w10bStr(com.android.purebilibili.R.string.w10b_unliked, "已取消点赞")
+                            }
+                            emitMessage(message, isLikeFeedback = true)
+                        }
                     }
                     .onFailure {
                         it.rethrowCancellation()
-                        if (isCurrent(state, session)) emitMessage(it.message ?: "操作失败")
+                        if (isCurrent(state, session)) {
+                            emitMessage(
+                                it.message ?: w10bStr(com.android.purebilibili.R.string.w10b_op_failed, "操作失败"),
+                                isLikeFeedback = true,
+                            )
+                        }
                     }
             }
         }
@@ -613,52 +647,61 @@ class VideoEngagementViewModel(
                             if (!isCurrent(state, session)) current else current.copy(
                                 isDisliked = disliked,
                                 likeBurstVisible = false,
-                                maidAction = if (disliked) VideoMaidAction.DISLIKE else null,
-                                maidActionId = if (disliked) current.maidActionId + 1 else current.maidActionId,
+                                actionIndicator = if (disliked) VideoActionIndicator.DISLIKE else null,
+                                actionIndicatorId = if (disliked) current.actionIndicatorId + 1 else current.actionIndicatorId,
                                 isLiked = if (disliked) false else current.isLiked,
                                 likeCount = if (disliked && current.isLiked) (current.likeCount - 1).coerceAtLeast(0)
                                     else current.likeCount,
                             )
                         }
-                        emitMessage(if (disliked) "已点踩" else "已取消点踩")
+                        emitMessage(if (disliked) w10bStr(com.android.purebilibili.R.string.w10b_disliked, "已点踩") else w10bStr(com.android.purebilibili.R.string.w10b_undisliked, "已取消点踩"))
                     }
                     .onFailure {
                         it.rethrowCancellation()
-                        if (isCurrent(state, session)) emitMessage(it.message ?: "操作失败")
+                        if (isCurrent(state, session)) emitMessage(it.message ?: w10bStr(com.android.purebilibili.R.string.w10b_op_failed, "操作失败"))
                     }
             }
         }
     }
 
-    fun toggleFavorite() {
+    fun toggleFavorite() = toggleFavorite(onSaved = null)
+
+    internal fun quickSaveFavorite(onSaved: (VideoSubjectSnapshot, Any) -> Unit) =
+        toggleFavorite(onSaved = onSaved)
+
+    private fun toggleFavorite(onSaved: ((VideoSubjectSnapshot, Any) -> Unit)?) {
         val state = _uiState.value
         val subject = state.subject ?: return
         val session = interactionSession()
         launchMutation {
             likeToggleMutex.withLock {
                 if (!isCurrent(state, session)) return@withLock
-            actions.toggleFavorite(subject.aid, _uiState.value.isFavorited, subject.bvid)
-                .onSuccess { favorited ->
-                    if (!isCurrent(state, session)) return@onSuccess
-                    locallyModifiedFields = locallyModifiedFields + VideoEngagementField.FAVORITE
-                    _uiState.update { current ->
-                        if (isCurrent(state, session)) {
-                            current.copy(
-                                isFavorited = favorited,
-                                favoriteCount = (
-                                    current.favoriteCount +
-                                        if (favorited == current.isFavorited) 0 else if (favorited) 1 else -1
-                                    ).coerceAtLeast(0)
-                            )
-                        } else current
+                actions.toggleFavorite(subject.aid, _uiState.value.isFavorited, subject.bvid)
+                    .onSuccess { favorited ->
+                        if (!isCurrent(state, session)) return@onSuccess
+                        locallyModifiedFields = locallyModifiedFields + VideoEngagementField.FAVORITE
+                        _uiState.update { current ->
+                            if (isCurrent(state, session)) {
+                                current.copy(
+                                    isFavorited = favorited,
+                                    favoriteCount = (
+                                        current.favoriteCount +
+                                            if (favorited == current.isFavorited) 0 else if (favorited) 1 else -1
+                                        ).coerceAtLeast(0)
+                                )
+                            } else current
+                        }
+                        _events.send(VideoEngagementEvent.InvalidateFavoriteFolders)
+                        if (favorited && onSaved != null) {
+                            onSaved(subject, state.accountSession)
+                        } else {
+                            emitMessage(if (favorited) w10bStr(com.android.purebilibili.R.string.w10b_favorited, "已收藏") else w10bStr(com.android.purebilibili.R.string.w10b_unfavorited, "已取消收藏"))
+                        }
                     }
-                    _events.send(VideoEngagementEvent.InvalidateFavoriteFolders)
-                    emitMessage(if (favorited) "已收藏" else "已取消收藏")
-                }
-                .onFailure {
-                    it.rethrowCancellation()
-                    if (isCurrent(state, session)) emitMessage(it.message ?: "收藏操作失败")
-                }
+                    .onFailure {
+                        it.rethrowCancellation()
+                        if (isCurrent(state, session)) emitMessage(it.message ?: w10bStr(com.android.purebilibili.R.string.w10b_favorite_failed, "收藏操作失败"))
+                    }
             }
         }
     }
@@ -676,9 +719,14 @@ class VideoEngagementViewModel(
                             current.copy(isInWatchLater = inWatchLater)
                         } else current
                     }
-                    emitMessage(if (inWatchLater) "已添加到稍后再看" else "已从稍后再看移除")
+                    emitMessage(if (inWatchLater) w10bStr(com.android.purebilibili.R.string.w10b_watch_later_added, "已添加到稍后再看") else w10bStr(com.android.purebilibili.R.string.w10b_removed_watch_later, "已从稍后再看移除"))
                 }
-                .onFailure { emitMessage(it.message ?: "操作失败") }
+                .onFailure {
+                    it.rethrowCancellation()
+                    if (_uiState.value.subject?.generation == subject.generation) {
+                        emitMessage(it.message ?: w10bStr(com.android.purebilibili.R.string.w10b_op_failed, "操作失败"))
+                    }
+                }
         }
     }
 
@@ -687,7 +735,7 @@ class VideoEngagementViewModel(
         val subject = state.subject ?: return
         val session = interactionSession()
         if (alsoLike && !state.likeStatusKnown) {
-            emitMessage("点赞状态尚未确认，请取消附带点赞后重试")
+            emitMessage(w10bStr(com.android.purebilibili.R.string.w10b_like_unconfirmed_coin, "点赞状态尚未确认，请取消附带点赞后重试"))
             return
         }
         setCoinDialogVisible(false)
@@ -696,7 +744,7 @@ class VideoEngagementViewModel(
             if (!isCurrent(state, session) || (alsoLike && !_uiState.value.likeStatusKnown)) return@withLock
             val latest = _uiState.value
             if (count < 1 || count > latest.coinLimit - latest.coinCount) {
-                emitMessage("投币数量超过当前视频的剩余额度")
+                emitMessage(w10bStr(com.android.purebilibili.R.string.w10b_coin_exceeded, "投币数量超过当前视频的剩余额度"))
                 return@withLock
             }
             actions.doCoin(subject.aid, count, alsoLike, subject.bvid)
@@ -708,9 +756,10 @@ class VideoEngagementViewModel(
                         if (current.subject?.generation != subject.generation) current
                         else current.copy(
                             coinCount = minOf(current.coinCount + count, current.coinLimit),
+                            totalCoinCount = (current.totalCoinCount + count).coerceAtLeast(0),
                             likeBurstVisible = false,
-                            maidAction = VideoMaidAction.COIN,
-                            maidActionId = current.maidActionId + 1,
+                            actionIndicator = VideoActionIndicator.COIN,
+                            actionIndicatorId = current.actionIndicatorId + 1,
                             isLiked = current.isLiked || alsoLike,
                             likeStatusKnown = current.likeStatusKnown || alsoLike,
                             likeCount = current.likeCount + if (alsoLike && current.likeStatusKnown && !current.isLiked) 1 else 0,
@@ -719,11 +768,11 @@ class VideoEngagementViewModel(
                     }
                     _events.trySend(VideoEngagementEvent.CoinSucceeded(subject, state.accountSession))
                     val easterEggEnabled = appContext?.let(SettingsManager::isEasterEggEnabledSync) == true
-                    emitMessage(if (easterEggEnabled) EasterEggs.getCoinMessage() else "投币成功")
+                    emitMessage(if (easterEggEnabled) EasterEggs.getCoinMessage() else w10bStr(com.android.purebilibili.R.string.w10b_coin_success, "投币成功"))
                 }
                 .onFailure {
                     it.rethrowCancellation()
-                    if (isCurrent(state, session)) emitMessage(it.message ?: "投币失败")
+                    if (isCurrent(state, session)) emitMessage(it.message ?: w10bStr(com.android.purebilibili.R.string.w10b_coin_failed, "投币失败"))
                 }
             }
         }
@@ -742,7 +791,7 @@ class VideoEngagementViewModel(
         val targetBvid = bvid ?: state.subject?.bvid ?: return
         if (targetAid != state.subject?.aid || targetBvid != state.subject?.bvid) return
         if (!state.likeStatusKnown) {
-            emitMessage("点赞状态尚未确认，请稍后重试")
+            emitMessage(w10bStr(com.android.purebilibili.R.string.w10b_like_status_unconfirmed, "点赞状态尚未确认，请稍后重试"))
             return
         }
         if (!canSubmitVideoTripleAction(
@@ -769,7 +818,7 @@ class VideoEngagementViewModel(
                 )
             ) return@withLock
             val actionState = _uiState.value
-            emitMessage("正在三连")
+            emitMessage(w10bStr(com.android.purebilibili.R.string.w10b_tripling, "正在三连"))
             actions.doTripleAction(targetAid, actionState.coinLimit)
                 .onSuccess { result ->
                     if (!isCurrent(state, session)) return@onSuccess
@@ -796,13 +845,17 @@ class VideoEngagementViewModel(
                                     if (visual.isLiked == current.isLiked) 0 else if (visual.isLiked) 1 else -1
                                 ).coerceAtLeast(0),
                             coinCount = visual.coinCount,
+                            totalCoinCount = (
+                                current.totalCoinCount +
+                                    (visual.coinCount - current.coinCount).coerceAtLeast(0)
+                                ).coerceAtLeast(0),
                             isFavorited = visual.isFavorited,
                             favoriteCount = (
                                 current.favoriteCount +
                                     if (visual.isFavorited == current.isFavorited) 0 else if (visual.isFavorited) 1 else -1
                                 ).coerceAtLeast(0),
                             tripleCelebrationVisible = result.allSuccess,
-                            maidAction = null,
+                            actionIndicator = null,
                             likeBurstVisible = false,
                             tripleCelebrationId = celebrationId,
                             tripleCelebrationFinished = false
@@ -849,7 +902,7 @@ class VideoEngagementViewModel(
                 }
                 .onFailure {
                     it.rethrowCancellation()
-                    if (isCurrent(state, session)) emitMessage(it.message ?: "三连失败")
+                    if (isCurrent(state, session)) emitMessage(it.message ?: w10bStr(com.android.purebilibili.R.string.w10b_triple_failed, "三连失败"))
                 }
             }
             } finally {
@@ -870,15 +923,15 @@ class VideoEngagementViewModel(
         _uiState.update {
             if (it.subject?.bvid != bvid) it else it.copy(
                 likeBurstVisible = false,
-                maidAction = VideoMaidAction.SHARE,
-                maidActionId = it.maidActionId + 1
+                actionIndicator = VideoActionIndicator.SHARE,
+                actionIndicatorId = it.actionIndicatorId + 1
             )
         }
     }
 
-    fun dismissMaidAction(expectedId: Long) {
+    fun dismissActionIndicator(expectedId: Long) {
         _uiState.update {
-            if (it.maidActionId == expectedId) it.copy(maidAction = null) else it
+            if (it.actionIndicatorId == expectedId) it.copy(actionIndicator = null) else it
         }
     }
 
@@ -915,8 +968,8 @@ class VideoEngagementViewModel(
         }
     }
 
-    internal fun emitMessage(message: String) {
-        viewModelScope.launch { _events.send(VideoEngagementEvent.Message(message)) }
+    internal fun emitMessage(message: String, isLikeFeedback: Boolean = false) {
+        viewModelScope.launch { _events.send(VideoEngagementEvent.Message(message, isLikeFeedback)) }
     }
 }
 
@@ -934,6 +987,7 @@ internal fun VideoPlaybackUiState.Success.toEngagementSeed(): VideoEngagementSee
         isDisliked = currentAccount && isDisliked,
         likeCount = info.stat.like,
         coinCount = if (currentAccount) coinCount else 0,
+        totalCoinCount = info.stat.coin,
         favoriteCount = info.stat.favorite,
         isInWatchLater = currentAccount && isInWatchLater,
         isRepost = info.isRepost,
@@ -962,6 +1016,7 @@ internal fun VideoPlaybackUiState.Success.withEngagementUiState(
         info = info.copy(
             stat = info.stat.copy(
                 like = engagement.likeCount,
+                coin = if (engagement.totalCoinCount > 0 || info.stat.coin == 0) engagement.totalCoinCount else info.stat.coin,
                 favorite = engagement.favoriteCount
             )
         )

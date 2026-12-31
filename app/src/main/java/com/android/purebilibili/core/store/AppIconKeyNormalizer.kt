@@ -31,11 +31,12 @@ private val CANONICAL_APP_ICON_KEYS = setOf(
     "icon_bilipai",
     "icon_bilipai_pink",
     "icon_bilipai_white",
+    BILIPAI_THEME_ICON_KEY,
     "icon_bilipai_monet"
 )
 
 private val LAUNCHER_ALIAS_SUFFIX_BY_KEY = mapOf(
-    "icon_blue_snow_maid" to "MainActivityAliasBlueSnowMaid",
+    "icon_blue_snow_maid" to "MainActivityAliasBlueSnowMaidV2",
     "icon_blue_snow_maid_announcement" to "MainActivityAliasBlueSnowMaidAnnouncement",
     "icon_blue_snow_maid_front" to "MainActivityAliasBlueSnowMaidFront",
     "icon_3d" to "MainActivityAlias3DLauncher",
@@ -79,6 +80,13 @@ private val FIXED_APPEARANCE_NO_ICON_ALIAS_SUFFIX_BY_KEY_AND_APPEARANCE = mapOf(
 )
 
 private val RETIRED_APP_ICON_ALIAS_SUFFIXES = setOf(
+    "MainActivityAliasBlueSnowMaid",
+    "MainActivityAliasBiliPaiViolet",
+    "MainActivityAliasBiliPaiVioletNoIcon",
+    "MainActivityAliasBiliPaiGreen",
+    "MainActivityAliasBiliPaiGreenNoIcon",
+    "MainActivityAliasBiliPaiInk",
+    "MainActivityAliasBiliPaiInkNoIcon",
     "MainActivityAliasAnime",
     "MainActivityAliasFlat",
     "MainActivityAliasTelegramBlue",
@@ -98,6 +106,7 @@ fun normalizeAppIconKey(rawKey: String?): String {
     if (key.isEmpty()) return DEFAULT_APP_ICON_KEY
 
     return when (key) {
+        "icon_bilipai_violet", "icon_bilipai_green", "icon_bilipai_ink" -> "icon_bilipai"
         "default", "Blue Snow Maid", "蓝雪女仆" -> "icon_blue_snow_maid"
         "Blue Snow Maid Announcement", "蓝雪女仆·喇叭", "蓝雪女仆喇叭" -> "icon_blue_snow_maid_announcement"
         "Blue Snow Maid Front", "蓝雪女仆·正面", "蓝雪女仆正面" -> "icon_blue_snow_maid_front"
@@ -114,13 +123,33 @@ fun supportsAppIconAppearance(rawKey: String?): Boolean {
     return rawKey?.trim() in APPEARANCE_APP_ICON_KEYS
 }
 
+/**
+ * 解析当前生效的应用图标键。
+ * 开启“深浅色分别设置图标”且系统处于深色模式时，优先使用深色专属图标；否则使用主图标。
+ */
+fun resolveEffectiveAppIconKey(
+    lightIconKey: String?,
+    darkIconOverrideEnabled: Boolean,
+    darkIconKey: String?,
+    isNightMode: Boolean,
+): String {
+    if (darkIconOverrideEnabled && isNightMode && !darkIconKey.isNullOrBlank()) {
+        return normalizeAppIconKey(darkIconKey)
+    }
+    return normalizeAppIconKey(lightIconKey)
+}
+
 fun resolveAppIconLauncherAlias(
     packageName: String,
     rawKey: String?,
     splashIconVisible: Boolean = true,
-    appearance: AppIconAppearance = AppIconAppearance.FOLLOW_SYSTEM
+    appearance: AppIconAppearance = AppIconAppearance.FOLLOW_SYSTEM,
+    themeIconIndex: Int = DEFAULT_BILIPAI_THEME_ICON_INDEX,
 ): String {
     val normalizedKey = normalizeAppIconKey(rawKey)
+    if (normalizedKey == BILIPAI_THEME_ICON_KEY) {
+        return "$APP_ICON_COMPONENT_PACKAGE_NAME.${biliPaiThemeAliasSuffix(themeIconIndex, splashIconVisible)}"
+    }
     val aliasMap = if (splashIconVisible) {
         LAUNCHER_ALIAS_SUFFIX_BY_KEY
     } else {
@@ -143,7 +172,10 @@ fun allManagedAppIconLauncherAliases(packageName: String): Set<String> {
             NO_ICON_LAUNCHER_ALIAS_SUFFIX_BY_KEY.values +
             FIXED_APPEARANCE_LAUNCHER_ALIAS_SUFFIX_BY_KEY_AND_APPEARANCE.values +
             FIXED_APPEARANCE_NO_ICON_ALIAS_SUFFIX_BY_KEY_AND_APPEARANCE.values +
-            RETIRED_APP_ICON_ALIAS_SUFFIXES
+            RETIRED_APP_ICON_ALIAS_SUFFIXES +
+            (0 until BILIPAI_THEME_ICON_PALETTE_SIZE).flatMap { index ->
+                listOf(biliPaiThemeAliasSuffix(index, true), biliPaiThemeAliasSuffix(index, false))
+            }
         )
         .map { aliasSuffix -> "$APP_ICON_COMPONENT_PACKAGE_NAME.$aliasSuffix" }
         .plus(APP_ICON_COMPAT_ALIAS_CLASS_NAME)

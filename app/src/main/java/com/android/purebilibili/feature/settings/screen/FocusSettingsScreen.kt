@@ -39,7 +39,7 @@ fun FocusSettingsScreen(
         lazyListContent = {
             item {
                 Text(
-                    text = "Focus 专属功能包括关注分组过滤、相关推荐和历史清空入口。首页标签与搜索首页各区块都在现有设置中管理。新安装默认显示关注；订阅标签需启用订阅插件。",
+                    text = "在这里管理关注分组和历史记录清空入口。在播放设置中可以开关相关推荐，在「导航与标签」中可以调整首页标签和搜索页内容。新安装默认只显示「关注」。启用订阅插件后才能显示订阅标签。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 22.sp,
@@ -58,22 +58,6 @@ fun FocusSettingsScreen(
                         checked = settings.enableFollowGroupFiltering,
                         onCheckedChange = { enabled ->
                             scope.launch { SettingsManager.setFocusFollowGroupFilteringEnabled(context, enabled) }
-                        },
-                    )
-                }
-            }
-
-            item {
-                FocusSettingsSection(title = "视频") {
-                    AppSwitchPreference(
-                        icon = rememberSettingsSemanticIcon(SettingsIconRole.VERTICAL_RECOMMENDATIONS),
-                        title = "显示相关推荐",
-                        subtitle = "控制视频详情页中的相关推荐与更多推荐区块",
-                        checked = settings.showVideoRelatedVideosSection,
-                        onCheckedChange = { enabled ->
-                            scope.launch {
-                                SettingsManager.setFocusVideoRelatedVideosSectionVisible(context, enabled)
-                            }
                         },
                     )
                 }

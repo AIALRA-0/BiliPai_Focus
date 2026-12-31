@@ -7,25 +7,48 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheEvictor
 import androidx.media3.datasource.cache.CacheKeyFactory
+import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.CacheWriter
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.ContentMetadata
+import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import com.android.purebilibili.feature.plugin.CdnPlaybackDataSource
 import com.android.purebilibili.core.util.Logger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody
+import okio.Buffer
+import okio.BufferedSource
+import okio.ForwardingSource
+import okio.buffer
 import java.io.File
+import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.URI
-import java.util.LinkedHashSet
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
-import java.util.concurrent.locks.Condition
-import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 private const val TAG = "PlaybackMediaCache"
 private const val PLAYBACK_MEDIA_CACHE_DIR = "playback_media_cache"
@@ -33,12 +56,95 @@ private const val PLAYBACK_MEDIA_CACHE_DIR = "playback_media_cache"
 internal data class PlaybackMediaCacheStats(
     val upstreamBytes: Long,
     val cachedBytes: Long,
-    val ignoredCount: Int
-)
+    val ignoredCount: Int,
+    val maxBytes: Long = resolvePlaybackMediaCacheMaxBytes(),
+) {
+    val totalReadBytes: Long
+        get() = (upstreamBytes + cachedBytes).coerceAtLeast(0L)
 
-// 128MB：跨会话分片缓存只服务「回看刚看过的片段」，不需要装下整个视频；
-// 512MB 上限曾让 cache 目录轻松涨到 500MB+（用户反馈缓存过大、跳看流量浪费）。
-internal fun resolvePlaybackMediaCacheMaxBytes(): Long = 128L * 1024L * 1024L
+    val hitRatePercent: Int?
+        get() = if (totalReadBytes <= 0L) null else ((cachedBytes * 100L) / totalReadBytes).toInt().coerceIn(0, 100)
+}
+
+internal const val DEFAULT_PLAYBACK_MEDIA_CACHE_LIMIT_MB = 256
+internal const val MIN_PLAYBACK_MEDIA_CACHE_LIMIT_MB = 128
+internal const val MAX_PLAYBACK_MEDIA_CACHE_LIMIT_MB = 1024
+
+internal fun resolvePlaybackMediaCacheMaxBytes(
+    limitMb: Int = DEFAULT_PLAYBACK_MEDIA_CACHE_LIMIT_MB,
+): Long = limitMb.coerceIn(MIN_PLAYBACK_MEDIA_CACHE_LIMIT_MB, MAX_PLAYBACK_MEDIA_CACHE_LIMIT_MB).toLong() * 1024L * 1024L
+
+/**
+ * 支持运行时动态调整容量上限的 LRU 淘汰器：用户修改「播放缓存上限」时无需关闭/重建
+ * [SimpleCache]（避免与正在播放的播放器冲突），调小后立即淘汰最久未用的旧分片。
+ */
+@UnstableApi
+internal class ConfigurableLruCacheEvictor(
+    initialMaxBytes: Long,
+) : CacheEvictor {
+    @Volatile
+    private var maxBytes: Long = initialMaxBytes.coerceAtLeast(resolvePlaybackMediaCacheMaxBytes(MIN_PLAYBACK_MEDIA_CACHE_LIMIT_MB))
+    private val leastRecentlyUsed = java.util.TreeSet<CacheSpan> { lhs, rhs ->
+        val diff = lhs.lastTouchTimestamp - rhs.lastTouchTimestamp
+        if (diff == 0L) lhs.compareTo(rhs) else if (diff < 0L) -1 else 1
+    }
+    private var currentSize: Long = 0L
+
+    fun currentMaxBytes(): Long = maxBytes
+
+    fun updateMaxBytes(newMaxBytes: Long, cache: Cache?) {
+        val clamped = newMaxBytes.coerceAtLeast(resolvePlaybackMediaCacheMaxBytes(MIN_PLAYBACK_MEDIA_CACHE_LIMIT_MB))
+        synchronized(this) {
+            maxBytes = clamped
+            if (cache != null) {
+                evictCacheLocked(cache, 0L)
+            }
+        }
+    }
+
+    override fun requiresCacheSpanTouches(): Boolean = true
+
+    override fun onCacheInitialized() = Unit
+
+    override fun onStartFile(cache: Cache, key: String, position: Long, length: Long) {
+        if (length != androidx.media3.common.C.LENGTH_UNSET.toLong()) {
+            synchronized(this) {
+                evictCacheLocked(cache, length)
+            }
+        }
+    }
+
+    override fun onSpanAdded(cache: Cache, span: CacheSpan) {
+        synchronized(this) {
+            leastRecentlyUsed.add(span)
+            currentSize += span.length
+            evictCacheLocked(cache, 0L)
+        }
+    }
+
+    override fun onSpanRemoved(cache: Cache, span: CacheSpan) {
+        synchronized(this) {
+            if (leastRecentlyUsed.remove(span)) {
+                currentSize = (currentSize - span.length).coerceAtLeast(0L)
+            }
+        }
+    }
+
+    override fun onSpanTouched(cache: Cache, oldSpan: CacheSpan, newSpan: CacheSpan) {
+        synchronized(this) {
+            onSpanRemoved(cache, oldSpan)
+            onSpanAdded(cache, newSpan)
+        }
+    }
+
+    private fun evictCacheLocked(cache: Cache, requiredSpace: Long) {
+        val limit = maxBytes
+        while (currentSize + requiredSpace > limit && leastRecentlyUsed.isNotEmpty()) {
+            val oldest = leastRecentlyUsed.first()
+            cache.removeSpan(oldest)
+        }
+    }
+}
 
 internal fun shouldUsePlaybackMediaCache(uri: Uri): Boolean {
     return shouldUsePlaybackMediaCache(uri.toString())
@@ -55,6 +161,15 @@ internal fun buildPlaybackCacheKey(uri: Uri, explicitKey: String?): String {
     return buildPlaybackCacheKey(rawUri = uri.toString(), explicitKey = null)
 }
 
+private fun isBilibiliMediaMirrorHost(host: String): Boolean {
+    val normalized = host.lowercase()
+    return normalized == "bilivideo.com" || normalized.endsWith(".bilivideo.com") ||
+        normalized == "bilivideo.cn" || normalized.endsWith(".bilivideo.cn") ||
+        normalized == "bilivideo.net" || normalized.endsWith(".bilivideo.net") ||
+        normalized == "akamaized.net" || normalized.endsWith(".akamaized.net") ||
+        normalized == "hdslb.com" || normalized.endsWith(".hdslb.com")
+}
+
 internal fun buildPlaybackCacheKey(rawUri: String, explicitKey: String?): String {
     if (!explicitKey.isNullOrBlank()) return explicitKey
     val parsed = runCatching { URI(rawUri) }.getOrNull()
@@ -62,9 +177,143 @@ internal fun buildPlaybackCacheKey(rawUri: String, explicitKey: String?): String
     val host = parsed?.host
     val path = parsed?.rawPath
     return if (!scheme.isNullOrBlank() && !host.isNullOrBlank() && !path.isNullOrBlank()) {
-        "$scheme://$host$path"
+        // B 站同源 UPOS 镜像节点共享 /upgcxcode/... 规范路径（含 cid、轨类型与编码 ID），
+        // 剥离镜像 host 后预取、切源与链接刷新可复用同一份 SimpleCache 分片。
+        if (isBilibiliMediaMirrorHost(host) && path.startsWith("/upgcxcode/")) {
+            "bili-upgcxcode://$path"
+        } else {
+            "$scheme://$host$path"
+        }
     } else {
         rawUri
+    }
+}
+
+/**
+ * 追踪通过 Media3 [OkHttpDataSource] 发出的底层 OkHttp [Call]，涵盖等待响应头（`open()`）与
+ * 阻塞读取响应体（`read()`）全生命周期，直到响应体读取完毕（EOF）、出错或关闭才释放句柄。
+ */
+internal class CancelableCallFactory(
+    private val delegate: Call.Factory,
+) : Call.Factory {
+    private val canceled = AtomicBoolean(false)
+    private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
+
+    override fun newCall(request: Request): Call {
+        val raw = delegate.newCall(request)
+        val tracked = TrackedCall(raw)
+        activeCalls.add(tracked)
+        if (canceled.get()) {
+            // 无论 cancelAll() 是否已先移除该 Call，都执行幂等取消，避免注册与取消交错时漏取消。
+            tracked.cancel()
+        }
+        return tracked
+    }
+
+    fun cancelAll() {
+        canceled.set(true)
+        // 直接迭代 ConcurrentHashMap 键集避免 toList() 在 size==1 并发删空时抛 NoSuchElementException。
+        val iterator = activeCalls.iterator()
+        while (iterator.hasNext()) {
+            val call = iterator.next()
+            iterator.remove()
+            call.cancel()
+        }
+    }
+
+    private inner class TrackedCall(
+        private val raw: Call,
+    ) : Call by raw {
+        override fun execute(): Response {
+            val response = try {
+                raw.execute()
+            } catch (error: Throwable) {
+                activeCalls.remove(this)
+                throw error
+            }
+            return wrapResponse(response)
+        }
+
+        override fun enqueue(responseCallback: Callback) {
+            raw.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    activeCalls.remove(this@TrackedCall)
+                    responseCallback.onFailure(this@TrackedCall, e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val wrapped = wrapResponse(response)
+                    responseCallback.onResponse(this@TrackedCall, wrapped)
+                }
+            })
+        }
+
+        override fun cancel() {
+            activeCalls.remove(this)
+            raw.cancel()
+        }
+
+        override fun clone(): Call = this@CancelableCallFactory.newCall(raw.request())
+
+        private fun wrapResponse(response: Response): Response {
+            val trackedBody = TrackingResponseBody(response.body) {
+                activeCalls.remove(this@TrackedCall)
+            }
+            val wrapped = response.newBuilder()
+                .body(trackedBody)
+                .build()
+            if (canceled.get()) {
+                cancel()
+            }
+            return wrapped
+        }
+    }
+
+    private class TrackingResponseBody(
+        private val delegate: ResponseBody,
+        private val onReleased: () -> Unit,
+    ) : ResponseBody() {
+        private val released = AtomicBoolean(false)
+        private val trackedSource: BufferedSource by lazy {
+            object : ForwardingSource(delegate.source()) {
+                override fun read(sink: Buffer, byteCount: Long): Long = try {
+                    val read = super.read(sink, byteCount)
+                    if (read == -1L) releaseOnce()
+                    read
+                } catch (error: IOException) {
+                    releaseOnce()
+                    throw error
+                }
+
+                override fun close() {
+                    try {
+                        super.close()
+                    } finally {
+                        releaseOnce()
+                    }
+                }
+            }.buffer()
+        }
+
+        override fun contentType(): MediaType? = delegate.contentType()
+
+        override fun contentLength(): Long = delegate.contentLength()
+
+        override fun source(): BufferedSource = trackedSource
+
+        override fun close() {
+            try {
+                delegate.close()
+            } finally {
+                releaseOnce()
+            }
+        }
+
+        private fun releaseOnce() {
+            if (released.compareAndSet(false, true)) {
+                onReleased()
+            }
+        }
     }
 }
 
@@ -74,42 +323,61 @@ internal object PlaybackMediaCache {
     private val cachedBytes = AtomicLong(0L)
     private val ignoredCount = AtomicLong(0L)
 
+    @Volatile
     private var simpleCache: SimpleCache? = null
-    private val cacheLock = ReentrantLock()
-    private val cacheStateChanged: Condition = cacheLock.newCondition()
-    private var activeCacheLeases = 0
-    private var cacheClearPending = false
+
+    @Volatile
+    private var cacheEvictor: ConfigurableLruCacheEvictor? = null
+
+    @Volatile
+    private var configuredMaxBytes: Long = resolvePlaybackMediaCacheMaxBytes()
+
+    fun updateMaxBytes(maxBytes: Long) {
+        val clamped = maxBytes.coerceAtLeast(resolvePlaybackMediaCacheMaxBytes(MIN_PLAYBACK_MEDIA_CACHE_LIMIT_MB))
+        configuredMaxBytes = clamped
+        val evictor = cacheEvictor
+        val cache = simpleCache
+        if (evictor != null) {
+            if (cache != null) {
+                com.android.purebilibili.core.coroutines.AppScope.ioScope.launch {
+                    runCatching { evictor.updateMaxBytes(clamped, cache) }
+                }
+            } else {
+                evictor.updateMaxBytes(clamped, null)
+            }
+        }
+    }
+
+    fun currentMaxBytes(): Long = cacheEvictor?.currentMaxBytes() ?: configuredMaxBytes
 
     fun buildCachedDataSourceFactory(
         context: Context,
         upstreamFactory: DataSource.Factory
     ): DataSource.Factory {
         val appContext = context.applicationContext
-        val monitoredUpstreamFactory = DataSource.Factory {
-            CdnPlaybackDataSource(upstreamFactory.createDataSource()).apply {
-                addTransferListener(upstreamTransferListener)
+        // Building a player during entry must not open the disk cache. Resolve the
+        // shared cache only when playback/prefetch first asks for a data source.
+        val delegate: DataSource.Factory by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+            val monitoredUpstreamFactory = DataSource.Factory {
+                ThrottledMediaDataSource(
+                    CdnPlaybackDataSource(upstreamFactory.createDataSource()).apply {
+                        addTransferListener(upstreamTransferListener)
+                    }
+                )
             }
-        }
-        return createLazyCacheDataSourceFactory(upstreamFactory) {
-            val lease = acquireCache(appContext)
-            if (lease == null) {
-                null
+            val cache = getOrCreateCache(appContext)
+            if (cache == null) {
+                monitoredUpstreamFactory
             } else {
-                try {
-                    val cachedDataSource = CacheDataSource.Factory()
-                        .setCache(lease.cache)
-                        .setUpstreamDataSourceFactory(monitoredUpstreamFactory)
-                        .setCacheKeyFactory(playbackCacheKeyFactory)
-                        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-                        .setEventListener(cacheEventListener)
-                        .createDataSource()
-                    CacheLeaseDataSource(cachedDataSource, lease)
-                } catch (error: Throwable) {
-                    lease.close()
-                    throw error
-                }
+                CacheDataSource.Factory()
+                    .setCache(cache)
+                    .setUpstreamDataSourceFactory(monitoredUpstreamFactory)
+                    .setCacheKeyFactory(playbackCacheKeyFactory)
+                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                    .setEventListener(cacheEventListener)
             }
         }
+        return DataSource.Factory { delegate.createDataSource() }
     }
 
     /**
@@ -129,6 +397,17 @@ internal object PlaybackMediaCache {
         }
     }
 
+    /** 构造带底层 Call 取消句柄的 OkHttpDataSource.Factory，供各预取路径在取消时中断 `open()`。 */
+    fun buildCancelableOkHttpDataSourceFactory(
+        callFactory: Call.Factory,
+        defaultRequestProperties: Map<String, String>,
+    ): Pair<DataSource.Factory, () -> Unit> {
+        val cancelable = CancelableCallFactory(callFactory)
+        val factory = OkHttpDataSource.Factory(cancelable)
+            .setDefaultRequestProperties(defaultRequestProperties)
+        return factory to cancelable::cancelAll
+    }
+
     /** Caller-owned operation; cancellation closes active media requests and stops cache writes. */
     suspend fun prefetchRange(
         context: Context,
@@ -136,45 +415,78 @@ internal object PlaybackMediaCache {
         url: Uri,
         cacheKey: String,
         position: Long,
-        length: Long
+        length: Long,
+        onCancelUpstream: (() -> Unit)? = null,
+        entryHead: Boolean = false,
     ) {
         if (length <= 0L) return
-        val lease = acquireCache(context.applicationContext) ?: return
-        try {
-            val activeUpstream = AtomicReference<CdnPlaybackDataSource?>()
-            val cancelableFactory = DataSource.Factory {
-                CdnPlaybackDataSource(upstreamFactory.createDataSource(), background = true)
-                    .also(activeUpstream::set)
-            }
-            val cacheDataSource = CacheDataSource.Factory()
-                .setCache(lease.cache)
-                .setUpstreamDataSourceFactory(cancelableFactory)
-                .setCacheKeyFactory(playbackCacheKeyFactory)
-                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-                .createDataSourceForDownloading()
-            val writer = CacheWriter(
-                cacheDataSource,
-                DataSpec.Builder()
-                    .setUri(url)
-                    .setKey(cacheKey)
-                    .setPosition(position)
-                    .setLength(length)
-                    .build(),
-                null,
-                null
-            )
-            coroutineScope {
-                val reader = async(Dispatchers.IO) { writer.cache() }
+        currentCoroutineContext().ensureActive()
+        val cache = getOrCreateCache(context) ?: return
+        if (cache.isCached(cacheKey, position, length)) return
+        currentCoroutineContext().ensureActive()
+        val activeUpstream = AtomicReference<CdnPlaybackDataSource?>()
+        // 当前视频入场时缓冲本来就是零，首段走可取消的单连接，不进入会因低缓冲退让的后台分片队列。
+        val cancelableFactory = if (entryHead) upstreamFactory else DataSource.Factory {
+            CdnPlaybackDataSource(
+                upstream = upstreamFactory.createDataSource(),
+                background = true,
+                onCancelDelegate = onCancelUpstream,
+            ).also { activeUpstream.set(it) }
+        }
+        val cacheDataSource = CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(cancelableFactory)
+            .setCacheKeyFactory(playbackCacheKeyFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            .createDataSourceForDownloading()
+        val writer = CacheWriter(
+            cacheDataSource,
+            DataSpec.Builder()
+                .setUri(url)
+                .setKey(cacheKey)
+                .setPosition(position)
+                .setLength(length)
+                .build(),
+            null,
+            null
+        )
+        val cancelTransfer = {
+            writer.cancel()
+            // CacheWriter closes the data source; only cancel its transport here.
+            val upstream = activeUpstream.get()
+            if (upstream != null) upstream.cancelPendingRequests() else onCancelUpstream?.invoke()
+            Unit
+        }
+        coroutineScope {
+            val reader = async {
+                // Interrupt a cache lock wait within the lifetime of this worker operation.
                 try {
-                    reader.await()
-                } finally {
-                    writer.cancel()
-                    // CacheWriter closes the cache data source; interrupt its active transport on cancellation.
-                    activeUpstream.get()?.cancelPendingRequests()
+                    runInterruptible(Dispatchers.IO) { writer.cache() }
+                } catch (error: InterruptedIOException) {
+                    // Media3 translates an interrupted cache wait into an I/O exception.
+                    currentCoroutineContext().ensureActive()
+                    throw error
                 }
             }
-        } finally {
-            lease.close()
+            try {
+                // Cancel OkHttp independently, including while its response body is blocked.
+                suspendCancellableCoroutine<Unit> { continuation ->
+                    continuation.invokeOnCancellation {
+                        cancelTransfer()
+                    }
+                    reader.invokeOnCompletion { cause ->
+                        if (continuation.isActive) {
+                            if (cause == null) {
+                                continuation.resume(Unit)
+                            } else {
+                                continuation.resumeWithException(cause)
+                            }
+                        }
+                    }
+                }
+            } finally {
+                cancelTransfer()
+            }
         }
     }
 
@@ -184,29 +496,43 @@ internal object PlaybackMediaCache {
             .sumOf { it.length() }
     }
 
-    fun clear(context: Context): Result<Unit> {
-        val clearNow = cacheLock.withLock {
-            while (cacheClearPending) cacheStateChanged.awaitUninterruptibly()
-            cacheClearPending = true
-            if (activeCacheLeases == 0) {
-                true to simpleCache.also { simpleCache = null }
-            } else {
-                false to null
+    fun clear(context: Context): Result<Unit> =
+        runCatching {
+            simpleCache?.release()
+            simpleCache = null
+            cacheEvictor = null
+            val directory = cacheDir(context)
+            check(!directory.exists() || directory.deleteRecursively()) { localizedString(R.string.w17_cache_media_partial, "部分媒体分片缓存无法清理") }
+            Logger.d(TAG, "播放器媒体缓存已清理")
+        }.onFailure { error ->
+            Logger.w(TAG, "播放器媒体缓存清理失败: ${error.message}")
+        }
+
+    /** Drops the cached bytes and the recorded total length, so the next read re-learns both from the network. */
+    fun removeResources(context: Context, cacheKeys: Collection<String>) {
+        val cache = getOrCreateCache(context) ?: return
+        try {
+            cacheKeys.forEach { key ->
+                cache.removeResource(key)
+                // removeResource keeps the length while a reader still holds the key.
+                if (ContentMetadata.getContentLength(cache.getContentMetadata(key)) >= 0) {
+                    cache.applyContentMetadataMutations(key, ContentMetadataMutations().remove(ContentMetadata.KEY_CONTENT_LENGTH))
+                }
             }
+        } catch (error: Cache.CacheException) {
+            // The caller retries anyway; a failed index write must not crash playback recovery.
+            Logger.w(TAG, "媒体轨缓存清除失败: ${error.message}")
+            return
         }
-        if (!clearNow.first) {
-            Logger.d(TAG, "播放器媒体缓存将在当前读取结束后清理")
-            return Result.success(Unit)
-        } else {
-            return finishClear(context.applicationContext, clearNow.second)
-        }
+        Logger.w(TAG, "已清除 ${cacheKeys.size} 个媒体轨缓存")
     }
 
     fun snapshotStats(): PlaybackMediaCacheStats {
         return PlaybackMediaCacheStats(
             upstreamBytes = upstreamBytes.get(),
             cachedBytes = cachedBytes.get(),
-            ignoredCount = ignoredCount.get().toInt()
+            ignoredCount = ignoredCount.get().toInt(),
+            maxBytes = currentMaxBytes(),
         )
     }
 
@@ -225,102 +551,30 @@ internal object PlaybackMediaCache {
         )
     }
 
-    private fun acquireCache(context: Context): CacheLease? = cacheLock.withLock {
-        while (cacheClearPending) cacheStateChanged.awaitUninterruptibly()
-        val cache = simpleCache ?: runCatching {
-            cacheDir(context).mkdirs()
-            @Suppress("DEPRECATION")
-            SimpleCache(
-                cacheDir(context),
-                LeastRecentlyUsedCacheEvictor(resolvePlaybackMediaCacheMaxBytes())
-            )
-        }.onFailure { error ->
-            Logger.w(TAG, "播放器媒体缓存初始化失败，降级为直接播放: ${error.message}")
-        }.getOrNull()
-        if (cache == null) return null
-        simpleCache = cache
-        activeCacheLeases += 1
-        CacheLease(cache, context.applicationContext)
-    }
-
-    private fun releaseCacheLease(context: Context) {
-        val clearNow = cacheLock.withLock {
-            check(activeCacheLeases > 0) { "Playback cache lease released more than once" }
-            activeCacheLeases -= 1
-            if (activeCacheLeases == 0 && cacheClearPending) {
-                true to simpleCache.also { simpleCache = null }
-            } else {
-                false to null
-            }
-        }
-        if (clearNow.first) {
-            finishClear(context, clearNow.second)
-        }
-    }
-
-    private fun finishClear(context: Context, cache: SimpleCache?): Result<Unit> {
-        val result = runCatching {
-            cache?.release()
-            val directory = cacheDir(context)
-            check(!directory.exists() || directory.deleteRecursively()) { "部分媒体分片缓存无法清理" }
-            Logger.d(TAG, "播放器媒体缓存已清理")
-        }
-        result.onFailure { error ->
-            Logger.w(TAG, "播放器媒体缓存清理失败: ${error.message}")
-        }
-        try {
-            return result
-        } finally {
-            cacheLock.withLock {
-                cacheClearPending = false
-                cacheStateChanged.signalAll()
-            }
-        }
-    }
-
-    private class CacheLease(
-        val cache: SimpleCache,
-        private val context: Context
-    ) : AutoCloseable {
-        private var closed = false
-
-        override fun close() {
-            val shouldRelease = synchronized(this) {
-                if (closed) false else {
-                    closed = true
-                    true
+    private fun getOrCreateCache(context: Context): SimpleCache? {
+        simpleCache?.let { return it }
+        return synchronized(this) {
+            simpleCache ?: runCatching {
+                val persistedLimitMb = runCatching {
+                    context.getSharedPreferences("data_saver", Context.MODE_PRIVATE)
+                        .getInt("playback_media_cache_limit_mb", DEFAULT_PLAYBACK_MEDIA_CACHE_LIMIT_MB)
+                }.getOrDefault(DEFAULT_PLAYBACK_MEDIA_CACHE_LIMIT_MB)
+                val initialMaxBytes = resolvePlaybackMediaCacheMaxBytes(persistedLimitMb)
+                configuredMaxBytes = initialMaxBytes
+                val evictor = ConfigurableLruCacheEvictor(initialMaxBytes)
+                cacheDir(context).mkdirs()
+                @Suppress("DEPRECATION")
+                SimpleCache(
+                    cacheDir(context),
+                    evictor
+                ).also {
+                    cacheEvictor = evictor
                 }
-            }
-            if (shouldRelease) releaseCacheLease(context)
-        }
-    }
-
-    private class CacheLeaseDataSource(
-        private val delegate: DataSource,
-        private val lease: CacheLease
-    ) : DataSource {
-        private val closed = AtomicBoolean(false)
-
-        override fun open(dataSpec: DataSpec): Long = delegate.open(dataSpec)
-
-        override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
-            delegate.read(buffer, offset, length)
-
-        override fun getUri(): Uri? = delegate.uri
-
-        override fun getResponseHeaders(): Map<String, List<String>> = delegate.responseHeaders
-
-        override fun addTransferListener(transferListener: TransferListener) {
-            delegate.addTransferListener(transferListener)
-        }
-
-        override fun close() {
-            if (!closed.compareAndSet(false, true)) return
-            try {
-                delegate.close()
-            } finally {
-                lease.close()
-            }
+            }.onSuccess {
+                simpleCache = it
+            }.onFailure { error ->
+                Logger.w(TAG, "播放器媒体缓存初始化失败，降级为直接播放: ${error.message}")
+            }.getOrNull()
         }
     }
 
@@ -378,94 +632,5 @@ internal object PlaybackMediaCache {
             dataSpec: DataSpec,
             isNetwork: Boolean
         ) = Unit
-    }
-}
-
-/**
- * Creates a data source without resolving its cache delegate until Media3 opens it. Media3 opens
- * playback data sources from its loading path, keeping SimpleCache construction off Compose/Main.
- */
-@UnstableApi
-internal fun createLazyCacheDataSourceFactory(
-    upstreamFactory: DataSource.Factory,
-    cachedDataSourceProvider: () -> DataSource?
-): DataSource.Factory = DataSource.Factory {
-    LazyCacheDataSource(upstreamFactory, cachedDataSourceProvider)
-}
-
-@UnstableApi
-private class LazyCacheDataSource(
-    private val upstreamFactory: DataSource.Factory,
-    private val cachedDataSourceProvider: () -> DataSource?
-) : DataSource {
-    private val lock = Any()
-    private val transferListeners = LinkedHashSet<TransferListener>()
-    private var delegate: DataSource? = null
-    private var opening = false
-
-    override fun open(dataSpec: DataSpec): Long {
-        synchronized(lock) {
-            check(delegate == null && !opening) { "DataSource must be closed before it is reopened" }
-            opening = true
-        }
-
-        val selectedDataSource = try {
-            val cached = try {
-                cachedDataSourceProvider()
-            } catch (error: Exception) {
-                Logger.w(TAG, "播放器缓存不可用，降级为直接播放: ${error.message}")
-                null
-            }
-            cached ?: upstreamFactory.createDataSource()
-        } catch (error: Throwable) {
-            synchronized(lock) { opening = false }
-            throw error
-        }
-
-        try {
-            synchronized(lock) {
-                transferListeners.forEach(selectedDataSource::addTransferListener)
-                delegate = selectedDataSource
-                opening = false
-            }
-        } catch (error: Throwable) {
-            synchronized(lock) { opening = false }
-            runCatching { selectedDataSource.close() }
-            throw error
-        }
-
-        return try {
-            selectedDataSource.open(dataSpec)
-        } catch (error: Throwable) {
-            runCatching { close() }.exceptionOrNull()?.let(error::addSuppressed)
-            throw error
-        }
-    }
-
-    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
-        activeDataSource().read(buffer, offset, length)
-
-    override fun getUri(): Uri? = synchronized(lock) { delegate?.uri }
-
-    override fun getResponseHeaders(): Map<String, List<String>> =
-        synchronized(lock) { delegate?.responseHeaders ?: emptyMap() }
-
-    override fun addTransferListener(transferListener: TransferListener) {
-        synchronized(lock) {
-            if (transferListeners.add(transferListener)) {
-                delegate?.addTransferListener(transferListener)
-            }
-        }
-    }
-
-    override fun close() {
-        val current = synchronized(lock) {
-            delegate.also { delegate = null }
-        }
-        current?.close()
-    }
-
-    private fun activeDataSource(): DataSource = synchronized(lock) {
-        checkNotNull(delegate) { "DataSource must be opened before it is read" }
     }
 }

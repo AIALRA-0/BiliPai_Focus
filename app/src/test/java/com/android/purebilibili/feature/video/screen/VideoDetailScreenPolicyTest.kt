@@ -113,7 +113,9 @@ class VideoDetailScreenPolicyTest {
                 ),
             )
             assertEquals(
-                if (phase == ContinuousPlayerTransitionPhase.Inline) {
+                if (phase == ContinuousPlayerTransitionPhase.Inline ||
+                    phase == ContinuousPlayerTransitionPhase.AwaitingPortrait
+                ) {
                     VideoDetailLocalBackTarget.NAVIGATE_BACK
                 } else {
                     VideoDetailLocalBackTarget.EXIT_LANDSCAPE_FULLSCREEN
@@ -284,7 +286,7 @@ class VideoDetailScreenPolicyTest {
 
 
     @Test
-    fun collectionVideoNavigationSwitchesInsideCurrentDetailOnlyForSameCollection() {
+    fun collectionNavigationKeepsCurrentVideoPartsAndSameCollectionInsideDetail() {
         val season = UgcSeason(
             sections = listOf(
                 UgcSection(
@@ -310,11 +312,27 @@ class VideoDetailScreenPolicyTest {
                 ugcSeason = season
             )
         )
-        assertFalse(
+        assertTrue(
             shouldSwitchCollectionVideoInsideCurrentDetailPage(
                 targetBvid = "BV1A",
                 currentBvid = "BV1A",
                 ugcSeason = season
+            )
+        )
+        assertFalse(
+            shouldSwitchCollectionVideoInsideCurrentDetailPage(
+                targetBvid = "BV2B",
+                currentBvid = "BV1A",
+                ugcSeason = season,
+                fromRecommendation = true,
+            )
+        )
+        assertTrue(
+            shouldSwitchCollectionVideoInsideCurrentDetailPage(
+                targetBvid = "BV1A",
+                currentBvid = "BV1A",
+                ugcSeason = season,
+                fromRecommendation = true,
             )
         )
     }

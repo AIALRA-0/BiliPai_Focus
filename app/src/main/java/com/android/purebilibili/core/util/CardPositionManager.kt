@@ -30,6 +30,7 @@ internal fun shouldUseQuickReturnSharedTransitionPolicy(
 internal class VideoCardPixelOwner(
     val sourceKey: String,
     val sourceInstanceId: Long?,
+    val clickNs: Long = System.nanoTime(),
 ) {
     // 每次点击独立等待详情首轮挂载；恢复来源元数据不能替新会话放行。
     var entryWorkReleased by mutableStateOf(false)
@@ -70,10 +71,17 @@ object CardPositionManager {
         lastNavigationGrantedMillis = grantedMillis
     }
 
+    internal fun clearNavigationDebounceGrant() {
+        lastNavigationGrantedMillis = 0L
+    }
+
     fun isVideoNavigationDebounceActive(
         nowMillis: Long = System.currentTimeMillis(),
         debounceWindowMillis: Long = 300L,
-    ): Boolean = nowMillis - lastNavigationGrantedMillis <= debounceWindowMillis
+    ): Boolean {
+        val elapsed = nowMillis - lastNavigationGrantedMillis
+        return elapsed in 0L..debounceWindowMillis
+    }
 
     
     /**
@@ -276,6 +284,7 @@ object CardPositionManager {
         sourceChromeSnapshot: VideoCardSourceChromeSnapshot? = null,
         sourceInstanceId: Long? = null,
         infoBounds: Rect? = null,
+        clickNs: Long = System.nanoTime(),
     ) {
         recordCardPosition(
             bounds = bounds,
@@ -295,7 +304,7 @@ object CardPositionManager {
         }
         lastClickedVideoSourceInstanceId = sourceInstanceId
         lastClickedVideoPixelOwner = lastClickedVideoSourceKey?.let {
-            VideoCardPixelOwner(it, sourceInstanceId)
+            VideoCardPixelOwner(it, sourceInstanceId, clickNs)
         }
         activeVideoSourceOwner = lastClickedVideoPixelOwner
         lastClickedVideoSourceCornerDp = sourceCornerDp?.coerceAtLeast(0)

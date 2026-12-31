@@ -1,9 +1,11 @@
 package com.android.purebilibili.feature.search
 
+import androidx.compose.foundation.background
+
 import com.android.purebilibili.core.util.LocalWindowSizeClass
 import com.android.purebilibili.core.ui.AppContentColors
 
-import androidx.compose.foundation.horizontalScroll
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
 import com.android.purebilibili.core.ui.components.appActionClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -16,11 +18,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material3.DatePicker
@@ -49,7 +52,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.theme.LocalAppUiStyle
+import com.android.purebilibili.core.ui.AppAlertDialog
 import com.android.purebilibili.core.ui.AppChromeSizeTokens
 import com.android.purebilibili.core.ui.AppModalBottomSheet
 import com.android.purebilibili.core.ui.LocalAppThemeConfig
@@ -65,14 +70,18 @@ import top.yukonga.miuix.kmp.blur.Backdrop as MiuixBackdrop
 import com.android.purebilibili.core.ui.components.AppExactTouchTargets
 import com.android.purebilibili.core.ui.components.AppFilterChip
 import com.android.purebilibili.core.ui.components.AppIcon
+import com.android.purebilibili.core.ui.components.AppNumberPicker
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.AppTextButton
 import com.android.purebilibili.data.repository.SearchDuration
 import com.android.purebilibili.data.repository.SearchOrder
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import com.android.purebilibili.core.ui.AppDialogAction
 
 /**
  * BiliPai-style video filter chrome:
@@ -86,12 +95,13 @@ fun SearchVideoFilterBar(
     miuixBackdrop: MiuixBackdrop? = null,
 ): Unit = AppExactTouchTargets {
     val orderOptions = remember { resolveSearchVideoOrderOptions() }
+    val miuixNonGlass = com.android.purebilibili.core.ui.isMiuixNonGlassEnabled()
     val centerWideFilters = LocalWindowSizeClass.current.let { it.isTabletDevice && it.isTablet }
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
-            .padding(bottom = 4.dp)
+            .padding(top = if (miuixNonGlass) AppSpacingTokens.ExtraSmall else 0.dp, bottom = 4.dp)
             .horizontalScroll(rememberScrollState()),
         // Row's viewport minimum centers fitting content; overflowing labels still scroll from the start.
         horizontalArrangement = if (centerWideFilters) Arrangement.Center else Arrangement.Start,
@@ -101,19 +111,31 @@ fun SearchVideoFilterBar(
             val selected = currentOrder == order
             Box(
                 modifier = Modifier
-                    .height(40.dp)
+                    .then(
+                        if (miuixNonGlass) Modifier.heightIn(min = AppChromeSizeTokens.MiuixNativeCompactControlHeightDp.dp)
+                        else Modifier.height(40.dp)
+                    )
                     .semantics { this.selected = selected }
                     .clip(com.android.purebilibili.core.ui.AppShapes.container(
                         com.android.purebilibili.core.ui.ContainerLevel.Tag
                     ))
+                    // 原生 Miuix 与上方搜索分类共用中性选中配色，玻璃与 MD3 保留各自样式。
+                    .then(if (miuixNonGlass && selected) Modifier.background(
+                        com.android.purebilibili.core.ui.AppSurfaceTokens.secondaryContainer()
+                    ) else Modifier)
                     .appActionClickable(role = Role.Button, onClick = { onOrderChange(order) })
-                    .padding(horizontal = 11.dp),
+                    .padding(
+                        horizontal = 11.dp,
+                        vertical = if (miuixNonGlass) 6.dp else 0.dp,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 AppText(
                     text = localizedSearchOrderLabel(order),
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (selected) {
+                    color = if (selected && miuixNonGlass) {
+                        com.android.purebilibili.core.ui.AppSurfaceTokens.onSecondaryContainer()
+                    } else if (selected) {
                         com.android.purebilibili.core.ui.AppSurfaceTokens.primary()
                     } else {
                         com.android.purebilibili.core.ui.AppSurfaceTokens.onSurfaceVariantSummary()
@@ -166,6 +188,7 @@ fun SearchVideoFilterActions(
             elasticFeedbackEnabled = true,
             useNeutralLiquidContainer = true,
             shellLensIntensity = resolveFloatingDockGeometryScale(chromeSpec.clearActionSizeDp.toFloat()),
+            captureShellForContent = false,
             modifier = Modifier.size(actionSize),
         ) { liquidChromeActive ->
             Box(
@@ -174,10 +197,7 @@ fun SearchVideoFilterActions(
                     .clip(CircleShape)
                     .appActionClickable(
                         interactionSource = filterInteraction,
-                        indication = if (liquidChromeActive) null else ripple(
-                            bounded = false,
-                            radius = 20.dp
-                        ),
+                        indication = if (liquidChromeActive) null else androidx.compose.foundation.LocalIndication.current,
                         role = Role.Button,
                         onClick = { showFilterSheet = true }
                     ),
@@ -185,7 +205,7 @@ fun SearchVideoFilterActions(
             ) {
                 AppIcon(
                     imageVector = Icons.Outlined.FilterList,
-                    contentDescription = "筛选",
+                    contentDescription = stringResource(R.string.w8h_search_filter_desc),
                     tint = if (filterActive) {
                         AppContentColors.accent()
                     } else {
@@ -456,6 +476,90 @@ private fun SearchDatePickerDialog(
     onDismiss: () -> Unit,
     onConfirm: (Long) -> Unit
 ) {
+    if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
+        val utcZone = remember { TimeZone.getTimeZone("UTC") }
+        val initialCalendar = remember(initialEpochMillis) {
+            Calendar.getInstance(utcZone).apply { timeInMillis = initialEpochMillis }
+        }
+        val currentYear = remember { Calendar.getInstance(utcZone).get(Calendar.YEAR) }
+        val minYear = minOf(2009, initialCalendar.get(Calendar.YEAR))
+        val maxYear = maxOf(currentYear, initialCalendar.get(Calendar.YEAR))
+        var selectedYear by remember(initialEpochMillis) { mutableStateOf(initialCalendar.get(Calendar.YEAR)) }
+        var selectedMonth by remember(initialEpochMillis) { mutableStateOf(initialCalendar.get(Calendar.MONTH) + 1) }
+        var selectedDay by remember(initialEpochMillis) { mutableStateOf(initialCalendar.get(Calendar.DAY_OF_MONTH)) }
+        val maxDay = remember(selectedYear, selectedMonth) {
+            Calendar.getInstance(utcZone).apply {
+                clear()
+                set(selectedYear, selectedMonth - 1, 1)
+            }.getActualMaximum(Calendar.DAY_OF_MONTH)
+        }
+        val clampedDay = selectedDay.coerceIn(1, maxDay)
+        AppAlertDialog(
+            onDismissRequest = onDismiss,
+            title = { AppText(stringResource(R.string.w8h_search_pick_date)) },
+            text = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(AppSpacingTokens.Small),
+                ) {
+                    AppNumberPicker(
+                        value = selectedYear,
+                        onValueChange = { year ->
+                            selectedYear = year
+                            val nextMaxDay = Calendar.getInstance(utcZone).apply {
+                                clear()
+                                set(year, selectedMonth - 1, 1)
+                            }.getActualMaximum(Calendar.DAY_OF_MONTH)
+                            if (selectedDay > nextMaxDay) selectedDay = nextMaxDay
+                        },
+                        range = minYear..maxYear,
+                        label = stringResource(R.string.w8h_date_year),
+                        modifier = Modifier.weight(1.2f),
+                    )
+                    AppNumberPicker(
+                        value = selectedMonth,
+                        onValueChange = { month ->
+                            selectedMonth = month
+                            val nextMaxDay = Calendar.getInstance(utcZone).apply {
+                                clear()
+                                set(selectedYear, month - 1, 1)
+                            }.getActualMaximum(Calendar.DAY_OF_MONTH)
+                            if (selectedDay > nextMaxDay) selectedDay = nextMaxDay
+                        },
+                        range = 1..12,
+                        label = stringResource(R.string.w8h_date_month),
+                        modifier = Modifier.weight(1f),
+                    )
+                    AppNumberPicker(
+                        value = clampedDay,
+                        onValueChange = { selectedDay = it },
+                        range = 1..maxDay,
+                        label = stringResource(R.string.w8h_date_day),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            },
+            confirmButton = {
+                AppDialogAction(
+                    onClick = {
+                        val selectedMillis = Calendar.getInstance(utcZone).apply {
+                            clear()
+                            set(selectedYear, selectedMonth - 1, clampedDay, 0, 0, 0)
+                        }.timeInMillis
+                        onConfirm(selectedMillis)
+                    }
+                ) {
+                    AppText(stringResource(R.string.w8h_ok))
+                }
+            },
+            dismissButton = {
+                AppDialogAction(onClick = onDismiss) {
+                    AppText(stringResource(R.string.w8h_cancel))
+                }
+            },
+        )
+        return
+    }
     val state = rememberDatePickerState(initialSelectedDateMillis = initialEpochMillis)
     DatePickerDialog(
         onDismissRequest = onDismiss,
@@ -466,12 +570,12 @@ private fun SearchDatePickerDialog(
                     onConfirm(selected)
                 }
             ) {
-                AppText("确定")
+                AppText(stringResource(R.string.w8h_ok))
             }
         },
         dismissButton = {
             AppTextButton(onClick = onDismiss) {
-                AppText("取消")
+                AppText(stringResource(R.string.w8h_cancel))
             }
         }
     ) {

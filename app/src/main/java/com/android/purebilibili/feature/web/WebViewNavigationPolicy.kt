@@ -3,6 +3,10 @@ package com.android.purebilibili.feature.web
 import com.android.purebilibili.core.util.BilibiliNavigationTarget
 import com.android.purebilibili.core.util.BilibiliNavigationTargetParser
 import com.android.purebilibili.core.util.hasCommentLocation
+import com.android.purebilibili.core.util.isBilibiliWebHost
+import com.android.purebilibili.navigation.BilibiliLinkNavigationAction
+import com.android.purebilibili.navigation.resolveBilibiliLinkNavigationAction
+import java.net.URI
 
 internal sealed interface WebViewNavigationAction {
     data object AllowWebLoad : WebViewNavigationAction
@@ -12,13 +16,31 @@ internal sealed interface WebViewNavigationAction {
     data class OpenExternal(val url: String) : WebViewNavigationAction
 }
 
+internal val BilibiliNavigationTarget.requiresNativeLinkHandler: Boolean
+    get() = hasCommentLocation || this is BilibiliNavigationTarget.Topic ||
+        this is BilibiliNavigationTarget.FavoriteFolder ||
+        (this is BilibiliNavigationTarget.Video && hasPlaybackLocation)
+
 internal fun resolveWebViewNavigationAction(
     urlString: String,
-    hasUserGesture: Boolean
+    hasUserGesture: Boolean,
+    fromCreatorWeeklyReport: Boolean = false,
 ): WebViewNavigationAction {
     val trimmedUrl = urlString.trim()
     val normalizedUrl = trimmedUrl.lowercase()
     val isCustomScheme = normalizedUrl.startsWith("bilibili://") || normalizedUrl.startsWith("bili://")
+
+    if (isCreatorWeeklyReportUrl(trimmedUrl)) {
+        return WebViewNavigationAction.AllowWebLoad
+    }
+
+    // 周报加载会经过网页跳转，只有用户点击链接才交给原生页面或外部应用。
+    if (fromCreatorWeeklyReport && !hasUserGesture) {
+        val uri = runCatching { URI(trimmedUrl) }.getOrNull()
+        return if (uri != null && isBilibiliWebHost(uri.host) &&
+            (uri.scheme.equals("https", true) || uri.scheme.equals("http", true))
+        ) WebViewNavigationAction.AllowWebLoad else WebViewNavigationAction.Block
+    }
 
     // Short shopping links can redirect off-site. Hand the destination to another app
     // before WebView renders it; checking the host boundary avoids lookalike domains.
@@ -41,10 +63,14 @@ internal fun resolveWebViewNavigationAction(
         }
 
         val target = BilibiliNavigationTargetParser.parse(urlString)
-        if (target != null && (target is BilibiliNavigationTarget.Dynamic || target.hasCommentLocation)) {
+        if (target != null && (target is BilibiliNavigationTarget.Dynamic || target.requiresNativeLinkHandler)) {
             return WebViewNavigationAction.DispatchTarget(target)
         }
 
+        val action = resolveBilibiliLinkNavigationAction(trimmedUrl)
+        if (action is BilibiliLinkNavigationAction.InAppWeb) {
+            return WebViewNavigationAction.LoadInWebView(action.url)
+        }
         val convertedUrl = convertDeepLinkToWebUrl(urlString)
         return if (convertedUrl != null) {
             WebViewNavigationAction.LoadInWebView(convertedUrl)
@@ -55,7 +81,8 @@ internal fun resolveWebViewNavigationAction(
 
     val target = BilibiliNavigationTargetParser.parse(urlString)
     // 显式网页入口的自动重定向保留在网页内，点击文集链接时才进入原生页面。
-    if (target is BilibiliNavigationTarget.ArticleCollection && !hasUserGesture) {
+    if (!hasUserGesture && (target is BilibiliNavigationTarget.ArticleCollection ||
+            target is BilibiliNavigationTarget.Topic || target is BilibiliNavigationTarget.FavoriteFolder)) {
         return WebViewNavigationAction.AllowWebLoad
     }
     return if (target != null) {
@@ -63,6 +90,16 @@ internal fun resolveWebViewNavigationAction(
     } else {
         WebViewNavigationAction.AllowWebLoad
     }
+}
+
+internal fun isCreatorWeeklyReportUrl(urlString: String): Boolean {
+    val uri = runCatching { URI(urlString.trim()) }.getOrNull() ?: return false
+    if (!uri.host.equals("member.bilibili.com", ignoreCase = true) ||
+        (!uri.scheme.equals("https", true) && !uri.scheme.equals("http", true))
+    ) return false
+    val segments = uri.path.orEmpty().split('/').filter { it.isNotEmpty() }
+    return segments.firstOrNull() in listOf("york", "upyk:hash") &&
+        segments.getOrNull(1) == "up-report-weekly"
 }
 
 internal fun shouldOpenWebUrlExternally(urlString: String): Boolean {

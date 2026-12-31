@@ -83,6 +83,18 @@ data class FavFolder(
     val source: FavFolderSource = FavFolderSource.OWNED
 )
 
+/**
+ * 收藏内容用于「历史卡时间行」的展示时间戳（Unix 秒）。
+ *
+ * 收藏夹接口 `x/v3/fav/resource/list` 的 medias 项不返回 `view_at`，
+ * 只返回 `fav_time`（收藏时间，秒）。历史卡读取 `VideoItem.view_at`，
+ * 因此收藏搜索结果需要把服务端实际给出的时间归一到该字段；
+ * 若服务端确实返回了 `view_at` 则优先使用，兼容字段缺失/为 0 的情况。
+ */
+fun resolveFavoriteDisplayTimeSeconds(viewAt: Long, favTime: Long): Long {
+    return viewAt.takeIf { it > 0L } ?: favTime.takeIf { it > 0L } ?: 0L
+}
+
 // --- 收藏夹内容单项 ---
 @Serializable
 data class FavoriteData(
@@ -99,10 +111,38 @@ data class FavoriteData(
     val duration: Int = 0,
     val progress: Int = 0,
     val view_at: Long = 0,
+    // 收藏时间（Unix 秒），收藏夹接口返回的真实时间字段。
+    val fav_time: Long = 0,
     val upper: Upper? = null,
     val cnt_info: CntInfo? = null,
-    val ugc: FavoriteUgc? = null
+    val ugc: FavoriteUgc? = null,
+    val rights: VideoRights? = null,
+    @SerialName("is_charging_arc")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isChargingArc: Boolean = false,
+    @SerialName("is_upower_exclusive")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusive: Boolean = false,
+    @SerialName("is_upower_exclusive_with_qa")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusiveWithQa: Boolean = false,
+    @SerialName("elec_arc_type")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val elecArcType: Int = 0,
+    @SerialName("charging_pay") val chargingPay: WatchLaterChargingPay? = null,
+    @SerialName("pgc_label") val pgcLabel: String? = null,
+    val badges: List<VideoContentBadge> = emptyList()
 ) {
+    /** 历史卡时间行可用的时间戳（秒）；view_at 缺失时回退到 fav_time。 */
+    fun resolveDisplayTimeSeconds(): Long = resolveFavoriteDisplayTimeSeconds(view_at, fav_time)
+
+    /**
+     * 收藏搜索结果专用映射：与历史卡共用 `VideoItem.view_at` 时间行，
+     * 因此把 [resolveDisplayTimeSeconds] 归一到该字段；普通收藏列表仍用 [toVideoItem]。
+     */
+    fun toSearchResultVideoItem(): VideoItem =
+        toVideoItem().copy(view_at = resolveDisplayTimeSeconds())
+
     fun toVideoItem(
         ownerFallbackMid: Long = 0L,
         ownerFallbackName: String = "",
@@ -136,9 +176,18 @@ data class FavoriteData(
             pic = cover,
             owner = Owner(mid = resolvedOwnerMid, name = resolvedOwnerName, face = resolvedOwnerFace),
             stat = Stat(view = cnt_info?.play ?: 0, danmaku = cnt_info?.danmaku ?: 0),
+            playbackCounts = VideoPlaybackCounts(view = cnt_info?.play, danmaku = cnt_info?.danmaku),
             duration = duration,
             progress = progress,
             view_at = view_at,
+            rights = rights,
+            isChargingArc = isChargingArc,
+            isUpowerExclusive = isUpowerExclusive,
+            isUpowerExclusiveWithQa = isUpowerExclusiveWithQa,
+            elecArcType = elecArcType,
+            chargingPay = chargingPay,
+            pgcLabel = pgcLabel,
+            badges = badges,
             isVertical = resolveFavoriteVideoVertical(
                 dimension = ugc?.dimension,
                 coverUrl = cover
@@ -162,8 +211,8 @@ data class Upper(
 
 @Serializable
 data class CntInfo(
-    val play: Int = 0,
-    val danmaku: Int = 0,
+    val play: Int? = null,
+    val danmaku: Int? = null,
     val collect: Int = 0
 )
 
@@ -198,15 +247,74 @@ data class WatchLaterItem(
     @SerialName("is_pgc") val isPgc: Boolean? = null,
     @SerialName("pgc_label") val pgcLabel: String? = null,
     @SerialName("is_pugv") val isPugv: Boolean? = null,
+    @SerialName("is_charging_arc")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isChargingArc: Boolean = false,
+    @SerialName("is_upower_exclusive")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusive: Boolean = false,
+    @SerialName("is_upower_exclusive_with_qa")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusiveWithQa: Boolean = false,
+    @SerialName("elec_arc_type")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val elecArcType: Int = 0,
     @SerialName("charging_pay") val chargingPay: WatchLaterChargingPay? = null,
     val rights: WatchLaterRights? = null,
-)
+) {
+    fun toVideoItem(): VideoItem = VideoItem(
+        id = aid,
+        aid = aid,
+        bvid = bvid.orEmpty(),
+        cid = cid ?: 0L,
+        title = title.orEmpty(),
+        pic = pic.orEmpty(),
+        duration = duration ?: 0,
+        progress = progress ?: -1,
+        owner = Owner(
+            mid = owner?.mid ?: 0L,
+            name = owner?.name.orEmpty(),
+            face = owner?.face.orEmpty(),
+        ),
+        stat = Stat(
+            view = stat?.view ?: 0,
+            danmaku = stat?.danmaku ?: 0,
+            reply = stat?.reply ?: 0,
+            like = stat?.like ?: 0,
+            coin = stat?.coin ?: 0,
+            favorite = stat?.favorite ?: 0,
+            share = stat?.share ?: 0,
+        ),
+        playbackCounts = VideoPlaybackCounts(view = stat?.view, danmaku = stat?.danmaku),
+        pubdate = pubdate ?: 0L,
+        rights = VideoRights(
+            pay = rights?.pay ?: 0,
+            arcPay = rights?.arcPay ?: 0,
+            ugcPay = rights?.ugcPay ?: 0,
+            ugcPayPreview = rights?.ugcPayPreview ?: 0,
+            isCooperation = rights?.isCooperation ?: 0,
+            isSteinGate = rights?.isSteinGate ?: 0,
+        ),
+        isLessonVideo = isPugv == true,
+        isChargingArc = isChargingArc,
+        isUpowerExclusive = isUpowerExclusive,
+        isUpowerExclusiveWithQa = isUpowerExclusiveWithQa,
+        elecArcType = elecArcType,
+        chargingPay = chargingPay,
+        pgcLabel = pgcLabel,
+        navigationUrl = redirectUrl.orEmpty(),
+    )
+}
 
 @Serializable
 data class WatchLaterChargingPay(val level: Int? = null)
 
 @Serializable
 data class WatchLaterRights(
+    val pay: Int? = null,
+    @SerialName("arc_pay") val arcPay: Int? = null,
+    @SerialName("ugc_pay") val ugcPay: Int? = null,
+    @SerialName("ugc_pay_preview") val ugcPayPreview: Int? = null,
     @SerialName("is_cooperation") val isCooperation: Int? = null,
     @SerialName("is_stein_gate") val isSteinGate: Int? = null,
 )

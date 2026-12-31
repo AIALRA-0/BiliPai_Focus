@@ -1,6 +1,10 @@
 // 文件路径: feature/settings/JsonPluginEditorScreen.kt
 package com.android.purebilibili.feature.settings
 
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.app.rememberStatusBarLazyListState
+
+import com.android.purebilibili.R
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppText
@@ -47,13 +51,13 @@ fun JsonPluginEditorScreen(
     var name by remember { mutableStateOf(plugin.name) }
     var description by remember { mutableStateOf(plugin.description) }
     var rules by remember { mutableStateOf(plugin.rules.toMutableList()) }
-    val screenTitle = "编辑 JSON 插件"
+    val screenTitle = stringResource(R.string.w8s_json_plugin_edit_title)
     val bottomContentPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     SettingsPageScaffold(
         title = screenTitle,
         onBack = onBack,
-        backContentDescription = "返回",
+        backContentDescription = stringResource(R.string.w8s_action_back),
         bottomContentPadding = bottomContentPadding,
         scrollHost = SettingsPageScrollHost.External,
         actions = {
@@ -65,7 +69,7 @@ fun JsonPluginEditorScreen(
                 )
                 onSave(updated)
             }) {
-                AppIcon(com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_check_24), contentDescription = "保存")
+                AppIcon(rememberSettingsVector(R.drawable.ph_check_24, R.drawable.ms_check_24), contentDescription = stringResource(R.string.w8s_action_save))
             }
         },
     ) {
@@ -95,12 +99,13 @@ fun JsonPluginEditorContent(
 ) {
     if (pluginType != "json_rule") {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            AppText("内置插件无法编辑规则", style = MaterialTheme.typography.bodyLarge)
+            AppText(stringResource(R.string.w8s_json_builtin_readonly), style = MaterialTheme.typography.bodyLarge)
         }
         return
     }
 
     LazyColumn(
+        state = rememberStatusBarLazyListState(),
         modifier = modifier.fillMaxSize(),
         contentPadding = settingsScrollContentPadding(extraHorizontal = 16.dp, extraVertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -111,13 +116,13 @@ fun JsonPluginEditorContent(
                 colors = AppCardDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    AppText("基本信息", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    AppText(stringResource(R.string.w8s_json_basic_info), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.height(16.dp))
 
                     AppTextField(
                         value = name,
                         onValueChange = onNameChange,
-                        label = "插件名称"
+                        label = stringResource(R.string.w8s_json_plugin_name)
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -125,7 +130,7 @@ fun JsonPluginEditorContent(
                     AppTextField(
                         value = description,
                         onValueChange = onDescriptionChange,
-                        label = "插件描述",
+                        label = stringResource(R.string.w8s_json_plugin_desc),
                         singleLine = false,
                         minLines = 2
                     )
@@ -140,14 +145,14 @@ fun JsonPluginEditorContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                AppText("过滤规则", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                AppText(stringResource(R.string.w8s_json_filter_rules), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
                 AppTextButton(onClick = {
                     onRulesChange(rules + Rule(field = "title", op = "contains", value = JsonPrimitive(""), action = "hide"))
                 }) {
-                    AppIcon(com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_add_24), null, modifier = Modifier.size(16.dp))
+                    AppIcon(rememberSettingsVector(R.drawable.ph_plus_24, R.drawable.ms_add_24), null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    AppText("添加规则")
+                    AppText(stringResource(R.string.w8s_json_add_rule))
                 }
             }
         }
@@ -172,7 +177,7 @@ fun JsonPluginEditorContent(
         if (rules.isEmpty()) {
             item {
                 AppText(
-                    text = "点击 + 添加规则",
+                    text = stringResource(R.string.w8s_json_empty_rules),
                     style = MaterialTheme.typography.bodyMedium,
                     color = AppContentColors.secondaryText()
                 )
@@ -217,12 +222,13 @@ private fun RuleEditor(
     ) }
     var action by remember { mutableStateOf(rule.action) }
 
+    val wallpaperVisible = com.android.purebilibili.core.ui.LocalGlobalWallpaperBackdropVisible.current
     AppSurface(
         modifier = Modifier
             .fillMaxWidth()
             .clip(AppShapes.container(ContainerLevel.Card)),
-        color = AppSurfaceTokens.cardContainer(),
-        tonalElevation = 2.dp
+        color = com.android.purebilibili.core.ui.components.adaptivePreferenceGroupContainerColor(),
+        tonalElevation = if (wallpaperVisible) 0.dp else 2.dp
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -234,14 +240,14 @@ private fun RuleEditor(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AppText(
-                    text = "规则",
+                    text = stringResource(R.string.w8s_json_rule_label),
                     style = MaterialTheme.typography.labelMedium,
                     color = AppContentColors.link()
                 )
                 AppIconButton(onClick = onDelete, modifier = Modifier.size(24.dp)) {
                     AppIcon(
-                        com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_delete_24),
-                        contentDescription = "删除",
+                        rememberSettingsVector(R.drawable.ph_trash_24, R.drawable.ms_delete_24),
+                        contentDescription = stringResource(R.string.w8s_action_delete),
                         tint = AppContentColors.error(),
                         modifier = Modifier.size(18.dp)
                     )
@@ -250,7 +256,7 @@ private fun RuleEditor(
 
             // 字段选择
             DropdownSelector(
-                label = "字段",
+                label = stringResource(R.string.w8s_json_field_label),
                 value = field,
                 options = fieldOptions,
                 onSelect = {
@@ -261,7 +267,7 @@ private fun RuleEditor(
 
             // 操作符选择
             DropdownSelector(
-                label = "操作符",
+                label = stringResource(R.string.w8s_json_operator_label),
                 value = op,
                 options = opOptions,
                 onSelect = {
@@ -277,13 +283,13 @@ private fun RuleEditor(
                     value = it
                     onUpdate(rule.copy(value = JsonPrimitive(it)))
                 },
-                label = "值",
+                label = stringResource(R.string.w8s_json_value_label),
                 singleLine = true
             )
 
             // 动作选择
             DropdownSelector(
-                label = "动作",
+                label = stringResource(R.string.w8s_json_action_label),
                 value = action,
                 options = actionOptions,
                 onSelect = {
@@ -315,7 +321,7 @@ private fun DropdownSelector(
                 onClick = { expanded = true },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                AppText(value.ifEmpty { "选择…" })
+                AppText(value.ifEmpty { stringResource(R.string.w8s_json_select_ellipsis) })
             }
             AppDropdownMenu(
                 expanded = expanded,

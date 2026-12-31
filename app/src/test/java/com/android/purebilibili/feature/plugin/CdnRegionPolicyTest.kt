@@ -425,12 +425,12 @@ class CdnRegionPolicyTest {
     fun `global playback cdn preference rewrites paired tracks and preserves fallbacks`() {
         val original = buildPlaybackCdnCandidates(
             videoUrls = listOf(
-                "https://upos-sz-mirrorali.bilivideo.com/video.m4s?deadline=1",
-                "https://upos-sz-mirrorcos.bilivideo.com/video.m4s?deadline=1",
+                "https://upos-sz-mirrorali.bilivideo.com/upgcxcode/1/2/video.m4s?deadline=1",
+                "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/1/2/video.m4s?deadline=1",
             ),
             audioUrls = listOf(
-                "https://upos-sz-mirrorali.bilivideo.com/audio.m4s?deadline=1",
-                "https://upos-sz-mirrorcos.bilivideo.com/audio.m4s?deadline=1",
+                "https://upos-sz-mirrorali.bilivideo.com/upgcxcode/1/2/audio.m4s?deadline=1",
+                "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/1/2/audio.m4s?deadline=1",
             ),
         )
 
@@ -442,15 +442,229 @@ class CdnRegionPolicyTest {
     }
 
     @Test
-    fun `backup preference promotes returned backup without discarding base`() {
+    fun `Akamai selection keeps the issued video and audio signatures`() {
+        val ordinary = "upos-sz-mirrorcosov.bilivideo.com"
+        val akamai = "upos-hz-mirrorakam.akamaized.net"
+        val candidates = buildPlaybackCdnCandidates(
+            videoUrls = listOf(
+                "https://$ordinary/upgcxcode/1/v.m4s?sign=u",
+                "https://$akamai/upgcxcode/1/v.m4s?hdnts=a%2Fb",
+            ),
+            audioUrls = listOf(
+                "https://$ordinary/upgcxcode/1/a.m4s?sign=v",
+                "https://$akamai/upgcxcode/1/a.m4s?hdnts=c%2Fd",
+            ),
+        )
+
+        assertEquals(listOf(candidates[1], candidates[0]), applyPlaybackCdnPreference(candidates, PlaybackCdnPreference.AKAMAI))
+        assertEquals(listOf(candidates[0]), applyPlaybackCdnPreference(candidates.take(1), PlaybackCdnPreference.AKAMAI))
+        assertTrue(rewritePlaybackCdnCandidatesForRegion(candidates, listOf(akamai)).isEmpty())
+        assertTrue(
+            rewritePlaybackCdnCandidatesForCustomRules(candidates, listOf(CdnCustomRule(Regex.escape(ordinary), akamai)))
+                .isEmpty(),
+        )
+    }
+
+    @Test
+    fun `base preference skips an mcdn-marked primary and keeps the normal backup`() {
         val original = buildPlaybackCdnCandidates(
-            videoUrls = listOf("https://base.bilivideo.com/v", "https://backup.bilivideo.com/v"),
+            videoUrls = listOf(
+                "https://upos-sz-mirrorali.bilivideo.com/upgcxcode/1/2/video.m4s?os=mcdn&sign=a",
+                "https://cn-example-cm-01-01.bilivideo.com/upgcxcode/1/2/video.m4s?sign=b",
+            ),
             audioUrls = emptyList(),
         )
 
-        val preferred = applyPlaybackCdnPreference(original, PlaybackCdnPreference.BACKUP_URL)
+        val preferred = applyPlaybackCdnPreference(original, PlaybackCdnPreference.BASE_URL)
 
-        assertEquals("backup.bilivideo.com", hostFromCdnUrl(preferred.first().videoUrl))
-        assertEquals("base.bilivideo.com", hostFromCdnUrl(preferred.last().videoUrl))
+        assertEquals(
+            "https://cn-example-cm-01-01.bilivideo.com/upgcxcode/1/2/video.m4s?sign=b",
+            preferred.first().videoUrl,
+        )
+    }
+
+    @Test
+    fun `fixed line uses a portable upgcxcode candidate instead of a resource path`() {
+        val original = buildPlaybackCdnCandidates(
+            videoUrls = listOf(
+                "https://upos-sz-mirrorali.bilivideo.com/v1/resource/upgcxcode/1/2/video.m4s?sign=a",
+                "https://cn-example-cm-01-01.bilivideo.com/upgcxcode/1/2/video.m4s?sign=b",
+            ),
+            audioUrls = emptyList(),
+        )
+
+        val preferred = applyPlaybackCdnPreference(original, PlaybackCdnPreference.HW_08C)
+
+        assertEquals(
+            "https://upos-sz-mirror08c.bilivideo.com/upgcxcode/1/2/video.m4s?sign=b",
+            preferred.first().videoUrl,
+        )
+        assertFalse(preferred.first().videoUrl.contains("/v1/resource/"))
+    }
+
+    @Test
+    fun `fixed line does not invent a host when only resource paths exist`() {
+        val original = buildPlaybackCdnCandidates(
+            videoUrls = listOf(
+                "https://upos-sz-mirrorali.bilivideo.com/v1/resource/upgcxcode/1/2/video.m4s?sign=a",
+            ),
+            audioUrls = emptyList(),
+        )
+
+        val preferred = applyPlaybackCdnPreference(original, PlaybackCdnPreference.HW_08C)
+
+        assertEquals(original, preferred)
+        assertFalse(preferred.any { it.videoUrl.contains("upos-sz-mirror08c") })
+    }
+
+    @Test
+    fun `current test line moves ahead of finished lines when its live speed rises`() {
+        val finished = CdnSpeedResult(PlaybackCdnPreference.HW, 400_000, 30)
+        val waiting = CdnSpeedTestUpdate.Testing(
+            preference = PlaybackCdnPreference.BASE_URL,
+            tested = listOf(finished),
+            total = 2,
+            host = "base.bilivideo.com",
+        )
+        val faster = waiting.copy(downloaded = 32_768, bytesPerSecond = 600_000)
+
+        assertEquals(finished, rankCdnSpeedResults(waiting.tested + waiting.currentResult).first())
+        assertEquals(faster.currentResult, rankCdnSpeedResults(faster.tested + faster.currentResult).first())
+        assertEquals("base.bilivideo.com", faster.currentResult.host)
+    }
+
+    @Test
+    fun `speed and usage sort measure different properties of the same lines`() {
+        val base = CdnSpeedResult(PlaybackCdnPreference.BASE_URL, 200_000, 50, "base.bilivideo.com")
+        val hw = CdnSpeedResult(PlaybackCdnPreference.HW, 400_000, 30)
+        val cos = CdnSpeedResult(PlaybackCdnPreference.COS, 800_000, 60)
+        val failed = CdnSpeedResult(PlaybackCdnPreference.ALI, null, null)
+        val results = listOf(base, failed, hw, cos)
+        val completed = mapOf("base.bilivideo.com" to 10, requireNotNull(hw.host) to 3, requireNotNull(cos.host) to 3)
+
+        assertEquals(listOf(cos, hw, base, failed), rankCdnSpeedResults(results))
+        assertEquals(
+            listOf(base, cos, hw, failed),
+            rankCdnSpeedResults(results, CdnResultSort.MOST_USED, completed),
+        )
+    }
+
+    @Test
+    fun `automatic selection keeps signed addresses when the fastest sample host is absent`() {
+        val measured = rankCdnSpeedResults(listOf(
+            CdnSpeedResult(PlaybackCdnPreference.HW, 400_000, 30),
+            CdnSpeedResult(PlaybackCdnPreference.ALI, null, null),
+            CdnSpeedResult(PlaybackCdnPreference.COS, 800_000, 60),
+        )).first().preference
+        val original = buildPlaybackCdnCandidates(
+            videoUrls = listOf(
+                "https://video.bilivideo.com/upgcxcode/1/v.m4s?os=mcdn&sign=a",
+                "https://backup.bilivideo.com/upgcxcode/1/v.m4s?sign=b%2Fc",
+            ),
+            audioUrls = listOf(
+                "https://video.bilivideo.com/upgcxcode/1/a.m4s?os=mcdn&sign=d",
+                "https://backup.bilivideo.com/upgcxcode/1/a.m4s?sign=e%2Ff",
+            ),
+        )
+
+        val auto = applyPlaybackCdnPreference(original, PlaybackCdnPreference.AUTO, measuredPreference = measured)
+        assertEquals(listOf(original[1], original[0]), auto)
+
+        val fixed = applyPlaybackCdnPreference(original, PlaybackCdnPreference.HW, measuredPreference = measured)
+        assertEquals(PlaybackCdnPreference.HW.host, hostFromCdnUrl(fixed.first().videoUrl))
+    }
+
+    @Test
+    fun `sample ranking breaks ties among signed candidates after playback health`() {
+        val signed = buildPlaybackCdnCandidates(
+            videoUrls = listOf(
+                "https://upos-sz-mirrorhw.bilivideo.com/upgcxcode/v.m4s?sign=hw",
+                "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/v.m4s?sign=cos",
+            ),
+            audioUrls = listOf(
+                "https://upos-sz-mirrorhw.bilivideo.com/upgcxcode/a.m4s?sign=hw-audio",
+                "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/a.m4s?sign=cos-audio",
+            ),
+        )
+        val measured = PlaybackCdnPreference.COS
+        val samplePreferred = applyPlaybackCdnPreference(signed, PlaybackCdnPreference.AUTO, measuredPreference = measured)
+        assertEquals(listOf(signed[1], signed[0]), samplePreferred)
+
+        val health = mapOf("upos-sz-mirrorcos.bilivideo.com" to CdnCandidateHealth(playbackErrorCount = 1))
+        val pluginRanked = sortSafeSignedPlaybackCandidates(signed, health, measuredHost = measured.host)
+        val selected = applyPlaybackCdnPreference(
+            pluginRanked, PlaybackCdnPreference.AUTO, pluginApplied = true, measuredPreference = measured,
+        )
+        assertEquals(signed, selected)
+    }
+
+    @Test
+    fun `measured host does not override a non portable audio track`() {
+        val original = buildPlaybackCdnCandidates(
+            videoUrls = listOf("https://video.bilivideo.com/upgcxcode/1/v.m4s?sign=a"),
+            audioUrls = listOf("https://audio.bilivideo.com/v1/resource/audio?sign=b"),
+        )
+        val selected = applyPlaybackCdnPreference(
+            original, PlaybackCdnPreference.AUTO, measuredPreference = PlaybackCdnPreference.COS,
+        )
+        assertEquals(original, selected)
+    }
+
+    @Test
+    fun `default preference promotes signed regular backup without rewriting tracks`() {
+        val original = buildPlaybackCdnCandidates(
+            videoUrls = listOf(
+                "https://a.mcdn.bilivideo.cn/v?sign=a%2Fb",
+                "https://backup.bilivideo.com/v?sign=c%2Fd",
+            ),
+            audioUrls = listOf(
+                "https://a.mcdn.bilivideo.cn/a?sign=e%2Ff",
+                "https://backup.bilivideo.com/a?sign=g%2Fh",
+            ),
+        )
+
+        val preferred = applyPlaybackCdnPreference(original, PlaybackCdnPreference.fromStorageValue(null))
+
+        assertEquals(listOf(original[1], original[0]), preferred)
+    }
+
+    @Test
+    fun `backup preference preserves regular primary and stable server order`() {
+        val original = buildPlaybackCdnCandidates(
+            videoUrls = listOf("https://z.bilivideo.com/v", "https://a.bilivideo.com/v"),
+            audioUrls = emptyList(),
+        )
+
+        assertEquals(original, applyPlaybackCdnPreference(original, PlaybackCdnPreference.BACKUP_URL))
+        assertEquals(original, applyPlaybackCdnPreference(original, PlaybackCdnPreference.fromStorageValue("base_url")))
+    }
+
+    @Test
+    fun `default and backup preferences proxy only the track without a usable mirror`() {
+        val video = "https://a.bilivideo.com/upgcxcode/video.m4s?sign=a"
+        val audio = "https://audio.mcdn.bilivideo.cn:8082/v1/resource/audio?sign=x%2Fy%2Bz"
+        val original = buildPlaybackCdnCandidates(listOf(video), listOf(audio))
+        val proxy = "https://proxy-tf-all-ws.bilivideo.com?url=https%3A%2F%2Faudio.mcdn.bilivideo.cn%3A8082%2Fv1%2Fresource%2Faudio%3Fsign%3Dx%252Fy%252Bz"
+
+        for (preference in listOf(PlaybackCdnPreference.AUTO, PlaybackCdnPreference.BACKUP_URL)) {
+            val selected = applyPlaybackCdnPreference(original, preference)
+            assertEquals(original.single().copy(audioUrl = proxy), selected.first())
+            assertEquals(original.single(), selected.last())
+        }
+    }
+
+    @Test
+    fun `backup preference does not rotate plugin health ranking`() {
+        val original = buildPlaybackCdnCandidates(
+            videoUrls = listOf("https://a.bilivideo.com/v", "https://b.bilivideo.com/v"),
+            audioUrls = emptyList(),
+        )
+        val ranked = sortSafeSignedPlaybackCandidates(
+            original,
+            mapOf("a.bilivideo.com" to CdnCandidateHealth(playbackErrorCount = 2)),
+        )
+
+        assertEquals(original[1], ranked.first())
+        assertEquals(ranked, applyPlaybackCdnPreference(ranked, PlaybackCdnPreference.BACKUP_URL, pluginApplied = true))
     }
 }

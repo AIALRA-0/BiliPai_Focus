@@ -77,6 +77,17 @@ internal fun shouldIncludeDynamicItemInArticleTab(item: DynamicItem): Boolean {
     }
 }
 
+internal fun isDynamicCommentSupported(item: DynamicItem): Boolean {
+    if (item.type.trim() == "DYNAMIC_TYPE_FORWARD") return true
+    if (resolveCommentTargetFromBasic(item.basic) != null) return true
+    val type = item.type.trim()
+    val major = item.modules.module_dynamic?.major
+    if (type == "DYNAMIC_TYPE_LIVE" || major?.type == "MAJOR_TYPE_LIVE" || major?.live != null) {
+        return false
+    }
+    return true
+}
+
 internal fun resolveDynamicCommentTarget(item: DynamicItem): DynamicCommentTarget? {
     if (item.type.trim() == "DYNAMIC_TYPE_FORWARD") {
         item.id_str.toPositiveLongOrNull()?.let {
@@ -111,7 +122,9 @@ internal fun resolveDynamicCommentTarget(item: DynamicItem): DynamicCommentTarge
             val drawId = major?.draw?.id?.takeIf { it > 0L } ?: return null
             return DynamicCommentTarget(oid = drawId, type = 11)
         }
+        "MAJOR_TYPE_LIVE" -> return null
     }
+    if (major?.live != null) return null
 
     return when (item.type.trim()) {
         "DYNAMIC_TYPE_AV",
@@ -141,6 +154,9 @@ internal fun resolveDynamicCommentTarget(item: DynamicItem): DynamicCommentTarge
                 ?: return null
             DynamicCommentTarget(oid = oid, type = 17)
         }
+        "DYNAMIC_TYPE_LIVE" -> {
+            return null
+        }
         "DYNAMIC_TYPE_ARTICLE" -> {
             return null
         }
@@ -156,6 +172,15 @@ internal fun resolveDynamicCommentTarget(item: DynamicItem): DynamicCommentTarge
             DynamicCommentTarget(oid = oid, type = 17)
         }
     }
+}
+
+internal fun resolveRepostCommentTarget(
+    dynamicId: String,
+    sourceItem: DynamicItem?,
+    lookup: (String) -> DynamicItem?,
+): DynamicCommentTarget? {
+    val source = sourceItem?.takeIf { it.id_str == dynamicId } ?: lookup(dynamicId) ?: return null
+    return resolveDynamicCommentTargets(source).firstOrNull()
 }
 
 internal fun resolveDynamicCommentTargets(item: DynamicItem): List<DynamicCommentTarget> {

@@ -85,6 +85,28 @@ internal fun sharedCardContainerBounds(
     visibilityScope: AnimatedVisibilityScope? = LocalAnimatedVisibilityScope.current,
 ): Modifier {
     if (sharedScope == null || visibilityScope == null) return modifier
+    val motionConfig = LocalVideoSharedTransitionSpeedSettings.current.motionConfig
+    val containerDurationMs = if (motionConfig.isDefaultStandard) {
+        SHARED_CARD_CONTAINER_DURATION_MS
+    } else {
+        motionConfig.durationMillis
+    }
+    val containerEnterEasing = if (motionConfig.isDefaultStandard) {
+        AppMotionEasing.M1Standard
+    } else {
+        resolveCardTransitionEnterEasing(motionConfig)
+    }
+    val containerReturnEasing = if (motionConfig.isDefaultStandard) {
+        AppMotionEasing.M1Standard
+    } else {
+        resolveCardTransitionReturnEasing(motionConfig)
+    }
+    val containerReturnDurationMs = if (motionConfig.isDefaultStandard) {
+        SHARED_CARD_CONTAINER_DURATION_MS
+    } else {
+        (motionConfig.durationMillis * motionConfig.returnDurationRatio).toInt()
+            .coerceAtLeast(VideoHeroMotionTokens.RETURN_MIN_MS)
+    }
     return with(sharedScope) {
         modifier.sharedBounds(
             sharedContentState = rememberSharedContentState(key),
@@ -93,7 +115,12 @@ internal fun sharedCardContainerBounds(
             // both full pages translucent throughout the entire bounds animation.
             enter = fadeIn(tween(170, delayMillis = 70, easing = AppMotionEasing.M1Standard)),
             exit = fadeOut(tween(100, easing = AppMotionEasing.M1Standard)),
-            boundsTransform = { _, _ -> tween(SHARED_CARD_CONTAINER_DURATION_MS, easing = AppMotionEasing.M1Standard) },
+            boundsTransform = { initialBounds, targetBounds ->
+                when (resolveVideoSharedTransitionDirection(initialBounds, targetBounds)) {
+                    VideoSharedTransitionDirection.ENTER -> tween(containerDurationMs, easing = containerEnterEasing)
+                    VideoSharedTransitionDirection.RETURN -> tween(containerReturnDurationMs, easing = containerReturnEasing)
+                }
+            },
             // Cards and detail pages have very different aspect ratios. Stretching the whole
             // subtree to the animated bounds distorts avatars, posters and glyphs on both sides.
             // Fill the moving container without stretching glyphs or shrinking a complete
@@ -115,12 +142,29 @@ internal fun <T : Any> SharedCardContainerHost(
 ) {
     val scope = rememberCoroutineScope()
     val savedHub = rememberSaveableStateHolder()
-    val reduceMotion = rememberSystemReduceMotion()
-    val duration = if (reduceMotion) 0 else SHARED_CARD_CONTAINER_DURATION_MS
+    val reduceMotion = rememberSystemReduceMotion() ||
+        !com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current
+    val motionConfig = LocalVideoSharedTransitionSpeedSettings.current.motionConfig
+    val duration = if (reduceMotion) {
+        0
+    } else if (motionConfig.isDefaultStandard) {
+        SHARED_CARD_CONTAINER_DURATION_MS
+    } else {
+        motionConfig.durationMillis
+    }
+    val closeDuration = if (reduceMotion) {
+        0
+    } else if (motionConfig.isDefaultStandard) {
+        SHARED_CARD_CONTAINER_DURATION_MS
+    } else {
+        (motionConfig.durationMillis * motionConfig.returnDurationRatio).toInt()
+            .coerceAtLeast(VideoHeroMotionTokens.RETURN_MIN_MS)
+    }
     var opened by rememberSaveable(stateSaver = saver) {
         mutableStateOf<T?>(null)
     }
     val transitionState = remember { SeekableTransitionState(opened) }
+    val sessionToken = remember { LongArray(1) }
     var detailContentReady by remember { mutableStateOf(opened != null) }
     LaunchedEffect(transitionState.currentState, transitionState.targetState) {
         if (transitionState.currentState != null &&
@@ -131,38 +175,48 @@ internal fun <T : Any> SharedCardContainerHost(
     }
     val detailVisible = opened != null || transitionState.currentState != null || transitionState.targetState != null
     val closeDetail: () -> Unit = {
+        val opToken = ++sessionToken[0]
         scope.launch {
-            transitionState.animateTo(null, tween(duration, easing = LinearEasing))
-            opened = null
+            transitionState.animateTo(null, tween(closeDuration, easing = LinearEasing))
+            if (sessionToken[0] == opToken) opened = null
         }
     }
     val openDetail: (T) -> Unit = { target ->
         if (!detailVisible) {
+            val opToken = ++sessionToken[0]
             detailContentReady = false
             opened = target
             scope.launch {
                 transitionState.animateTo(target, tween(duration, easing = LinearEasing))
-                detailContentReady = true
+                if (sessionToken[0] == opToken) detailContentReady = true
             }
         }
     }
     val replaceDetail: (T) -> Unit = { target ->
+        ++sessionToken[0]
         opened = target
         scope.launch { transitionState.snapTo(target) }
     }
+    val predictiveBackEnabled = com.android.purebilibili.core.ui.LocalPredictiveBackGestureEnabled.current
     PredictiveBackHandler(enabled = detailVisible) { progress ->
+        val gestureToken = ++sessionToken[0]
         var fraction = 0f
         try {
             progress.collect { event ->
-                fraction = event.progress.coerceIn(0f, 1f)
-                transitionState.seekTo(if (reduceMotion) 0f else fraction, null)
+                if (predictiveBackEnabled && sessionToken[0] == gestureToken) {
+                    fraction = event.progress.coerceIn(0f, 1f)
+                    transitionState.seekTo(if (reduceMotion) 0f else fraction, null)
+                }
             }
-            // Continue the existing seek direction and let Compose use its remaining time.
-            transitionState.animateTo(null)
-            opened = null
+            if (sessionToken[0] == gestureToken) {
+                // Continue the existing seek direction and let Compose use its remaining time.
+                transitionState.animateTo(null)
+                if (sessionToken[0] == gestureToken) opened = null
+            }
         } catch (cancelled: CancellationException) {
-            withContext(NonCancellable) {
-                opened?.let { detail ->
+            val detail = opened
+            if (detail != null && sessionToken[0] == gestureToken) {
+                withContext(NonCancellable) {
                     // Changing target to detail here creates a NEW transition while Compose
                     // also settles the interrupted initial values. That produces a second
                     // whole-page movement after release. Rewind the same shared bounds first.
@@ -173,11 +227,17 @@ internal fun <T : Any> SharedCardContainerHost(
                             animate(restoreFraction, 0f,
                                 animationSpec = tween(restoreMillis, easing = LinearEasing),
                             ) { value, _ -> trySend(value) }
-                        }.conflate().collect { value -> transitionState.seekTo(value, null) }
+                        }.conflate().collect { value ->
+                            if (sessionToken[0] == gestureToken && opened == detail) {
+                                transitionState.seekTo(value, null)
+                            }
+                        }
                     }
                     // Both endpoints now match the original detail pixels; reset state
                     // without starting another bounds/fade animation.
-                    transitionState.snapTo(detail)
+                    if (sessionToken[0] == gestureToken && opened == detail) {
+                        transitionState.snapTo(detail)
+                    }
                 }
             }
             throw cancelled

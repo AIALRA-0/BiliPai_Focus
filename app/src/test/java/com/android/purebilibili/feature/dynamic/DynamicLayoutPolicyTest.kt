@@ -21,8 +21,8 @@ class DynamicLayoutPolicyTest {
     }
 
     @Test
-    fun `dynamic feed uses the compact single-column content width`() {
-        assertEquals(480.dp, resolveDynamicFeedMaxWidth())
+    fun `dynamic feed uses the unified dynamic detail max width`() {
+        assertEquals(640.dp, resolveDynamicFeedMaxWidth())
     }
 
     @Test
@@ -85,42 +85,22 @@ class DynamicLayoutPolicyTest {
     }
 
     @Test
-    fun `dynamic user live badge uses themed text label`() {
+    fun `dynamic user live badge only appears for live authors`() {
         assertEquals(true, shouldShowDynamicUserLiveBadge(isLive = true))
         assertEquals(false, shouldShowDynamicUserLiveBadge(isLive = false))
-        assertEquals("直播", resolveDynamicUserLiveBadgeLabel())
     }
 
     @Test
-    fun `dynamic share and comment actions keep readable text labels`() {
-        assertEquals("转发", resolveDynamicActionButtonText(label = "转发", count = 0))
-        assertEquals("评论", resolveDynamicActionButtonText(label = "评论", count = 0))
-        assertEquals("9", resolveDynamicActionButtonText(label = "评论", count = 9))
-        assertEquals("1.2k", resolveDynamicActionButtonText(label = "评论", count = 1200))
-        assertEquals("85", resolveDynamicActionButtonText(label = "点赞", count = 85))
-        assertEquals("点赞", resolveDynamicActionButtonText(label = "点赞", count = 0))
+    fun `dynamic actions only show positive counts beside their icons`() {
+        assertNull(resolveDynamicActionButtonCountText(0))
+        assertEquals("9", resolveDynamicActionButtonCountText(9))
+        assertEquals("1200", resolveDynamicActionButtonCountText(1200))
     }
 
     @Test
-    fun `dynamic action row uses equal slots so like button is not starved by earlier labels`() {
+    fun `dynamic action row uses equal slots`() {
         assertEquals(1f, resolveDynamicActionButtonSlotWeight(), 0f)
         assertEquals(8.dp, resolveDynamicActionButtonSpacing())
-    }
-
-    @Test
-    fun `dynamic action text keeps share and comment counts when slot is narrow`() {
-        assertEquals(
-            "1.2k",
-            resolveDynamicActionButtonText(label = "评论", count = 1200, slotWidthDp = 96)
-        )
-        assertEquals(
-            "转发 3万",
-            resolveDynamicActionButtonText(label = "转发", count = 34000, slotWidthDp = 96)
-        )
-        assertEquals(
-            "1.2k",
-            resolveDynamicActionButtonText(label = "评论", count = 1200, slotWidthDp = 140)
-        )
     }
 
     @Test
@@ -145,40 +125,21 @@ class DynamicLayoutPolicyTest {
     }
 
     @Test
-    fun `dynamic sidebar cascade animation only animates initial visible items before scroll`() {
-        // Initial entrance on first visible items
-        assertTrue(
+    fun `dynamic sidebar cascade animation is disabled on initial entrance and scroll`() {
+        assertFalse(
             shouldAnimateSidebarItemCascade(
                 index = 0,
                 hasScrolled = false,
                 initialEntranceActive = true
             )
         )
-        assertTrue(
+        assertFalse(
             shouldAnimateSidebarItemCascade(
                 index = 7,
                 hasScrolled = false,
                 initialEntranceActive = true
             )
         )
-
-        // Beyond max cascade items - should not delay or animate
-        assertFalse(
-            shouldAnimateSidebarItemCascade(
-                index = 8,
-                hasScrolled = false,
-                initialEntranceActive = true
-            )
-        )
-        assertFalse(
-            shouldAnimateSidebarItemCascade(
-                index = 25,
-                hasScrolled = false,
-                initialEntranceActive = true
-            )
-        )
-
-        // After user scrolled - should never delay or animate
         assertFalse(
             shouldAnimateSidebarItemCascade(
                 index = 0,
@@ -186,15 +147,6 @@ class DynamicLayoutPolicyTest {
                 initialEntranceActive = true
             )
         )
-        assertFalse(
-            shouldAnimateSidebarItemCascade(
-                index = 3,
-                hasScrolled = true,
-                initialEntranceActive = true
-            )
-        )
-
-        // After initial entrance window elapsed
         assertFalse(
             shouldAnimateSidebarItemCascade(
                 index = 0,

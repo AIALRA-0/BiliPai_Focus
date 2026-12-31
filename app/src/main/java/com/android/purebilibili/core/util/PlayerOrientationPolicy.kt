@@ -3,6 +3,11 @@ package com.android.purebilibili.core.util
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.os.Build
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 
 internal data class PlayerWindowOrientationPolicy(
     val currentWindowWidthDp: Int,
@@ -14,9 +19,13 @@ internal data class PlayerWindowOrientationPolicy(
     val displayRotation: Int?,
     val isFoldableCoverWindow: Boolean,
     val isLandscapeNaturalDisplay: Boolean,
+    val foldPosture: AppFoldPosture = AppFoldPosture.None,
 ) {
     val usesInWindowFullscreen: Boolean
         get() = isFoldableCoverWindow && isLandscapeNaturalDisplay
+
+    val isTabletopPosture: Boolean
+        get() = foldPosture == AppFoldPosture.Tabletop
 }
 
 internal fun AppDisplayContext.toPlayerWindowOrientationPolicy(): PlayerWindowOrientationPolicy {
@@ -31,6 +40,7 @@ internal fun AppDisplayContext.toPlayerWindowOrientationPolicy(): PlayerWindowOr
         isFoldableCoverWindow = isFoldableCoverWindow,
         isLandscapeNaturalDisplay =
             naturalOrientation == AppDisplayNaturalOrientation.Landscape,
+        foldPosture = foldPosture,
     )
 }
 
@@ -144,8 +154,11 @@ private fun isPlayerAxisOrientationRequest(requestedOrientation: Int): Boolean {
 internal fun resolveEffectivePlayerRequestedOrientation(
     requestedOrientation: Int,
     usesInWindowFullscreen: Boolean,
+    isTabletopPosture: Boolean = false,
 ): Int {
-    return if (usesInWindowFullscreen && isPlayerAxisOrientationRequest(requestedOrientation)) {
+    // Tabletop 姿态下设备物理半折，轴类旋转请求会把铰链转到竖向、撕裂上下分区，
+    // 与横屏自然外屏同理：一律放回 UNSPECIFIED。
+    return if ((usesInWindowFullscreen || isTabletopPosture) && isPlayerAxisOrientationRequest(requestedOrientation)) {
         ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     } else {
         requestedOrientation
@@ -165,18 +178,102 @@ internal fun Activity.applyPlayerRequestedOrientation(
     val effectiveOrientation = resolveEffectivePlayerRequestedOrientation(
         requestedOrientation = requestedOrientation,
         usesInWindowFullscreen = policy.usesInWindowFullscreen,
+        isTabletopPosture = policy.isTabletopPosture,
     )
     if (effectiveOrientation != requestedOrientation) {
         Logger.d(
             "PlayerOrientationPolicy",
-            "Suppress axis request=$requestedOrientation on landscape-natural cover: " +
+            "Suppress axis request=$requestedOrientation on landscape-natural cover " +
+                "or tabletop posture: " +
                 "current=${policy.currentWindowWidthDp}x${policy.currentWindowHeightDp}dp, " +
                 "maximum=${policy.maximumWindowWidthDp}x${policy.maximumWindowHeightDp}dp, " +
                 "mode=${policy.displayModeWidthPx}x${policy.displayModeHeightPx}px, " +
-                "rotation=${policy.displayRotation}"
+                "rotation=${policy.displayRotation}, posture=${policy.foldPosture}"
         )
     }
     if (this.requestedOrientation == effectiveOrientation) return false
     this.requestedOrientation = effectiveOrientation
     return true
+}
+
+/** 全屏播放器 tabletop 分区：上屏容纳画面与弹幕，下屏从铰链下缘起容纳控制条。 */
+internal data class PlayerTabletopLayoutPolicy(
+    val isTabletop: Boolean,
+    /** 铰链上缘以上分区的 dp 高度；null 表示不分区（沿用整窗布局）。 */
+    val videoHostHeightDp: Int?,
+    /** 铰链下缘以下控制区的起始 dp 偏移；物理铰链时大于 videoHostHeightDp，软折痕时与之相等。 */
+    val lowerControlTopDp: Int? = videoHostHeightDp,
+)
+
+internal const val PLAYER_TABLETOP_MIN_VIDEO_HOST_DP = 200
+internal const val PLAYER_TABLETOP_MIN_BOTTOM_PANE_DP = 180
+
+internal fun resolvePlayerTabletopLayoutPolicy(
+    foldPosture: AppFoldPosture,
+    hingeOrientation: AppHingeOrientation,
+    hingeTopPx: Int?,
+    windowWidthPx: Int,
+    windowHeightPx: Int,
+    density: Float,
+    hingeBottomPx: Int? = hingeTopPx,
+): PlayerTabletopLayoutPolicy {
+    val postureUsable = foldPosture == AppFoldPosture.Tabletop &&
+        hingeOrientation == AppHingeOrientation.Horizontal &&
+        hingeTopPx != null && hingeTopPx > 0 &&
+        windowWidthPx > 0 && windowHeightPx > 0 && density > 0f
+    if (!postureUsable) {
+        return PlayerTabletopLayoutPolicy(
+            isTabletop = false,
+            videoHostHeightDp = null,
+            lowerControlTopDp = null,
+        )
+    }
+    // FoldingFeature.bounds 位于窗口坐标系（px），铰链上缘即上屏高度上限，下缘即下屏控制区起点。
+    val hingeTopDp = (hingeTopPx / density).toInt()
+    val rawHingeBottomDp = ((hingeBottomPx ?: hingeTopPx) / density).toInt().coerceAtLeast(hingeTopDp)
+    val windowHeightDp = (windowHeightPx / density).toInt()
+    val videoHostHeightDp = hingeTopDp
+        .coerceAtMost(windowHeightDp - PLAYER_TABLETOP_MIN_BOTTOM_PANE_DP)
+        .takeIf { it >= PLAYER_TABLETOP_MIN_VIDEO_HOST_DP }
+    val lowerControlTopDp = videoHostHeightDp?.let { upperDp ->
+        rawHingeBottomDp
+            .coerceAtLeast(upperDp)
+            .coerceAtMost((windowHeightDp - PLAYER_TABLETOP_MIN_BOTTOM_PANE_DP).coerceAtLeast(upperDp))
+    }
+    return PlayerTabletopLayoutPolicy(
+        isTabletop = videoHostHeightDp != null,
+        videoHostHeightDp = videoHostHeightDp,
+        lowerControlTopDp = lowerControlTopDp,
+    )
+}
+
+/** 全屏悬停态（Tabletop）上屏媒体高度；null 表示非悬停态或沿用整窗布局。 */
+internal val LocalTabletopVideoHostHeightDp = compositionLocalOf<Dp?> { null }
+
+/** 全屏悬停态（Tabletop）下屏控制区起点（铰链下缘）；null 表示非悬停态。 */
+internal val LocalTabletopLowerControlTopDp = compositionLocalOf<Dp?> { null }
+
+/**
+ * 将媒体或上屏浮层约束到铰链上方的上半屏区域，同时保持外层占位高度不变，
+ * 供各播放器统一复用，避免画面、弹幕与手势/加载指示器横跨水平折痕。
+ */
+internal fun Modifier.tabletopUpperViewportLayout(
+    enabled: Boolean,
+    adaptiveInfo: AppWindowAdaptiveInfo,
+    hostTopInWindowPxProvider: () -> Int = { 0 },
+): Modifier = if (!enabled) this else this.layout { measurable, constraints ->
+    val policy = resolvePlayerTabletopLayoutPolicy(
+        foldPosture = adaptiveInfo.posture,
+        hingeOrientation = adaptiveInfo.foldingFeature.hingeOrientation,
+        hingeTopPx = adaptiveInfo.foldingFeature.hingeBounds?.top?.minus(hostTopInWindowPxProvider()),
+        windowWidthPx = constraints.maxWidth,
+        windowHeightPx = constraints.maxHeight,
+        density = density,
+    )
+    val mediaHeight = policy.videoHostHeightDp?.dp?.roundToPx()
+    val placeable = measurable.measure(
+        if (mediaHeight != null) constraints.copy(minHeight = mediaHeight, maxHeight = mediaHeight)
+        else constraints,
+    )
+    layout(placeable.width, constraints.maxHeight) { placeable.placeRelative(0, 0) }
 }

@@ -4,6 +4,8 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     // AGP 9+ provides built-in Kotlin; do not apply org.jetbrains.kotlin.android
+    // Baseline profile 插件（AGP 9 兼容线 1.5.0+），提供 :app:generateBaselineProfile 任务
+    alias(libs.plugins.androidx.baselineprofile)
     // Compose 编译器插件
     id("org.jetbrains.kotlin.plugin.compose")
     // JSON 序列化插件
@@ -19,20 +21,25 @@ plugins {
     // 导航分发器被父级级联释放后，容忍子页面重复清理及延后的启用状态更新。
     id("com.android.bilipai.navigationevent-disposal-guard")
     id("com.android.bilipai.workmanager-namespace-guard")
-    // Room 数据库编译插件
-    id("com.google.devtools.ksp")
     // 🔥 Firebase 相关插件
     // id("com.google.gms.google-services")
     // id("com.google.firebase.crashlytics")
 }
 
-abstract class PrepareKspGeneratedDirsTask : org.gradle.api.DefaultTask() {
-    @get:org.gradle.api.tasks.OutputDirectories
-    abstract val outputDirs: org.gradle.api.file.ConfigurableFileCollection
-
-    @org.gradle.api.tasks.TaskAction
-    fun prepare() {
-        outputDirs.files.forEach { it.mkdirs() }
+// 发布使用已保存的规则；交互采集仅通过显式生成任务执行。
+// 采集结果独立写入 generated/baselineProfiles，不覆盖 main/baseline-prof.txt 的热点补充。
+baselineProfile {
+    automaticGenerationDuringBuild = false
+    saveInSrc = true
+    mergeIntoMain = true
+    dexLayoutOptimization = true
+    filter {
+        // 排除遥测、GMS、运行时追踪与启动器初始化等非热路径类，避免污染 Primary DEX 与 AOT Profile。
+        exclude("com.google.firebase.**")
+        exclude("com.google.android.gms.**")
+        exclude("com.google.android.datatransport.**")
+        exclude("androidx.compose.runtime.tracing.**")
+        exclude("androidx.tracing.**")
     }
 }
 
@@ -52,7 +59,7 @@ abstract class ExportBiliPaiApkTask : org.gradle.api.DefaultTask() {
         val deliveryName = outputFileName.get().trim()
         // 交付名必须是 BiliPai- 前缀；拒绝 app-release / app-dev 等 AGP 默认名。
         check(
-            deliveryName.startsWith("BiliPai-") &&
+            deliveryName.startsWith("BiliPai-Focus-") &&
                 deliveryName.endsWith(".apk", ignoreCase = true) &&
                 !deliveryName.lowercase().startsWith("app-") &&
                 !deliveryName.contains("app-release", ignoreCase = true) &&
@@ -181,6 +188,10 @@ val debugUiToolingRuntimeEnabled = providers.gradleProperty("bili.debug.uiToolin
     .map(String::toBoolean)
     .orElse(false)
     .get()
+val composeRuntimeTracingEnabled = providers.gradleProperty("bili.compose.runtimeTracing")
+    .map(String::toBoolean)
+    .orElse(false)
+    .get()
 val releaseSigningPropertiesFile = rootProject.file("keystore.properties")
 val releaseSigningProperties = Properties().apply {
     if (releaseSigningPropertiesFile.exists()) {
@@ -205,6 +216,7 @@ val buildWorkflowRunUrl = providers.gradleProperty("bili.build.workflowRunUrl")
 val buildReleaseTag = providers.gradleProperty("bili.build.releaseTag")
     .orElse("")
     .get()
+
 val focusRepository = detectFocusRepositoryCoordinates()
 val devAndroidTestUnminified = providers.gradleProperty("bili.dev.androidTest.unminified")
     .map { it.toBoolean() }
@@ -213,9 +225,14 @@ val devAndroidTestUnminified = providers.gradleProperty("bili.dev.androidTest.un
 
 android {
     namespace = "com.android.purebilibili"
+    androidResources {
+        generateLocaleConfig = true
+        // localeFilters is forwarded to aapt2's -c option; use Android resource qualifier syntax.
+        localeFilters += listOf("en", "zh-rCN", "zh-rTW")
+    }
     compileSdk {
         version = release(37) {
-            minorApiLevel = 0
+            minorApiLevel = 2
         }
     }
 
@@ -225,13 +242,10 @@ android {
         targetSdk = 37
         // Focus 版本名沿用上游 X.Y.Z（含预发布后缀）并追加 .focus.N；版本码从上一版 Focus 递增。
         // 规范：docs/wiki/VERSIONING.md · 更新日志：CHANGELOG.md
-        versionCode = 393
-        versionName = "0.7.9-beta.9.focus.3"
+        versionCode = 394
+        versionName = "0.16.1.focus.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        vectorDrawables {
-            useSupportLibrary = true
-        }
 
         // 指定打包的 CPU 架构（64 位 only）
         ndk {
@@ -250,7 +264,6 @@ android {
         buildConfigField("String", "FOCUS_RELEASES_API_URL", focusRepository.releasesApiUrl.toBuildConfigStringLiteral())
         buildConfigField("String", "FOCUS_REPOSITORY_BUILD_GRADLE_URL", focusRepository.rawBuildGradleUrl.toBuildConfigStringLiteral())
     }
-
     signingConfigs {
         if (hasFocusReleaseSigning) {
             create("focusRelease") {
@@ -297,7 +310,7 @@ android {
             // Debug 构建保持快速编译
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
-            resValue("string", "app_name", "BliPai Focus Debug")
+            resValue("string", "app_name", "BiliPai Focus Debug")
             buildConfigField("boolean", "ALLOW_HARDCODED_DNS_FALLBACK", "true")
             buildConfigField("boolean", "ENABLE_VERBOSE_DEBUG_LOGS", debugVerboseLogsEnabled.toString())
             buildConfigField(
@@ -318,7 +331,7 @@ android {
             }
             applicationIdSuffix = ".dev"
             versionNameSuffix = "-dev"
-            resValue("string", "app_name", "BliPai Focus Dev")
+            resValue("string", "app_name", "BiliPai Focus Dev")
             buildConfigField("boolean", "ALLOW_HARDCODED_DNS_FALLBACK", "true")
             buildConfigField("boolean", "ENABLE_VERBOSE_DEBUG_LOGS", "false")
             buildConfigField("boolean", "ENABLE_VERBOSE_RUNTIME_LOG_PERSISTENCE", "false")
@@ -330,7 +343,7 @@ android {
             initWith(getByName("release"))
             applicationIdSuffix = ".dev"
             versionNameSuffix = "-smooth"
-            resValue("string", "app_name", "BliPai Focus Smooth")
+            resValue("string", "app_name", "BiliPai Focus Smooth")
             buildConfigField("boolean", "ALLOW_HARDCODED_DNS_FALLBACK", "true")
             buildConfigField("boolean", "ENABLE_VERBOSE_DEBUG_LOGS", "false")
             buildConfigField("boolean", "ENABLE_VERBOSE_RUNTIME_LOG_PERSISTENCE", "false")
@@ -359,7 +372,6 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
-        aidl = true
         // AGP 9 defaults this off; buildTypes use resValue("string", "app_name", ...)
         resValues = true
     }
@@ -371,12 +383,20 @@ android {
             excludes += "/META-INF/DEPENDENCIES"
             excludes += "/META-INF/LICENSE*"
             excludes += "/META-INF/NOTICE*"
-            excludes += "META-INF/maven/**"
             excludes += "/META-INF/*.kotlin_module"
             excludes += "/kotlin/**"
             excludes += "DebugProbesKt.bin"
             // 📺 Cling DLNA 库冲突文件
             excludes += "META-INF/beans.xml"
+            // 各依赖自带的 maven 元数据不需要打进 APK（pinyin4j 相关曾因此报 duplicate entry）
+            excludes += "META-INF/maven/**"
+        }
+        jniLibs {
+            // Keep only the ONNX Runtime Java API in the APK; native .so files are downloaded on demand.
+            excludes += listOf(
+                "**/libonnxruntime.so",
+                "**/libonnxruntime4j_jni.so",
+            )
         }
     }
     
@@ -392,15 +412,59 @@ android {
     lint {
         baseline = file("lint-baseline.xml")
         abortOnError = true
+        checkDependencies = true
+        // CI profiles separate performance contracts from informational style findings.
+        val ciChecks = providers.gradleProperty("bili.ciChecks").orNull
+        if (ciChecks != null) {
+            val styleIssues = setOf(
+                "BiliPaiHardcodedColor",
+                "BiliPaiHardcodedDimension",
+                "BiliPaiHardcodedTypography",
+                "BiliPaiHardcodedShape",
+                "BiliPaiHardcodedMotion",
+                "BiliPaiHardcodedSurface",
+            )
+            val selectedIssues = when (ciChecks) {
+                "performance" -> setOf(
+                    "BiliPaiFrameBlurAllocation",
+                    "BiliPaiOversizedComposable",
+                    "BiliPaiModelStability",
+                )
+                "style" -> styleIssues
+                else -> throw GradleException("bili.ciChecks must be performance or style")
+            }
+            // Never let a platform baseline or style warnings hide a broken checker.
+            baseline = null
+            val checkerFailures = setOf("LintError", "ObsoleteLintCustomCheck")
+            fatal += checkerFailures
+            checkOnly += selectedIssues
+            checkOnly += checkerFailures
+            if (ciChecks == "style") {
+                warning += styleIssues
+            }
+        }
     }
 }
 
-// Use upstream's AGP 9 variant artifact API while keeping Focus-branded download names.
+// 本地 Release 让 Lint 分析先完成，再开始 R8 压缩，避免两个任务同时占用 Gradle 堆。
+if (providers.environmentVariable("CI").orNull != "true") {
+    tasks.matching { it.name == "minifyReleaseWithR8" }.configureEach {
+        mustRunAfter("lintVitalAnalyzeRelease")
+    }
+}
+
+// AGP 中间产物改用 BiliPai-<version> 基名（避免 app-release.apk）；
+// 交付物再由 export 写成最终 `BiliPai-<version>[.dev].apk`。
 val biliApkVersionName: String = android.defaultConfig.versionName ?: "0"
 base {
     archivesName.set("BiliPai-Focus-$biliApkVersionName")
 }
 androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        // 缩小正式 APK 下载体积，原生库由系统在安装时解压。
+        variant.packaging.jniLibs.useLegacyPackaging.set(true)
+    }
+
     onVariants(selector().all()) { variant ->
         val variantName = variant.name.lowercase()
         if (variantName == "release" || variantName == "dev") {
@@ -442,12 +506,13 @@ androidComponents {
 val verifyFocusReleaseSigning by tasks.registering {
     group = "verification"
     description = "Fails release packaging unless the Focus signing key is available."
+    val signingConfigured = hasFocusReleaseSigning
+    val keyStore = releaseSigningProperties.getProperty("storeFile")?.let(::File)
     doLast {
-        check(hasFocusReleaseSigning) {
+        check(signingConfigured) {
             "Focus release signing is not configured. Provide keystore.properties with storeFile, storePassword, keyAlias, and keyPassword."
         }
-        val storeFile = File(releaseSigningProperties.getProperty("storeFile"))
-        check(storeFile.isFile) { "Focus release keystore file is missing: ${storeFile.absolutePath}" }
+        check(keyStore?.isFile == true) { "Focus release keystore file is missing." }
     }
 }
 tasks.matching { it.name == "packageRelease" || it.name == "bundleRelease" }.configureEach {
@@ -457,41 +522,15 @@ tasks.matching { it.name == "packageRelease" || it.name == "bundleRelease" }.con
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
+        // 当前 Kotlin 版本在并行生成 JVM 字节码时会并发写入同一列表，导致编译间歇性失败。
+        freeCompilerArgs.add("-Xbackend-threads=1")
     }
 }
 
-ksp {
-    arg("room.incremental", "true")
-    arg("room.generateKotlin", "true")
-}
-
-val prepareKspGeneratedVariants = listOf(
-    "debug",
-    "debugUnitTest",
-    "release",
-    "releaseUnitTest",
-    "dev",
-    "devUnitTest"
-)
-
-val prepareKspGeneratedDirs by tasks.registering(PrepareKspGeneratedDirsTask::class) {
-    outputDirs.from(
-        prepareKspGeneratedVariants.map { variantName ->
-            layout.buildDirectory.dir("generated/ksp/$variantName")
-        }
-    )
-}
-
-tasks.matching { task ->
-    task.name.startsWith("ksp") && task.name.endsWith("Kotlin")
-}.configureEach {
-    dependsOn(prepareKspGeneratedDirs)
-}
-
 composeCompiler {
-    // 稳定性配置无条件生效。data/model 下的模型类构造后不再修改（由
-    // ModelImmutabilityGuardTest 守卫），但 List 是接口、编译器无法自行证明——
-    // 不声明的话 VideoCard 永远不是 skippable，首页每次祖先重组都会重建所有可见卡片。
+    // 稳定性配置无条件生效。data/model 的属性约束由 BiliPaiModelStability Lint
+    // 跨模块检查；List 是只读接口，不等于深度不可变，需要调用方保持所有权约定。
+    // 错误的稳定性承诺仍会导致本该发生的重组被跳过。
     // 详细理由见 compose_stability.conf 的文件头。
     stabilityConfigurationFiles.add(
         rootProject.layout.projectDirectory.file("compose_stability.conf")
@@ -513,50 +552,61 @@ composeCompiler {
 dependencies {
     // System callback declarations are compile-time types, never APK implementations.
     compileOnly(project(":system-animation-stubs"))
-    implementation("gsai.sdk:sharedview-kit:1.0.0.5")
+    implementation("gsai.sdk:sharedview-kit:1.0.0.6@aar")
     lintChecks(project(":ci-lint"))
-    val material3Version = "1.5.0-alpha29"
+    implementation(project(":brand-motion"))
     val material3AdaptiveVersion = "1.3.0"
-    val media3Version = "1.11.1"
+    val media3Version = "1.11.2"
     val lifecycleVersion = "2.11.0"
     val roomVersion = "2.8.4"
-    val hazeVersion = "2.0.0-alpha03"
+    val hazeVersion = "2.3.0"
 
-    implementation(project(":brand-motion"))
     implementation(project(":settings-core"))
     implementation(project(":network-core"))
     implementation(project(":core-data"))
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
     implementation(project(":core-player"))
     implementation(project(":plugin-sdk"))
     implementation(project(":design-system"))
     implementation(project(":danmaku-engine"))
 
+    // Baseline profile 生成模块：generateBaselineProfile 时在真机/托管设备上跑
+    // :baselineprofile 的宏基准并把产物合并进 release/dev 变体。
+    baselineProfile(project(":baselineprofile"))
+
     // --- 1. Compose UI ---
-    // Compose BOM 与 Material3 版本由同一轮上游依赖升级对齐。
+    // Stable Compose BOM 2026.12.00 aligns Compose 1.13.1 and Material 3 1.5.0 stable.
     implementation(platform(libs.androidx.compose.bom))
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.appcompat:appcompat:1.7.1")  // 🚀 For AppCompatDelegate night mode
+    implementation("androidx.webkit:webkit:1.18.0")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.runtime:runtime-tracing")
+    if (composeRuntimeTracingEnabled) {
+        implementation("androidx.compose.runtime:runtime-tracing")
+    } else {
+        debugImplementation("androidx.compose.runtime:runtime-tracing")
+    }
     implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.compose.material3:material3:$material3Version")
-    implementation("androidx.compose.material3:material3-window-size-class:$material3Version") // [新增] 窗口大小类
+    implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material3.adaptive:adaptive:$material3AdaptiveVersion")
     implementation("androidx.compose.material3.adaptive:adaptive-layout:$material3AdaptiveVersion")
+    implementation("androidx.compose.material3.adaptive:adaptive-navigation3:$material3AdaptiveVersion")
+    implementation("androidx.navigation3:navigation3-ui:1.2.1")
     implementation(libs.miuix.ui)
     implementation(libs.miuix.preference)
     implementation(libs.miuix.blur)
-    implementation(libs.miuix.shader)
+    implementation(libs.miuix.material)
     implementation(libs.miuix.squircle)
     implementation(libs.miuix.icons)
     implementation(project(":miuix-navigation"))
     // 图标扩展库 (全屏、设置图标等)
-    implementation("androidx.compose.material:material-icons-extended")
+    implementation(project(":material-icons"))
     implementation("androidx.compose.animation:animation")
-    implementation("com.mohamedrejeb.richeditor:richeditor-compose:1.0.0-cmp-1.12.0-beta03")
+    // Compose UI 1.12+ requires AndroidClipboard for native text selection/paste (#744).
+    implementation("com.mohamedrejeb.richeditor:richeditor-compose:1.3.0")
 
     // --- 2. Network (网络请求) ---
     implementation("com.squareup.retrofit2:retrofit:3.0.0")
@@ -569,14 +619,15 @@ dependencies {
     implementation("org.brotli:dec:0.1.2")
 
     // --- 3. Image (图片加载) ---
-    implementation("io.coil-kt.coil3:coil-compose:3.6.3")
-    implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.3")
-    implementation("io.coil-kt.coil3:coil-network-cache-control:3.6.3")
-    implementation("io.coil-kt.coil3:coil-gif:3.6.3")  // 🔥 GIF 动图支持
+    implementation("io.coil-kt.coil3:coil-compose:3.7.0")
+    implementation("io.coil-kt.coil3:coil-network-okhttp:3.7.0")
+    implementation("io.coil-kt.coil3:coil-network-cache-control:3.7.0")
+    implementation("io.coil-kt.coil3:coil-gif:3.7.0")  // 🔥 GIF 动图支持
+    implementation("com.caverock:androidsvg-aar:1.4")
     
     // --- 3.1 Palette (颜色提取 - 动态取色) ---
     implementation("androidx.palette:palette-ktx:1.0.0")
-    implementation("com.materialkolor:material-kolor-material3:6.0.0-beta01")
+    implementation("com.materialkolor:material-kolor-material3:6.1.0")
     implementation("com.github.skydoves:colorpicker-compose:1.1.4")
     
     // --- 3.2 Lottie (动画效果) ---
@@ -596,27 +647,31 @@ dependencies {
     // --- 3.5 Compose Cupertino (iOS 风格 UI 组件) ---
     // 提供 iOS 风格的 Switch、Button、Picker、Dialog 等组件
     implementation("io.github.alexzhirkevich:cupertino:0.1.0-alpha04")
-    implementation("io.github.alexzhirkevich:cupertino-adaptive:0.1.0-alpha04")
-    // 🍎 800+ iOS SF Symbols 风格图标
-    implementation("io.github.alexzhirkevich:cupertino-icons-extended:0.1.0-alpha04")
     
     // --- 3.6 Miuix Navigation ---
     // Miuix stack renderer and predictive-back driver.
     
     // --- 3.7 Startup (应用初始化) ---
     implementation("androidx.startup:startup-runtime:1.2.0")
+
+    // Offline article extraction; no WebView or website JavaScript execution.
     implementation("net.dankito.readability4j:readability4j:1.0.8")
     implementation("org.jsoup:jsoup:1.23.2")
+    // Sandboxed lightweight QuickJS runtime for BPX v2 external extensions.
+    implementation("io.github.dokar3:quickjs-kt:1.1.3")
     
     // --- 4. Player (视频播放器 Media3) ---
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")  // 🔥 HLS 直播流支持
     implementation("androidx.media3:media3-ui:$media3Version")
+    implementation("androidx.media3:media3-extractor:$media3Version")
     implementation("androidx.media3:media3-datasource:$media3Version")
     implementation("androidx.media3:media3-datasource-okhttp:$media3Version")
-    implementation("androidx.media3:media3-extractor:$media3Version")
     implementation("androidx.media3:media3-session:$media3Version")
+    implementation("androidx.media3:media3-cast:$media3Version")
+    implementation("androidx.media3:media3-transformer:$media3Version")
+    implementation("androidx.media3:media3-effect:$media3Version")
     implementation(project(":dolby-ffmpeg-decoder"))
 
     // --- 5. Danmaku (弹幕引擎) ---
@@ -626,25 +681,28 @@ dependencies {
     // 注：FFmpegKit 已于 2025 年停止维护，改用 ExoPlayer 直接播放分离音视频
 
     // --- 6. Database (Room 数据库) ---
+    implementation("androidx.collection:collection:1.5.0")
     implementation("androidx.paging:paging-common:3.4.2")
-    implementation("androidx.room:room-runtime:$roomVersion")
-    implementation("androidx.room:room-ktx:$roomVersion")
-    ksp("androidx.room:room-compiler:$roomVersion")
+    implementation(project(":core-database"))
+    // Room runtime/ktx 由 :core-database 通过 api() 传递，KSP 仅在 :core-database 运行
 
     // --- 7. DataStore (本地存储 Cookie/设置) ---
     implementation("androidx.datastore:datastore-preferences:1.2.1")
-    implementation("androidx.collection:collection:1.5.0")
 
     // --- 8. Utils (工具类) ---
     // 二维码生成
     implementation("com.google.zxing:core:3.5.4")
+    // 端侧暂停画面文字识别（GMS 按需下发中文/拉丁模型，零主包模型体积）
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition-chinese:16.0.2")
     // BiliPai 设备间二维码传输扫码
     implementation("androidx.camera:camera-camera2:1.4.2")
     implementation("androidx.camera:camera-lifecycle:1.4.2")
     implementation("androidx.camera:camera-view:1.4.2")
-    // 模糊搜索使用 PinyinUtils 中的 TinyPinyin。
+    // Pinyin 拼音转换 (用于模糊搜索)
+    // TinyPinyin：内置无声调字典表（常用多音字带上下文消歧），无需初始化、无资源加载。
+    // 不用 com.belerweb:pinyin4j:2.5.0——其 jar 内部含重复条目（pom.xml ×2），
+    // AGP 9/Kotlin BTAPI 会因 duplicate entry 拒绝编译 classpath。
     implementation("io.github.biezhi:TinyPinyin:2.0.3.RELEASE")
-    implementation("androidx.webkit:webkit:1.18.0")
     // Core KTX
     implementation("androidx.core:core-ktx:1.19.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:$lifecycleVersion")
@@ -659,7 +717,9 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.11.2")
     // --- 8.2 Google Cast (CAF) ---
     implementation("com.google.android.gms:play-services-cast-framework:22.3.1")
-    implementation("androidx.mediarouter:mediarouter:1.8.1")
+    implementation("androidx.mediarouter:mediarouter:1.9.1")
+    // --- 8.2.1 Wear OS 腕上伴生遥控通信 ---
+    implementation("com.google.android.gms:play-services-wearable:20.0.1")
 
     // --- 8.3 DLNA Local Proxy (投屏) ---
     // NanoHTTPD (Lightweight local proxy server)
@@ -672,10 +732,14 @@ dependencies {
     // --- 10. ProfileInstaller (启动优化) ---
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     
-    // --- 11. Firebase (崩溃追踪和分析) ---
+    // --- 11. Firebase (崩溃追踪、分析与可选 FCM 自建推送通道) ---
     implementation(platform("com.google.firebase:firebase-bom:34.12.0"))
     implementation("com.google.firebase:firebase-crashlytics")
-    implementation("com.google.firebase:firebase-analytics")
+    implementation("com.google.firebase:firebase-analytics") {
+        // 避免启动时连接 Play 服务并在服务停用的设备上触发启用通知。
+        version { strictly("23.0.0") }
+    }
+    implementation("com.google.firebase:firebase-messaging")
 
     // --- 11. Debug (调试工具) ---
     debugImplementation("androidx.compose.ui:ui-test-manifest")
@@ -691,6 +755,7 @@ dependencies {
     // --- 12. Testing (测试框架) ---
     // JUnit 4 (兼容旧测试)
     testImplementation("junit:junit:4.13.2")
+    // Codec and CDN tests require real Android Base64/Uri, not returnDefaultValues stubs.
     testImplementation("org.robolectric:robolectric:4.17")
     // 真实 org.json 实现：android.jar 的 org.json 在单测里是桩（returnDefaultValues 下
     // 静默返回空值），CommandDanmakuPolicy 等生产解析路径需要真实实现才能单测。
@@ -700,9 +765,10 @@ dependencies {
     testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine:5.10.2")
     // JUnit 4 兼容层 (允许 JUnit 5 运行 JUnit 4 测试)
     testRuntimeOnly("org.junit.vintage:junit-vintage-engine:5.10.2")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.10.2")
     // AGP 9 使用内建 Kotlin 2.4；JUnit Platform 下必须使用同版本的 JUnit 5
     // 适配层，否则 kotlin.test.Test 不会落到 JVM 测试注解。
-    testImplementation("org.jetbrains.kotlin:kotlin-test-junit5:2.4.0")
+    testImplementation("org.jetbrains.kotlin:kotlin-test-junit5:${libs.versions.kotlin.get()}")
     // MockK for Kotlin mocking
     testImplementation("io.mockk:mockk:1.13.9")
     // Coroutines testing
@@ -717,6 +783,16 @@ dependencies {
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.window:window-testing:1.5.1")
+}
+
+configurations.configureEach {
+    if (name.contains("UnitTest", ignoreCase = true)) {
+        resolutionStrategy.dependencySubstitution {
+            substitute(module("io.github.dokar3:quickjs-kt-android"))
+                .using(module("io.github.dokar3:quickjs-kt-jvm:1.1.3"))
+                .because("Host JVM unit tests require desktop QuickJS native binaries instead of Android .so.")
+        }
+    }
 }
 
 tasks.register("assembleFast") {
@@ -746,10 +822,14 @@ tasks.register("installFastRelease") {
 if (file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
     apply(plugin = "com.google.firebase.crashlytics")
-    tasks.matching { task ->
-        task.name.startsWith("uploadCrashlyticsMappingFile")
-    }.configureEach {
-        // 本地构建不上传 mapping，避免 release/dev 在离线环境失败。
-        enabled = false
+    // Offline/local builds stay opt-in. The release workflow explicitly supplies this flag.
+    val uploadReleaseMapping = providers.gradleProperty("bili.firebase.uploadMapping")
+        .map { it.toBoolean() }
+        .getOrElse(false)
+    android.buildTypes.configureEach {
+        val uploadMappingForBuildType = name == "release" && uploadReleaseMapping
+        configure<com.google.firebase.crashlytics.buildtools.gradle.CrashlyticsExtension> {
+            mappingFileUploadEnabled = uploadMappingForBuildType
+        }
     }
 }

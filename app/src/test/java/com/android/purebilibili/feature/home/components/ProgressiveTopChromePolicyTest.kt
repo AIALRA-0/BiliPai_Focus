@@ -1,8 +1,6 @@
 package com.android.purebilibili.feature.home.components
 
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
-import com.android.purebilibili.core.ui.AppShapes
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -11,17 +9,27 @@ import kotlin.test.assertTrue
 
 class ProgressiveTopChromePolicyTest {
     @Test
-    fun opaqueBackgroundProtectsChromeWithoutAnActiveBlur() {
-        assertTrue(shouldUseOpaqueTopChromeBackground(false, false))
-        assertFalse(shouldUseOpaqueTopChromeBackground(true, false))
-        assertFalse(shouldUseOpaqueTopChromeBackground(false, true))
-        assertFalse(shouldUseOpaqueTopChromeBackground(true, true))
-        assertFalse(shouldUseOpaqueTopChromeBackground(false, false, liquidGlassActive = true))
+    fun wallpaperRemainsWhenProgressiveBackdropDropsAndRecovers() {
+        val states = listOf(true, false, true).map { ready ->
+            resolveTopChromeFallback(
+                progressiveBlurActive = shouldUseBiliPaiProgressiveTopBlur(true, ready, sdkInt = 33),
+                headerBlurActive = false,
+                wallpaperVisible = true,
+            )
+        }
+        assertEquals(listOf(TopChromeFallback.NONE, TopChromeFallback.WALLPAPER, TopChromeFallback.NONE), states)
+    }
 
-        val source = loadSource("feature/home/components/ProgressiveTopChrome.kt")
-        assertTrue(source.contains("if (opaqueBackground) AppSurfaceTokens.chromeBackground().copy(alpha = 1f)"))
-        assertTrue(source.contains("else Color.Transparent"))
-        assertTrue(source.contains(".then(modifier)"))
+    @Test
+    fun fallbackOnlyCoversInactiveChrome() {
+        assertEquals(TopChromeFallback.THEME, resolveTopChromeFallback(false, false))
+        assertEquals(TopChromeFallback.WALLPAPER, resolveTopChromeFallback(false, false, wallpaperVisible = true))
+        for (wallpaper in listOf(false, true)) {
+            assertEquals(TopChromeFallback.NONE, resolveTopChromeFallback(true, false, wallpaperVisible = wallpaper))
+            assertEquals(TopChromeFallback.NONE, resolveTopChromeFallback(false, true, wallpaperVisible = wallpaper))
+            assertEquals(TopChromeFallback.NONE, resolveTopChromeFallback(true, true, wallpaperVisible = wallpaper))
+            assertEquals(TopChromeFallback.NONE, resolveTopChromeFallback(false, false, liquidGlassActive = true, wallpaperVisible = wallpaper))
+        }
     }
 
     @Test
@@ -33,12 +41,8 @@ class ProgressiveTopChromePolicyTest {
         assertEquals(1.25f, BILIPAI_PROGRESSIVE_TOP_BLUR_DEFAULT_GRADIENT.curve)
         val source = loadSource("feature/home/components/ProgressiveTopChrome.kt")
         assertTrue(source.contains("gradient = ProgressiveBlur.Top"))
-        assertTrue(source.contains("const val BlurBottomCornerRadiusDp = 28f"))
-        assertTrue(source.contains("AppShapes.bottomRounded(ProgressiveTopChromeLayoutSpec.BlurBottomCornerRadiusDp.dp)"))
-        assertEquals(
-            RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp),
-            AppShapes.bottomRounded(28.dp),
-        )
+        assertTrue(source.contains("bottomStart = 28.dp"))
+        assertTrue(source.contains("bottomEnd = 28.dp"))
     }
 
     @Test
@@ -70,79 +74,6 @@ class ProgressiveTopChromePolicyTest {
     }
 
     @Test
-    fun homeDynamicAndCommonListReuseTheSharedProgressiveTopBlur() {
-        val homeHeader = loadSource("feature/home/components/HomeHeader.kt")
-        val dynamicTopBar = loadSource("feature/dynamic/components/DynamicTopBar.kt")
-        val commonList = loadSource("feature/list/CommonListScreen.kt")
-
-        assertTrue(homeHeader.contains("Modifier.biliPaiProgressiveTopBlur("))
-        assertTrue(homeHeader.contains("useProgressiveTopBlur = isProgressiveBlurRequested"))
-        assertTrue(dynamicTopBar.contains("BiliPaiImmersiveTopBar("))
-        assertTrue(dynamicTopBar.contains("enabled = isProgressiveBlurActive"))
-        assertTrue(dynamicTopBar.contains("fadeEnabled = isProgressiveFadeActive"))
-        assertTrue(commonList.contains("BiliPaiImmersiveTopBar("))
-        assertTrue(commonList.contains("enabled = isProgressiveTopBlurEnabled && !isHeaderBlurEnabled"))
-        val bangumiHub = loadSource("feature/bangumi/BangumiScreen.kt")
-        val bangumiDetail = loadSource("feature/bangumi/BangumiDetailScreen.kt")
-        val bangumiReview = loadSource("feature/bangumi/BangumiReviewScreen.kt")
-        assertTrue(bangumiHub.contains("core.ui.AppScaffold"))
-        assertTrue(bangumiHub.contains("AppScaffold("))
-        assertTrue(bangumiHub.contains("val listTopPadding = contentPadding.calculateTopPadding()"))
-        assertTrue(bangumiHub.contains("listTopPadding = if (chromeActive) listTopPadding else 0.dp"))
-        assertFalse(bangumiHub.contains("onGloballyPositioned"))
-        assertTrue(bangumiDetail.contains("core.ui.ImmersiveAppScaffold as AppScaffold"))
-        assertTrue(bangumiReview.contains("core.ui.ImmersiveAppScaffold as AppScaffold"))
-        val profile = loadSource("feature/profile/ProfileScreen.kt")
-        val favoriteCategory = loadSource("feature/list/FavoriteCategoryScreen.kt")
-        assertTrue(profile.contains("BiliPaiImmersiveTopBar("))
-        assertTrue(profile.contains("rememberProfileProgressiveTopChrome()"))
-        assertTrue(commonList.contains("captureScrollableContent = progressiveHeaderRequested"))
-        assertTrue(favoriteCategory.contains("topPadding = stickyChromeReserve"))
-        val space = loadSource("feature/space/SpaceScreen.kt")
-        val settingsTablet = loadSource("feature/settings/screen/SettingsTabletShell.kt")
-        assertTrue(space.contains("BiliPaiImmersiveTopBar("))
-        assertTrue(space.contains("spaceChromeSource?.modifier"))
-        assertTrue(space.contains("globalWallpaperAwareBackground(MaterialTheme.colorScheme.surface)"))
-        assertTrue(space.contains("top = chromeTopInset"))
-        assertFalse(space.contains("onPinnedChromeHeightChanged"))
-        assertFalse(space.contains("val tabPinned = gridState.firstVisibleItemIndex > 0"))
-        assertTrue(profile.contains("captureBackground()"))
-        assertTrue(profile.contains("profileProgressiveBackdrop(progressiveTopChrome)"))
-        assertTrue(profile.contains("globalWallpaperAwareBackground(colorScheme.surface)"))
-        assertTrue(bangumiHub.contains("BiliPaiImmersiveTopBar("))
-        assertTrue(bangumiHub.contains(".then(chromeSource?.modifier ?: Modifier)"))
-        assertTrue(bangumiHub.contains("globalWallpaperAwareBackground(MaterialTheme.colorScheme.background)"))
-        assertTrue(bangumiHub.contains("showFollowStatusTabs = false"))
-        assertTrue(settingsTablet.contains("BiliPaiImmersiveTopBar("))
-    }
-
-    @Test
-    fun independentVideoActivityProvidesGlobalFadeAndCardEffectSettings() {
-        val videoActivity = loadSource("feature/video/VideoActivity.kt")
-
-        assertTrue(videoActivity.contains("getProgressiveTopBlurEnabled(this@VideoActivity)"))
-        assertTrue(videoActivity.contains("getProgressiveTopFadeEnabled(this@VideoActivity)"))
-        assertTrue(videoActivity.contains("progressiveTopFadeEnabled = progressiveTopFadeEnabled"))
-        assertTrue(videoActivity.contains("getHomeCardDynamicTintEnabled(this@VideoActivity)"))
-        assertTrue(videoActivity.contains("LocalHomeCardDynamicTintEnabled provides"))
-    }
-
-    @Test
-    fun progressiveBlurContainersIncludeTheStatusBarBand() {
-        val homeHeader = loadSource("feature/home/components/HomeHeader.kt")
-        val dynamicTopBar = loadSource("feature/dynamic/components/DynamicTopBar.kt")
-        val commonList = loadSource("feature/list/CommonListScreen.kt")
-
-        assertTrue(homeHeader.contains("statusBarHeight = statusBarHeight"))
-        assertTrue(homeHeader.contains("val visibleChromeHeight = statusBarHeight + visibleSearchBlockHeight +"))
-        assertTrue(homeHeader.contains("val baseContinuousSlabHeight = pinnedChromeLayout.blurHeight + progressiveBlurBottomExtension"))
-        assertTrue(homeHeader.contains("includeTabInBlur = true"))
-        assertTrue(homeHeader.contains("useProgressiveTopBlur = isProgressiveBlurRequested"))
-        assertTrue(dynamicTopBar.contains("Spacer(modifier = Modifier.height(statusBarHeight))"))
-        assertTrue(commonList.contains(".then(topBarBackgroundModifier)"))
-    }
-
-    @Test
     fun includedTabRowDoesNotLeaveProgressiveBlurExtensionBelowDock() {
         assertFalse(
             shouldExtendProgressiveTopBlurBelowTabs(
@@ -165,31 +96,6 @@ class ProgressiveTopChromePolicyTest {
         assertTrue(source.contains("minHeight = constraints.minHeight + extension"))
         assertTrue(source.contains("LocalImmersiveTopChromeActive provides"))
         assertTrue(source.contains("(active || headerBlurActive)"))
-    }
-
-    @Test
-    fun searchAndWatchLaterCaptureScrollableContentInsteadOfAnEmptyHeader() {
-        val search = loadSource("feature/search/SearchScreen.kt")
-        val searchResults = loadSource("feature/search/SearchResultPageContent.kt")
-        val searchTopBar = loadSource("feature/search/SearchTopBar.kt")
-        val watchLater = loadSource("feature/watchlater/WatchLaterScreen.kt")
-        assertTrue(search.contains("val resultTopPadding = resultChromePadding.calculateTopPadding()"))
-        assertTrue(search.contains("resultTopPadding = resultTopPadding"))
-        assertTrue(searchResults.contains("top = resultTopPadding"))
-        assertTrue(search.contains("if (!state.showResults)"))
-        assertTrue(searchTopBar.contains("val inputHeightDp = rememberSearchInputHeightDp(chromeSpec.inputHeightDp)"))
-        assertTrue(searchTopBar.contains(".searchTopChromeGlass(inputShape, inputHeightDp)"))
-        assertTrue(search.contains("if (immersiveSearchChrome || searchFadeActive)"))
-        assertTrue(watchLater.contains("watchLaterChromeSource?.modifier"))
-        assertTrue(watchLater.contains("globalWallpaperAwareBackground(AppSurfaceTokens.groupedListContainer())"))
-        assertFalse(watchLater.contains(".matchParentSize()"))
-        val immersiveScaffold = loadSource("core/ui/ImmersiveAppScaffold.kt")
-        assertTrue(immersiveScaffold.contains(".globalWallpaperAwareBackground(containerColor)"))
-        val topicDetail = loadSource("feature/search/TopicDetailScreen.kt")
-        val topicBackdropIndex = topicDetail.indexOf("Modifier.layerBackdrop(topicBackdrop)")
-        val topicFillIndex = topicDetail.indexOf(".globalWallpaperAwareBackground()")
-        assertTrue(topicBackdropIndex >= 0)
-        assertTrue(topicFillIndex > topicBackdropIndex)
     }
 
     private fun loadSource(relativePath: String): String {

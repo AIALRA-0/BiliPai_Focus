@@ -1,7 +1,7 @@
 package com.android.purebilibili.feature.settings
 import com.android.purebilibili.core.ui.components.appElasticPress
 
-
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -10,9 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -30,16 +28,21 @@ import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
+import com.android.purebilibili.core.ui.toCachedImageVector
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.Close
+import top.yukonga.miuix.kmp.icon.symbol.Close1
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
+import androidx.compose.ui.res.stringResource
 
 /** Miuix renderer: native responsive WindowDialog, cards, progress and squircle buttons. */
 @Composable
 internal fun MiuixAppUpdateDialog(
     state: AppUpdateDialogState,
     actions: AppUpdateDialogActions,
+    contentScrollState: ScrollState,
 ) {
     WindowDialog(
         show = true,
@@ -49,8 +52,13 @@ internal fun MiuixAppUpdateDialog(
         com.android.purebilibili.core.ui.ModalWindowBlurBehindEffect()
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             MiuixUpdateHeader(state = state, onDismissRequest = actions.onDismissRequest)
-            MiuixUpdateContent(state = state, actions = actions)
-            if (!state.showReleaseNotesOnly) {
+            MiuixUpdateContent(
+                state = state,
+                actions = actions,
+                scrollState = contentScrollState,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (state.showPrimaryAction || state.showSecondaryAction) {
                 MiuixUpdateActions(state = state, actions = actions)
             }
         }
@@ -72,7 +80,7 @@ private fun MiuixUpdateHeader(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = if (state.showReleaseNotesOnly) "更新日志" else "发现新版本",
+                text = if (state.showReleaseNotesOnly) stringResource(R.string.w16a_upd_changelog_title) else stringResource(R.string.w16a_upd_available_title),
                 style = MiuixTheme.textStyles.headline1,
                 fontWeight = FontWeight.SemiBold,
                 color = MiuixTheme.colorScheme.onSurface,
@@ -80,7 +88,7 @@ private fun MiuixUpdateHeader(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = "版本 ${state.update.latestVersion}",
+                text = stringResource(R.string.w16a_upd_ver_fmt, state.update.latestVersion),
                 style = MiuixTheme.textStyles.body2,
                 color = MiuixTheme.colorScheme.onSurfaceSecondary,
                 maxLines = 1,
@@ -94,8 +102,8 @@ private fun MiuixUpdateHeader(
             modifier = Modifier.appElasticPress(),
         ) {
             Icon(
-                imageVector = MiuixIcons.Basic.Close,
-                contentDescription = "关闭",
+                imageVector = MiuixIcons.Symbol.Close1.toCachedImageVector(),
+                contentDescription = localizedString(R.string.w15_off, "关闭"),
                 modifier = Modifier.size(24.dp),
                 tint = MiuixTheme.colorScheme.onSurfaceSecondary,
             )
@@ -107,6 +115,7 @@ private fun MiuixUpdateHeader(
 private fun MiuixUpdateContent(
     state: AppUpdateDialogState,
     actions: AppUpdateDialogActions,
+    scrollState: ScrollState,
     modifier: Modifier = Modifier,
 ) {
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
@@ -125,17 +134,18 @@ private fun MiuixUpdateContent(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .weight(1f, fill = false)
                 .heightIn(max = contentMaxHeightDp.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            MiuixVersionCard(state = state)
-            if (!state.showReleaseNotesOnly && state.downloadState.status != AppUpdateDownloadStatus.IDLE) {
+            if (state.downloadState.status != AppUpdateDownloadStatus.IDLE) {
                 MiuixDownloadStatus(state = state.downloadState)
             }
+            MiuixVersionCard(state = state)
             MiuixReleaseNotes(releaseNotes = state.update.releaseNotes)
         }
-        MiuixDownloadChannels(actions = actions)
+        AppUpdateDownloadChannels(state = state, actions = actions)
     }
 }
 
@@ -157,12 +167,12 @@ private fun MiuixVersionCard(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             MiuixVersionValue(
-                label = "当前版本",
+                label = localizedString(R.string.w16a_upd_cur_ver, "当前版本"),
                 value = state.update.currentVersion,
                 modifier = Modifier.weight(1f),
             )
             MiuixVersionValue(
-                label = "更新至",
+                label = localizedString(R.string.w16a_upd_target_ver, "更新至"),
                 value = state.update.latestVersion,
                 emphasized = true,
                 modifier = Modifier.weight(1f),
@@ -170,7 +180,7 @@ private fun MiuixVersionCard(
         }
         state.preferredAssetName?.takeUnless { state.showReleaseNotesOnly }?.let { assetName ->
             Text(
-                text = "安装包  $assetName",
+                text = stringResource(R.string.w16a_upd_asset_fmt, assetName),
                 modifier = Modifier.padding(top = 10.dp),
                 style = MiuixTheme.textStyles.body2,
                 color = MiuixTheme.colorScheme.onSurfaceSecondary,
@@ -227,17 +237,23 @@ private fun MiuixDownloadStatus(
             fontWeight = FontWeight.Medium,
         )
         if (state.isActiveDownload()) {
-            LinearProgressIndicator(
-                progress = state.progress.takeIf { state.totalBytes > 0L },
-                modifier = Modifier.padding(top = 12.dp),
-            )
+            if (state.totalBytes > 0L) {
+                LinearProgressIndicator(
+                    progress = state.progress,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            } else {
+                com.android.purebilibili.core.ui.components.AppLinearProgressIndicator(
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            }
         }
         if (state.status == AppUpdateDownloadStatus.COMPLETED) {
             Text(
                 text = if (state.checksumProvided) {
-                    "SHA-256 完整性校验已通过"
+                    stringResource(R.string.w16a_upd_sha_ok)
                 } else {
-                    "此 Release 未提供 SHA-256 校验信息"
+                    stringResource(R.string.w16a_upd_no_sha_info)
                 },
                 modifier = Modifier.padding(top = 8.dp),
                 style = MiuixTheme.textStyles.body2,
@@ -253,7 +269,7 @@ private fun MiuixReleaseNotes(
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            text = "本次更新",
+            text = localizedString(R.string.about_current_release_title, "本次更新"),
             style = MiuixTheme.textStyles.headline1,
             fontWeight = FontWeight.SemiBold,
             color = MiuixTheme.colorScheme.onSurface,
@@ -294,39 +310,6 @@ private fun MiuixReleaseNotes(
 }
 
 @Composable
-private fun MiuixDownloadChannels(
-    actions: AppUpdateDialogActions,
-    modifier: Modifier = Modifier,
-) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = "其他下载渠道",
-            style = MiuixTheme.textStyles.body2,
-            color = MiuixTheme.colorScheme.onSurfaceSecondary,
-        )
-        Row(
-            modifier = Modifier
-                .align(Alignment.CenterHorizontally)
-                .widthIn(max = 320.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            TextButton(
-                text = "正式版下载",
-                onClick = actions.onOpenRelease,
-                modifier = Modifier.weight(1f).appElasticPress(),
-                minHeight = 48.dp,
-            )
-            TextButton(
-                text = "测试版下载",
-                onClick = actions.onOpenTestRelease,
-                modifier = Modifier.weight(1f).appElasticPress(),
-                minHeight = 48.dp,
-            )
-        }
-    }
-}
-
-@Composable
 private fun MiuixUpdateActions(
     state: AppUpdateDialogState,
     actions: AppUpdateDialogActions,
@@ -336,25 +319,24 @@ private fun MiuixUpdateActions(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (!state.showReleaseNotesOnly) {
+        val isDownloading = state.downloadState.isActiveDownload()
+        if (state.showSecondaryAction) {
             TextButton(
-                text = if (state.downloadState.isActiveDownload()) "取消下载" else "稍后",
-                onClick = if (state.downloadState.isActiveDownload()) {
-                    actions.onCancelDownload
-                } else {
-                    actions.onDismissRequest
-                },
+                text = if (isDownloading) stringResource(R.string.w16a_upd_cancel_dl) else stringResource(R.string.w10v_later),
+                onClick = if (isDownloading) actions.onCancelDownload else actions.onDismissRequest,
                 modifier = Modifier.weight(1f).appElasticPress(),
                 minHeight = 48.dp,
             )
         }
-        TextButton(
-            text = appUpdatePrimaryLabel(state.downloadState, state.hasAsset),
-            onClick = actions.onPrimaryAction,
-            modifier = Modifier.weight(1f).appElasticPress(enabled = !state.downloadState.isActiveDownload()),
-            enabled = !state.downloadState.isActiveDownload(),
-            colors = ButtonDefaults.textButtonColorsPrimary(),
-            minHeight = 48.dp,
-        )
+        if (state.showPrimaryAction) {
+            TextButton(
+                text = appUpdatePrimaryLabel(state.downloadState, state.hasAsset),
+                onClick = actions.onPrimaryAction,
+                modifier = Modifier.weight(1f).appElasticPress(enabled = !isDownloading),
+                enabled = !isDownloading,
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                minHeight = 48.dp,
+            )
+        }
     }
 }

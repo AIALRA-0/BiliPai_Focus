@@ -1,11 +1,74 @@
 package com.android.purebilibili.feature.settings
 
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.test.runTest
+import kotlin.test.assertFailsWith
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppUpdateCheckerTest {
+
+    private val officialApi = "https://api.github.com/repos/AIALRA-0/BiliPai_Focus/releases"
+    private val mirror = AppUpdateMirrorPreference(
+        enabled = true,
+        source = AppUpdateMirror.CUSTOM,
+        customPrefix = "https://mirror.example/github/",
+    )
+    private val officialApk = "https://github.com/AIALRA-0/BiliPai_Focus/releases/download/v1.2.3/BiliPai.apk"
+    private val releases = """
+        [{"tag_name":"v1.2.3","immutable":true,"html_url":"https://example.com/",
+          "assets":[{"name":"BiliPai.apk","browser_download_url":"$officialApk","digest":"sha256:123"}]}]
+    """.trimIndent()
+
+    @Test
+    fun `release lookup falls back only for this project and keeps official download links`() = runTest {
+        val requests = mutableListOf<String>()
+        val release = AppUpdateChecker.loadReleaseCandidate(mirror, false) { url ->
+            requests += url
+            if (url == officialApi) throw IOException("offline")
+            releases
+        }
+        assertEquals(listOf(officialApi, mirror.customPrefix + officialApi), requests)
+        val result = requireNotNull(release)
+        assertEquals(officialApk, result.assets.single().downloadUrl)
+        assertEquals("https://github.com/AIALRA-0/BiliPai_Focus/releases/tag/v1.2.3", result.releaseUrl)
+        assertTrue(result.assets.single().sha256Digest == null)
+        assertFalse(result.isImmutable)
+    }
+
+    @Test
+    fun `mirror cannot substitute another download origin or override an official response`() = runTest {
+        val direct = AppUpdateChecker.loadReleaseCandidate(mirror, false) { url ->
+            assertEquals(officialApi, url)
+            releases
+        }
+        assertTrue(requireNotNull(direct).isImmutable)
+        val invalid = AppUpdateChecker.loadReleaseCandidate(mirror, false) { url ->
+            if (url == officialApi) "not JSON" else releases.replace("github.com", "other.example")
+        }
+        assertTrue(invalid == null)
+    }
+
+    @Test
+    fun `disabled mirror and cancellation do not trigger fallback requests`() = runTest {
+        val requests = mutableListOf<String>()
+        assertFailsWith<IOException> {
+            AppUpdateChecker.loadReleaseCandidate(mirror.copy(enabled = false), false) {
+                requests += it
+                throw IOException("offline")
+            }
+        }
+        assertFailsWith<CancellationException> {
+            AppUpdateChecker.loadReleaseCandidate(mirror, false) {
+                requests += it
+                throw CancellationException("cancelled")
+            }
+        }
+        assertEquals(listOf(officialApi, officialApi), requests)
+    }
 
     @Test
     fun `normalizeVersion should trim v prefix and preserve beta suffix`() {
@@ -98,6 +161,35 @@ class AppUpdateCheckerTest {
                 buildMetadata = metadata,
             )
         )
+    }
+
+    @Test
+    fun stable0161FocusReleaseUpgradesPublishedAndCandidateBuildsExactlyOnce() {
+        val release = AppReleaseBuildMetadata(
+            appId = "com.android.purebilibili.focus",
+            versionName = "0.16.1.focus.1",
+            versionCode = 394,
+            releaseTag = "v0.16.1.focus.1",
+        )
+        for ((version, code) in listOf(
+            "9.1.1-focus.5" to 388,
+            "0.2.3-alpha.2.focus.1" to 389,
+            "0.7.9-beta.7.focus.1" to 390,
+            "0.7.9-beta.9.focus.3" to 393,
+            "0.16.1.focus.1" to 394,
+            "0.16.1.focus.2" to 395,
+        )) {
+            assertEquals(
+                "Installed $version ($code)",
+                code < 394,
+                AppUpdateChecker.shouldOfferUpdate(
+                    currentVersion = version,
+                    currentVersionCode = code,
+                    latestVersion = release.versionName,
+                    buildMetadata = release,
+                ),
+            )
+        }
     }
 
     @Test

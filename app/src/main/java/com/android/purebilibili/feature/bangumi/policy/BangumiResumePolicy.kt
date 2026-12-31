@@ -10,24 +10,26 @@ internal data class BangumiResumeTarget(
     val resumePositionMs: Long
 )
 
-internal data class BangumiDetailRequest(
-    val seasonId: Long,
-    val epId: Long
-)
-
-internal fun resolveBangumiDetailRequest(
-    seasonId: Long,
-    epId: Long
-): BangumiDetailRequest {
-    return if (epId > 0L) {
-        BangumiDetailRequest(seasonId = 0L, epId = epId)
-    } else {
-        BangumiDetailRequest(seasonId = seasonId.coerceAtLeast(0L), epId = 0L)
-    }
-}
-
 internal fun bangumiAllEpisodes(detail: BangumiDetail): List<BangumiEpisode> =
     detail.episodes.orEmpty() + detail.section.orEmpty().flatMap { it.episodes.orEmpty() }
+
+/** 详情页优先使用入口集，其次使用观看记录，最后才定位到首集。 */
+internal fun resolveBangumiCurrentEpisodeId(
+    detail: BangumiDetail,
+    routeEpisodeId: Long,
+): Long {
+    val episodes = bangumiAllEpisodes(detail)
+    if (routeEpisodeId > 0L && episodes.any { it.id == routeEpisodeId }) {
+        return routeEpisodeId
+    }
+    val lastEpisodeId = detail.userStatus?.progress?.lastEpId ?: 0L
+    if (lastEpisodeId > 0L && episodes.any { it.id == lastEpisodeId }) {
+        return lastEpisodeId
+    }
+    return detail.episodes.orEmpty().firstOrNull()?.id
+        ?: episodes.firstOrNull()?.id
+        ?: 0L
+}
 
 /** 上下集与连续播放只在当前分区中进行。 */
 internal fun resolveBangumiPlaybackEpisodes(detail: BangumiDetail, episodeId: Long): List<BangumiEpisode> {
@@ -56,7 +58,7 @@ internal fun resolveBangumiAutoResumeTarget(
     )
 }
 
-/** 默认选择依次使用指定视频、指定剧集、观看记录、首个正片或附加分区剧集。 */
+/** 按指定分集、观看记录、首集正片或附加分区首集选择，课程可优先按 aid 匹配。 */
 internal fun resolveBangumiInitialEpisode(
     detail: BangumiDetail,
     preferredAid: Long,

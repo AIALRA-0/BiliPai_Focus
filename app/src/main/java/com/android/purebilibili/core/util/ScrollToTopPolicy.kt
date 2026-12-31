@@ -3,6 +3,10 @@ package com.android.purebilibili.core.util
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 data class ScrollToTopPlan(
     val preJumpIndex: Int?,
@@ -90,4 +94,23 @@ suspend fun LazyStaggeredGridState.animateScrollToTop(fast: Boolean = false) {
     )
     plan.preJumpIndex?.let { scrollToItem(it) }
     animateScrollToItem(plan.animateTargetIndex)
+}
+
+/** A drag can cancel the scroll mutation without stopping the caller's request collector. */
+internal suspend fun animateScrollWhileActive(
+    isActive: () -> Boolean,
+    scroll: suspend () -> Unit,
+) = coroutineScope {
+    if (!isActive()) return@coroutineScope false
+    val animation = launch { scroll() }
+    val visibility = launch {
+        snapshotFlow(isActive).first { !it }
+        animation.cancel()
+    }
+    try {
+        animation.join()
+        !animation.isCancelled
+    } finally {
+        visibility.cancel()
+    }
 }

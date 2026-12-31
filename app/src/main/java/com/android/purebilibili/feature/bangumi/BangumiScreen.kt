@@ -1,5 +1,9 @@
 package com.android.purebilibili.feature.bangumi
 
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+import com.android.purebilibili.app.StatusBarScrollToTopHandler
+import com.android.purebilibili.core.ui.components.AppSnackbarHost
 import com.android.purebilibili.navigation.tabIndicatorPosition
 import android.os.Build
 import com.android.purebilibili.core.ui.LocalNavigationBackHandler
@@ -17,7 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -27,7 +30,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.android.purebilibili.core.ui.rememberBackToTopButtonEnabled
 import com.android.purebilibili.core.ui.components.AppLiquidGlassBackToTopButton
@@ -70,8 +72,6 @@ import com.android.purebilibili.core.ui.components.AppSegmentOption
 import com.android.purebilibili.core.ui.rememberAppBackIcon
 import com.android.purebilibili.core.ui.rememberAppSearchIcon
 import com.android.purebilibili.core.util.responsiveContentWidth
-import com.android.purebilibili.feature.download.DownloadManager
-import kotlinx.coroutines.launch
 
 /** Navigation-compatible state holder for the Bangumi/Cinema hub. */
 @Composable
@@ -79,12 +79,12 @@ fun BangumiScreen(
     onBack: () -> Unit,
     onBangumiClick: (Long) -> Unit,
     onBangumiEpisodeClick: (Long, Long) -> Unit = { seasonId, _ -> onBangumiClick(seasonId) },
-    onPlayFollow: (Long) -> Unit = onBangumiClick,
     initialType: Int = 1,
     viewModel: BangumiHubViewModel = viewModel(),
     onPlayEpisode: ((Long, com.android.purebilibili.data.model.response.BangumiEpisode) -> Unit)? = null,
     onReviewsClick: (Long, String) -> Unit = { _, _ -> },
     onUserClick: (Long) -> Unit = {},
+    onOpenFavoritePgc: ((BangumiChannel) -> Unit)? = null,
 ) {
     BangumiCardTransitionHost(
         onBangumiClick = onBangumiClick,
@@ -97,10 +97,10 @@ fun BangumiScreen(
             onBack = onBack,
             onBangumiClick = openSeason,
             onBangumiEpisodeClick = openEpisode,
-            onPlayFollow = onPlayFollow,
             initialType = initialType,
             viewModel = viewModel,
             backEnabled = hubVisible,
+            onOpenFavoritePgc = onOpenFavoritePgc,
         )
     }
 }
@@ -110,10 +110,10 @@ private fun BangumiHubScreen(
     onBack: () -> Unit,
     onBangumiClick: (Long) -> Unit,
     onBangumiEpisodeClick: (Long, Long) -> Unit,
-    onPlayFollow: (Long) -> Unit,
     initialType: Int,
     viewModel: BangumiHubViewModel,
     backEnabled: Boolean,
+    onOpenFavoritePgc: ((BangumiChannel) -> Unit)?,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val channelPager = rememberBangumiChannelPagerState(
@@ -122,14 +122,17 @@ private fun BangumiHubScreen(
         onChannelSelected = viewModel::selectChannel,
     )
     val snackbarHostState = remember { SnackbarHostState() }
+    val bulletinController = com.android.purebilibili.core.ui.components.LocalAppBulletinController.current
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
     var searchQuery by rememberSaveable(state.accountGeneration) { mutableStateOf("") }
     val selectionActive = state.page == BangumiHubPage.FOLLOW &&
-        state.followStates[state.channel to state.followStatus]?.selectedIds?.isNotEmpty() == true
+        state.followStates[state.channel to state.followStatus]?.isSelecting == true
     var scrollToTopRequestId by rememberSaveable { mutableIntStateOf(0) }
+    StatusBarScrollToTopHandler(enabled = !selectionActive) {
+        if (state.page != BangumiHubPage.HOME || !channelPager.isScrollInProgress) scrollToTopRequestId++
+    }
     var homeScrollIndex by rememberSaveable { mutableIntStateOf(0) }
     var homeScrollOffset by rememberSaveable { mutableIntStateOf(0) }
     val shouldShowBackToTop by remember {
@@ -144,8 +147,14 @@ private fun BangumiHubScreen(
 
     LaunchedEffect(initialType) { viewModel.initialize(initialType) }
     LaunchedEffect(showPgcTimeline) { viewModel.setShowPgcTimeline(showPgcTimeline) }
-    LaunchedEffect(Unit) {
-        viewModel.messages.collect { snackbarHostState.showSnackbar(it) }
+    LaunchedEffect(viewModel, bulletinController) {
+        viewModel.messages.collect { message ->
+            if (bulletinController != null) {
+                bulletinController.show(message = message)
+            } else {
+                snackbarHostState.showSnackbar(message)
+            }
+        }
     }
     LaunchedEffect(state.page) {
         if (state.page == BangumiHubPage.SEARCH) focusRequester.requestFocus()
@@ -177,12 +186,15 @@ private fun BangumiHubScreen(
     // Keep progressive sampling attached through skeleton → content transitions.
     // Recreating its graphics layers briefly exposes an empty/dark texture.
     val chromeSource = if (progressiveBlur || themeConfig.liquidGlassEnabled) {
-        rememberChromeBackdropSource(recordingBackground = MaterialTheme.colorScheme.background)
+        rememberChromeBackdropSource(
+            progressiveTopBlur = progressiveBlur,
+            recordingBackground = MaterialTheme.colorScheme.background,
+        )
     } else {
         null
     }
     val chromeBackdrop = chromeSource?.takeIf {
-        (progressiveBlur || shouldCaptureBangumiHubChrome(state)) && it.isReady
+        (progressiveBlur || shouldCaptureBangumiHubChrome(state)) && it.canDrawTopChrome
     }?.backdrop
     val renderMode = resolveTopChromeRenderMode(
         headerBlurRequested = headerBlurRequested,
@@ -196,9 +208,15 @@ private fun BangumiHubScreen(
     val chromeActive = hazeActive || progressiveActive || fadeActive
 
     AppScaffold(
+        topBarBlurHandledExternally = true,
+        topBarIconBackdropSource = chromeSource,
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0.dp),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = {
+            if (bulletinController == null) {
+                AppSnackbarHost(snackbarHostState)
+            }
+        },
         topBar = {
             BiliPaiImmersiveTopBar(
                 backdrop = chromeBackdrop.takeIf { progressiveActive },
@@ -246,16 +264,16 @@ private fun BangumiHubScreen(
                     } else {
                         AppTopBar(
                             title = when (state.page) {
-                                BangumiHubPage.HOME -> "番剧影视"
-                                BangumiHubPage.INDEX -> "索引"
-                                BangumiHubPage.FOLLOW -> if (state.channel == BangumiChannel.BANGUMI) "我的追番" else "我的追剧"
-                                BangumiHubPage.SEARCH -> "搜索"
+                                BangumiHubPage.HOME -> stringResource(R.string.sm_bgm_hub_home)
+                                BangumiHubPage.INDEX -> stringResource(R.string.sm_bgm_hub_index)
+                                BangumiHubPage.FOLLOW -> stringResource(if (state.channel == BangumiChannel.BANGUMI) R.string.sm_bgm_hub_follow_bangumi else R.string.sm_bgm_hub_follow_cinema)
+                                BangumiHubPage.SEARCH -> stringResource(R.string.common_search)
                             },
                             navigationIcon = {
                                 AppIconButton(
                                     onClick = handleBack,
                                 ) {
-                                    AppIcon(rememberAppBackIcon(), contentDescription = "返回")
+                                    AppIcon(rememberAppBackIcon(), contentDescription = stringResource(R.string.common_back))
                                 }
                             },
                             actions = {
@@ -263,7 +281,7 @@ private fun BangumiHubScreen(
                                     onClick = viewModel::openSearch,
                                     enabled = !selectionActive,
                                 ) {
-                                    AppIcon(rememberAppSearchIcon(), contentDescription = "搜索")
+                                    AppIcon(rememberAppSearchIcon(), contentDescription = stringResource(R.string.common_search))
                                 }
                             },
                             colors = TopAppBarDefaults.topAppBarColors(
@@ -272,7 +290,7 @@ private fun BangumiHubScreen(
                             ),
                         )
                     }
-                    if (state.page != BangumiHubPage.SEARCH) {
+                    if (state.page == BangumiHubPage.HOME || state.page == BangumiHubPage.FOLLOW) {
                         AppLiquidAwareTabRow(
                             // Glass indicator fills the measured slot; native geometry keeps its defaults.
                             liquidGlassAdaptIndicatorToLabel = !com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled,
@@ -285,7 +303,7 @@ private fun BangumiHubScreen(
                             isScrollInProgressProvider = {
                                 state.page == BangumiHubPage.HOME && channelPager.isScrollInProgress
                             },
-                            enabled = !selectionActive,
+                            enabled = state.followStates[state.channel to state.followStatus]?.isMutating != true,
                             onSelectionChange = viewModel::selectChannel,
                             dragSelectionEnabled = true,
                             tapPressRefractionEnabled = true,
@@ -310,7 +328,10 @@ private fun BangumiHubScreen(
                             options = BangumiFollowStatus.entries.map { AppSegmentOption(it, it.label) },
                             selectedValue = state.followStatus,
                             enabled = state.followStates[state.channel to state.followStatus]?.isMutating != true,
-                            onSelectionChange = viewModel::selectFollowStatus,
+                            onSelectionChange = {
+                                if (it == state.followStatus) scrollToTopRequestId++
+                                else viewModel.selectFollowStatus(it)
+                            },
                             dragSelectionEnabled = true,
                             tapPressRefractionEnabled = true,
                             modifier = Modifier
@@ -358,14 +379,16 @@ private fun BangumiHubScreen(
                         onPrepareChannel = viewModel::prepareHomeChannel,
                         onBangumiClick = onBangumiClick,
                         onEpisodeClick = onBangumiEpisodeClick,
-                        onPlayFollow = onPlayFollow,
                         onRefreshHome = { viewModel.refreshHome() },
+                        onRefreshHomeFollows = viewModel::refreshHomeFollows,
                         onLoadMoreHomeRecommendations = viewModel::loadMoreHomeRecommendations,
                         onLoadMoreHomeFollows = viewModel::loadMoreHomeFollows,
                         onRetryTimeline = viewModel::retryTimeline,
-                        onTimelineRangeSelected = viewModel::selectTimelineRange,
                         onOpenIndex = viewModel::openIndex,
-                        onOpenFollow = viewModel::openFollowManager,
+                        onOpenFollow = {
+                            if (onOpenFavoritePgc != null) onOpenFavoritePgc(state.channel)
+                            else viewModel.openFollowManager()
+                        },
                         onIndexCategorySelected = viewModel::selectIndexCategory,
                         onIndexFilterSelected = viewModel::selectIndexFilter,
                         onToggleFiltersExpanded = viewModel::toggleIndexFiltersExpanded,
@@ -383,12 +406,6 @@ private fun BangumiHubScreen(
                         onUnfollowSingle = viewModel::unfollowSingleItem,
                         onSearchCategorySelected = viewModel::selectSearchCategory,
                         onLoadMoreSearch = viewModel::loadMoreSearch,
-                        onSaveCover = { url, title ->
-                            scope.launch {
-                                val saved = DownloadManager.saveImageToGallery(context, url, title)
-                                snackbarHostState.showSnackbar(if (saved) "封面已保存" else "保存封面失败")
-                            }
-                        },
                         onHomeScrollChanged = { index, offset ->
                             homeScrollIndex = index
                             homeScrollOffset = offset
@@ -457,16 +474,16 @@ private fun BangumiSearchTopBar(
         AppIconButton(
             onClick = onBack,
         ) {
-            AppIcon(rememberAppBackIcon(), contentDescription = "返回")
+            AppIcon(rememberAppBackIcon(), contentDescription = stringResource(R.string.common_back))
         }
         AppSearchField(
             query = query,
             onQueryChange = onQueryChange,
             onSearch = onSearch,
             placeholder = if (category == BangumiIndexCategory.CINEMA_ALL) {
-                "搜索影视"
+                stringResource(R.string.sm_bgm_search_cinema)
             } else {
-                "搜索${category.label}"
+                stringResource(R.string.sm_bgm_search_category, localizedBangumiCategoryLabel(category))
             },
             presentation = AppSearchFieldPresentation.TOP_BAR,
             autoFocusEnabled = true,
@@ -477,7 +494,21 @@ private fun BangumiSearchTopBar(
             onClick = onSearch,
             enabled = query.isNotBlank(),
         ) {
-            AppIcon(rememberAppSearchIcon(), contentDescription = "搜索")
+            AppIcon(rememberAppSearchIcon(), contentDescription = stringResource(R.string.common_search))
         }
     }
+}
+
+
+@Composable
+private fun localizedBangumiCategoryLabel(
+    category: BangumiIndexCategory,
+): String = when (category) {
+    BangumiIndexCategory.BANGUMI -> stringResource(R.string.sm_bgm_cat_bangumi)
+    BangumiIndexCategory.GUOCHUANG -> stringResource(R.string.sm_bgm_cat_guochuang)
+    BangumiIndexCategory.CINEMA_ALL -> stringResource(R.string.sm_bgm_cat_all)
+    BangumiIndexCategory.MOVIE -> stringResource(R.string.sm_bgm_cat_movie)
+    BangumiIndexCategory.TV_SHOW -> stringResource(R.string.sm_bgm_cat_tv)
+    BangumiIndexCategory.DOCUMENTARY -> stringResource(R.string.sm_bgm_cat_doc)
+    BangumiIndexCategory.VARIETY -> stringResource(R.string.sm_bgm_cat_variety)
 }

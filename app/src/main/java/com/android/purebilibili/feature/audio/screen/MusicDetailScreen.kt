@@ -16,6 +16,8 @@ import com.android.purebilibili.feature.audio.viewmodel.MusicUiState
 import com.android.purebilibili.feature.audio.viewmodel.MusicViewModel
 import com.android.purebilibili.feature.video.screen.AudioModeScreen
 import com.android.purebilibili.feature.video.viewmodel.VideoPlaybackViewModel
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 /** AU 音频入口。播放器由 MiniPlayerManager 持有，离开页面后继续播放。 */
 @Composable
@@ -48,12 +50,14 @@ internal fun MusicDetailScreen(
     cid: Long,
     onBack: () -> Unit,
     onVideoModeClick: (String, Long) -> Unit,
+    onUserClick: (Long) -> Unit = {},
     playerViewModel: VideoPlaybackViewModel = viewModel()
 ) {
     AudioModeScreen(
         viewModel = playerViewModel,
         onBack = onBack,
         onVideoModeClick = onVideoModeClick,
+        onUserClick = onUserClick,
         initialBvid = bvid,
         initialCid = cid,
         titleOverride = musicTitle
@@ -67,22 +71,33 @@ private fun MusicDetailContent(
     viewModel: MusicViewModel
 ) {
     val context = LocalContext.current
-    val homeSettings by SettingsManager.getHomeSettings(context).collectAsStateWithLifecycle(
-        initialValue = HomeSettings(),
+    val homeSettings by androidx.compose.runtime.remember(context) {
+        SettingsManager.getHomeSettings(context)
+    }.collectAsStateWithLifecycle(
+        initialValue = SettingsManager.getInitialHomeSettings(),
         context = kotlin.coroutines.EmptyCoroutineContext
     )
-    val title = state.songInfo?.title ?: state.musicTitle ?: "未知歌曲"
+    val title = state.songInfo?.title ?: state.musicTitle ?: stringResource(R.string.w13_unknown_song)
     val artist = state.songInfo?.author
         ?.ifBlank { state.songInfo.uname }
         ?: state.musicArtist.orEmpty()
     val cover = state.songInfo?.cover ?: state.musicCover.orEmpty()
     val stableId = state.source?.stableId ?: "loading"
-    val item = MusicQueueItemUi(
-        stableId = stableId,
-        title = title,
-        artist = artist,
-        coverUrl = cover
-    )
+    val queue = androidx.compose.runtime.remember(stableId, title, artist, cover) {
+        listOf(
+            MusicQueueItemUi(
+                stableId = stableId,
+                title = title,
+                artist = artist,
+                coverUrl = cover
+            )
+        )
+    }
+    val lyricCandidates = androidx.compose.runtime.remember(state.lyricCandidates) {
+        state.lyricCandidates.map {
+            MusicLyricCandidateUi(it.title, it.artist, it.source.name)
+        }
+    }
 
     MusicPlayerContent(
         sourceState = MusicPlayerUiState(
@@ -93,17 +108,16 @@ private fun MusicDetailContent(
             error = state.error,
             isPlaying = state.isPlaying,
             isBuffering = state.isBuffering,
-            positionMs = state.currentPositionMs,
+            positionMs = 0L,
             durationMs = state.durationMs,
             lyrics = state.lyricsDocument,
             lyricsError = state.lyricsError,
-            lyricCandidates = state.lyricCandidates.map {
-                MusicLyricCandidateUi(it.title, it.artist, it.source.name)
-            },
+            lyricCandidates = lyricCandidates,
             isLyricsSearching = state.isLyricsSearching,
-            queue = listOf(item),
+            queue = queue,
             currentQueueIndex = 0
         ),
+        positionMsFlow = viewModel.positionMs,
         onBack = onBack,
         onPlayPause = viewModel::togglePlayPause,
         onSeek = viewModel::seekTo,

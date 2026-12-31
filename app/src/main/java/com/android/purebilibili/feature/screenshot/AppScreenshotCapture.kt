@@ -16,11 +16,14 @@ import android.provider.MediaStore
 import android.view.PixelCopy
 import android.view.View
 import android.view.Window
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.android.purebilibili.core.util.Logger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
+import com.android.purebilibili.R
 
 private const val APP_SCREENSHOT_TAG = "AppScreenshot"
 private const val APP_SCREENSHOT_RELATIVE_PATH = "Pictures/BiliPai/Screenshots"
@@ -39,22 +42,47 @@ suspend fun captureAndSaveAppScreenshot(
 
 suspend fun captureAndSaveAppScreenshotImage(
     activity: Activity,
-    timestampMs: Long = System.currentTimeMillis()
+    timestampMs: Long = System.currentTimeMillis(),
+    includeBrandWatermark: Boolean = false,
+    isDarkTheme: Boolean = false,
+    watermarkContext: AppScreenshotWatermarkContext? = null,
 ): AppScreenshotSavedImage {
+    val statusBarHeightPx = withContext(Dispatchers.Main.immediate) {
+        resolveCurrentWindowStatusBarTopPx(activity)
+    }
     val bitmap = captureCurrentAppWindow(activity = activity)
         ?: return AppScreenshotSavedImage(AppScreenshotResult.CaptureFailed)
     val fileName = buildAppScreenshotFileName(timestampMs = timestampMs)
+    var watermarkedBitmap: Bitmap? = null
 
     return try {
-        val uri = saveAppScreenshotBitmapToGalleryUri(activity, bitmap, fileName)
+        val bitmapToSave = if (includeBrandWatermark) {
+            composeAppScreenshotWithTopWatermark(
+                context = activity,
+                source = bitmap,
+                isDarkTheme = isDarkTheme,
+                watermarkContext = watermarkContext,
+                statusBarHeightPx = statusBarHeightPx,
+            ).also { watermarkedBitmap = it }
+        } else {
+            bitmap
+        }
+        val uri = saveAppScreenshotBitmapToGalleryUri(activity, bitmapToSave, fileName)
         if (uri != null) {
             AppScreenshotSavedImage(AppScreenshotResult.Success, uri)
         } else {
             AppScreenshotSavedImage(AppScreenshotResult.SaveFailed)
         }
     } finally {
+        watermarkedBitmap?.recycle()
         bitmap.recycle()
     }
+}
+
+fun resolveCurrentWindowStatusBarTopPx(activity: Activity): Int {
+    val insets = ViewCompat.getRootWindowInsets(activity.window.decorView) ?: return 0
+    if (!insets.isVisible(WindowInsetsCompat.Type.statusBars())) return 0
+    return insets.getInsets(WindowInsetsCompat.Type.statusBars()).top.coerceAtLeast(0)
 }
 
 suspend fun captureCurrentAppWindow(activity: Activity): Bitmap? = withContext(Dispatchers.Main.immediate) {
@@ -195,7 +223,7 @@ fun shareAppScreenshot(context: Context, uri: Uri): Boolean {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         }
-        val chooser = Intent.createChooser(shareIntent, "分享截图").apply {
+        val chooser = Intent.createChooser(shareIntent, context.getString(R.string.w15_scr_share_chooser)).apply {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             if (context !is Activity) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

@@ -3,6 +3,7 @@ package com.android.purebilibili.feature.dynamic
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.android.purebilibili.core.store.SettingsManager
+import com.android.purebilibili.core.ui.AppContentWidthTokens
 import com.android.purebilibili.core.util.FormatUtils
 import kotlin.math.roundToInt
 
@@ -11,7 +12,7 @@ internal enum class DynamicVideoCardLayoutMode {
     HORIZONTAL
 }
 
-internal fun resolveDynamicFeedMaxWidth(): Dp = 480.dp
+internal fun resolveDynamicFeedMaxWidth(): Dp = AppContentWidthTokens.DynamicDetailMaxWidth
 
 internal fun resolveDynamicTimelineMaxWidth(): Dp = 1840.dp
 
@@ -69,8 +70,6 @@ internal fun resolveDynamicSidebarWidth(isExpanded: Boolean): Dp {
 
 internal fun shouldShowDynamicUserLiveBadge(isLive: Boolean): Boolean = isLive
 
-internal fun resolveDynamicUserLiveBadgeLabel(): String = "直播"
-
 internal fun resolveDynamicCardOuterPadding(): Dp = 0.dp
 
 internal fun resolveDynamicCardContentPadding(): Dp = 12.dp
@@ -79,21 +78,12 @@ internal fun resolveDynamicActionButtonSlotWeight(): Float = 1f
 
 internal fun resolveDynamicActionButtonSpacing(): Dp = 8.dp
 
-internal fun resolveDynamicActionButtonText(
-    label: String,
+internal fun resolveDynamicActionButtonCountText(
     count: Int,
-    slotWidthDp: Int? = null
+    statFormatter: (Long) -> String = FormatUtils::formatStat,
 ): String? {
-    val countText = if (count > 0) formatDynamicActionCount(count) else null
-    return when (label) {
-        "评论" -> countText ?: label
-        "转发" -> listOfNotNull(label, countText).joinToString(separator = " ")
-        "点赞" -> countText ?: label
-        else -> countText ?: label
-    }
+    return if (count > 0) statFormatter(count.toLong()) else null
 }
-
-private fun formatDynamicActionCount(count: Int): String = FormatUtils.formatStat(count.toLong())
 
 internal const val DYNAMIC_SIDEBAR_MAX_CASCADE_ITEMS = 8
 internal const val DYNAMIC_SIDEBAR_AVATAR_PREFETCH_COUNT = 6
@@ -102,11 +92,12 @@ internal const val DYNAMIC_SIDEBAR_PREFETCH_SCROLLING_COUNT = 15
 internal const val DYNAMIC_SIDEBAR_FLING_VELOCITY_MULTIPLIER = 0.70f
 
 internal fun shouldAnimateSidebarItemCascade(
-    index: Int,
-    hasScrolled: Boolean,
-    initialEntranceActive: Boolean
+    @Suppress("UNUSED_PARAMETER") index: Int,
+    @Suppress("UNUSED_PARAMETER") hasScrolled: Boolean,
+    @Suppress("UNUSED_PARAMETER") initialEntranceActive: Boolean
 ): Boolean {
-    return initialEntranceActive && !hasScrolled && index < DYNAMIC_SIDEBAR_MAX_CASCADE_ITEMS
+    // 首次进入动态侧边栏直接呈现后台排好序的结果，不再播放瀑布/排序入场动画。
+    return false
 }
 
 internal fun resolveDynamicSidebarBeyondBoundsItemCount(

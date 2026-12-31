@@ -21,7 +21,7 @@ internal fun reduceVideoDetailPreScroll(
     inlinePortraitScrollEnabled: Boolean,
     isPortraitFullscreen: Boolean,
     layoutAlreadyCollapsed: Boolean = false,
-    minUpdateDeltaPx: Float = 0.75f
+    minUpdateDeltaPx: Float = 0.75f,
 ): VideoDetailScrollUpdate? {
     if (!inlinePortraitScrollEnabled || isPortraitFullscreen) return null
     if (layoutAlreadyCollapsed) return null
@@ -102,4 +102,20 @@ private fun reduceVideoDetailScrollOffset(
         nextOffsetPx = nextOffset,
         consumedDeltaPx = consumedDelta
     )
+}
+
+/** Only settle partial travel. A fling at either endpoint belongs to the list. */
+internal fun playerCollapseSettleTarget(
+    offsetPx: Float,
+    rangePx: Float,
+    velocityPxPerSecond: Float,
+    flingThresholdPxPerSecond: Float,
+): Float? {
+    if (rangePx <= 0f || offsetPx >= 0f || offsetPx <= -rangePx) return null
+    return when {
+        velocityPxPerSecond <= -flingThresholdPxPerSecond -> -rangePx
+        velocityPxPerSecond >= flingThresholdPxPerSecond -> 0f
+        offsetPx <= -rangePx / 2f -> -rangePx
+        else -> 0f
+    }
 }

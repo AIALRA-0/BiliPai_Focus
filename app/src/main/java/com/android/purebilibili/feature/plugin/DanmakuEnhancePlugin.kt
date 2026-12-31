@@ -11,10 +11,16 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.MaterialTheme
-import com.android.purebilibili.core.ui.components.AppOutlinedTextField
-import com.android.purebilibili.core.ui.components.AppSwitch
+import com.android.purebilibili.core.ui.AppAlertDialog
+import com.android.purebilibili.core.ui.AppDialogAction
+import com.android.purebilibili.core.ui.components.AppPreference
+import com.android.purebilibili.core.ui.components.AppSwitchPreference
 import com.android.purebilibili.core.ui.components.AppText
+import com.android.purebilibili.core.ui.components.AppTextField
+import com.android.purebilibili.feature.settings.SettingsIconRole
+import com.android.purebilibili.feature.settings.rememberSettingsSemanticIcon
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -36,6 +42,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
 
 private const val TAG = "DanmakuEnhancePlugin"
 
@@ -49,10 +58,10 @@ private const val TAG = "DanmakuEnhancePlugin"
 class DanmakuEnhancePlugin : BuiltinPlugin, DanmakuPluginApi {
 
     override val id = BuiltinPluginIds.DANMAKU_ENHANCE
-    override val name = "弹幕增强"
-    override val description = "关键词屏蔽、按用户ID屏蔽、同传弹幕高亮"
+    override val name: String get() = localizedString(R.string.w15_dm_plugin_name, "弹幕增强")
+    override val description: String get() = localizedString(R.string.w15_dm_plugin_desc, "关键词屏蔽、按用户ID屏蔽、同传弹幕高亮")
     override val version = "1.1.1"
-    override val author = "BiliPai项目组"
+    override val author: String get() = localizedString(R.string.w15_author_bilipai, "BiliPai项目组")
     override val icon: ImageVector = Icons.Outlined.ChatBubble
     override val capabilityManifest: PluginCapabilityManifest = PluginCapabilityManifest(
         pluginId = id,
@@ -69,18 +78,15 @@ class DanmakuEnhancePlugin : BuiltinPlugin, DanmakuPluginApi {
 
     private var config: DanmakuEnhanceConfig = DanmakuEnhanceConfig()
     private var filteredCount = 0
-    private var blockedKeywordsCache: List<String> = splitKeywords(config.blockedKeywords)
     private var blockedUsersCache: List<String> = splitKeywords(config.blockedUserIds)
     private var highlightKeywordsCache: List<String> = splitKeywords(config.highlightKeywords)
 
     private suspend fun loadConfig(context: Context) {
-        val jsonStr = PluginStore.getConfigJson(context, id)
-        if (jsonStr != null) {
-            try {
-                config = Json.decodeFromString<DanmakuEnhanceConfig>(jsonStr)
-            } catch (e: Exception) {
-                Logger.e(TAG, "Failed to decode config", e)
-            }
+        PluginStore.getConfigJson(context, id)?.let { config = Json.decodeFromString<DanmakuEnhanceConfig>(it) }
+        com.android.purebilibili.core.store.ContentFilterRules.migrateDanmakuKeywords(context, splitKeywords(config.blockedKeywords))
+        if (config.blockedKeywords.isNotEmpty()) {
+            config = config.copy(blockedKeywords = "")
+            PluginStore.setConfigJson(context, id, Json.encodeToString(config))
         }
         refreshKeywordCache()
     }
@@ -93,7 +99,6 @@ class DanmakuEnhancePlugin : BuiltinPlugin, DanmakuPluginApi {
     }
 
     private fun refreshKeywordCache() {
-        blockedKeywordsCache = splitKeywords(config.blockedKeywords)
         blockedUsersCache = splitKeywords(config.blockedUserIds)
         highlightKeywordsCache = splitKeywords(config.highlightKeywords)
     }
@@ -109,6 +114,9 @@ class DanmakuEnhancePlugin : BuiltinPlugin, DanmakuPluginApi {
         config = newConfig
         refreshKeywordCache()
         PluginStore.setConfigJson(context, id, Json.encodeToString(config))
+        com.android.purebilibili.core.store.ContentFilterRules.setDanmakuFilteringEnabled(
+            PluginManager.isEnabled(id) && config.enableFilter
+        )
         PluginManager.notifyDanmakuPluginsUpdated()
     }
 
@@ -127,27 +135,19 @@ class DanmakuEnhancePlugin : BuiltinPlugin, DanmakuPluginApi {
 
     override suspend fun onEnable() {
         filteredCount = 0
-        try {
-            loadConfig(PluginManager.getContext())
-        } catch (e: Exception) {
-            Logger.w(TAG, "Load danmaku plugin config failed on enable: ${e.message}")
-        }
+        loadConfig(PluginManager.getContext())
+        com.android.purebilibili.core.store.ContentFilterRules.setDanmakuFilteringEnabled(config.enableFilter)
         Logger.d(TAG, " 弹幕增强已启用")
     }
 
     override suspend fun onDisable() {
+        com.android.purebilibili.core.store.ContentFilterRules.setDanmakuFilteringEnabled(false)
         Logger.d(TAG, "🔴 弹幕增强已禁用，本次过滤了 $filteredCount 条弹幕")
         filteredCount = 0
     }
 
     override fun filterDanmaku(danmaku: DanmakuItem): DanmakuItem? {
         if (!config.enableFilter) return danmaku
-
-        if (blockedKeywordsCache.any { danmaku.content.contains(it, ignoreCase = true) }) {
-            filteredCount++
-            emitFilterHint()
-            return null
-        }
 
         if (isUserBlocked(danmaku.userId)) {
             filteredCount++
@@ -179,16 +179,16 @@ class DanmakuEnhancePlugin : BuiltinPlugin, DanmakuPluginApi {
         val scope = rememberCoroutineScope()
         var enableFilter by remember { mutableStateOf(config.enableFilter) }
         var enableHighlight by remember { mutableStateOf(config.enableHighlight) }
-        var blockedKeywords by remember { mutableStateOf(config.blockedKeywords) }
         var blockedUserIds by remember { mutableStateOf(config.blockedUserIds) }
         var highlightKeywords by remember { mutableStateOf(config.highlightKeywords) }
+        var blockedUserIdsDraft by rememberSaveable { mutableStateOf<String?>(null) }
+        var highlightKeywordsDraft by rememberSaveable { mutableStateOf<String?>(null) }
 
         // 加载配置
         LaunchedEffect(Unit) {
             loadConfig(context)
             enableFilter = config.enableFilter
             enableHighlight = config.enableHighlight
-            blockedKeywords = config.blockedKeywords
             blockedUserIds = config.blockedUserIds
             highlightKeywords = config.highlightKeywords
         }
@@ -200,101 +200,113 @@ class DanmakuEnhancePlugin : BuiltinPlugin, DanmakuPluginApi {
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // 启用屏蔽
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    AppText("启用关键词屏蔽", style = MaterialTheme.typography.bodyLarge)
-                }
-                AppSwitch(
-                    checked = enableFilter,
-                    onCheckedChange = { newValue ->
-                        enableFilter = newValue
-                        scope.launch {
-                            persistConfig(context, config.copy(enableFilter = newValue))
-                        }
-                    },
-                )
-            }
+            AppSwitchPreference(
+                icon = rememberSettingsSemanticIcon(SettingsIconRole.COMMENT_BLOCKED_KEYWORDS),
+                title = stringResource(R.string.w15_dm_enable_kw_block),
+                checked = enableFilter,
+                onCheckedChange = { newValue ->
+                    enableFilter = newValue
+                    scope.launch {
+                        persistConfig(context, config.copy(enableFilter = newValue))
+                    }
+                },
+            )
 
             // 屏蔽关键词输入
             if (enableFilter) {
-                AppOutlinedTextField(
-                    value = blockedKeywords,
-                    onValueChange = { newValue ->
-                        blockedKeywords = newValue
-                        scope.launch {
-                            persistConfig(context, config.copy(blockedKeywords = newValue))
-                        }
-                    },
-                    label = { AppText("屏蔽关键词") },
-                    placeholder = { AppText("用逗号分隔，如：剧透,前方高能") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = false,
-                    maxLines = 3
-                )
-
+                SharedContentFilterPreferences()
                 Spacer(modifier = Modifier.height(8.dp))
 
-                AppOutlinedTextField(
-                    value = blockedUserIds,
-                    onValueChange = { newValue ->
-                        blockedUserIds = newValue
-                        scope.launch {
-                            persistConfig(context, config.copy(blockedUserIds = newValue))
-                        }
-                    },
-                    label = { AppText("屏蔽用户 ID/哈希") },
-                    placeholder = { AppText("用逗号分隔，如：abc123,7f9d...,123456") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = false,
-                    maxLines = 3
+                AppPreference(
+                    icon = rememberSettingsSemanticIcon(SettingsIconRole.BLOCKED_LIST),
+                    title = stringResource(R.string.w15_dm_block_uids_label),
+                    subtitle = stringResource(R.string.w15_dm_block_uids_hint),
+                    value = blockedUserIds.split(',').map(String::trim).filter(String::isNotEmpty).distinct().size
+                        .let { stringResource(R.string.w15_ad_count_items_fmt, it) },
+                    onClick = { blockedUserIdsDraft = blockedUserIds },
                 )
+                blockedUserIdsDraft?.let { draft ->
+                    AppAlertDialog(
+                        onDismissRequest = { blockedUserIdsDraft = null },
+                        title = { AppText(stringResource(R.string.w15_dm_block_uids_label)) },
+                        text = {
+                            AppTextField(
+                                value = draft,
+                                onValueChange = { blockedUserIdsDraft = it },
+                                label = stringResource(R.string.w15_dm_block_uids_label),
+                                singleLine = false,
+                                minLines = 3,
+                                maxLines = 8,
+                            )
+                        },
+                        confirmButton = {
+                            AppDialogAction(onClick = {
+                                val next = blockedUserIdsDraft.orEmpty()
+                                blockedUserIdsDraft = null
+                                blockedUserIds = next
+                                scope.launch { persistConfig(context, config.copy(blockedUserIds = next)) }
+                            }) { AppText(stringResource(R.string.w15_save)) }
+                        },
+                        dismissButton = {
+                            AppDialogAction(onClick = { blockedUserIdsDraft = null }) { AppText(stringResource(R.string.w15_cancel)) }
+                        },
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
 
             // 启用高亮
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    AppText("启用同传高亮", style = MaterialTheme.typography.bodyLarge)
-                    AppText(
-                        "高亮显示同传/翻译弹幕",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AppContentColors.secondaryText()
-                    )
-                }
-                AppSwitch(
-                    checked = enableHighlight,
-                    onCheckedChange = { newValue ->
-                        enableHighlight = newValue
-                        scope.launch {
-                            persistConfig(context, config.copy(enableHighlight = newValue))
-                        }
-                    },
-                )
-            }
+            AppSwitchPreference(
+                icon = rememberSettingsSemanticIcon(SettingsIconRole.DYNAMIC_PREVIEW_TEXT),
+                title = stringResource(R.string.w15_dm_enable_translator_hl),
+                subtitle = stringResource(R.string.w15_dm_enable_translator_hl_sub),
+                checked = enableHighlight,
+                onCheckedChange = { newValue ->
+                    enableHighlight = newValue
+                    scope.launch {
+                        persistConfig(context, config.copy(enableHighlight = newValue))
+                    }
+                },
+            )
 
             // 高亮关键词输入
             if (enableHighlight) {
-                AppOutlinedTextField(
-                    value = highlightKeywords,
-                    onValueChange = { newValue ->
-                        highlightKeywords = newValue
-                        scope.launch {
-                            persistConfig(context, config.copy(highlightKeywords = newValue))
-                        }
-                    },
-                    label = { AppText("高亮关键词") },
-                    placeholder = { AppText("用逗号分隔，如：【,】,同传") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = false,
-                    maxLines = 3
+                AppPreference(
+                    icon = rememberSettingsSemanticIcon(SettingsIconRole.BUILD_SOURCE),
+                    title = stringResource(R.string.w15_dm_hl_kw_label),
+                    subtitle = stringResource(R.string.w15_dm_hl_kw_hint),
+                    value = highlightKeywords.split(',').map(String::trim).filter(String::isNotEmpty).distinct().size
+                        .let { stringResource(R.string.w15_ad_count_items_fmt, it) },
+                    onClick = { highlightKeywordsDraft = highlightKeywords },
                 )
+                highlightKeywordsDraft?.let { draft ->
+                    AppAlertDialog(
+                        onDismissRequest = { highlightKeywordsDraft = null },
+                        title = { AppText(stringResource(R.string.w15_dm_hl_kw_label)) },
+                        text = {
+                            AppTextField(
+                                value = draft,
+                                onValueChange = { highlightKeywordsDraft = it },
+                                label = stringResource(R.string.w15_dm_hl_kw_label),
+                                singleLine = false,
+                                minLines = 3,
+                                maxLines = 8,
+                            )
+                        },
+                        confirmButton = {
+                            AppDialogAction(onClick = {
+                                val next = highlightKeywordsDraft.orEmpty()
+                                highlightKeywordsDraft = null
+                                highlightKeywords = next
+                                scope.launch { persistConfig(context, config.copy(highlightKeywords = next)) }
+                            }) { AppText(stringResource(R.string.w15_save)) }
+                        },
+                        dismissButton = {
+                            AppDialogAction(onClick = { highlightKeywordsDraft = null }) { AppText(stringResource(R.string.w15_cancel)) }
+                        },
+                    )
+                }
             }
         }
     }

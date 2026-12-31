@@ -19,9 +19,37 @@ class DataManagerTimelineTest {
     }
 
     @Test
+    fun `local send survives composer pause and a forward clock correction once`() {
+        val data = DataManager(DanmakuConfig(), clockMs = { 0L })
+        val next = text(2_000)
+        val local = text(1_000)
+        data.setData(listOf(next))
+        data.onPlay(1_000)
+        data.onPause()
+        data.addFakeData(local)
+        assertTrue(data.queryDanmaku().isEmpty())
+        data.synchronizePlayTime(1_200)
+        data.onPlay(1_200)
+        assertEquals(listOf(local), data.queryDanmaku().toList())
+        assertTrue(data.queryDanmaku().isEmpty())
+        assertEquals(800L, data.nextDanmakuShowAfter(false))
+    }
+
+    @Test
+    fun `timeline rebuilt before first frame delivers cached send without queued duplicate`() {
+        val data = DataManager(DanmakuConfig(), clockMs = { 0L })
+        val local = text(1_000)
+        data.addFakeData(local)
+        data.setData(listOf(local))
+        data.onPlay(1_000)
+        assertEquals(listOf(local), data.queryDanmaku().toList())
+        assertTrue(data.queryDanmaku().isEmpty())
+    }
+
+    @Test
     fun `mask refresh neither replays text nor changes its next due time`() {
         var clock = 0L
-        val data = DataManager(DanmakuConfig()) { clock }
+        val data = DataManager(DanmakuConfig(), clockMs = { clock })
         val first = text(100)
         val next = text(200)
         data.setData(listOf(first, next))
@@ -43,7 +71,7 @@ class DataManagerTimelineTest {
 
     @Test
     fun `backward seek restores current mask and correct ordinary cursor`() {
-        val data = DataManager(DanmakuConfig()) { 0L }
+        val data = DataManager(DanmakuConfig(), clockMs = { 0L })
         val early = text(100)
         val late = text(500)
         val currentMask = mask(50, 250)
@@ -57,7 +85,7 @@ class DataManagerTimelineTest {
 
     @Test
     fun `soft correction skips forward without replaying consumed ordinary data`() {
-        val data = DataManager(DanmakuConfig()) { 0L }
+        val data = DataManager(DanmakuConfig(), clockMs = { 0L })
         val first = text(100)
         val next = text(200)
         data.setData(listOf(first, next))
@@ -71,7 +99,7 @@ class DataManagerTimelineTest {
     @Test
     fun `future append is consumed once and masked history can be trimmed`() {
         var clock = 0L
-        val data = DataManager(DanmakuConfig()) { clock }
+        val data = DataManager(DanmakuConfig(), clockMs = { clock })
         val first = text(10)
         val next = text(20)
         data.setData(listOf(first, mask(0, 15)))
@@ -90,7 +118,7 @@ class DataManagerTimelineTest {
     fun `speed changes between frames preserve elapsed media time and due items`() {
         var clock = 0L
         val config = DanmakuConfig()
-        val data = DataManager(config) { clock }
+        val data = DataManager(config, clockMs = { clock })
         val first = text(1_000)
         val next = text(3_000)
         data.setData(listOf(first, next))
@@ -121,7 +149,7 @@ class DataManagerTimelineTest {
     fun `rapid speed toggles without draws do not accumulate clock lag`() {
         var clock = 0L
         val config = DanmakuConfig()
-        val data = DataManager(config) { clock }
+        val data = DataManager(config, clockMs = { clock })
         data.onPlay(10_000)
         repeat(10) {
             clock += 100
@@ -138,7 +166,7 @@ class DataManagerTimelineTest {
     fun `paused speed changes retain the position at pause until resumed`() {
         var clock = 0L
         val config = DanmakuConfig()
-        val data = DataManager(config) { clock }
+        val data = DataManager(config, clockMs = { clock })
         data.onPlay(1_000)
         clock = 500
         data.onPause()
@@ -158,7 +186,7 @@ class DataManagerTimelineTest {
         var clock = 0L
         var mediaPosition = 1_000L
         val config = DanmakuConfig()
-        val data = DataManager(config) { clock }
+        val data = DataManager(config, clockMs = { clock })
         val next = text(2_000)
         data.setData(listOf(next))
         data.setPlaybackPositionProvider { mediaPosition }
@@ -189,7 +217,7 @@ class DataManagerTimelineTest {
         var clock = 0L
         var mediaPosition = 1_000L
         val config = DanmakuConfig().apply { common.playSpeed = 200 }
-        val data = DataManager(config) { clock }
+        val data = DataManager(config, clockMs = { clock })
         val first = text(1_000)
         val next = text(2_000)
         data.setData(listOf(first, next))
@@ -206,5 +234,49 @@ class DataManagerTimelineTest {
         data.setPlaybackPositionProvider { 2_200L }
         assertEquals(2_200L, data.queryPlayTime())
         assertTrue(data.queryDanmaku().isEmpty())
+    }
+
+    @Test
+    fun `background render thread extrapolates from main-thread anchor without invoking position provider`() {
+        var clock = 0L
+        var mediaPosition = 1_000L
+        var onMainThread = true
+        var providerReads = 0
+        val config = DanmakuConfig().apply { common.playSpeed = 200 }
+        val data = DataManager(
+            mConfig = config,
+            clockMs = { clock },
+            canQueryPositionProviderOnCurrentThread = { onMainThread },
+        )
+        val first = text(1_000)
+        val second = text(1_400)
+        val third = text(2_000)
+        data.setData(listOf(first, second, third))
+        data.setPlaybackPositionProvider {
+            providerReads++
+            mediaPosition
+        }
+        data.onPlay(mediaPosition)
+        val readsAfterStart = providerReads
+
+        // 模拟独立弹幕渲染线程逐帧查询：绝不跨线程调用 provider，而是按锚点与倍速外推。
+        onMainThread = false
+        clock = 200
+        assertEquals(1_400L, data.queryPlayTime())
+        assertEquals(readsAfterStart, providerReads)
+        assertEquals(listOf(first, second), data.queryDanmaku().toList())
+
+        // 主线程周期性校准锚点后，后台线程基于新锚点继续平滑外推且不重放已消费弹幕。
+        onMainThread = true
+        clock = 500
+        mediaPosition = 1_800L
+        data.refreshPlaybackAnchorFromProvider()
+        assertEquals(readsAfterStart + 1, providerReads)
+
+        onMainThread = false
+        clock = 600
+        assertEquals(2_000L, data.queryPlayTime())
+        assertEquals(readsAfterStart + 1, providerReads)
+        assertEquals(listOf(third), data.queryDanmaku().toList())
     }
 }

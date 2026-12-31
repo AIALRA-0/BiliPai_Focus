@@ -8,6 +8,7 @@ import com.android.purebilibili.core.ui.components.AppText
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.TextAutoSize
 import com.android.purebilibili.core.ui.components.AppLazyVerticalGrid as LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.*
 import com.android.purebilibili.core.ui.AppShapes
@@ -25,7 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.data.model.response.BangumiItem
 import com.android.purebilibili.data.model.response.BangumiSearchItem
@@ -33,6 +34,8 @@ import com.android.purebilibili.core.ui.AdaptiveLoadingIndicator
 import com.android.purebilibili.core.ui.components.AppSurface
 import com.android.purebilibili.core.ui.components.AppTextButton
 import com.android.purebilibili.feature.bangumi.resolveBangumiCoverBadgeColors
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 /**
  * 番剧卡片组件 - 用于列表/网格显示
@@ -55,7 +58,8 @@ fun BangumiCard(
                 .aspectRatio(0.75f)  // 3:4 比例
                 .clip(AppShapes.container(ContainerLevel.Chip))
         ) {
-            AsyncImage(
+            PageAwareAsyncImage(
+                dimInDarkTheme = true,
                 model = FormatUtils.fixImageUrl(item.cover),
                 contentDescription = item.title,
                 modifier = Modifier.fillMaxSize(),
@@ -148,7 +152,8 @@ fun BangumiSearchCard(
                 .aspectRatio(0.75f)
                 .clip(AppShapes.container(ContainerLevel.Chip))
         ) {
-            AsyncImage(
+            PageAwareAsyncImage(
+                dimInDarkTheme = true,
                 model = FormatUtils.fixImageUrl(item.cover),
                 contentDescription = item.title,
                 modifier = Modifier.fillMaxSize(),
@@ -200,7 +205,7 @@ fun BangumiSearchCard(
                             fontWeight = FontWeight.Bold
                         )
                         AppText(
-                            text = " · ${score.userCount}人评分",
+                            text = stringResource(R.string.w12_pgm_list_score_users_fmt, score.userCount.toString()),
                             color = AppContentColors.secondaryText(),
                             style = MaterialTheme.typography.labelSmall
                         )
@@ -241,7 +246,8 @@ fun BangumiSearchCardGrid(
                 .aspectRatio(0.75f)
                 .clip(AppShapes.container(ContainerLevel.Chip))
         ) {
-            AsyncImage(
+            PageAwareAsyncImage(
+                dimInDarkTheme = true,
                 model = FormatUtils.fixImageUrl(item.cover),
                 contentDescription = item.title,
                 modifier = Modifier.fillMaxSize(),
@@ -315,7 +321,7 @@ fun BangumiSearchCardGrid(
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
             ) {
                 AppText(
-                    text = item.buttonText.ifBlank { "播匹配分集" },
+                    text = item.buttonText.ifBlank { stringResource(R.string.w12_pgm_play_matched_ep) },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelSmall
@@ -332,7 +338,8 @@ fun BangumiSearchCardGrid(
 fun BangumiBadge(
     text: String,
     modifier: Modifier = Modifier,
-    containerColor: Color = AppContentColors.accent()
+    containerColor: Color = AppContentColors.accent(),
+    singleLine: Boolean = false,
 ) {
     val brandColors = when (text.trim()) {
         "限免", "免费" -> com.android.purebilibili.feature.bangumi.bangumiBrandBadgeColors(text)
@@ -358,11 +365,23 @@ fun BangumiBadge(
         color = brandColors?.backgroundColor ?: badgeColors.containerColor,
         shape = AppShapes.container(ContainerLevel.Tag)
     ) {
+        val labelStyle = MaterialTheme.typography.labelSmall
         AppText(
             text = text,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
             color = brandColors?.contentColor ?: badgeColors.contentColor,
-            style = MaterialTheme.typography.labelSmall
+            style = labelStyle,
+            autoSize = if (singleLine) {
+                TextAutoSize.StepBased(
+                    minFontSize = labelStyle.fontSize * 0.85f,
+                    maxFontSize = labelStyle.fontSize,
+                )
+            } else {
+                null
+            },
+            softWrap = !singleLine,
+            maxLines = if (singleLine) 1 else Int.MAX_VALUE,
+            overflow = if (singleLine) TextOverflow.Ellipsis else TextOverflow.Clip,
         )
     }
 }
@@ -402,7 +421,7 @@ fun BangumiGrid(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = modifier.fillMaxSize()
     ) {
-        items(items, key = { it.seasonId }) { item ->
+        items(items, key = { it.seasonId }, contentType = { "bangumi_poster" }) { item ->
             BangumiCard(
                 item = item,
                 onClick = { onItemClick(item) }

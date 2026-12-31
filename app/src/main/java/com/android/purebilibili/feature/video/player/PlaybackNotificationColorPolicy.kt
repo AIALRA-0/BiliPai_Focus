@@ -47,33 +47,60 @@ internal fun resolvePlaybackNotificationAccentColor(
             preserveGeneratedPalette = true,
         ).material.primary
     }
-    val generatedAccent = if (settings.md3ColorSource == Md3ColorSource.WALLPAPER_RETONED) {
+    if (settings.md3ColorSource == Md3ColorSource.WALLPAPER_RETONED) {
+        val amoled = darkTheme &&
+            settings.darkThemeStyle == com.android.purebilibili.feature.settings.DarkThemeStyle.AMOLED
         val scheme = createBiliPaiStyleColorScheme(
             seedColor = seed,
             darkTheme = darkTheme,
-            amoledDarkTheme = settings.darkThemeStyle == com.android.purebilibili.feature.settings.DarkThemeStyle.AMOLED,
+            amoledDarkTheme = amoled,
             paletteStyle = settings.colorStyle,
             colorSpec = settings.colorSpec,
             uiStyle = settings.uiStyle,
             colorContrast = settings.colorContrast,
         )
-        com.android.purebilibili.core.theme.resolveAppThemeEndpointPalette(
+        return com.android.purebilibili.core.theme.resolveAppThemeEndpointPalette(
             base = scheme,
             uiStyle = settings.uiStyle,
             source = settings.md3ColorSource,
             darkTheme = darkTheme,
-            amoledDarkTheme = settings.darkThemeStyle == com.android.purebilibili.feature.settings.DarkThemeStyle.AMOLED,
+            amoledDarkTheme = amoled,
             wallpaperOverrides = settings.wallpaperPaletteOverrides,
         ).liquidAccent
-    } else wallpaperAccent ?: seed
+    }
     return resolveLiquidControlAccentColor(
         source = settings.md3ColorSource,
         customSeed = seed,
-        generatedAccent = generatedAccent,
+        generatedAccent = wallpaperAccent ?: seed,
         roleOverridesEnabled = settings.themeRoleOverrides.enabled && settings.md3ColorSource == Md3ColorSource.CUSTOM,
         roleControlHex = if (darkTheme) settings.themeRoleOverrides.dark.controlAccentHex
             else settings.themeRoleOverrides.light.controlAccentHex,
     )
+}
+
+/**
+ * Android 11+ (API 30+) 的 MediaStyle 通知由 SystemUI 接管背景与按钮对比度；
+ * 在深色模式下对 MediaStyle 启用 colorized 并传入浅色主色（如 M3 tone 80）
+ * 会让系统将播放按键染成深黑色，在深色通知卡片上看不清。
+ */
+internal fun shouldColorizePlaybackNotification(
+    sdkInt: Int = Build.VERSION.SDK_INT,
+    darkTheme: Boolean,
+): Boolean = sdkInt < Build.VERSION_CODES.R && !darkTheme
+
+internal fun isPlaybackNotificationDarkTheme(
+    context: Context,
+    settings: AppThemeSettings,
+): Boolean {
+    val clock = Calendar.getInstance()
+    val minute = clock.get(Calendar.HOUR_OF_DAY) * 60 + clock.get(Calendar.MINUTE)
+    return resolveThemePreferenceState(
+        themeMode = settings.themeMode,
+        darkThemeStyle = settings.darkThemeStyle,
+        systemInDark = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
+        scheduledDarkTheme = isScheduledDarkTheme(settings.darkThemeSchedule, minute)
+            .takeIf { settings.darkThemeSchedule.enabled },
+    ).useDarkTheme
 }
 
 /** Resolve on notification refresh, including current timezone and scheduled appearance. */

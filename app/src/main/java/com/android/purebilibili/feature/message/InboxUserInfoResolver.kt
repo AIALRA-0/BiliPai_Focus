@@ -1,19 +1,38 @@
 package com.android.purebilibili.feature.message
 
 import com.android.purebilibili.data.model.response.SessionItem
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
-data class UserBasicInfo(val mid: Long, val name: String, val face: String)
+data class UserBasicInfo(
+    val mid: Long,
+    val name: String,
+    val face: String,
+    val hasSpaceProfile: Boolean? = null,
+)
+
+internal fun canOpenChatPeerSpace(
+    sessionType: Int,
+    talkerId: Long,
+    hasSpaceProfile: Boolean?,
+): Boolean = sessionType == 1 && talkerId > 0L && hasSpaceProfile != false
 
 internal object InboxUserInfoResolver {
 
-    fun sessionUserInfo(session: SessionItem): UserBasicInfo? {
+    fun sessionUserInfo(session: SessionItem, profileMid: Long? = null): UserBasicInfo? {
         if (session.session_type != 1 || session.talker_id <= 0L) return null
+        val spaceAvailability = when {
+            profileMid == null -> null
+            profileMid <= 0L -> false
+            else -> null
+        }
         return mergeFetchedUserInfo(
             existing = null,
             fetched = UserBasicInfo(
-                session.talker_id,
-                session.account_info?.name.orEmpty(),
-                session.account_info?.avatarUrl.orEmpty(),
+                mid = session.talker_id,
+                name = session.account_info?.name.orEmpty(),
+                face = session.account_info?.avatarUrl.orEmpty(),
+                hasSpaceProfile = spaceAvailability,
             ),
         )
     }
@@ -25,7 +44,7 @@ internal object InboxUserInfoResolver {
         val sessionName = session.account_info?.name.cleanValue()
         if (sessionName.isNotEmpty()) return sessionName
 
-        return "用户${session.talker_id}"
+        return localizedString(R.string.w14_msg_user_id_fmt, "用户${session.talker_id}", session.talker_id)
     }
 
     fun resolveDisplayAvatar(cached: UserBasicInfo?, session: SessionItem): String {
@@ -68,15 +87,17 @@ internal object InboxUserInfoResolver {
 
         val mergedName = fetched.name.cleanValue().ifEmpty { existing?.name.cleanValue() }
         val mergedFace = normalizeAvatarUrl(fetched.face).ifEmpty { normalizeAvatarUrl(existing?.face) }
+        val mergedHasSpaceProfile = fetched.hasSpaceProfile ?: existing?.hasSpaceProfile
 
-        if (mergedName.isEmpty() && mergedFace.isEmpty()) {
+        if (mergedName.isEmpty() && mergedFace.isEmpty() && mergedHasSpaceProfile == null) {
             return existing
         }
 
         return UserBasicInfo(
             mid = mergedMid,
             name = mergedName,
-            face = mergedFace
+            face = mergedFace,
+            hasSpaceProfile = mergedHasSpaceProfile,
         )
     }
 

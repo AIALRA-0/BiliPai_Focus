@@ -1,6 +1,7 @@
 package com.android.purebilibili.feature.home
 
 import com.android.purebilibili.R
+import com.android.purebilibili.core.util.WindowWidthSizeClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -51,6 +52,26 @@ class HomeTopCategoryPolicyTest {
     }
 
     @Test
+    fun `window width limits displayed tabs without changing the saved order`() {
+        val configuredOrder = listOf("PARTITION", "FOLLOW", "ANIME", "RECOMMEND", "TECH", "POPULAR", "LIVE")
+        val visibleIds = configuredOrder.toSet()
+        val compact = resolveHomeTopTabsForWindow(configuredOrder, visibleIds, false, WindowWidthSizeClass.Compact)
+        val medium = resolveHomeTopTabsForWindow(configuredOrder, visibleIds, false, WindowWidthSizeClass.Medium)
+        val expanded = resolveHomeTopTabsForWindow(configuredOrder, visibleIds, false, WindowWidthSizeClass.Expanded)
+
+        assertEquals(listOf("PARTITION", "FOLLOW", "ANIME", "RECOMMEND", "TECH"), compact.map { it.id })
+        assertEquals(configuredOrder, medium.map { it.id })
+        assertEquals(configuredOrder, expanded.map { it.id })
+    }
+
+    @Test
+    fun `legacy automatic subscription remains reachable in a compact window`() {
+        val defaults = resolveDefaultHomeTopTabIds()
+        val tabs = resolveHomeTopTabsForWindow(defaults, defaults.toSet(), true, WindowWidthSizeClass.Compact)
+        assertEquals(defaults + HOME_TOP_SUBSCRIPTION_TAB_ID, tabs.map { it.id })
+    }
+
+    @Test
     fun `tab index and category mapping should be consistent`() {
         val categories = resolveHomeTopCategories()
         categories.forEachIndexed { index, category ->
@@ -67,7 +88,7 @@ class HomeTopCategoryPolicyTest {
         )
 
         assertEquals(HomeTopTabEntry.Partition, resolveHomeTopTabEntryOrNull(entries, 0))
-        assertEquals(HomeCategory.entries.size, resolveHomeTopTabEntryKey(entries, 0))
+        assertEquals(HOME_TOP_PARTITION_TAB_ID, resolveHomeTopTabEntryKey(entries, 0))
         assertEquals("分区", resolveHomeTopTabEntryLabel(HomeTopTabEntry.Partition))
     }
 

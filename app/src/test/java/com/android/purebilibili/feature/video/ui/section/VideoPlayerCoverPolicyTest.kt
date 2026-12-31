@@ -1,16 +1,25 @@
 package com.android.purebilibili.feature.video.ui.section
 
 import com.android.purebilibili.core.ui.transition.VideoSharedTransitionTargetMode
-import com.android.purebilibili.core.ui.transition.VideoSharedTransitionPlaybackIntent
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class VideoPlayerCoverPolicyTest {
+    @Test
+    fun failedRequestKeepsThePreviewAndOnlyHandsOffToADrawnButtonWhenMissing() {
+        assertTrue(OpeningCoverLoad.Failed.keepPreview(1f))
+        assertFalse(OpeningCoverLoad.Failed.usePlayButtonAsFallback(hasRequest = true, hasPreview = true))
+        assertTrue(OpeningCoverLoad.Failed.usePlayButtonAsFallback(hasRequest = true, hasPreview = false))
+        assertFalse(OpeningCoverLoad.Loading.usePlayButtonAsFallback(hasRequest = true, hasPreview = false))
+        assertTrue(OpeningCoverLoad.Loading.usePlayButtonAsFallback(hasRequest = false, hasPreview = false))
+        assertTrue(OpeningCoverLoad.Decoded.keepPreview(0.99f))
+        assertFalse(OpeningCoverLoad.Decoded.keepPreview(1f))
+        assertFalse(OpeningCoverLoad.Decoded.usePlayButtonAsFallback(hasRequest = true, hasPreview = false))
+    }
+
 
     @Test
     fun firstFrameReveal_usesShortFadeAndStartsHidden() {
@@ -46,21 +55,52 @@ class VideoPlayerCoverPolicyTest {
     }
 
     @Test
-    fun immediatePlaybackCoverBecomesThePlayerUnderlay() {
-        assertEquals(
-            -1f,
-            resolveVideoPlayerCoverLayerZIndex(
-                playbackIntent = VideoSharedTransitionPlaybackIntent.ImmediatePlayback,
+    fun manualStartCoverMovesUnderTheVideoAfterPlayIsRequested() {
+        val waitingForTap = shouldKeepCoverForManualStart(
+            playWhenReady = false,
+            currentPositionMs = 0L,
+            autoPlayEnabled = false,
+        )
+        val waitingForFrame = shouldKeepCoverForManualStart(
+            playWhenReady = true,
+            currentPositionMs = 0L,
+            autoPlayEnabled = false,
+            hasManualStartPlaybackIntent = true,
+        )
+        assertTrue(
+            resolveVideoPlayerCoverLayerZIndex(false, waitingForTap) >
+                resolveVideoPlayerCoverLayerZIndex(false, waitingForFrame),
+        )
+        assertTrue(resolveVideoPlayerCoverLayerZIndex(false, waitingForFrame) < 0f)
+    }
+
+    @Test
+    fun coverWaitingForOutputFrameStaysAbovePlayerViewButBelowControls() {
+        val waitingForOutput = resolveVideoPlayerCoverLayerZIndex(
+            forceCoverDuringReturnAnimation = false,
+            shouldKeepCoverForManualStart = false,
+            outputReadyForCoverReveal = false,
+        )
+        assertEquals(0f, waitingForOutput)
+        assertTrue(
+            waitingForOutput > resolveVideoPlayerCoverLayerZIndex(
                 forceCoverDuringReturnAnimation = false,
                 shouldKeepCoverForManualStart = false,
+                outputReadyForCoverReveal = true,
             ),
         )
-        assertEquals(
-            100f,
-            resolveVideoPlayerCoverLayerZIndex(
-                playbackIntent = VideoSharedTransitionPlaybackIntent.CoverFirst,
+        assertTrue(
+            waitingForOutput < resolveVideoPlayerCoverLayerZIndex(
+                forceCoverDuringReturnAnimation = true,
+                shouldKeepCoverForManualStart = false,
+                outputReadyForCoverReveal = false,
+            ),
+        )
+        assertTrue(
+            waitingForOutput < resolveVideoPlayerCoverLayerZIndex(
                 forceCoverDuringReturnAnimation = false,
                 shouldKeepCoverForManualStart = true,
+                outputReadyForCoverReveal = false,
             ),
         )
     }
@@ -125,6 +165,7 @@ class VideoPlayerCoverPolicyTest {
         assertFalse(reused.hasStartedSmoothReveal)
         assertTrue(
             shouldCommitSmoothCoverReveal(
+                isPlaybackConfirmed = true,
                 isFirstFrameRendered = reused.isFirstFrameRendered,
                 forceCoverDuringReturnAnimation = false,
                 shouldKeepCoverForManualStart = false,
@@ -154,6 +195,21 @@ class VideoPlayerCoverPolicyTest {
         )
         assertFalse(fresh.isFirstFrameRendered)
         assertFalse(fresh.hasStartedSmoothReveal)
+    }
+
+    @Test
+    fun startupPrebufferKeepsCoverUntilPlaybackAndItsFrameAreConfirmed() {
+        fun canReveal(confirmed: Boolean, rendered: Boolean) = shouldCommitSmoothCoverReveal(
+            isPlaybackConfirmed = confirmed,
+            isFirstFrameRendered = rendered,
+            forceCoverDuringReturnAnimation = false,
+            shouldKeepCoverForManualStart = false,
+        )
+
+        assertFalse(canReveal(confirmed = false, rendered = true))
+        // 确认续播位置后，seek 已清掉早先的预缓冲首帧。
+        assertFalse(canReveal(confirmed = true, rendered = false))
+        assertTrue(canReveal(confirmed = true, rendered = true))
     }
 
     @Test
@@ -264,12 +320,6 @@ class VideoPlayerCoverPolicyTest {
                 forceCoverDuringReturnAnimation = false,
                 shouldKeepCoverForManualStart = false,
                 hasStartedSmoothReveal = true,
-            )
-        )
-        assertFalse(
-            shouldEnableCoverImageCrossfade(
-                forceCoverDuringReturnAnimation = false,
-                holdEntryCoverUnderlay = true,
             )
         )
         assertFalse(
@@ -414,21 +464,6 @@ class VideoPlayerCoverPolicyTest {
     }
 
     @Test
-    fun coverRevealPolish_desaturatesDuringBlend_withoutTouchingLuminance() {
-        assertEquals(
-            1.0f,
-            resolveVideoPlayerCoverRevealSaturation(progress = 1f),
-        )
-        val start = resolveVideoPlayerCoverRevealSaturation(progress = 0f)
-        assertTrue(start < 1f && start > 0.8f, "start saturation must be a gentle desaturation, got $start")
-        val mid = resolveVideoPlayerCoverRevealSaturation(progress = 0.5f)
-        assertTrue(mid > start && mid < 1f, "saturation must ramp monotonically, got $mid")
-        // 落定后不挂 colorFilter（封面已被视频完全盖住，零开销）。
-        assertNull(resolveVideoPlayerCoverRevealColorFilter(progress = 1f))
-        assertNotNull(resolveVideoPlayerCoverRevealColorFilter(progress = 0.5f))
-    }
-
-    @Test
     fun autoPlayEnabled_neverUsesManualStartCoverUnderlay() {
         // 自动播放：即便尚未 playWhenReady、进度为 0，也不得进 manual-start 垫封面，
         // 否则会 INVISIBLE surface / 卡住揭开，合集换片或重进详情整页一直封面。
@@ -466,6 +501,19 @@ class VideoPlayerCoverPolicyTest {
                 currentPositionMs = 98_000L,
                 autoPlayEnabled = false,
                 hasManualStartPlaybackIntent = false
+            )
+        )
+    }
+
+    @Test
+    fun pausedPortraitPlaybackDoesNotNeedAnotherManualStartWhenDetailMounts() {
+        assertFalse(
+            shouldKeepCoverForManualStart(
+                playWhenReady = false,
+                currentPositionMs = 98_000L,
+                autoPlayEnabled = false,
+                hasManualStartPlaybackIntent = false,
+                hasPlayedCurrentMedia = true,
             )
         )
     }

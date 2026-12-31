@@ -1,17 +1,14 @@
 package com.android.purebilibili.core.ui.transition
 
-import android.graphics.RenderEffect
-import android.graphics.Shader
 import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RenderEffect as ComposeRenderEffect
-import androidx.compose.ui.graphics.asComposeRenderEffect
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import com.android.purebilibili.core.ui.adaptive.MotionTier
 import com.android.purebilibili.navigation3.BiliPaiNavKey
 import com.android.purebilibili.navigation3.BiliPaiNavRouteTransition
@@ -41,6 +38,28 @@ internal data class PredictiveBackBackgroundState(
 
 internal val LocalPredictiveBackBackgroundState = compositionLocalOf {
     PredictiveBackBackgroundState()
+}
+
+/** 栈顶和返回目标更新只改变 provider 的读取结果，不重建所有导航入口的内容包装。 */
+@Composable
+internal fun rememberPredictiveBackBackgroundState(
+    progressProvider: () -> Float,
+    targetKey: BiliPaiNavKey?,
+    motionTier: MotionTier,
+    isLightBackground: Boolean,
+): PredictiveBackBackgroundState {
+    val progress = rememberUpdatedState(progressProvider)
+    val target = rememberUpdatedState(targetKey)
+    val tier = rememberUpdatedState(motionTier)
+    val light = rememberUpdatedState(isLightBackground)
+    return remember {
+        PredictiveBackBackgroundState(
+            progressProvider = { progress.value() },
+            targetKeyProvider = { target.value },
+            motionTierProvider = { tier.value },
+            isLightBackgroundProvider = { light.value },
+        )
+    }
 }
 
 /**
@@ -138,104 +157,29 @@ internal fun resolvePredictiveBackCommitBlurDurationMs(startProgress: Float): In
         .coerceIn(1, PREDICTIVE_BACK_BACKGROUND_COMMIT_DURATION_MS)
 }
 
-private class PredictiveBackBlurFrameCache {
-    private var lastProgress = Float.NaN
-    private var lastMotionTier: MotionTier? = null
-    private var lastIsLightBackground: Boolean? = null
-    private var cached = PredictiveBackBlurFrame(blurRadiusPx = 0f)
-
-    fun resolve(
-        progress: Float,
-        motionTier: MotionTier,
-        isLightBackground: Boolean,
-    ): PredictiveBackBlurFrame {
-        if (
-            progress != lastProgress ||
-            motionTier != lastMotionTier ||
-            isLightBackground != lastIsLightBackground
-        ) {
-            lastProgress = progress
-            lastMotionTier = motionTier
-            lastIsLightBackground = isLightBackground
-            cached = resolvePredictiveBackBlurFrame(
-                progress = progress,
-                motionTier = motionTier,
-                isLightBackground = isLightBackground,
-            )
-        }
-        return cached
-    }
-}
-
-/** Reuses the platform blur when quantized gesture progress keeps the same radius. */
-internal class RadiusKeyedBlurEffectCache<T : Any> {
-    private var lastBlurRadiusPx = Float.NaN
-    private var cachedEffect: T? = null
-
-    fun resolve(radiusPx: Float, createEffect: (Float) -> T): T? {
-        if (radiusPx <= 0.01f) {
-            clear()
-            return null
-        }
-        if (radiusPx != lastBlurRadiusPx) {
-            lastBlurRadiusPx = radiusPx
-            cachedEffect = createEffect(radiusPx)
-        }
-        return cachedEffect
-    }
-
-    fun clear() {
-        lastBlurRadiusPx = Float.NaN
-        cachedEffect = null
-    }
-}
-
-/** One-entry cache: radius is quantized, and transitions only need the current effect. */
-internal class PredictiveBackBlurRenderEffectCache {
-    private val cache = RadiusKeyedBlurEffectCache<ComposeRenderEffect>()
-
-    fun resolve(radiusPx: Float): ComposeRenderEffect? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-            cache.clear()
-            return null
-        }
-        return cache.resolve(radiusPx) { radius ->
-            RenderEffect.createBlurEffect(
-                radius,
-                radius,
-                Shader.TileMode.CLAMP,
-            ).asComposeRenderEffect()
-        }
-    }
-}
-
 @Composable
 internal fun Modifier.predictiveBackBackgroundEffect(
     progressProvider: () -> Float,
     motionTierProvider: () -> MotionTier = { MotionTier.Normal },
     isLightBackgroundProvider: () -> Boolean = { false },
 ): Modifier {
-    // 手势期间反复重组时，保留同一半径对应的模糊对象，避免逐帧创建。
-    val frameCache = remember { PredictiveBackBlurFrameCache() }
-    val effectCache = remember { BlurRenderEffectCache() }
-    return graphicsLayer {
-        val frame = frameCache.resolve(
-            progressProvider(),
-            motionTierProvider(),
-            isLightBackgroundProvider(),
-        )
-        renderEffect = effectCache.resolve(frame.blurRadiusPx)
-    }.drawWithContent {
+    val density = LocalDensity.current.density
+    return drawWithContent {
         drawContent()
-        val frame = frameCache.resolve(
-            progressProvider(),
-            motionTierProvider(),
-            isLightBackgroundProvider(),
-        )
-        if (frame.separationTintAlpha > 0.001f) {
-            val tintColor = if (frame.useLightSeparationTint) Color.White else Color.Black
-            drawRect(tintColor.copy(alpha = frame.separationTintAlpha))
+        val light = isLightBackgroundProvider()
+        val tintAlpha = resolvePredictiveBackSeparationTintAlpha(progressProvider(), light)
+        if (tintAlpha > 0.001f) {
+            val tintColor = if (light) Color.White else Color.Black
+            drawRect(tintColor.copy(alpha = tintAlpha))
         }
+    }.navigationBlurBlend(freezeOpaqueSource = true) {
+        resolveQuantizedNavigationBlurBlendFrame(
+            progress = progressProvider(),
+            density = density,
+            motionTier = motionTierProvider(),
+            isLightBackground = isLightBackgroundProvider(),
+            fineRadiusSteps = true,
+        )
     }
 }
 

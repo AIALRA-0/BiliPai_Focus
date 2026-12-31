@@ -1,6 +1,7 @@
 package com.android.purebilibili.feature.profile
 
 import androidx.compose.ui.graphics.Color
+import com.android.purebilibili.core.ui.wallpaper.WallpaperLuminanceBand
 
 data class ProfileHeroChrome(
     val textColor: Color,
@@ -94,3 +95,26 @@ fun resolveProfileContentChrome(
 fun resolveProfileContentUsesOpaqueSurface(hasWallpaper: Boolean): Boolean = true
 
 fun resolveProfileHeroUsesWallpaperBackground(hasWallpaper: Boolean): Boolean = hasWallpaper
+
+/** 大屏分栏左侧仅有头像与昵称落在头图上，其下方的 UID、统计与操作区落在普通页面底色上。 */
+fun resolveProfileTabletHeaderSurfaceChrome(
+    isDarkTheme: Boolean,
+    onSurfaceColor: Color,
+    onSurfaceVariantColor: Color,
+): ProfileHeroChrome = resolveProfileHeroChrome(
+    hasWallpaper = false,
+    isDarkTheme = isDarkTheme,
+    onSurfaceColor = onSurfaceColor,
+    onSurfaceVariantColor = onSurfaceVariantColor,
+)
+
+/** 头图顶部偏亮时白字会消失，改用深色；亮度未知返回 null。 */
+fun resolveProfileBannerTopBarContentColor(
+    topBand: WallpaperLuminanceBand?,
+): Color? {
+    val mean = topBand?.mean?.takeIf(Float::isFinite) ?: return null
+    return if (mean >= PROFILE_BANNER_LIGHT_LUMINANCE) Color.Black else Color.White
+}
+
+// 只把明显偏亮的头图判为浅色，避免中等亮度图频繁翻转。
+internal const val PROFILE_BANNER_LIGHT_LUMINANCE = 0.6f

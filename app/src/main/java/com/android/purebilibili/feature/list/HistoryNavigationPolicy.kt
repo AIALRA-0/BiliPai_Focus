@@ -6,6 +6,8 @@ import com.android.purebilibili.data.model.response.VideoItem
 import com.android.purebilibili.feature.search.ArticleNavigationTarget
 import com.android.purebilibili.feature.search.resolveArticleNavigationTarget
 import com.android.purebilibili.navigation3.BiliPaiNavKey
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 internal data class HistoryCardPresentation(
     val videoItem: VideoItem,
@@ -41,7 +43,7 @@ internal fun resolveHistoryCardPresentation(
             val video = historyItem.videoItem
             HistoryCardPresentation(
                 videoItem = if (video.owner.name.isBlank()) {
-                    video.copy(owner = video.owner.copy(name = "番剧"))
+                    video.copy(owner = video.owner.copy(name = localizedString(R.string.w13_bangumi, "番剧")))
                 } else {
                     video
                 },
@@ -62,10 +64,9 @@ internal fun resolveHistoryCardContainerTarget(
     val video = item.videoItem
     return when (item.business) {
         HistoryBusiness.PGC -> when {
-            item.seasonId > 0L && item.epid > 0L ->
-                BiliPaiNavKey.BangumiPlayer(item.seasonId, item.epid)
-            item.seasonId > 0L || item.epid > 0L ->
-                BiliPaiNavKey.BangumiDetail(item.seasonId, item.epid)
+            // 历史记录的 oid 可能是视频 aid，有分集 ID 时用它查询番剧。
+            item.epid > 0L -> BiliPaiNavKey.BangumiPlayer(seasonId = 0L, epId = item.epid)
+            item.seasonId > 0L -> BiliPaiNavKey.BangumiDetail(seasonId = item.seasonId)
             else -> null
         }
         HistoryBusiness.CHEESE -> if (item.seasonId > 0L || item.epid > 0L) {

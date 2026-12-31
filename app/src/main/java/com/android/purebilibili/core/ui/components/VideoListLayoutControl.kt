@@ -18,6 +18,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.LookaheadScope
 import com.android.purebilibili.core.ui.LocalAppThemeConfig
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 // A damped spring keeps interrupted/reversed reflows continuous, without a page fade.
 private const val VIDEO_LIST_REFLOW_STIFFNESS = 220f
@@ -49,17 +51,18 @@ internal fun AnimatedVideoListItem(
     useLookaheadBounds: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val animateItemBounds = useLookaheadBounds && enabled &&
+        LocalAppThemeConfig.current.uiEntranceAnimationEnabled
     Box(modifier = modifier) {
-        if (!useLookaheadBounds) {
-            // Deletable cards own their collapse animation. Keep lazy placement outside
-            // that subtree, without a Lookahead node that can be disposed mid-measure.
+        if (!animateItemBounds) {
+            // 只有实际做尺寸形变的卡片才需要预测布局；可删除的卡片自己负责收起。
             Box(content = content)
             return@Box
         }
         LookaheadScope {
             // Unlike animateContentSize, animateBounds also interpolates the child's constraints,
             // so covers resize gradually when a grid cell's fixed width changes.
-            Box(modifier = Modifier.videoListBoundsAnimation(this, enabled), content = content)
+            Box(modifier = Modifier.videoListBoundsAnimation(this), content = content)
         }
     }
 }
@@ -113,7 +116,7 @@ internal fun VideoListLayoutToggle(
     AppIconButton(onClick = onClick, modifier = modifier, enabled = enabled) {
         AppIcon(
             imageVector = if (singleColumn) Icons.Outlined.GridView else Icons.Outlined.ViewAgenda,
-            contentDescription = if (singleColumn) "切换为双列" else "切换为单列",
+            contentDescription = if (singleColumn) localizedString(R.string.pm_spc_switch_grid, "切换为双列") else localizedString(R.string.pm_spc_switch_list, "切换为单列"),
             modifier = iconModifier,
         )
     }

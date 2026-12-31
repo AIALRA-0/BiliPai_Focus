@@ -26,7 +26,7 @@ class AdaptiveListVisualCapabilitiesTest {
 
         assertFalse(capabilities.showExplicitActionChevron)
         assertEquals(38, capabilities.componentSpec.iconContainerSizeDp)
-        assertEquals(16, capabilities.rowSpec.insideHorizontalPaddingDp)
+        assertEquals(14, capabilities.rowSpec.insideHorizontalPaddingDp)
         assertEquals(44, capabilities.rowSpec.minTouchTargetHeightDp)
     }
 }

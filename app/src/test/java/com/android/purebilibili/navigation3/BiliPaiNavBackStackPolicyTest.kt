@@ -1,12 +1,8 @@
 package com.android.purebilibili.navigation3
 
 import com.android.purebilibili.feature.settings.SettingsRootCategory
-import com.android.purebilibili.navigation.ScreenRoutes
-import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
 
 class BiliPaiNavBackStackPolicyTest {
 
@@ -31,24 +27,20 @@ class BiliPaiNavBackStackPolicyTest {
     }
 
     @Test
-    fun initialBackStack_usesOnboardingWhenRequired() {
+    fun initialBackStack_usesMainHostForMainApp() {
         assertEquals(
-            listOf(BiliPaiNavKey.Onboarding),
-            resolveInitialBiliPaiBackStack(
-                firstRoute = ScreenRoutes.Home.route,
-                onboardingRequired = true
-            )
+            listOf(BiliPaiNavKey.MainHost),
+            resolveInitialBiliPaiBackStack()
         )
     }
 
     @Test
-    fun initialBackStack_usesMainHostForMainApp() {
+    fun decodeBackStackRoutes_fallsBackToMainHostOnMalformedOrEmptyPayload() {
+        assertEquals(listOf(BiliPaiNavKey.MainHost), decodeBiliPaiNavBackStackRoutes("[]"))
+        assertEquals(listOf(BiliPaiNavKey.MainHost), decodeBiliPaiNavBackStackRoutes("not-json"))
         assertEquals(
             listOf(BiliPaiNavKey.MainHost),
-            resolveInitialBiliPaiBackStack(
-                firstRoute = ScreenRoutes.Profile.route,
-                onboardingRequired = false
-            )
+            decodeBiliPaiNavBackStackRoutes("""[{"type":"com.android.purebilibili.navigation3.RemovedRoute"}]"""),
         )
     }
 
@@ -56,11 +48,7 @@ class BiliPaiNavBackStackPolicyTest {
     fun initialBackStack_opensPortraitFeedOnStartupWhenEnabled() {
         assertEquals(
             listOf(BiliPaiNavKey.MainHost, BiliPaiNavKey.Story()),
-            resolveInitialBiliPaiBackStack(
-                firstRoute = ScreenRoutes.Home.route,
-                onboardingRequired = false,
-                openPortraitFeedOnStartup = true
-            )
+            resolveInitialBiliPaiBackStack(openPortraitFeedOnStartup = true)
         )
     }
 
@@ -75,13 +63,13 @@ class BiliPaiNavBackStackPolicyTest {
     fun push_existingSearchPopsToItsUniqueBackStackInstance() {
         val stack = listOf(
             BiliPaiNavKey.MainHost,
-            BiliPaiNavKey.Search,
+            BiliPaiNavKey.Search(),
             BiliPaiNavKey.VideoDetail("BV1", sourceRoute = "search", openId = 1L),
         )
 
         assertEquals(
-            listOf(BiliPaiNavKey.MainHost, BiliPaiNavKey.Search),
-            pushBiliPaiNavKey(stack, BiliPaiNavKey.Search),
+            listOf(BiliPaiNavKey.MainHost, BiliPaiNavKey.Search()),
+            pushBiliPaiNavKey(stack, BiliPaiNavKey.Search()),
         )
     }
 
@@ -162,7 +150,7 @@ class BiliPaiNavBackStackPolicyTest {
             popBiliPaiNavKeyToRoot(
                 listOf(
                     BiliPaiNavKey.MainHost,
-                    BiliPaiNavKey.Search,
+                    BiliPaiNavKey.Search(),
                     BiliPaiNavKey.VideoDetail("BV1", sourceRoute = "search")
                 )
             )
@@ -277,6 +265,35 @@ class BiliPaiNavBackStackPolicyTest {
     }
 
     @Test
+    fun pushOrReplaceSettingsRootDestination_replacesDirectCategoryKeysOnTabletSwitch() {
+        val initial = listOf(BiliPaiNavKey.MainHost, BiliPaiNavKey.Settings)
+        val afterAppearance = pushOrReplaceSettingsRootDestinationNavKey(
+            initial,
+            BiliPaiNavKey.AppearanceSettings,
+        )
+        assertEquals(
+            listOf(BiliPaiNavKey.MainHost, BiliPaiNavKey.Settings, BiliPaiNavKey.AppearanceSettings),
+            afterAppearance,
+        )
+        val afterPlayback = pushOrReplaceSettingsRootDestinationNavKey(
+            afterAppearance,
+            BiliPaiNavKey.PlaybackSettings,
+        )
+        assertEquals(
+            listOf(BiliPaiNavKey.MainHost, BiliPaiNavKey.Settings, BiliPaiNavKey.PlaybackSettings),
+            afterPlayback,
+        )
+        val afterNestedThenAnimation = pushOrReplaceSettingsRootDestinationNavKey(
+            afterPlayback + BiliPaiNavKey.SettingsSection(com.android.purebilibili.feature.settings.SettingsDetail.Speed),
+            BiliPaiNavKey.AnimationSettings,
+        )
+        assertEquals(
+            listOf(BiliPaiNavKey.MainHost, BiliPaiNavKey.Settings, BiliPaiNavKey.AnimationSettings),
+            afterNestedThenAnimation,
+        )
+    }
+
+    @Test
     fun pushOrReplaceSettingsCategory_pushesOnSettingsRoot() {
         val category = BiliPaiNavKey.SettingsCategory(
             com.android.purebilibili.feature.settings.SettingsRootCategory.SYSTEM_ABOUT
@@ -291,21 +308,88 @@ class BiliPaiNavBackStackPolicyTest {
     }
 
     @Test
-    fun onboardingFinishEntersMainHostInsteadOfDirectHomeRoute() {
-        val sourceFile = listOf(
-            File("app/src/main/java/com/android/purebilibili/navigation/AppNavigation.kt"),
-            File("src/main/java/com/android/purebilibili/navigation/AppNavigation.kt")
-        ).first { it.exists() }
-        val source = sourceFile.readText()
-        val onboardingFinishBlock = source
-            .substringAfter("BiliPaiNavEntryContentRole.ONBOARDING")
-            .substringBefore("BiliPaiNavEntryContentRole.SETTINGS")
+    fun pushBiliPaiNavKey_prunesOldestIntermediateHeavyDetailEntriesBeyondLimit() {
+        var stack: List<BiliPaiNavKey> = listOf(BiliPaiNavKey.MainHost)
+        val totalPushes = MAX_RETAINED_HEAVY_DETAIL_ENTRIES + 3
+        for (i in 1..totalPushes) {
+            stack = pushBiliPaiNavKey(stack, BiliPaiNavKey.VideoDetail("BV$i", openId = i.toLong()))
+        }
+        assertEquals(BiliPaiNavKey.MainHost, stack.first())
+        assertEquals(MAX_RETAINED_HEAVY_DETAIL_ENTRIES + 1, stack.size)
+        assertEquals("BV$totalPushes", (stack.last() as BiliPaiNavKey.VideoDetail).bvid)
+        assertEquals("BV4", (stack[1] as BiliPaiNavKey.VideoDetail).bvid)
+    }
 
-        assertTrue(onboardingFinishBlock.contains("USER_AGREEMENT_ACK_KEY"))
-        assertTrue(onboardingFinishBlock.contains("onDisagree"))
-        assertTrue(onboardingFinishBlock.contains("finishAffinity()"))
-        assertTrue(onboardingFinishBlock.contains("resolveInitialBiliPaiBackStack("))
-        assertFalse(onboardingFinishBlock.contains("applyOnboardingSettingsGuidePreset("))
-        assertFalse(onboardingFinishBlock.contains("navigation3BackStack = listOf(BiliPaiNavKey.Home)"))
+    @Test
+    fun popAudioModeToNowPlayingBackStack_skipsIntermediateVideoDetailsAndReturnsToHost() {
+        assertEquals(
+            listOf(BiliPaiNavKey.MainHost),
+            popAudioModeToNowPlayingBackStack(
+                listOf(
+                    BiliPaiNavKey.MainHost,
+                    BiliPaiNavKey.VideoDetail("BV1A", openId = 1L),
+                    BiliPaiNavKey.AudioMode(sourceBvid = "BV1A", sourceCid = 100L),
+                )
+            )
+        )
+        assertEquals(
+            listOf(BiliPaiNavKey.MainHost),
+            popAudioModeToNowPlayingBackStack(
+                listOf(
+                    BiliPaiNavKey.MainHost,
+                    BiliPaiNavKey.AudioMode(sourceBvid = "BV1A", sourceCid = 100L),
+                )
+            )
+        )
+        assertEquals(
+            listOf(BiliPaiNavKey.MainHost),
+            popAudioModeToNowPlayingBackStack(
+                listOf(
+                    BiliPaiNavKey.MainHost,
+                    BiliPaiNavKey.VideoDetail("BV1A", openId = 1L),
+                    BiliPaiNavKey.VideoDetail("BV1B", openId = 2L),
+                    BiliPaiNavKey.AudioMode(sourceBvid = "BV1B", sourceCid = 200L),
+                )
+            )
+        )
+    }
+
+    @Test
+    fun popAudioModeToNowPlayingBackStack_preservesBrowsableSearchAndSkipsConflictingBottomBarPages() {
+        assertEquals(
+            listOf(BiliPaiNavKey.MainHost, BiliPaiNavKey.Search()),
+            popAudioModeToNowPlayingBackStack(
+                listOf(
+                    BiliPaiNavKey.MainHost,
+                    BiliPaiNavKey.Search(),
+                    BiliPaiNavKey.VideoDetail("BV1A", openId = 1L),
+                    BiliPaiNavKey.AudioMode(sourceBvid = "BV1A", sourceCid = 100L),
+                )
+            )
+        )
+        assertEquals(
+            listOf(BiliPaiNavKey.MainHost),
+            popAudioModeToNowPlayingBackStack(
+                listOf(
+                    BiliPaiNavKey.MainHost,
+                    BiliPaiNavKey.DynamicDetail("12345"),
+                    BiliPaiNavKey.VideoDetail("BV1A", openId = 1L),
+                    BiliPaiNavKey.AudioMode(sourceBvid = "BV1A", sourceCid = 100L),
+                )
+            )
+        )
+    }
+
+    @Test
+    fun popAudioModeToNowPlayingBackStack_returnsDetachedCopySafeForClearAndAddAll() {
+        val mutableStack = mutableListOf<BiliPaiNavKey>(
+            BiliPaiNavKey.MainHost,
+            BiliPaiNavKey.VideoDetail("BV1A", openId = 1L),
+            BiliPaiNavKey.AudioMode(sourceBvid = "BV1A", sourceCid = 100L),
+        )
+        val replacement = popAudioModeToNowPlayingBackStack(mutableStack)
+        mutableStack.clear()
+        mutableStack.addAll(replacement)
+        assertEquals(listOf<BiliPaiNavKey>(BiliPaiNavKey.MainHost), mutableStack.toList())
     }
 }

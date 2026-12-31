@@ -3,6 +3,8 @@ package com.android.purebilibili.core.network.grpc
 import com.android.purebilibili.data.model.response.DynamicItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.android.purebilibili.data.core.R
+import com.android.purebilibili.core.util.coreDataLocalizedString
 
 data class DynamicReactionUser(val mid: Long, val name: String, val face: String, val action: String)
 data class DynamicReactionPage(val title: String, val users: List<DynamicReactionUser>, val offset: String, val hasMore: Boolean)
@@ -24,7 +26,7 @@ object DynamicReactionApi {
             "DYNAMIC_TYPE_COMMON_VERTICAL" -> 2049L
             "DYNAMIC_TYPE_LIVE" -> 4200L
             "DYNAMIC_TYPE_LIVE_RCMD" -> 4308L
-            else -> error("暂不支持此动态类型：${item.type}")
+            else -> error(coreDataLocalizedString(R.string.cd_dyn_unsupported_type_fmt, "暂不支持此动态类型：${item.type}", item.type))
         }
         val request = ProtoWire.message(
             ProtoWire.int64(1, item.id_str.toLong()),
@@ -32,7 +34,7 @@ object DynamicReactionApi {
             ProtoWire.int64(3, item.basic?.rid_str?.toLongOrNull() ?: 0L),
             ProtoWire.string(4, offset),
         )
-        val fields = ProtoWire.parseFields(BiliGrpcClient.request("/bilibili.app.dynamic.v2.Dynamic/ReactionList", request))
+        val fields = ProtoWire.parseFields(BiliGrpcClient.requestCancellable("/bilibili.app.dynamic.v2.Dynamic/ReactionList", request))
         fun text(number: Int) = fields.firstOrNull { it.number == number }?.let(ProtoWire::stringValue).orEmpty()
         val users = fields.filter { it.number == 2 }.mapNotNull { field ->
             val reaction = ProtoWire.parseFields(field.bytes)

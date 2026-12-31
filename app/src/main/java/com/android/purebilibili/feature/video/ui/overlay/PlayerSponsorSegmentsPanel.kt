@@ -5,14 +5,19 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material3.Icon
+import com.android.purebilibili.core.ui.components.AppIcon
+import com.android.purebilibili.core.ui.components.AppHorizontalDivider
+import com.android.purebilibili.core.ui.components.AppSwitch
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import com.android.purebilibili.core.ui.components.AppText as Text
+import com.android.purebilibili.core.ui.components.AppText
+import com.android.purebilibili.core.ui.AppAlertDialog
+import com.android.purebilibili.core.ui.AppDialogAction
+import com.android.purebilibili.core.ui.resolveAppExpandedContentDialogLayoutPolicy
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,12 +35,14 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import com.android.purebilibili.data.model.response.SponsorActionType
 import com.android.purebilibili.data.model.response.SponsorCategory
 import com.android.purebilibili.data.model.response.SponsorProgressMarker
 import com.android.purebilibili.feature.plugin.SponsorBlockSegmentBehavior
 import com.android.purebilibili.feature.plugin.defaultSponsorBlockCategoryColor
+import com.android.purebilibili.feature.plugin.sponsorBlockAllowedActionTypes
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 internal data class SponsorSegmentInfoRow(
     val title: String,
@@ -48,19 +55,35 @@ internal data class SponsorSegmentInfoRow(
 internal fun resolveSponsorSegmentInfoRow(
     marker: SponsorProgressMarker,
     behavior: SponsorBlockSegmentBehavior,
+    context: android.content.Context? = null,
 ): SponsorSegmentInfoRow = SponsorSegmentInfoRow(
     title = SponsorCategory.getSponsorVideoLabelTitle(marker.category),
-    timeRange = "${formatSponsorSegmentInfoTime(marker.startTimeMs)} 至 ${formatSponsorSegmentInfoTime(marker.endTimeMs)}",
-    behaviorLabel = when (behavior) {
-        SponsorBlockSegmentBehavior.AUTOMATIC -> "总是跳过"
-        SponsorBlockSegmentBehavior.SKIP_ONCE -> "跳过一次"
-        SponsorBlockSegmentBehavior.MANUAL -> "手动跳过"
-        SponsorBlockSegmentBehavior.MARKER_ONLY -> "仅显示"
-        SponsorBlockSegmentBehavior.DISABLED -> "禁用"
+    timeRange = when (marker.actionType) {
+        SponsorActionType.FULL -> context?.getString(R.string.w9v_sponsor_entire_video) ?: "整个视频"
+        SponsorActionType.POI -> formatSponsorSegmentInfoTime(marker.startTimeMs)
+        else -> {
+            val startStr = formatSponsorSegmentInfoTime(marker.startTimeMs)
+            val endStr = formatSponsorSegmentInfoTime(marker.endTimeMs)
+            context?.getString(R.string.w9v_sponsor_time_range_fmt, startStr, endStr) ?: "$startStr 至 $endStr"
+        }
     },
-    // BlockMixin.onSkip seeks the end for both skip and show-only rows.
-    seekTargetMs = marker.endTimeMs.takeUnless { it == 0L },
-    seekDescription = if (behavior == SponsorBlockSegmentBehavior.MARKER_ONLY) "跳至此片段" else "跳过此片段",
+    behaviorLabel = when {
+        marker.actionType == SponsorActionType.FULL -> context?.getString(R.string.w9v_sponsor_action_full) ?: "整段标记"
+        marker.actionType == SponsorActionType.POI -> context?.getString(R.string.w9v_sponsor_poi_only) ?: "仅定位"
+        behavior == SponsorBlockSegmentBehavior.DISABLED -> context?.getString(R.string.w9v_sponsor_disabled) ?: "禁用"
+        marker.actionType == SponsorActionType.MUTE && behavior == SponsorBlockSegmentBehavior.AUTOMATIC -> context?.getString(R.string.w9v_sponsor_always_mute) ?: "总是静音"
+        marker.actionType == SponsorActionType.MUTE && behavior == SponsorBlockSegmentBehavior.SKIP_ONCE -> context?.getString(R.string.w9v_sponsor_mute_once) ?: "静音一次"
+        else -> behavior.label
+    },
+    seekTargetMs = when {
+        marker.actionType == SponsorActionType.FULL -> null
+        marker.actionType == SponsorActionType.POI || marker.actionType == SponsorActionType.MUTE ||
+            behavior == SponsorBlockSegmentBehavior.MARKER_ONLY -> marker.startTimeMs
+        else -> marker.endTimeMs
+    },
+    seekDescription = if (marker.actionType == SponsorActionType.POI || marker.actionType == SponsorActionType.MUTE ||
+        behavior == SponsorBlockSegmentBehavior.MARKER_ONLY
+    ) (context?.getString(R.string.w9v_sponsor_jump_here) ?: "跳至此片段") else (context?.getString(R.string.w9v_sponsor_skip_this) ?: "跳过此片段"),
 )
 
 internal fun formatSponsorSegmentInfoTime(milliseconds: Long): String {
@@ -74,9 +97,8 @@ internal fun formatSponsorSegmentInfoTime(milliseconds: Long): String {
 }
 
 /**
- * PiliPlus BlockMixin.showSBDetail: centered native dialog, then vote/category dialogs.
- * Action callbacks dispatch into the owner's lifecycle scope and own result feedback; dismissing
- * this UI must not cancel a vote already sent to the community server.
+ * 片段列表、投票与类别选择共用标准对话框。
+ * 操作由调用方生命周期作用域提交；关闭面板不会取消已经发出的投票。
  */
 @Composable
 fun PlayerSponsorSegmentsPanel(
@@ -88,51 +110,124 @@ fun PlayerSponsorSegmentsPanel(
     onDismiss: () -> Unit,
     allowVoting: Boolean = true,
     categoryColors: Map<String, String> = emptyMap(),
+    minimumSegmentDurationSeconds: Float = 0f,
+    onSkip: ((String) -> Unit)? = null,
+    upMid: Long = 0L,
+    upName: String = "",
+    isUpWhitelisted: Boolean = false,
+    onToggleUpWhitelist: (() -> Unit)? = null,
 ) {
     var selectedSegment by remember { mutableStateOf<SponsorProgressMarker?>(null) }
     var choosingCategory by remember { mutableStateOf(false) }
     val selected = selectedSegment
-    SponsorInfoDialog(onDismiss = onDismiss, paneTitle = when {
-        choosingCategory -> "更改类别"
-        selected != null -> "片段投票"
-        else -> "片段信息"
-    }) {
+    val back = {
         when {
-            selected == null -> markers.forEach { marker ->
-                val row = resolveSponsorSegmentInfoRow(marker, behaviorForCategory(marker.category))
+            choosingCategory -> choosingCategory = false
+            selectedSegment != null -> selectedSegment = null
+            else -> onDismiss()
+        }
+    }
+    val lfmtSponsorCtx = androidx.compose.ui.platform.LocalContext.current
+    SponsorInfoDialog(onDismiss = back, paneTitle = stringResource(when {
+        choosingCategory -> R.string.w9v_sponsor_change_category
+        selected != null -> R.string.w9v_sponsor_vote_title
+        else -> R.string.w9v_entry_sponsor_segments
+    })) {
+        when {
+            selected == null -> {
+                if (upMid > 0L && onToggleUpWhitelist != null) {
+                    val displayName = upName.ifBlank { "MID $upMid" }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(role = Role.Switch, onClick = onToggleUpWhitelist)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.w9v_sponsor_whitelist_up_title),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                text = stringResource(
+                                    if (isUpWhitelisted) R.string.w9v_sponsor_whitelist_up_on_fmt
+                                    else R.string.w9v_sponsor_whitelist_up_off_fmt,
+                                    displayName,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        AppSwitch(
+                            checked = isUpWhitelisted,
+                            onCheckedChange = { onToggleUpWhitelist() },
+                        )
+                    }
+                    if (markers.isNotEmpty()) {
+                        AppHorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    }
+                }
+                markers.forEach { marker ->
+                val behavior = if (marker.endTimeMs - marker.startTimeMs < minimumSegmentDurationSeconds * 1_000f) {
+                    SponsorBlockSegmentBehavior.MARKER_ONLY
+                } else behaviorForCategory(marker.category)
+                val row = resolveSponsorSegmentInfoRow(marker, behavior, lfmtSponsorCtx)
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 64.dp)
-                        .clickable(role = Role.Button) {
-                            if (allowVoting) selectedSegment = marker else onDismiss()
-                        }
+                        .then(if (allowVoting) Modifier.clickable(role = Role.Button) { selectedSegment = marker } else Modifier)
                         .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         SponsorCategoryTitle(row.title, sponsorInfoColor(marker.category, marker.colorHex))
-                        Text(row.timeRange, fontSize = 13.sp, lineHeight = 16.sp,
+                        Text(row.timeRange, style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val sourceInfo = marker.note.ifBlank {
+                            marker.sourceDisplayLabel
+                        }
+                        if (sourceInfo.isNotBlank()) {
+                            Text(
+                                text = sourceInfo,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f),
+                                maxLines = 1,
+                            )
+                        }
                     }
-                    Text(row.behaviorLabel, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(row.behaviorLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (row.seekTargetMs != null) {
                         Box(
-                            Modifier.size(36.dp).semantics { contentDescription = row.seekDescription }
+                            Modifier.size(48.dp).semantics { contentDescription = row.seekDescription }
                                 .clickable(role = Role.Button) {
                                     onDismiss()
-                                    onSeek(row.seekTargetMs)
+                                    val isSkipAction = !(marker.actionType == SponsorActionType.POI || marker.actionType == SponsorActionType.MUTE || behavior == SponsorBlockSegmentBehavior.MARKER_ONLY)
+                                    if (isSkipAction && onSkip != null) {
+                                        onSkip(marker.segmentId)
+                                    } else onSeek(row.seekTargetMs)
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
                             val tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                            if (behaviorForCategory(marker.category) == SponsorBlockSegmentBehavior.MARKER_ONLY) {
-                                Icon(Icons.Outlined.MyLocation, null, Modifier.size(18.dp), tint)
+                            if (marker.actionType == SponsorActionType.POI || marker.actionType == SponsorActionType.MUTE ||
+                                behavior == SponsorBlockSegmentBehavior.MARKER_ONLY
+                            ) {
+                                AppIcon(Icons.Outlined.MyLocation, null, Modifier.size(18.dp), tint)
                             } else SponsorStepOverIcon(tint)
                         }
                     } else Spacer(Modifier.width(10.dp))
                 }
+                }
             }
-            choosingCategory -> SponsorCategory.ALL_CATEGORIES.forEach { category ->
+            choosingCategory -> SponsorCategory.ALL_CATEGORIES.filter { category ->
+                if (selected.isLocal) selected.actionType in sponsorBlockAllowedActionTypes(category)
+                else category !in SponsorCategory.AIGC_CATEGORIES
+            }.forEach { category ->
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         .clickable(role = Role.Button) {
@@ -148,15 +243,17 @@ fun PlayerSponsorSegmentsPanel(
                 }
             }
             else -> {
-                SponsorVoteOption("赞成票") {
+                SponsorVoteOption(stringResource(if (selected.isLocal) R.string.w9v_sponsor_confirm_local else R.string.w9v_sponsor_upvote)) {
                     onVote(selected.segmentId, 1)
                     onDismiss()
                 }
-                SponsorVoteOption("反对票") {
+                SponsorVoteOption(stringResource(if (selected.isLocal) R.string.w9v_sponsor_false_positive_local else R.string.w9v_sponsor_downvote)) {
                     onVote(selected.segmentId, 0)
                     onDismiss()
                 }
-                SponsorVoteOption("更改类别") { choosingCategory = true }
+                if (selected.isLocal || selected.actionType != SponsorActionType.FULL) {
+                    SponsorVoteOption(stringResource(R.string.w9v_sponsor_change_category)) { choosingCategory = true }
+                }
             }
         }
     }
@@ -164,34 +261,35 @@ fun PlayerSponsorSegmentsPanel(
 
 @Composable
 private fun SponsorInfoDialog(onDismiss: () -> Unit, paneTitle: String, content: @Composable ColumnScope.() -> Unit) {
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 24.dp), contentAlignment = Alignment.Center) {
-            Surface(
-                modifier = Modifier.widthIn(min = 280.dp, max = 560.dp).fillMaxWidth()
+    AppAlertDialog(
+        onDismissRequest = onDismiss,
+        contentLayout = remember { resolveAppExpandedContentDialogLayoutPolicy() },
+        title = { AppText(paneTitle) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
                     .semantics { this.paneTitle = paneTitle },
-                shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surface,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-            ) {
-                Column(
-                    Modifier.verticalScroll(rememberScrollState()).padding(vertical = 10.dp),
-                    content = content,
-                )
-            }
-        }
-    }
+                content = content,
+            )
+        },
+        confirmButton = {
+            AppDialogAction(onClick = onDismiss) { AppText(stringResource(R.string.w9v_close)) }
+        },
+    )
 }
 
 @Composable
 private fun SponsorCategoryTitle(title: String, color: Color) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Box(Modifier.size(10.dp).background(color, CircleShape))
-        Text(title, fontSize = 14.sp, lineHeight = 14.sp)
+        Text(title, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
 @Composable
 private fun SponsorVoteOption(text: String, onClick: () -> Unit) {
-    Text(text, fontSize = 14.sp, modifier = Modifier.fillMaxWidth()
+    Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.fillMaxWidth()
         .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp))
 }
 

@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.profile
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import com.android.purebilibili.data.model.response.FavFolder
@@ -15,13 +16,25 @@ import com.android.purebilibili.feature.dynamic.DynamicDeleteAction
 import com.android.purebilibili.feature.home.UserState
 import com.android.purebilibili.feature.list.resolveFavoriteFolderMediaId
 import com.android.purebilibili.core.util.FormatUtils
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
+import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.persistentSetOf
+import kotlinx.collections.immutable.toImmutableList
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
-enum class ProfileSpaceMainTab(val title: String) {
-    HOME("主页"),
-    DYNAMIC("动态"),
-    CONTRIBUTION("投稿"),
-    FAVORITE("收藏"),
-    BANGUMI("番剧")
+enum class ProfileSpaceMainTab(private val defaultTitle: String, val titleRes: Int) {
+    HOME("主页", R.string.w14_tab_home),
+    DYNAMIC("动态", R.string.w14_msg_type_dynamic),
+    CONTRIBUTION("投稿", R.string.w14_tab_contribution),
+    FAVORITE("收藏", R.string.w14_tab_favorites),
+    BANGUMI("番剧", R.string.w14_tab_follow_anime);
+
+    val title: String
+        get() = localizedString(titleRes, defaultTitle)
 }
 
 data class ProfileSpaceTabItem(
@@ -86,25 +99,36 @@ enum class ProfileContributionContentState {
     ERROR
 }
 
+@Immutable
 data class ProfileSpaceUiState(
     val selectedTab: ProfileSpaceMainTab = ProfileSpaceMainTab.HOME,
+    val loadingTabs: ImmutableSet<ProfileSpaceMainTab> = persistentSetOf(),
+    val contentErrors: ImmutableMap<ProfileSpaceMainTab, String> = persistentMapOf(),
     val isLoading: Boolean = false,
-    val favoriteFolders: List<FavFolder> = emptyList(),
-    val bangumiItems: List<FollowBangumiItem> = emptyList(),
-    val contributionVideos: List<SpaceVideoItem> = emptyList(),
+    val favoriteFolders: ImmutableList<FavFolder> = persistentListOf(),
+    val bangumiItems: ImmutableList<FollowBangumiItem> = persistentListOf(),
+    val contributionVideos: ImmutableList<SpaceVideoItem> = persistentListOf(),
     val contributionLoadState: ProfileContributionLoadState = ProfileContributionLoadState.IDLE,
-    val coinVideos: List<SpaceAggregateArchiveItem> = emptyList(),
-    val likeVideos: List<SpaceAggregateArchiveItem> = emptyList(),
-    val dynamicItems: List<SpaceDynamicItem> = emptyList(),
+    val coinVideos: ImmutableList<SpaceAggregateArchiveItem> = persistentListOf(),
+    val likeVideos: ImmutableList<SpaceAggregateArchiveItem> = persistentListOf(),
+    val dynamicItems: ImmutableList<SpaceDynamicItem> = persistentListOf(),
     val favoriteFolderCount: Int = 0,
     val bangumiCount: Int = 0,
     val contributionVideoCount: Int = 0,
     val coinVideoCount: Int = 0,
     val likeVideoCount: Int = 0,
-    val message: String? = null,
-    val signSaveMessage: String? = null,
     val isSavingSign: Boolean = false
 )
+
+/** 主页保留可见预览所需数据，其他标签只加载当前内容。 */
+internal fun resolveProfileContentLoadTargets(space: ProfileSpaceUiState): Set<ProfileSpaceMainTab> =
+    if (space.selectedTab == ProfileSpaceMainTab.HOME) {
+        buildSet {
+            if (space.contributionVideos.isEmpty()) add(ProfileSpaceMainTab.CONTRIBUTION)
+            add(ProfileSpaceMainTab.FAVORITE)
+            add(ProfileSpaceMainTab.BANGUMI)
+        }
+    } else setOf(space.selectedTab)
 
 data class ProfileFavoritePreviewCoverTarget(
     val mediaId: Long,
@@ -259,7 +283,18 @@ fun resolveProfileContributionContentState(
 }
 
 fun validateProfileSign(sign: String): String? {
-    return if (sign.length > 70) "签名最多支持 70 个字符" else null
+    return if (sign.length > 70) localizedString(R.string.w14_prof_sign_too_long, "签名最多支持 70 个字符") else null
+}
+
+private val PROFILE_IP_LOCATION_PREFIX_REGEX = Regex("^IP\\s*[属屬]地\\s*[:：]\\s*")
+
+fun resolveProfileIpLocationFromAggregate(aggregate: SpaceAggregateData?): String? {
+    val card = aggregate?.card ?: return null
+    val fromTag = card.spaceTag
+        .firstOrNull { it.type == "location" || it.title.contains("IP") }
+        ?.title
+        ?.takeIf { it.isNotBlank() }
+    return fromTag ?: card.ipLocation?.takeIf { it.isNotBlank() }
 }
 
 fun resolveProfileSpaceIdentityMeta(
@@ -269,13 +304,13 @@ fun resolveProfileSpaceIdentityMeta(
 ): ProfileSpaceIdentityMeta {
     val normalizedSign = sign.trim()
     val normalizedIp = ipLocation.orEmpty()
-        .replace("IP属地：", "")
-        .replace("IP 属地：", "")
+        .trim()
+        .replace(PROFILE_IP_LOCATION_PREFIX_REGEX, "")
         .trim()
     return ProfileSpaceIdentityMeta(
-        signText = normalizedSign.ifBlank { "这个人很神秘，什么都没有写" },
+        signText = normalizedSign.ifBlank { localizedString(R.string.w14_prof_sign_empty, "这个人很神秘，什么都没有写") },
         signPlaceholder = normalizedSign.isBlank(),
-        ipText = if (normalizedIp.isBlank()) "IP 属地 · 保密" else "IP 属地 · $normalizedIp",
+        ipText = if (normalizedIp.isBlank()) localizedString(R.string.w14_prof_ip_secret, "IP 属地 · 保密") else localizedString(R.string.w14_prof_ip_dot_fmt, "IP 属地 · $normalizedIp", normalizedIp),
         sexText = sex.trim().takeIf { it.isNotBlank() && it != "保密" }
     )
 }
@@ -307,17 +342,17 @@ fun resolveProfileSpaceStateFromAggregate(
     val aggregateFavoriteFolders = aggregate?.favourite2?.item.orEmpty().map(::mapProfileAggregateFavoriteFolder)
     val contributionVideos = aggregate?.archive?.item.orEmpty().map(::mapProfileAggregateVideoItem)
     return ProfileSpaceUiState(
-        favoriteFolders = aggregateFavoriteFolders.ifEmpty { favoriteFoldersFallback },
+        favoriteFolders = aggregateFavoriteFolders.ifEmpty { favoriteFoldersFallback }.toImmutableList(),
         favoriteFolderCount = aggregate?.favourite2?.count ?: favoriteFoldersFallback.size,
-        bangumiItems = bangumiItems,
+        bangumiItems = bangumiItems.toImmutableList(),
         bangumiCount = bangumiItems.size,
-        contributionVideos = contributionVideos,
+        contributionVideos = contributionVideos.toImmutableList(),
         contributionVideoCount = aggregate?.archive?.count ?: contributionVideos.size,
-        coinVideos = aggregate?.coinArchive?.item.orEmpty(),
+        coinVideos = aggregate?.coinArchive?.item.orEmpty().toImmutableList(),
         coinVideoCount = aggregate?.coinArchive?.count ?: aggregate?.coinArchive?.item.orEmpty().size,
-        likeVideos = aggregate?.likeArchive?.item.orEmpty(),
+        likeVideos = aggregate?.likeArchive?.item.orEmpty().toImmutableList(),
         likeVideoCount = aggregate?.likeArchive?.count ?: aggregate?.likeArchive?.item.orEmpty().size,
-        dynamicItems = dynamicItems.filter { it.visible }
+        dynamicItems = dynamicItems.filter { it.visible }.toImmutableList()
     )
 }
 
@@ -332,13 +367,13 @@ internal fun mergeProfileAggregateState(
         current.contributionVideos.isEmpty()
     return current.copy(
         favoriteFolders = if (aggregate.favourite2 != null) {
-            mergeProfileFavoriteFolders(current.favoriteFolders, aggregateFavoriteFolders)
+            mergeProfileFavoriteFolders(current.favoriteFolders, aggregateFavoriteFolders).toImmutableList()
         } else {
             current.favoriteFolders
         },
         favoriteFolderCount = aggregate.favourite2?.count ?: current.favoriteFolderCount,
         contributionVideos = if (aggregate.archive != null && shouldSeedContributions) {
-            contributionVideos
+            contributionVideos.toImmutableList()
         } else {
             current.contributionVideos
         },
@@ -348,9 +383,9 @@ internal fun mergeProfileAggregateState(
         } else {
             current.contributionVideoCount
         },
-        coinVideos = aggregate.coinArchive?.item ?: current.coinVideos,
+        coinVideos = aggregate.coinArchive?.item?.toImmutableList() ?: current.coinVideos,
         coinVideoCount = aggregate.coinArchive?.count ?: current.coinVideoCount,
-        likeVideos = aggregate.likeArchive?.item ?: current.likeVideos,
+        likeVideos = aggregate.likeArchive?.item?.toImmutableList() ?: current.likeVideos,
         likeVideoCount = aggregate.likeArchive?.count ?: current.likeVideoCount
     )
 }
@@ -375,7 +410,7 @@ internal fun mergeProfileContributionVideoState(
     totalCount: Int
 ): ProfileSpaceUiState {
     return current.copy(
-        contributionVideos = videos,
+        contributionVideos = videos.toImmutableList(),
         contributionVideoCount = maxOf(totalCount, videos.size),
         contributionLoadState = ProfileContributionLoadState.LOADED
     )
@@ -387,7 +422,7 @@ internal fun mergeProfileFavoriteFolderState(
     current: ProfileSpaceUiState,
     folders: List<FavFolder>
 ): ProfileSpaceUiState {
-    val merged = mergeProfileFavoriteFolders(current.favoriteFolders, folders)
+    val merged = mergeProfileFavoriteFolders(current.favoriteFolders, folders).toImmutableList()
     return current.copy(
         favoriteFolders = merged,
         favoriteFolderCount = maxOf(current.favoriteFolderCount, folders.size)
@@ -434,7 +469,7 @@ internal fun mergeProfileBangumiState(
     items: List<FollowBangumiItem>
 ): ProfileSpaceUiState {
     return current.copy(
-        bangumiItems = items,
+        bangumiItems = items.toImmutableList(),
         bangumiCount = items.size
     )
 }
@@ -443,7 +478,7 @@ internal fun mergeProfileDynamicState(
     current: ProfileSpaceUiState,
     items: List<SpaceDynamicItem>
 ): ProfileSpaceUiState {
-    return current.copy(dynamicItems = items.filter { it.visible })
+    return current.copy(dynamicItems = items.filter { it.visible }.toImmutableList())
 }
 
 internal fun shouldApplyProfileLoadResult(
@@ -544,7 +579,7 @@ fun resolveProfileDynamicText(item: SpaceDynamicItem): String {
 }
 
 fun resolveProfileDynamicAuthorName(item: SpaceDynamicItem): String {
-    return item.modules.module_author?.name?.takeIf { it.isNotBlank() } ?: "动态"
+    return item.modules.module_author?.name?.takeIf { it.isNotBlank() } ?: localizedString(R.string.w14_msg_type_dynamic, "动态")
 }
 
 fun resolveProfileDynamicPublishText(item: SpaceDynamicItem): String {
@@ -570,12 +605,12 @@ fun resolveProfileDynamicDeleteAction(item: SpaceDynamicItem): DynamicDeleteActi
         dynamicId = dynamicId,
         dynType = params?.dyn_type?.takeIf { it > 0 },
         rid = params?.rid_str?.takeIf { it.isNotBlank() },
-        label = deleteItem.label.takeIf { it.isNotBlank() } ?: "删除",
-        title = deleteItem.modal?.title?.takeIf { it.isNotBlank() } ?: "要删除动态吗？",
+        label = deleteItem.label.takeIf { it.isNotBlank() } ?: localizedString(R.string.w14_delete, "删除"),
+        title = deleteItem.modal?.title?.takeIf { it.isNotBlank() } ?: localizedString(R.string.w14_prof_del_dyn_title, "要删除动态吗？"),
         content = deleteItem.modal?.content?.takeIf { it.isNotBlank() }
-            ?: "动态删除后将无法恢复，请谨慎操作",
-        confirmText = deleteItem.modal?.confirm?.takeIf { it.isNotBlank() } ?: "删除",
-        cancelText = deleteItem.modal?.cancel?.takeIf { it.isNotBlank() } ?: "取消"
+            ?: localizedString(R.string.w14_prof_del_dyn_desc, "动态删除后将无法恢复，请谨慎操作"),
+        confirmText = deleteItem.modal?.confirm?.takeIf { it.isNotBlank() } ?: localizedString(R.string.w14_delete, "删除"),
+        cancelText = deleteItem.modal?.cancel?.takeIf { it.isNotBlank() } ?: localizedString(R.string.w14_cancel, "取消")
     )
 }
 

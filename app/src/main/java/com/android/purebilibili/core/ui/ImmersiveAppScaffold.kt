@@ -40,14 +40,14 @@ internal fun ImmersiveAppScaffold(
     /** Let a screen opt into the progressive renderer when both top effects are temporarily on. */
     preferProgressiveTopBlur: Boolean = false,
     /**
-     * Optional source owned by a wallpaper host. The host must attach its modifier to the
-     * wallpaper layer so the top chrome samples the same visual background as the screen.
+     * 同窗外部源须挂在包含背景和正文、不含顶栏的容器上，供顶栏和图标共同采样。
      */
     chromeBackdropSource: ChromeBackdropSource? = null,
     /** Optional Haze state whose source is owned by the surrounding wallpaper host. */
     externalHazeState: HazeState? = null,
     // Keep false until any outgoing skeleton transition has left composition.
     blurContentReady: Boolean = true,
+    wallpaperChrome: Boolean = false,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val config = LocalAppThemeConfig.current
@@ -72,11 +72,11 @@ internal fun ImmersiveAppScaffold(
     // eligible, the already-warm backdrop can be published in the same composition instead of
     // making chrome briefly fall back while a new source records its first frame.
     val source = chromeBackdropSource ?: if (progressive) {
-        rememberChromeBackdropSource()
+        rememberChromeBackdropSource(progressiveTopBlur = true)
     } else {
         null
     }
-    val backdrop = source?.takeIf { blurContentReady && it.isReady }?.backdrop
+    val backdrop = source?.takeIf { blurContentReady && it.canDrawTopChrome }?.backdrop
     val renderMode = resolveTopChromeRenderMode(
         headerBlurRequested = headerRequested,
         progressiveBlurRequested = progressiveRequested,
@@ -86,20 +86,23 @@ internal fun ImmersiveAppScaffold(
     val hazeActive = renderMode == TopChromeRenderMode.HAZE
     val progressiveActive = renderMode == TopChromeRenderMode.PROGRESSIVE
     val fadeActive = config.progressiveTopFadeEnabled && !hazeActive
-    val blurActive = hazeActive || progressiveActive || fadeActive
+    val visibleWallpaperChrome = wallpaperChrome && LocalGlobalWallpaperBackdropVisible.current
+    val chromeSurfaceColor = if (visibleWallpaperChrome) topBarSurfaceColor
+        else globalWallpaperAwareChromeColor(topBarSurfaceColor)
     AppScaffold(
         modifier = modifier,
         topBarBlurHandledExternally = true,
-        // 外部源可能仅含壁纸；只复用本框架录制的完整页面内容。
-        topBarIconBackdropSource = source.takeIf { chromeBackdropSource == null },
+        contentBackdropEnabled = topBar != null,
+        topBarIconBackdropSource = source,
         topBar = {
             if (topBar != null) {
                 BiliPaiImmersiveTopBar(
                     backdrop = backdrop.takeIf { progressiveActive },
                     enabled = progressiveActive,
                     headerBlurActive = hazeActive,
-                    surfaceColor = globalWallpaperAwareChromeColor(topBarSurfaceColor),
+                    surfaceColor = chromeSurfaceColor,
                     fadeEnabled = fadeActive,
+                    opaqueBackgroundFallback = !visibleWallpaperChrome,
                     extendBelowBounds = false,
                     modifier = Modifier.then(
                         if (progressiveActive || fadeActive) {
@@ -113,11 +116,10 @@ internal fun ImmersiveAppScaffold(
                                     preferWindowBackdrop = externalHazeState == null && chromeBackdropSource == null,
                                 )
                                 .background(
-                                    globalWallpaperAwareChromeColor(topBarSurfaceColor)
-                                        .copy(alpha = AppSurfaceTokens.FrostedScrimAlpha)
+                                    chromeSurfaceColor.copy(alpha = AppSurfaceTokens.FrostedScrimAlpha)
                                 )
                         } else {
-                            Modifier.background(globalWallpaperAwareChromeColor(topBarSurfaceColor))
+                            Modifier.background(chromeSurfaceColor)
                         }
                     ),
                     content = topBar,

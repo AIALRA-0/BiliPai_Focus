@@ -1,19 +1,19 @@
 package com.android.purebilibili.feature.audio.screen
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.AppAlertDialog
 import com.android.purebilibili.core.ui.components.appElasticPress
-
-
-import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.platform.LocalConfiguration
+import com.android.purebilibili.core.ui.AppModalBottomSheet
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -21,10 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Edit
 import com.android.purebilibili.core.ui.components.AppButton as Button
 import com.android.purebilibili.core.ui.components.AppCard as Card
 import com.android.purebilibili.core.ui.components.AppCardDefaults as CardDefaults
@@ -37,7 +33,6 @@ import com.android.purebilibili.core.ui.components.AppLinearProgressIndicator as
 import androidx.compose.material3.MaterialTheme
 import com.android.purebilibili.core.ui.components.AppOutlinedButton as OutlinedButton
 import com.android.purebilibili.core.ui.components.AppOutlinedTextField as OutlinedTextField
-import com.android.purebilibili.core.ui.components.AppSurface as Surface
 import com.android.purebilibili.core.ui.components.AppText as Text
 import com.android.purebilibili.core.ui.components.AppTextButton as TextButton
 import androidx.compose.runtime.Composable
@@ -51,15 +46,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import coil3.compose.AsyncImage
 import com.android.purebilibili.core.store.LocalPlaylist
 import com.android.purebilibili.core.store.LocalPlaylistItem
 import com.android.purebilibili.core.store.LocalPlaylistStore
@@ -72,17 +64,17 @@ import com.android.purebilibili.data.repository.ContentRequestException
 import com.android.purebilibili.data.repository.ExternalPlaylistRepository
 import com.android.purebilibili.data.repository.SearchRepository
 import com.android.purebilibili.data.repository.VideoRepository
-import com.android.purebilibili.feature.home.components.LiquidGlassTuning
-import com.android.purebilibili.feature.home.components.biliPaiFloatingDockShell
-import com.android.purebilibili.feature.home.components.resolveLiquidGlassTuning
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import top.yukonga.miuix.kmp.blur.Backdrop as MiuixBackdrop
 import java.util.UUID
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.ui.AppStatusPillBus
+import com.android.purebilibili.core.ui.AppDialogAction
 
 /**
  * Import an external playlist, match its tracks to Bilibili videos, and save the local playlist.
@@ -93,9 +85,6 @@ import java.util.UUID
 fun ExternalPlaylistImportDialog(
     onDismiss: () -> Unit,
     onSaved: ((LocalPlaylist) -> Unit)? = null,
-    backdrop: MiuixBackdrop? = null,
-    glassEnabled: Boolean = false,
-    liquidGlassTuning: LiquidGlassTuning = resolveLiquidGlassTuning(progress = 0.5f),
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -212,11 +201,11 @@ fun ExternalPlaylistImportDialog(
             ExternalPlaylistRepository.clearImportCheckpoint(context)
             onSaved?.invoke(local)
             val message = if (onSaved != null) {
-                "已保存 ${items.size} 首并开始播放"
+                context.getString(R.string.w13_aud_saved_play_fmt, items.size)
             } else {
-                "已保存 ${items.size} 首到本地歌单"
+                context.getString(R.string.w13_aud_saved_local_fmt, items.size)
             }
-            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            AppStatusPillBus.showOrToast(context, message)
             onDismiss()
         }
     }
@@ -256,7 +245,7 @@ fun ExternalPlaylistImportDialog(
                         selectedFolderIds = folders.firstOrNull()?.let { setOf(it.id) } ?: emptySet()
                     }
                 }
-                .onFailure { favoriteFoldersError = it.message ?: "获取收藏夹失败" }
+                .onFailure { favoriteFoldersError = it.message ?: context.getString(R.string.w13_fav_folders_failed) }
             favoriteFoldersLoading = false
         }
     }
@@ -266,7 +255,7 @@ fun ExternalPlaylistImportDialog(
             withContext(Dispatchers.IO) { TokenManager.awaitRestore() }
             val loggedIn = (TokenManager.midCache ?: 0L) > 0L && !TokenManager.csrfCache.isNullOrBlank()
             if (!loggedIn) {
-                Toast.makeText(context, "请先登录 B 站账号后再收藏", Toast.LENGTH_SHORT).show()
+                AppStatusPillBus.showOrToast(context, context.getString(R.string.w13_aud_login_to_fav))
                 return@launch
             }
             showFavoritePicker = true
@@ -289,7 +278,7 @@ fun ExternalPlaylistImportDialog(
         if (videos.isEmpty()) return
         val folderIds = selectedFolderIds
         if (folderIds.isEmpty()) {
-            Toast.makeText(context, "请至少选择一个收藏夹", Toast.LENGTH_SHORT).show()
+            AppStatusPillBus.showOrToast(context, context.getString(R.string.w13_aud_pick_folder))
             return
         }
         favoriteProcessed = 0
@@ -316,8 +305,8 @@ fun ExternalPlaylistImportDialog(
                         }.onFailure { error ->
                             favoriteFailed += 1
                             stopReason = when ((error as? ContentRequestException)?.code) {
-                                -101 -> "登录已失效，请重新登录"
-                                -509, -412, 34004 -> "操作太频繁，请稍后重试"
+                                -101 -> context.getString(R.string.w13_login_expired)
+                                -509, -412, 34004 -> context.getString(R.string.w13_rate_limited)
                                 else -> null
                             }
                         }
@@ -331,462 +320,457 @@ fun ExternalPlaylistImportDialog(
                 favoriting = false
                 favoriteJob = null
                 val summary = buildString {
-                    if (stopped) append("已停止收藏：")
-                    append("成功 ${favoriteSucceeded} 首")
-                    if (favoriteFailed > 0) append("，失败 ${favoriteFailed} 首")
+                    if (stopped) append(context.getString(R.string.w13_aud_fav_stopped_prefix))
+                    append(context.getString(R.string.w13_aud_fav_success_fmt, favoriteSucceeded))
+                    if (favoriteFailed > 0) append(context.getString(R.string.w13_aud_fav_failed_fmt, favoriteFailed))
                     stopReason?.let { append("（$it）") }
                 }
-                Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
+                AppStatusPillBus.showOrToast(context, summary, longDuration = true)
             }
         }
     }
 
-    val panelShape = RoundedCornerShape(24.dp)
-    val glassSurface = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f)
-    Dialog(
+    val panelMaxHeight = LocalConfiguration.current.screenHeightDp.dp * 0.9f
+    AppModalBottomSheet(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-        ),
+        useWindowPredictiveBack = true,
     ) {
-        com.android.purebilibili.core.ui.ModalWindowBlurBehindEffect()
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth(0.9f)
-                .fillMaxHeight(0.9f)
-                .biliPaiFloatingDockShell(
-                    backdrop = backdrop,
-                    containerColor = glassSurface,
-                    pressProgress = 0f,
-                    shape = panelShape,
-                    enabled = glassEnabled && backdrop != null,
-                    blurEnabled = glassEnabled && backdrop == null,
-                    liquidGlassTuning = liquidGlassTuning,
-                ),
-            shape = panelShape,
-            color = Color.Transparent,
-            contentColor = AppContentColors.primaryText(),
-            tonalElevation = 0.dp,
+        // 表单、操作区和歌曲共用滚动视口，键盘或短窗口不挤掉歌曲列表。
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().heightIn(max = panelMaxHeight),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "导入外部歌单",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(onClick = onDismiss, modifier = Modifier.appElasticPress()) {
-                        Icon(Icons.Outlined.Close, contentDescription = "关闭")
+            item(key = "import_header", contentType = "header") {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = stringResource(R.string.w13_aud_import_playlist),
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = onDismiss, modifier = Modifier.appElasticPress()) {
+                            Icon(MusicPlayerIcons.Close, contentDescription = stringResource(R.string.w13_close), modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+            val meta = playlist
+            if (meta == null) {
+                item(key = "playlist_input", contentType = "input") {
+                    Column {
+                        Text(
+                            text = stringResource(R.string.w13_aud_import_desc),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AppContentColors.secondaryText(),
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        com.android.purebilibili.core.ui.ProvideAppHapticScene(com.android.purebilibili.core.ui.AppHapticScene.TEXT) {
+                            OutlinedTextField(
+                                value = inputText,
+                                onValueChange = { inputText = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text(stringResource(R.string.w13_aud_playlist_url_label)) },
+                                singleLine = true,
+                            )
+                        }
+                        fetchError?.let { message ->
+                            Spacer(Modifier.height(8.dp))
+                            Text(message, color = AppContentColors.error(), style = MaterialTheme.typography.bodySmall)
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Button(
+                            onClick = {
+                                if (fetching) return@Button
+                                fetching = true
+                                fetchError = null
+                                scope.launch {
+                                    val parsed = ExternalPlaylistRepository.parsePlaylistInput(inputText)
+                                    val sourceAndId = when {
+                                        parsed != null -> parsed
+                                        inputText.trim().matches(Regex("\\d{4,}")) -> {
+                                            ExternalPlaylistRepository.Source.NETEASE to inputText.trim()
+                                        }
+                                        else -> null
+                                    }
+                                    if (sourceAndId == null) {
+                                        fetchError = context.getString(R.string.w13_aud_invalid_playlist_url)
+                                    } else {
+                                        ExternalPlaylistRepository.fetchPlaylist(sourceAndId.first, sourceAndId.second)
+                                            .onSuccess { fetched ->
+                                                if (fetched.tracks.isEmpty()) fetchError = context.getString(R.string.w13_aud_empty_or_private_playlist)
+                                                else {
+                                                    playlist = fetched
+                                                    matchResults = fetched.tracks.map {
+                                                        ExternalPlaylistRepository.MatchOutcome(it, null)
+                                                    }
+                                                    matchCompleted = 0
+                                                    matchTotal = fetched.tracks.size
+                                                    excludedIndices = emptySet()
+                                                    ExternalPlaylistRepository.saveImportCheckpoint(
+                                                        context,
+                                                        ExternalPlaylistRepository.ImportCheckpoint(
+                                                            fetched,
+                                                            matchResults,
+                                                            completedCount = 0,
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                            .onFailure { fetchError = it.message ?: context.getString(R.string.w13_aud_fetch_playlist_failed) }
+                                    }
+                                    fetching = false
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().appElasticPress(enabled = !fetching),
+                            enabled = !fetching,
+                        ) {
+                            Text(stringResource(if (fetching) R.string.w13_aud_fetching_playlist else R.string.w13_aud_fetch_playlist_btn))
+                        }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-
-                val meta = playlist
-                if (meta == null) {
-                    Text(
-                        text = "支持网易云音乐和 QQ 音乐歌单。复制公开歌单的分享链接，粘贴到下面。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = AppContentColors.secondaryText(),
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    OutlinedTextField(
-                        value = inputText,
-                        onValueChange = { inputText = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("歌单链接或 ID") },
-                        singleLine = true,
-                    )
-                    fetchError?.let { message ->
-                        Spacer(Modifier.height(8.dp))
-                        Text(message, color = AppContentColors.error(), style = MaterialTheme.typography.bodySmall)
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Button(
-                        onClick = {
-                            if (fetching) return@Button
-                            fetching = true
-                            fetchError = null
-                            scope.launch {
-                                val parsed = ExternalPlaylistRepository.parsePlaylistInput(inputText)
-                                val sourceAndId = when {
-                                    parsed != null -> parsed
-                                    inputText.trim().matches(Regex("\\d{4,}")) -> {
-                                        ExternalPlaylistRepository.Source.NETEASE to inputText.trim()
-                                    }
-                                    else -> null
-                                }
-                                if (sourceAndId == null) {
-                                    fetchError = "无法识别链接，请粘贴网易云或 QQ 音乐的完整分享链接"
-                                } else {
-                                    ExternalPlaylistRepository.fetchPlaylist(sourceAndId.first, sourceAndId.second)
-                                        .onSuccess { fetched ->
-                                            if (fetched.tracks.isEmpty()) fetchError = "歌单为空或为私密歌单"
-                                            else {
-                                                playlist = fetched
-                                                matchResults = fetched.tracks.map {
-                                                    ExternalPlaylistRepository.MatchOutcome(it, null)
-                                                }
-                                                matchCompleted = 0
-                                                matchTotal = fetched.tracks.size
-                                                excludedIndices = emptySet()
-                                                ExternalPlaylistRepository.saveImportCheckpoint(
-                                                    context,
-                                                    ExternalPlaylistRepository.ImportCheckpoint(
-                                                        fetched,
-                                                        matchResults,
-                                                        completedCount = 0,
-                                                    ),
-                                                )
-                                            }
-                                        }
-                                        .onFailure { fetchError = it.message ?: "获取歌单失败" }
-                                }
-                                fetching = false
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().appElasticPress(enabled = !fetching),
-                        enabled = !fetching,
-                    ) {
-                        Text(if (fetching) "正在获取…" else "获取歌单信息")
-                    }
-                } else {
-                    val completed = !matching && matchResults.isNotEmpty() && matchCompleted >= matchTotal
-                    val matchedCount = matchResults.count { it.video != null }
-                    val matchedIndices = matchResults.indices.filter { matchResults[it].video != null }
-                    val selectedCount = matchedIndices.count { it !in excludedIndices }
-                    val allSelected = matchedIndices.isNotEmpty() && selectedCount == matchedIndices.size
-                    val outcomes = matchResults.ifEmpty {
-                        meta.tracks.map { ExternalPlaylistRepository.MatchOutcome(it, null) }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = meta.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "${meta.author} · ${meta.tracks.size} 首",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = AppContentColors.secondaryText(),
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-                    when {
-                        matching -> {
-                            LinearProgressIndicator(
-                                progress = { (matchCompleted.toFloat() / matchTotal.coerceAtLeast(1)).coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Text(
-                                text = "正在匹配：$matchingTrackTitle ($matchCompleted/$matchTotal)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = AppContentColors.secondaryText(),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
-                            )
-                            OutlinedButton(
-                                onClick = { stopMatching() },
-                                modifier = Modifier.fillMaxWidth().appElasticPress(),
-                            ) {
-                                Text("停止匹配")
+            } else {
+                val completed = !matching && matchResults.isNotEmpty() && matchCompleted >= matchTotal
+                val matchedCount = matchResults.count { it.video != null }
+                val matchedIndices = matchResults.indices.filter { matchResults[it].video != null }
+                val selectedCount = matchedIndices.count { it !in excludedIndices }
+                val allSelected = matchedIndices.isNotEmpty() && selectedCount == matchedIndices.size
+                val outcomes = matchResults.ifEmpty {
+                    meta.tracks.map { ExternalPlaylistRepository.MatchOutcome(it, null) }
+                }
+                item(key = "playlist_controls", contentType = "controls") {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = meta.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = stringResource(R.string.w13_aud_meta_tracks_fmt, meta.author, meta.tracks.size),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AppContentColors.secondaryText(),
+                                )
                             }
                         }
 
-                        completed -> {
-                            Text(
-                                text = if (matchedCount == 0) {
-                                    "没有匹配到可用视频，可点击单曲手动修正，或重新匹配"
-                                } else {
-                                    "已匹配 $matchedCount/${matchResults.size} 首，已选 $selectedCount 首"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (matchedCount == 0) AppContentColors.error() else AppContentColors.secondaryText(),
-                                modifier = Modifier.padding(bottom = 8.dp),
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = { openFavoritePicker() },
-                                    enabled = selectedCount > 0 && !favoriting,
-                                    modifier = Modifier.weight(1f).appElasticPress(enabled = selectedCount > 0 && !favoriting),
-                                ) {
-                                    Text("收藏到收藏夹")
-                                }
-                                OutlinedButton(
-                                    onClick = { startMatching(resume = false) },
-                                    enabled = !favoriting,
-                                    modifier = Modifier.weight(1f).appElasticPress(enabled = !favoriting),
-                                ) {
-                                    Text("重新匹配")
-                                }
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Button(
-                                onClick = { savePlaylist() },
-                                enabled = selectedCount > 0 && !favoriting,
-                                modifier = Modifier.fillMaxWidth().appElasticPress(enabled = selectedCount > 0 && !favoriting),
-                            ) {
-                                Text(if (selectedCount > 0) "保存并播放（$selectedCount 首）" else "保存并播放")
-                            }
-                        }
-
-                        else -> {
-                            if (matchTotal > 0) {
+                        Spacer(Modifier.height(10.dp))
+                        when {
+                            matching -> {
                                 LinearProgressIndicator(
                                     progress = { (matchCompleted.toFloat() / matchTotal.coerceAtLeast(1)).coerceIn(0f, 1f) },
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                                 Text(
-                                    text = if (matchCompleted > 0) {
-                                        "已匹配 $matchCompleted/$matchTotal 首，可继续匹配"
-                                    } else {
-                                        "共 $matchTotal 首，开始匹配后可逐首查看结果"
-                                    },
+                                    text = stringResource(R.string.w13_aud_matching_track_fmt, matchingTrackTitle, matchCompleted, matchTotal),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = AppContentColors.secondaryText(),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
                                 )
-                            }
-                            if (matchCompleted in 1 until matchTotal) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = { startMatching(resume = true) },
-                                        modifier = Modifier.weight(1f).appElasticPress(),
-                                    ) {
-                                        Text("继续匹配")
-                                    }
-                                    OutlinedButton(
-                                        onClick = { showCancelMatchConfirm = true },
-                                        modifier = Modifier.weight(1f).appElasticPress(),
-                                    ) {
-                                        Text("取消匹配")
-                                    }
-                                }
-                            } else {
-                                Button(
-                                    onClick = { startMatching(resume = false) },
+                                OutlinedButton(
+                                    onClick = { stopMatching() },
                                     modifier = Modifier.fillMaxWidth().appElasticPress(),
                                 ) {
-                                    Text("开始匹配")
+                                    Text(stringResource(R.string.w13_aud_stop_match))
+                                }
+                            }
+
+                            completed -> {
+                                Text(
+                                    text = if (matchedCount == 0) {
+                                        stringResource(R.string.w13_aud_no_matched_tracks)
+                                    } else {
+                                        stringResource(R.string.w13_aud_matched_selected_fmt, matchedCount, matchResults.size, selectedCount)
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (matchedCount == 0) AppContentColors.error() else AppContentColors.secondaryText(),
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = { openFavoritePicker() },
+                                        enabled = selectedCount > 0 && !favoriting,
+                                        modifier = Modifier.weight(1f).appElasticPress(enabled = selectedCount > 0 && !favoriting),
+                                    ) {
+                                        Text(stringResource(R.string.w13_aud_fav_to_folder))
+                                    }
+                                    OutlinedButton(
+                                        onClick = { startMatching(resume = false) },
+                                        enabled = !favoriting,
+                                        modifier = Modifier.weight(1f).appElasticPress(enabled = !favoriting),
+                                    ) {
+                                        Text(stringResource(R.string.w13_aud_rematch))
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Button(
+                                    onClick = { savePlaylist() },
+                                    enabled = selectedCount > 0 && !favoriting,
+                                    modifier = Modifier.fillMaxWidth().appElasticPress(enabled = selectedCount > 0 && !favoriting),
+                                ) {
+                                    Text(if (selectedCount > 0) stringResource(R.string.w13_aud_save_play_count_fmt, selectedCount) else stringResource(R.string.w13_aud_save_play))
+                                }
+                            }
+
+                            else -> {
+                                if (matchTotal > 0) {
+                                    LinearProgressIndicator(
+                                        progress = { (matchCompleted.toFloat() / matchTotal.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Text(
+                                        text = if (matchCompleted > 0) {
+                                            stringResource(R.string.w13_aud_matched_resume_fmt, matchCompleted, matchTotal)
+                                        } else {
+                                            stringResource(R.string.w13_aud_total_tracks_hint_fmt, matchTotal)
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AppContentColors.secondaryText(),
+                                        modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
+                                    )
+                                }
+                                if (matchCompleted in 1 until matchTotal) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = { startMatching(resume = true) },
+                                            modifier = Modifier.weight(1f).appElasticPress(),
+                                        ) {
+                                            Text(stringResource(R.string.w13_aud_resume_match))
+                                        }
+                                        OutlinedButton(
+                                            onClick = { showCancelMatchConfirm = true },
+                                            modifier = Modifier.weight(1f).appElasticPress(),
+                                        ) {
+                                            Text(stringResource(R.string.w13_aud_cancel_match))
+                                        }
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = { startMatching(resume = false) },
+                                        modifier = Modifier.fillMaxWidth().appElasticPress(),
+                                    ) {
+                                        Text(stringResource(R.string.w13_aud_start_match))
+                                    }
                                 }
                             }
                         }
-                    }
-                    Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(8.dp))
 
-                    if (!matching && matchedIndices.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = !favoriting) {
-                                    if (!favoriting) {
-                                        excludedIndices = if (allSelected) matchedIndices.toSet() else emptySet()
+                        if (!matching && matchedIndices.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !favoriting) {
+                                        if (!favoriting) {
+                                            excludedIndices = if (allSelected) matchedIndices.toSet() else emptySet()
+                                        }
                                     }
-                                }
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(
-                                checked = allSelected,
-                                onCheckedChange = { checked ->
-                                    excludedIndices = if (checked) emptySet() else matchedIndices.toSet()
-                                },
-                                enabled = !favoriting,
-                            )
-                            Text(
-                                text = "全选 · 已选 $selectedCount/${matchedIndices.size} 首",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = AppContentColors.secondaryText(),
-                            )
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = allSelected,
+                                    onCheckedChange = { checked ->
+                                        excludedIndices = if (checked) emptySet() else matchedIndices.toSet()
+                                    },
+                                    enabled = !favoriting,
+                                )
+                                Text(
+                                    text = stringResource(R.string.w13_aud_select_all_matched_fmt, selectedCount, matchedIndices.size),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AppContentColors.secondaryText(),
+                                )
+                            }
                         }
                     }
-
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
+                }
+                // 匹配只替换视频，曲目顺序不变；行身份绑定歌单与曲目位置。
+                itemsIndexed(
+                    outcomes,
+                    key = { index, _ -> "${meta.source}:${meta.playlistId}:track:$index" },
+                    contentType = { _, _ -> "track" },
+                ) { index, outcome ->
+                    Column(
+                        modifier = Modifier.padding(bottom = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        itemsIndexed(outcomes) { index, outcome ->
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Card(
-                                    modifier = Modifier.clickable(enabled = matchResults.isNotEmpty() && !matching && !favoriting) {
-                                        if (matchResults.isNotEmpty() && !matching && !favoriting) {
-                                            if (editingIndex == index) {
-                                                dismissEditing()
-                                            } else {
-                                                editingIndex = index
-                                                manualKeyword = ExternalPlaylistRepository
-                                                    .buildSearchQueryForManualMatch(outcome.track)
-                                                manualResults = emptyList()
+                        Card(
+                            modifier = Modifier.clickable(enabled = matchResults.isNotEmpty() && !matching && !favoriting) {
+                                if (matchResults.isNotEmpty() && !matching && !favoriting) {
+                                    if (editingIndex == index) {
+                                        dismissEditing()
+                                    } else {
+                                        editingIndex = index
+                                        manualKeyword = ExternalPlaylistRepository
+                                            .buildSearchQueryForManualMatch(outcome.track)
+                                        manualResults = emptyList()
+                                    }
+                                }
+                            },
+                            colors = CardDefaults.colors(
+                                containerColor = if (com.android.purebilibili.core.ui.isMiuixNonGlassEnabled()) {
+                                    com.android.purebilibili.core.ui.AppSurfaceTokens.cardContainer()
+                                } else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.62f),
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = outcome.video != null && index !in excludedIndices,
+                                    onCheckedChange = { checked ->
+                                        excludedIndices = if (checked) {
+                                            excludedIndices - index
+                                        } else {
+                                            excludedIndices + index
+                                        }
+                                    },
+                                    enabled = outcome.video != null && !matching && !favoriting,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${index + 1}. ${outcome.track.title}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = outcome.video?.let { "${it.author} · ${it.title}" }
+                                            ?: outcome.track.artists.joinToString("/").ifBlank { stringResource(R.string.w13_aud_unmatched) },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (outcome.video != null) AppContentColors.secondaryText()
+                                        else AppContentColors.error().copy(alpha = 0.86f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                outcome.video?.cover?.takeIf { it.isNotBlank() }?.let { cover ->
+                                    PageAwareAsyncImage(
+                                        model = cover,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(42.dp).clip(AppShapes.container(ContainerLevel.Chip)),
+                                        contentScale = ContentScale.Crop,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (editingIndex == index) dismissEditing() else {
+                                            editingIndex = index
+                                            manualKeyword = ExternalPlaylistRepository
+                                                .buildSearchQueryForManualMatch(outcome.track)
+                                            manualResults = emptyList()
+                                        }
+                                    },
+                                    enabled = matchResults.isNotEmpty() && !matching && !favoriting,
+                                    modifier = Modifier.appElasticPress(
+                                        enabled = matchResults.isNotEmpty() && !matching && !favoriting,
+                                    ),
+                                ) {
+                                    Icon(MusicPlayerIcons.Edit, contentDescription = stringResource(R.string.w13_aud_manual_fix_cd), modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+
+                        if (editingIndex == index) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                com.android.purebilibili.core.ui.ProvideAppHapticScene(com.android.purebilibili.core.ui.AppHapticScene.TEXT) {
+                                    OutlinedTextField(
+                                        value = manualKeyword,
+                                        onValueChange = { manualKeyword = it },
+                                        modifier = Modifier.weight(1f),
+                                        label = { Text(stringResource(R.string.w13_aud_search_bili_video)) },
+                                        singleLine = true,
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Button(
+                                    onClick = {
+                                        if (manualKeyword.isNotBlank() && !manualSearching) {
+                                            scope.launch {
+                                                manualSearching = true
+                                                SearchRepository.search(keyword = manualKeyword)
+                                                    .onSuccess { (items, _) ->
+                                                        manualResults = items.take(8).map {
+                                                            ExternalPlaylistRepository.MatchedVideo(
+                                                                bvid = it.bvid,
+                                                                title = it.title,
+                                                                cover = it.pic,
+                                                                author = it.owner.name,
+                                                                durationSec = it.duration.toLong(),
+                                                                aid = it.id,
+                                                            )
+                                                        }
+                                                    }
+                                                manualSearching = false
                                             }
                                         }
+                                    },
+                                    enabled = manualKeyword.isNotBlank() && !manualSearching, modifier = Modifier.appElasticPress(enabled = manualKeyword.isNotBlank() && !manualSearching),
+                                ) {
+                                    Text(stringResource(if (manualSearching) R.string.w13_searching else R.string.w13_search))
+                                }
+                            }
+                            manualResults.forEach { video ->
+                                Card(
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        matchResults = matchResults.toMutableList().also { list ->
+                                            list[index] = ExternalPlaylistRepository.MatchOutcome(list[index].track, video)
+                                        }
+                                        // 手动修正后默认勾选，避免被之前的“全不选”遗漏。
+                                        excludedIndices = excludedIndices - index
+                                        scope.launch {
+                                            ExternalPlaylistRepository.saveImportCheckpoint(
+                                                context,
+                                                ExternalPlaylistRepository.ImportCheckpoint(
+                                                    meta,
+                                                    matchResults,
+                                                    matchCompleted,
+                                                ),
+                                            )
+                                        }
+                                        dismissEditing()
                                     },
                                     colors = CardDefaults.colors(
                                         containerColor = if (com.android.purebilibili.core.ui.isMiuixNonGlassEnabled()) {
                                             com.android.purebilibili.core.ui.AppSurfaceTokens.cardContainer()
-                                        } else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.62f),
+                                        } else MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f),
                                     ),
                                 ) {
                                     Row(
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                        modifier = Modifier.fillMaxWidth().padding(8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Checkbox(
-                                            checked = outcome.video != null && index !in excludedIndices,
-                                            onCheckedChange = { checked ->
-                                                excludedIndices = if (checked) {
-                                                    excludedIndices - index
-                                                } else {
-                                                    excludedIndices + index
-                                                }
-                                            },
-                                            enabled = outcome.video != null && !matching && !favoriting,
+                                        PageAwareAsyncImage(
+                                            model = video.cover,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(width = 64.dp, height = 42.dp)
+                                                .clip(AppShapes.container(ContainerLevel.Chip)),
+                                            contentScale = ContentScale.Crop,
                                         )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "${index + 1}. ${outcome.track.title}",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = outcome.video?.let { "${it.author} · ${it.title}" }
-                                                    ?: outcome.track.artists.joinToString("/").ifBlank { "未匹配" },
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = if (outcome.video != null) AppContentColors.secondaryText()
-                                                else AppContentColors.error().copy(alpha = 0.86f),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        outcome.video?.cover?.takeIf { it.isNotBlank() }?.let { cover ->
-                                            AsyncImage(
-                                                model = cover,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(42.dp).clip(AppShapes.container(ContainerLevel.Chip)),
-                                                contentScale = ContentScale.Crop,
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                if (editingIndex == index) dismissEditing() else {
-                                                    editingIndex = index
-                                                    manualKeyword = ExternalPlaylistRepository
-                                                        .buildSearchQueryForManualMatch(outcome.track)
-                                                    manualResults = emptyList()
-                                                }
-                                            },
-                                            enabled = matchResults.isNotEmpty() && !matching && !favoriting,
-                                            modifier = Modifier.appElasticPress(
-                                                enabled = matchResults.isNotEmpty() && !matching && !favoriting,
-                                            ),
-                                        ) {
-                                            Icon(Icons.Outlined.Edit, contentDescription = "手动修正")
-                                        }
-                                    }
-                                }
-
-                                if (editingIndex == index) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        OutlinedTextField(
-                                            value = manualKeyword,
-                                            onValueChange = { manualKeyword = it },
-                                            modifier = Modifier.weight(1f),
-                                            label = { Text("搜索 B 站视频") },
-                                            singleLine = true,
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Button(
-                                            onClick = {
-                                                if (manualKeyword.isNotBlank() && !manualSearching) {
-                                                    scope.launch {
-                                                        manualSearching = true
-                                                        SearchRepository.search(keyword = manualKeyword)
-                                                            .onSuccess { (items, _) ->
-                                                                manualResults = items.take(8).map {
-                                                                    ExternalPlaylistRepository.MatchedVideo(
-                                                                        bvid = it.bvid,
-                                                                        title = it.title,
-                                                                        cover = it.pic,
-                                                                        author = it.owner.name,
-                                                                        durationSec = it.duration.toLong(),
-                                                                        aid = it.id,
-                                                                    )
-                                                                }
-                                                            }
-                                                        manualSearching = false
-                                                    }
-                                                }
-                                            },
-                                            enabled = manualKeyword.isNotBlank() && !manualSearching, modifier = Modifier.appElasticPress(enabled = manualKeyword.isNotBlank() && !manualSearching),
-                                        ) {
-                                            Text(if (manualSearching) "搜索中" else "搜索")
-                                        }
-                                    }
-                                    manualResults.forEach { video ->
-                                        Card(
-                                            modifier = Modifier.fillMaxWidth().clickable {
-                                                matchResults = matchResults.toMutableList().also { list ->
-                                                    list[index] = ExternalPlaylistRepository.MatchOutcome(list[index].track, video)
-                                                }
-                                                // 手动修正后默认勾选，避免被之前的“全不选”遗漏。
-                                                excludedIndices = excludedIndices - index
-                                                scope.launch {
-                                                    ExternalPlaylistRepository.saveImportCheckpoint(
-                                                        context,
-                                                        ExternalPlaylistRepository.ImportCheckpoint(
-                                                            meta,
-                                                            matchResults,
-                                                            matchCompleted,
-                                                        ),
-                                                    )
-                                                }
-                                                dismissEditing()
-                                            },
-                                            colors = CardDefaults.colors(
-                                                containerColor = if (com.android.purebilibili.core.ui.isMiuixNonGlassEnabled()) {
-                                                    com.android.purebilibili.core.ui.AppSurfaceTokens.cardContainer()
-                                                } else MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f),
-                                            ),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth().padding(8.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                AsyncImage(
-                                                    model = video.cover,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(width = 64.dp, height = 42.dp)
-                                                        .clip(AppShapes.container(ContainerLevel.Chip)),
-                                                    contentScale = ContentScale.Crop,
-                                                )
-                                                Spacer(Modifier.width(10.dp))
-                                                Column {
-                                                    Text(video.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                    Text(video.author, style = MaterialTheme.typography.bodySmall,
-                                                        color = AppContentColors.secondaryText())
-                                                }
-                                            }
+                                        Spacer(Modifier.width(10.dp))
+                                        Column {
+                                            Text(video.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(video.author, style = MaterialTheme.typography.bodySmall,
+                                                color = AppContentColors.secondaryText())
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                    if (completed) {
+                }
+                if (completed) {
+                    item(key = "playlist_hint", contentType = "hint") {
                         Text(
-                            text = "未匹配或未勾选的曲目不会被保存或收藏。点击任意一行可搜索 B 站视频手动修正。",
+                            text = stringResource(R.string.w13_aud_manual_fix_note),
                             style = MaterialTheme.typography.labelSmall,
                             color = AppContentColors.secondaryText(),
                             modifier = Modifier.padding(top = 8.dp),
@@ -800,76 +784,56 @@ fun ExternalPlaylistImportDialog(
     if (showCancelMatchConfirm) {
         AppAlertDialog(
             onDismissRequest = { showCancelMatchConfirm = false },
-            title = { Text("取消匹配？") },
-            text = { Text("将丢弃当前歌单的匹配结果，并返回填写歌单链接的页面。") },
+            title = { Text(stringResource(R.string.w13_aud_cancel_match_title)) },
+            text = { Text(stringResource(R.string.w13_aud_cancel_match_msg)) },
             confirmButton = {
-                TextButton(onClick = { cancelMatchAndReset() }) {
-                    Text("取消匹配")
+                AppDialogAction(onClick = { cancelMatchAndReset() }) {
+                    Text(stringResource(R.string.w13_aud_cancel_match))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCancelMatchConfirm = false }) {
-                    Text("继续匹配")
+                AppDialogAction(onClick = { showCancelMatchConfirm = false }) {
+                    Text(stringResource(R.string.w13_aud_resume_match))
                 }
             },
         )
     }
 
     if (showFavoritePicker) {
-        Dialog(
-            onDismissRequest = { if (!favoriting) showFavoritePicker = false },
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false,
-            ),
-        ) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth(0.9f)
-                    .fillMaxHeight(0.9f),
-                shape = panelShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                contentColor = AppContentColors.primaryText(),
-                tonalElevation = 0.dp,
-            ) {
-                FavoriteFolderPickerContent(
-                    playlistName = playlist?.name.orEmpty(),
-                    matchedCount = matchResults.withIndex().count { (index, outcome) ->
-                        outcome.video != null && index !in excludedIndices
-                    },
-                    folders = favoriteFolders,
-                    loading = favoriteFoldersLoading,
-                    error = favoriteFoldersError,
-                    selectedIds = selectedFolderIds,
-                    favoriting = favoriting,
-                    processed = favoriteProcessed,
-                    total = favoriteTotal,
-                    succeeded = favoriteSucceeded,
-                    failed = favoriteFailed,
-                    onToggleFolder = { folderId ->
-                        selectedFolderIds = if (folderId in selectedFolderIds) {
-                            selectedFolderIds - folderId
-                        } else {
-                            selectedFolderIds + folderId
-                        }
-                    },
-                    onRetry = { loadFavoriteFolders() },
-                    onStart = { startFavoriting() },
-                    onStop = { stopFavoriting() },
-                    onBack = { if (!favoriting) showFavoritePicker = false },
-                )
-            }
-        }
+        FavoriteFolderPickerDialog(
+            playlistName = playlist?.name.orEmpty(),
+            matchedCount = matchResults.withIndex().count { (index, outcome) ->
+                outcome.video != null && index !in excludedIndices
+            },
+            folders = favoriteFolders,
+            loading = favoriteFoldersLoading,
+            error = favoriteFoldersError,
+            selectedIds = selectedFolderIds,
+            favoriting = favoriting,
+            processed = favoriteProcessed,
+            total = favoriteTotal,
+            succeeded = favoriteSucceeded,
+            failed = favoriteFailed,
+            onToggleFolder = { folderId ->
+                selectedFolderIds = if (folderId in selectedFolderIds) {
+                    selectedFolderIds - folderId
+                } else {
+                    selectedFolderIds + folderId
+                }
+            },
+            onRetry = { loadFavoriteFolders() },
+            onStart = { startFavoriting() },
+            onStop = { stopFavoriting() },
+            onBack = { if (!favoriting) showFavoritePicker = false },
+        )
     }
 }
 
 private const val FAVORITE_INTERVAL_MS = 300L
 
-/**
- * 收藏夹选择页：与歌单弹窗同尺寸的独立弹窗，避免在内容区里再嵌一层页面。
- */
+/** 收藏夹选择使用标准对话框，收藏进行中保留停止操作并禁止关闭。 */
 @Composable
-private fun FavoriteFolderPickerContent(
+private fun FavoriteFolderPickerDialog(
     playlistName: String,
     matchedCount: Int,
     folders: List<FavFolder>,
@@ -887,153 +851,110 @@ private fun FavoriteFolderPickerContent(
     onStop: () -> Unit,
     onBack: () -> Unit,
 ) {
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = Color.Transparent,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
+    AppAlertDialog(
+        onDismissRequest = { if (!favoriting) onBack() },
+        properties = DialogProperties(
+            dismissOnBackPress = !favoriting,
+            dismissOnClickOutside = !favoriting,
+        ),
+        title = { Text(stringResource(R.string.w13_aud_fav_to_bili_title)) },
+        text = {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                item(key = "favorite_summary") {
                     Text(
-                        text = "收藏到 B 站收藏夹",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "$playlistName · 将收藏 $matchedCount 首",
+                        text = stringResource(R.string.w13_aud_fav_count_subtitle_fmt, playlistName, matchedCount),
                         style = MaterialTheme.typography.bodySmall,
                         color = AppContentColors.secondaryText(),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                TextButton(onClick = onBack, enabled = !favoriting) {
-                    Text("返回")
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-
-            if (favoriting) {
-                LinearProgressIndicator(
-                    progress = { if (total > 0) processed.toFloat() / total else 0f },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    text = "正在收藏 $processed/$total 首（成功 $succeeded，失败 $failed）",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = AppContentColors.secondaryText(),
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = onStop,
-                    modifier = Modifier.fillMaxWidth().appElasticPress(),
-                ) {
-                    Text("停止收藏")
-                }
-                Spacer(Modifier.height(12.dp))
-            }
-
-            when {
-                loading -> {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(32.dp))
-                    }
-                }
-
-                error != null -> {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Text(
-                            text = error,
-                            color = AppContentColors.error(),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedButton(onClick = onRetry, enabled = !favoriting) {
-                            Text("重试")
+                if (favoriting) {
+                    item(key = "favorite_progress") {
+                        Column {
+                            LinearProgressIndicator(
+                                progress = { if (total > 0) processed.toFloat() / total else 0f },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                text = stringResource(R.string.w13_aud_favoriting_progress_fmt, processed, total, succeeded, failed),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AppContentColors.secondaryText(),
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
                         }
                     }
                 }
-
-                folders.isEmpty() -> {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "当前账号没有可用的收藏夹",
-                            color = AppContentColors.secondaryText(),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+                when {
+                    loading -> item(key = "favorite_loading") {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            com.android.purebilibili.core.ui.components.AppCircularProgressIndicator(modifier = Modifier.size(32.dp))
+                        }
                     }
-                }
-
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        itemsIndexed(folders) { _, folder ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = !favoriting) { onToggleFolder(folder.id) }
-                                    .padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Checkbox(
-                                    checked = folder.id in selectedIds,
-                                    onCheckedChange = { onToggleFolder(folder.id) },
-                                    enabled = !favoriting,
+                    error != null -> item(key = "favorite_error") {
+                        Column {
+                            Text(error, color = AppContentColors.error(), style = MaterialTheme.typography.bodyMedium)
+                            OutlinedButton(onClick = onRetry, enabled = !favoriting) { Text(stringResource(R.string.w13_retry)) }
+                        }
+                    }
+                    folders.isEmpty() -> item(key = "favorite_empty") {
+                        Text(stringResource(R.string.w13_aud_no_fav_folders), color = AppContentColors.secondaryText())
+                    }
+                    else -> itemsIndexed(folders, key = { _, folder -> folder.id }, contentType = { _, _ -> "import_folder" }) { _, folder ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !favoriting) { onToggleFolder(folder.id) }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = folder.id in selectedIds,
+                                onCheckedChange = { onToggleFolder(folder.id) },
+                                enabled = !favoriting,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = folder.title.ifBlank { stringResource(R.string.w13_aud_unnamed_folder) },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = folder.title.ifBlank { "未命名收藏夹" },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "${folder.media_count} 个内容",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = AppContentColors.secondaryText(),
-                                    )
-                                }
+                                Text(
+                                    text = stringResource(R.string.w13_items_count_fmt, folder.media_count),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AppContentColors.secondaryText(),
+                                )
                             }
                         }
                     }
                 }
             }
-
-            if (!favoriting) {
-                Spacer(Modifier.height(12.dp))
-                Button(
-                    onClick = onStart,
-                    enabled = matchedCount > 0 && selectedIds.isNotEmpty(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .appElasticPress(enabled = matchedCount > 0 && selectedIds.isNotEmpty()),
-                ) {
-                    Text(
-                        when {
-                            matchedCount <= 0 -> "没有可收藏的视频"
-                            selectedIds.isEmpty() -> "请选择收藏夹"
-                            selectedIds.size == 1 -> "收藏 $matchedCount 首"
-                            else -> "收藏 $matchedCount 首到 ${selectedIds.size} 个收藏夹"
-                        },
-                    )
-                }
+        },
+        confirmButton = {
+            AppDialogAction(
+                onClick = { if (favoriting) onStop() else onStart() },
+                enabled = favoriting || (matchedCount > 0 && selectedIds.isNotEmpty()),
+            ) {
+                Text(
+                    when {
+                        favoriting -> stringResource(R.string.w13_aud_stop_fav)
+                        matchedCount <= 0 -> stringResource(R.string.w13_aud_no_videos_to_fav)
+                        selectedIds.isEmpty() -> stringResource(R.string.w13_aud_select_folders_hint)
+                        selectedIds.size == 1 -> stringResource(R.string.w13_aud_fav_n_tracks_fmt, matchedCount)
+                        else -> stringResource(R.string.w13_aud_fav_n_to_m_fmt, matchedCount, selectedIds.size)
+                    },
+                )
             }
-        }
-    }
+        },
+        dismissButton = {
+            AppDialogAction(onClick = onBack, enabled = !favoriting) { Text(stringResource(R.string.w13_back)) }
+        },
+    )
 }

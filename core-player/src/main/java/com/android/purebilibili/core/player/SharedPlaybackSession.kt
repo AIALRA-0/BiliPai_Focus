@@ -3,7 +3,10 @@
 package com.android.purebilibili.core.player
 
 import android.content.Context
+import android.hardware.display.DisplayManager
 import android.media.MediaCodecList
+import android.os.Handler
+import android.view.Display
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -13,10 +16,14 @@ import androidx.media3.common.Player
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlaybackException
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.dash.DashMediaSource
@@ -24,7 +31,6 @@ import androidx.media3.exoplayer.source.ConcatenatingMediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.MediaSession
-import com.android.purebilibili.core.network.NetworkModule
 import com.android.purebilibili.core.player.dash.buildLocalDashManifest
 import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.data.repository.HistoryRepository
@@ -69,11 +75,64 @@ data class SharedPlaybackState(
 )
 
 /** Owned by a screen/service. Caller owns loading coroutines, ticker, and close(). */
-class SharedPlaybackSession(context: Context) : AutoCloseable {
+class SharedPlaybackSession(
+    context: Context,
+    private val preferHardware: Boolean = true,
+) : AutoCloseable {
     private val appContext = context.applicationContext
     private val mutableState = MutableStateFlow(SharedPlaybackState())
     val state = mutableState.asStateFlow()
-    val player: ExoPlayer = ExoPlayer.Builder(appContext, DefaultRenderersFactory(appContext).withVideoDecoderPreference(preferHardware = true)).build().apply {
+    val player: ExoPlayer = ExoPlayer.Builder(
+        appContext,
+        object : DefaultRenderersFactory(appContext) {
+            override fun buildAudioRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                mediaCodecSelector: MediaCodecSelector,
+                enableDecoderFallback: Boolean,
+                audioSink: AudioSink,
+                eventHandler: Handler,
+                eventListener: AudioRendererEventListener,
+                out: ArrayList<Renderer>,
+            ) {
+                val firstAudioRendererIndex = out.size
+                super.buildAudioRenderers(
+                    context,
+                    extensionRendererMode,
+                    mediaCodecSelector,
+                    enableDecoderFallback,
+                    audioSink,
+                    eventHandler,
+                    eventListener,
+                    out,
+                )
+                replaceWithHiResAudioRenderer(
+                    context = context,
+                    codecAdapterFactory = codecAdapterFactory,
+                    mediaCodecSelector = mediaCodecSelector,
+                    enableDecoderFallback = enableDecoderFallback,
+                    audioSink = audioSink,
+                    eventHandler = eventHandler,
+                    eventListener = eventListener,
+                    firstAudioRendererIndex = firstAudioRendererIndex,
+                    out = out,
+                )
+            }
+        }
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .withVideoDecoderPreference { preferHardware },
+    )
+        .setLoadControl(
+            androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                .setBufferDurationsMs(10_000, 30_000, 700, 1_400)
+                .setTargetBufferBytes(28 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+        )
+        .withDynamicScheduling()
+        .build()
+        .let { VideoDecoderDiagnostics.attach(it, { preferHardware }, appContext) }
+        .apply {
         setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
         setHandleAudioBecomingNoisy(true)
     }
@@ -160,7 +219,14 @@ class SharedPlaybackSession(context: Context) : AutoCloseable {
             val streams = loaded.streams
             val info = loaded.info
             val prepared = createMediaSource(streams, request.quality, request.audioQuality)
-            val qualityIds = streams.dash?.video.orEmpty().map { it.id }.distinct()
+            val dolbyVisionSupported = supportsDolbyVision()
+            val dolbyAudioSupported = supportsDolbyAudio()
+            val qualityIds = streams.dash?.video.orEmpty()
+                .filter { track ->
+                    val mime = MimeTypes.getMediaMimeType(track.codecs) ?: track.mimeType.ifBlank { MimeTypes.VIDEO_H264 }
+                    mime != MimeTypes.VIDEO_DOLBY_VISION || dolbyVisionSupported
+                }
+                .map { it.id }.distinct()
                 .ifEmpty { streams.acceptQuality }
             val qualities = qualityIds.map { id ->
                 id to (streams.acceptQuality.indexOf(id).takeIf { it >= 0 }
@@ -178,7 +244,11 @@ class SharedPlaybackSession(context: Context) : AutoCloseable {
                 qualities = qualities, durationMs = streams.timelength, positionMs = start,
                 startTsSec = previous.startTsSec.takeIf { recovering } ?: System.currentTimeMillis() / 1000L,
                 realPlayedMs = previous.realPlayedMs.takeIf { recovering } ?: 0,
-                audioOptions = (streams.dash?.audio.orEmpty() + streams.dash?.dolby?.takeIf { it.type > 0 }?.audio.orEmpty() + listOfNotNull(streams.dash?.flac?.audio))
+                audioOptions = (
+                    streams.dash?.audio.orEmpty() +
+                        (if (dolbyAudioSupported) streams.dash?.dolby?.takeIf { it.type > 0 }?.audio.orEmpty() else emptyList()) +
+                        listOfNotNull(streams.dash?.flac?.audio)
+                    )
                     .filter { it.id > 0 && it.getValidUrl().isNotBlank() }
                     .groupBy { it.id }.values.mapNotNull { tracks -> tracks.maxByOrNull { it.bandwidth } }.map { track ->
                         PlaybackAudioOption(track.id, when {
@@ -207,18 +277,32 @@ class SharedPlaybackSession(context: Context) : AutoCloseable {
     private data class PreparedSource(val source: androidx.media3.exoplayer.source.MediaSource, val quality: Int, val audioId: Int = -1)
 
     private fun createMediaSource(data: PlayUrlData, quality: Int, audioQuality: Int): PreparedSource {
-        val upstream = OkHttpDataSource.Factory(NetworkModule.playbackOkHttpClient).setDefaultRequestProperties(mapOf(
-            "Referer" to "https://www.bilibili.com/", "User-Agent" to "Mozilla/5.0",
-        ))
+        val upstream = PlaybackHttpDataSourceFactory.create(
+            headers = mapOf(
+                "Referer" to "https://www.bilibili.com/",
+                "User-Agent" to "Mozilla/5.0",
+            ),
+        )
         val dash = data.dash
+        val dolbyVisionSupported = supportsDolbyVision()
+        val dolbyAudioSupported = supportsDolbyAudio()
         val supported = dash?.let { it.copy(video = it.video.filter { track ->
             val mime = MimeTypes.getMediaMimeType(track.codecs) ?: track.mimeType.ifBlank { MimeTypes.VIDEO_H264 }
-            decoderMimeTypes.contains(mime) && (!decoderFallback || mime == MimeTypes.VIDEO_H264)
+            val dolbyVisionAllowed = mime != MimeTypes.VIDEO_DOLBY_VISION || dolbyVisionSupported
+            dolbyVisionAllowed && decoderMimeTypes.contains(mime) && (!decoderFallback || mime == MimeTypes.VIDEO_H264)
         }) }
-        val rawVideo = supported?.getBestVideo(quality, preferCodec = "avc1", secondPreferCodec = "hev1",
-            isHevcSupported = decoderMimeTypes.contains(MimeTypes.VIDEO_H265),
-            isAv1Supported = decoderMimeTypes.contains(MimeTypes.VIDEO_AV1))
-        val rawAudio = dash?.getBestAudio(if (audioFallback) -1 else audioQuality)
+        val rawVideo = supported?.getBestVideo(
+            quality,
+            preferCodec = "avc1",
+            secondPreferCodec = "hev1",
+            isHevcSupported = supportsCodecForPreference(MimeTypes.VIDEO_H265),
+            isAv1Supported = supportsCodecForPreference(MimeTypes.VIDEO_AV1),
+            isDolbyVisionSupported = dolbyVisionSupported,
+        )
+        val rawAudio = dash?.getBestAudio(
+            preferQuality = if (audioFallback) -1 else audioQuality,
+            isDolbyAudioSupported = dolbyAudioSupported,
+        )
         val videoUrls = listOfNotNull(rawVideo?.baseUrl) + rawVideo?.backupUrl.orEmpty()
         val audioUrls = listOfNotNull(rawAudio?.baseUrl) + rawAudio?.backupUrl.orEmpty()
         alternatives = (videoUrls.filter { it.isNotBlank() }.distinct().size - 1).coerceAtLeast(0)
@@ -259,7 +343,7 @@ class SharedPlaybackSession(context: Context) : AutoCloseable {
             return PreparedSource(source, video.id, audio?.id ?: -1)
         }
         val segments = data.durl.orEmpty().filter { it.url.isNotBlank() }.sortedBy { it.order }
-        check(segments.isNotEmpty()) { "没有兼容的播放流" }
+        check(segments.isNotEmpty()) { appContext.getString(com.android.purebilibili.player.core.R.string.core_player_no_compatible_stream) }
         alternatives = segments.maxOf { it.backupUrl.orEmpty().size }
         val factory = ProgressiveMediaSource.Factory(upstream).setLoadErrorHandlingPolicy(boundedLoadPolicy)
         val sources = segments.map { factory.createMediaSource(MediaItem.fromUri(sourceUrl(listOf(it.url) + it.backupUrl.orEmpty(), cdnIndex))) }
@@ -276,7 +360,7 @@ class SharedPlaybackSession(context: Context) : AutoCloseable {
     }
     private fun fail(error: Throwable, reason: PlaybackFailureReason, code: Int) {
         mutableState.update { it.copy(status = PlaybackStatus.Failed, playing = false, buffering = false,
-            failure = PlaybackFailure(reason, code, ++failureEpisode), error = error.message ?: "播放失败",
+            failure = PlaybackFailure(reason, code, ++failureEpisode), error = error.message ?: appContext.getString(com.android.purebilibili.player.core.R.string.core_player_playback_failed),
             recoveryStage = null) }
     }
     /** Caller owns this coroutine. Counters survive prepare failures and reset only on an explicit load. */
@@ -291,13 +375,14 @@ class SharedPlaybackSession(context: Context) : AutoCloseable {
         if (action == PlayerErrorRecoveryAction.GIVE_UP) return
         val position = mutableState.value.positionMs
         val label = when (action) {
-            PlayerErrorRecoveryAction.FALLBACK_PREMIUM_AUDIO -> { audioFallback = true; "正在切换兼容音频…" }
-            PlayerErrorRecoveryAction.SWITCH_CDN -> { cdnIndex++; "正在切换备用线路…" }
-            PlayerErrorRecoveryAction.RETRY_DECODER_FALLBACK -> { retries++; decoderFallback = true; "正在切换兼容解码…" }
-            else -> { retries++; "正在恢复播放（$retries/3）…" }
+            PlayerErrorRecoveryAction.FALLBACK_PREMIUM_AUDIO -> { audioFallback = true; appContext.getString(com.android.purebilibili.player.core.R.string.core_player_switching_audio) }
+            PlayerErrorRecoveryAction.SWITCH_CDN -> { cdnIndex++; appContext.getString(com.android.purebilibili.player.core.R.string.core_player_switching_cdn) }
+            PlayerErrorRecoveryAction.RETRY_DECODER_FALLBACK -> { retries++; decoderFallback = true; appContext.getString(com.android.purebilibili.player.core.R.string.core_player_switching_decoder) }
+            else -> { retries++; appContext.getString(com.android.purebilibili.player.core.R.string.core_player_recovering_format, retries) }
         }
         mutableState.update { it.copy(status = PlaybackStatus.Recovering, recoveryStage = label) }
         if (action == PlayerErrorRecoveryAction.RETRY_NETWORK) kotlinx.coroutines.delay((1000L shl (retries - 1)).coerceAtMost(8000))
+        if (action == PlayerErrorRecoveryAction.RETRY_PLAYER_TIMEOUT) kotlinx.coroutines.delay(350L)
         currentCoroutineContext().ensureActive()
         // A part/quality change, explicit retry or close supersedes this failure, even if
         // the caller did not cancel the recovery coroutine during its backoff.
@@ -310,6 +395,40 @@ class SharedPlaybackSession(context: Context) : AutoCloseable {
             MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
                 .filterNot { it.isEncoder }.flatMap { it.supportedTypes.toList() }.toSet()
         }.getOrDefault(setOf(MimeTypes.VIDEO_H264))
+    }
+
+    private val hardwareDecoderMimeTypes by lazy {
+        runCatching {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                .filterNot { it.isEncoder }
+                .filter { codec ->
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                        codec.isHardwareAccelerated
+                    } else {
+                        val lower = codec.name.lowercase()
+                        !lower.startsWith("omx.google.") && !lower.startsWith("c2.android.") && !lower.startsWith("omx.ffmpeg.")
+                    }
+                }
+                .flatMap { it.supportedTypes.toList() }
+                .toSet()
+        }.getOrDefault(emptySet())
+    }
+
+    private fun supportsCodecForPreference(mimeType: String): Boolean =
+        if (preferHardware) hardwareDecoderMimeTypes.contains(mimeType) else decoderMimeTypes.contains(mimeType)
+
+    private fun supportsDolbyVision(): Boolean {
+        if (!decoderMimeTypes.contains(MimeTypes.VIDEO_DOLBY_VISION)) return false
+        val displayManager = appContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val supportedHdrTypes = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.hdrCapabilities?.supportedHdrTypes
+        return supportedHdrTypes?.contains(Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION) == true
+    }
+
+    private fun supportsDolbyAudio(): Boolean {
+        if (decoderMimeTypes.contains(MimeTypes.AUDIO_E_AC3) || decoderMimeTypes.contains(MimeTypes.AUDIO_E_AC3_JOC)) {
+            return true
+        }
+        return runCatching { FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_E_AC3) }.getOrDefault(false)
     }
 
     fun togglePlayPause() {

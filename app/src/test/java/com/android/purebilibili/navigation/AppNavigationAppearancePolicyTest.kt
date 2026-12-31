@@ -73,20 +73,11 @@ class AppNavigationAppearancePolicyTest {
     }
 
     @Test
-    fun keepsDefaultsWithoutRemovedBackPreviewAppearanceState() {
+    fun defaultSettings_keepDockedBottomBar() {
         val appearance = resolveAppNavigationAppearance(HomeSettings())
 
         assertTrue(appearance.cardTransitionEnabled)
-        assertFalse(appearance.bottomBarBlurEnabled)
-        kotlin.test.assertEquals(0, appearance.bottomBarLabelMode)
-        assertTrue(appearance.bottomBarFloating)
-    }
-
-    @Test
-    fun defaultSettings_keepFloatingBottomBar() {
-        val appearance = resolveAppNavigationAppearance(HomeSettings())
-
-        assertTrue(appearance.bottomBarFloating)
+        assertFalse(appearance.bottomBarFloating)
         assertFalse(appearance.bottomBarBlurEnabled)
         kotlin.test.assertEquals(0, appearance.bottomBarLabelMode)
     }
@@ -106,13 +97,6 @@ class AppNavigationAppearancePolicyTest {
     }
 
     @Test
-    fun defaultSettings_disableBottomBarBlur() {
-        val appearance = resolveAppNavigationAppearance(HomeSettings())
-
-        assertFalse(appearance.bottomBarBlurEnabled)
-    }
-
-    @Test
     fun preservesExplicitBottomBarShellCustomization() {
         val appearance = resolveAppNavigationAppearance(
             homeSettings = HomeSettings(
@@ -128,57 +112,22 @@ class AppNavigationAppearancePolicyTest {
     }
 
     @Test
-    fun shellDefaults_keepFloatingBottomBar() {
-        val appearance = resolveAppNavigationAppearance(HomeSettings())
-
-        assertTrue(appearance.bottomBarFloating)
-        assertFalse(appearance.bottomBarBlurEnabled)
-        kotlin.test.assertEquals(0, appearance.bottomBarLabelMode)
-    }
-
-    @Test
     fun bottomBarBackdropCapturesGlobalWallpaperBeforeNavDisplayContent() {
         val source = loadSource("app/src/main/java/com/android/purebilibili/navigation/AppNavigation.kt")
         val capturedLayerSource = source
-            .substringAfter(".layerBackdrop(bottomBarBackdrop)")
-            .substringBefore("// ===== 全局底栏")
+            .substringAfter(".layerBackdrop(bottomBarBackdrop)", missingDelimiterValue = "")
 
         val wallpaperIndex = capturedLayerSource.indexOf("DepthSyncedGlobalHomeWallpaperBackdrop(")
         val navDisplayIndex = capturedLayerSource.indexOf("BiliPaiNavDisplayHost(")
 
         assertTrue(wallpaperIndex >= 0)
         assertTrue(navDisplayIndex > wallpaperIndex)
-        assertTrue(capturedLayerSource.contains("depthProgressProvider"))
-        assertTrue(capturedLayerSource.contains("videoCardTransitionClock.depthProgress()"))
-        assertTrue(capturedLayerSource.contains("sourceBoundsProvider"))
-        assertTrue(capturedLayerSource.contains("navigation3SourceMetadata.sourceBounds"))
-        assertFalse(capturedLayerSource.contains("onVideoCardDepthFrame"))
-        assertTrue(capturedLayerSource.contains("if (isBottomBarBlurEnabled && mainHazeState != null)"))
-        assertTrue(capturedLayerSource.contains("Modifier.hazeSourceCompat(mainHazeState)"))
-        assertTrue(source.contains("mainHostTabRoute = currentBottomNavItem.route"))
-        assertTrue(source.contains("LocalWallpaperPalette provides"))
-        assertTrue(source.contains("WallpaperPaletteStore.loadWallpaperPalette("))
-    }
-
-    @Test
-    fun appNavigationPassesSkinDecorationAsReadOnlyBottomBarInput() {
-        val source = loadSource("app/src/main/java/com/android/purebilibili/navigation/AppNavigation.kt")
-
-        assertTrue(source.contains("val uiSkinState by rememberUiSkinState(context)"))
-        assertTrue(source.contains("val bottomBarUiSkinDecoration = rememberBottomBarUiSkinDecoration(uiSkinState)"))
-        assertTrue(source.contains("uiSkinDecoration = bottomBarUiSkinDecoration"))
-        assertFalse(source.contains("uiSkinState.copy("))
-        assertFalse(source.contains("bottomBarLiquidGlassPreset = uiSkin"))
-        assertFalse(source.contains("isBottomBarLiquidGlassEnabled = uiSkin"))
     }
 
     @Test
     fun appNavigationUsesNeutralBottomBarPolicyWithoutReadingStyleLocals() {
         val source = loadSource("app/src/main/java/com/android/purebilibili/navigation/AppNavigation.kt")
 
-        assertTrue(source.contains("rememberAppBottomBarContentPadding("))
-        assertFalse(source.contains("LocalUiPreset"))
-        assertFalse(source.contains("LocalAndroidNativeVariant"))
         assertFalse(source.contains("UiPreset"))
         assertFalse(source.contains("AndroidNativeVariant"))
     }

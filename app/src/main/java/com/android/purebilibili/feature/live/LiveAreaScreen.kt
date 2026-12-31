@@ -1,13 +1,15 @@
 package com.android.purebilibili.feature.live
 
+import com.android.purebilibili.app.rememberStatusBarLazyGridState
+
+import com.android.purebilibili.core.util.toUserFriendlyMessage
+
 import com.android.purebilibili.navigation.tabSelectedPage
 import com.android.purebilibili.navigation.tabIndicatorPosition
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 
 import com.android.purebilibili.core.ui.AppContentColors
-
-import android.widget.Toast
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -17,6 +19,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
@@ -40,8 +43,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import coil3.compose.AsyncImage
 import com.android.purebilibili.core.ui.*
+import com.android.purebilibili.core.ui.common.verticalPriorityHorizontalPagerSwipe
 import com.android.purebilibili.core.ui.components.*
 import com.android.purebilibili.core.ui.components.AppLazyVerticalGrid as LazyVerticalGrid
 import com.android.purebilibili.core.ui.ImmersiveAppScaffold as AppScaffold
@@ -54,9 +57,16 @@ import com.android.purebilibili.data.model.response.LiveAreaParent
 import com.android.purebilibili.data.model.response.LiveFavoriteTagEntry
 import com.android.purebilibili.data.repository.LiveRepository
 import com.android.purebilibili.navigation.animatePagerSelection
+import com.android.purebilibili.navigation3.BiliPaiNavKey
+import com.android.purebilibili.navigation3.NavigationControlMotionGroup
+import com.android.purebilibili.navigation3.rememberSystemWindowNavigationControl
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 @Composable
 internal fun LiveAreaScreen(
@@ -88,14 +98,16 @@ internal fun LiveAreaScreen(
         loading = true
         error = null
         favoritesError = null
+        val areaRequest = async { LiveRepository.getLiveAreaIndex() }
         favorites = SettingsManager.getLiveFavoriteTags(context, owner.mid).first()
         if (canSync) {
             LiveRepository.getLiveFavoriteTags().onSuccess {
+                if (owner != TokenManager.accountIdentity.value) return@LaunchedEffect
                 favorites = it
                 SettingsManager.setLiveFavoriteTags(context, it, owner.mid)
-            }.onFailure { favoritesError = it.message ?: "常用标签同步失败" }
+            }.onFailure { favoritesError = it.toUserFriendlyMessage(context.getString(R.string.w12_live_fav_tags_sync_failed)) }
         }
-        LiveRepository.getLiveAreaIndex().onSuccess { areas = it }.onFailure { error = it.message ?: "加载标签失败" }
+        areaRequest.await().onSuccess { areas = it }.onFailure { error = it.toUserFriendlyMessage(context.getString(R.string.w12_live_tags_load_failed)) }
         loading = false
     }
     fun finishEditing() {
@@ -110,21 +122,41 @@ internal fun LiveAreaScreen(
                 result.onSuccess {
                     SettingsManager.setLiveFavoriteTags(context, snapshot, owner.mid)
                     editing = false
-                    Toast.makeText(context, "设置成功", Toast.LENGTH_SHORT).show()
-                }.onFailure { Toast.makeText(context, it.message ?: "保存失败，请重试", Toast.LENGTH_SHORT).show() }
+                    AppStatusPillBus.showOrToast(context, context.getString(R.string.w12_save_success))
+                }.onFailure { AppStatusPillBus.showOrToast(context, it.toUserFriendlyMessage(context.getString(R.string.w12_save_failed_retry))) }
             } finally { if (owner == TokenManager.accountIdentity.value) saving = false }
         }
     }
+    val favoriteIds = remember(favorites) { favorites.mapTo(hashSetOf()) { it.parentAreaId to it.areaId } }
+    var confirmExit by remember(accountIdentity) { mutableStateOf(false) }
+    val requestBack: () -> Unit = {
+        if (!editing) onBack() else if (!saving) confirmExit = true
+    }
+    com.android.purebilibili.core.ui.LocalNavigationBackHandler(enabled = editing) { requestBack() }
+    if (confirmExit) com.android.purebilibili.core.ui.AppAlertDialog(
+        onDismissRequest = { confirmExit = false },
+        title = { AppText(stringResource(R.string.live_discard_tags)) },
+        confirmButton = {
+            com.android.purebilibili.core.ui.AppDialogAction(onClick = { confirmExit = false; onBack() }) {
+                AppText(stringResource(R.string.live_discard_exit))
+            }
+        },
+        dismissButton = {
+            com.android.purebilibili.core.ui.AppDialogAction(onClick = { confirmExit = false }) {
+                AppText(stringResource(R.string.common_cancel))
+            }
+        },
+    )
     AppScaffold(
         blurContentReady = !loading,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             AppTopBar(
-                title = "全部标签",
-                navigationIcon = { AppIconButton(onClick = onBack) { AppIcon(Icons.AutoMirrored.Outlined.ArrowBack, "返回") } },
+                title = stringResource(R.string.w12_live_all_tags),
+                navigationIcon = { AppIconButton(onClick = requestBack) { AppIcon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.w12_back)) } },
                 actions = {
                     AppTextButton(enabled = !loading && !saving && favoritesError == null, onClick = { if (editing) finishEditing() else editing = true }) {
-                        AppText(if (saving) "保存中…" else if (editing) "完成" else "编辑")
+                        AppText(stringResource(if (saving) R.string.w12_saving else if (editing) R.string.w12_done else R.string.w12_edit))
                     }
                 },
             )
@@ -140,7 +172,7 @@ internal fun LiveAreaScreen(
                 if (favoritesError != null) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         AppText(favoritesError.orEmpty(), modifier = Modifier.weight(1f), color = AppContentColors.secondaryText())
-                        AppTextButton(onClick = { reload++ }) { AppText("重试常用标签") }
+                        AppTextButton(onClick = { reload++ }) { AppText(stringResource(R.string.w12_live_retry_fav_tags)) }
                     }
                 }
                 key(accountIdentity) {
@@ -159,7 +191,7 @@ internal fun LiveAreaScreen(
                     liquidGlassAdaptIndicatorToLabel = true,
                     liquidGlassAnimateLabelWidthChanges = true,
                     role = AppTabRowRole.SECONDARY,
-                    options = areas.mapIndexed { index, parent -> AppSegmentOption(index, parent.name) },
+                    options = remember(areas) { areas.mapIndexed { index, parent -> AppSegmentOption(index, parent.name) } },
                     selectedValue = pager.tabSelectedPage,
                     onSelectionChange = { target -> scope.launch { animatePagerSelection(pager, target) } },
                     scrollable = true,
@@ -175,23 +207,29 @@ internal fun LiveAreaScreen(
                 loading -> ContentCategoryGridSkeleton(columns = (LocalWindowSizeClass.current.widthDp.value / 110).toInt().coerceAtLeast(1), modifier = Modifier.weight(1f).fillMaxWidth())
                 error != null -> Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                     AppText(error.orEmpty(), color = palette.secondaryText)
-                    AppTextButton(onClick = { reload++ }) { AppText("重新加载") }
+                    AppTextButton(onClick = { reload++ }) { AppText(stringResource(R.string.w12_reload)) }
                 }
-                else -> AppHorizontalPager(state = pager, modifier = Modifier.weight(1f)) { page ->
+                else -> AppHorizontalPager(
+                    state = pager,
+                    userScrollEnabled = false,
+                    modifier = Modifier.weight(1f)
+                        .verticalPriorityHorizontalPagerSwipe(pager),
+                ) { page ->
                     areas.getOrNull(page)?.let { parent ->
                         LazyVerticalGrid(
+                            state = rememberStatusBarLazyGridState(),
                             columns = LiveRoomGridCells(100.dp),
                             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = maxOf(LocalBottomBarContentPadding.current, 100.dp)),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            items(parent.list.orEmpty(), key = { it.id }) { child ->
+                            items(parent.list.orEmpty(), key = { it.id }, contentType = { "live_area" }) { child ->
                                 val tag = child.toLiveFavoriteTagEntry(parent)
                                 LiveAreaGridItem(
                                     child = child,
                                     isEditing = editing,
-                                    isFavorite = favorites.any { it.areaId == tag.areaId && it.parentAreaId == tag.parentAreaId },
+                                    isFavorite = (tag.parentAreaId to tag.areaId) in favoriteIds,
                                     parentAreaId = tag.parentAreaId,
                                     onAreaContainerClick = onAreaContainerClick,
                                     onClick = {
@@ -220,24 +258,32 @@ private fun LiveFavoriteTagsPanel(
     onTagClick: (LiveFavoriteTagEntry) -> Unit,
     onRemove: (LiveFavoriteTagEntry) -> Unit,
     onMove: (Int, Int) -> Unit,
-) {
+) = NavigationControlMotionGroup {
     val latestTags by rememberUpdatedState(favoriteTags)
     val latestMove by rememberUpdatedState(onMove)
     val latestStart by rememberUpdatedState(onStartEditing)
-    val positions = remember { mutableStateMapOf<Int, Rect>() }
+    val positions = remember { HashMap<Int, Rect>() }
     var draggedId by remember { mutableStateOf<Int?>(null) }
     var dragPosition by remember { mutableStateOf(Offset.Zero) }
+    val tagShape = RoundedCornerShape(4.dp)
     Column(Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AppText("我的常用标签", style = MaterialTheme.typography.titleSmall)
+            AppText(stringResource(R.string.w12_live_my_fav_tags), style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.width(8.dp))
-            AppText(if (isEditing) "长按拖动排序，点击移除" else "点击进入标签", style = MaterialTheme.typography.bodySmall, color = AppContentColors.secondaryText())
+            AppText(stringResource(if (isEditing) R.string.w12_live_fav_tags_edit_hint else R.string.w12_live_fav_tags_tap_hint), style = MaterialTheme.typography.bodySmall, color = AppContentColors.secondaryText())
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
             favoriteTags.forEach { tag ->
                 key(tag.areaId) {
-                    val bounds = positions[tag.areaId]
-                    val offset = if (draggedId == tag.areaId && bounds != null) dragPosition - bounds.center else Offset.Zero
+                    val openTag = if (enabled && !isEditing) {
+                        rememberSystemWindowNavigationControl(
+                            target = BiliPaiNavKey.LiveAreaDetail(tag.parentAreaId, tag.areaId, tag.title),
+                            shape = tagShape,
+                            onClick = { onTagClick(tag) },
+                        )
+                    } else null
+
+
                     Box(
                         Modifier
                             .zIndex(if (draggedId == tag.areaId) 1f else 0f)
@@ -266,12 +312,19 @@ private fun LiveFavoriteTagsPanel(
                             },
                     ) {
                         AppSurface(
-                            onClick = { if (isEditing) onRemove(tag) else onTagClick(tag) },
+                            onClick = openTag?.onClick ?: { if (isEditing) onRemove(tag) else onTagClick(tag) },
                             enabled = enabled,
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(4.dp),
+                            shape = tagShape,
                             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                             color = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier.graphicsLayer(translationX = offset.x, translationY = offset.y),
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    val bounds = positions[tag.areaId]
+                                    val offset = if (draggedId == tag.areaId && bounds != null) dragPosition - bounds.center else Offset.Zero
+                                    translationX = offset.x
+                                    translationY = offset.y
+                                }
+                                .then(openTag?.modifier ?: Modifier),
                         ) {
                             AppText(tag.title + if (isEditing) " −" else "", modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                         }
@@ -305,9 +358,9 @@ private fun LiveAreaIcon(
             }
         }
     } else {
-        AsyncImage(
+        PageAwareAsyncImage(
             model = imageUrl,
-            contentDescription = "$title 图标",
+            contentDescription = stringResource(R.string.w12_live_tag_icon_cd_fmt, title),
             contentScale = ContentScale.Fit,
             modifier = modifier.clip(AppShapes.container(ContainerLevel.Tag))
         )
@@ -378,7 +431,7 @@ private fun LiveAreaGridItem(
             ) {
                 AppIcon(
                     imageVector = if (isFavorite) Icons.Outlined.Check else Icons.Outlined.Add,
-                    contentDescription = if (isFavorite) "取消收藏" else "收藏标签",
+                    contentDescription = stringResource(if (isFavorite) R.string.w12_live_unfavorite else R.string.w12_live_favorite_tag),
                     tint = if (isFavorite) colorScheme.onSurfaceVariant else colorScheme.onSurface,
                     modifier = Modifier.padding(AppSpacingTokens.Micro)
                 )

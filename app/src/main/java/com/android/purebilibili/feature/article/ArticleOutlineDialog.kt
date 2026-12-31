@@ -1,7 +1,9 @@
 package com.android.purebilibili.feature.article
 
+import com.android.purebilibili.app.StatusBarScrollableContent
+
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
+import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
@@ -19,6 +21,9 @@ import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.AppDialogAction
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.AppTextButton
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
 
 @Composable
 internal fun ArticleOutlineDialog(
@@ -33,19 +38,23 @@ internal fun ArticleOutlineDialog(
     )
     AppAlertDialog(
         onDismissRequest = onDismiss,
-        title = { AppText("正文目录") },
+        title = { AppText(stringResource(R.string.w15_art_toc)) },
         text = {
             if (entries.isEmpty()) {
-                AppText("本文暂无标题目录", color = AppContentColors.secondaryText())
+                AppText(stringResource(R.string.w15_art_no_toc), color = AppContentColors.secondaryText())
             } else {
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = listMaxHeight), state = listState) {
+                StatusBarScrollableContent(listState, overlay = true)
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = listMaxHeight),
+                    state = listState,
+                ) {
                     itemsIndexed(entries, key = { _, entry -> entry.blockIndex }) { index, entry ->
                         val isCurrent = entry.blockIndex == currentBlock
                         AppTextButton(
                             onClick = { onSelect(entry) },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics(mergeDescendants = true) {
                                 selected = isCurrent
-                                contentDescription = "${index + 1}. ${entry.title}" + if (isCurrent) "，正在阅读" else ""
+                                contentDescription = "${index + 1}. ${entry.title}" + if (isCurrent) localizedString(R.string.w15_art_toc_reading_suffix, "，正在阅读") else ""
                             },
                         ) {
                             AppText(
@@ -62,6 +71,6 @@ internal fun ArticleOutlineDialog(
                 }
             }
         },
-        confirmButton = { AppDialogAction(onClick = onDismiss) { AppText("关闭", tapToCopyEnabled = false) } },
+        confirmButton = { AppDialogAction(onClick = onDismiss) { AppText(stringResource(R.string.w15_close), tapToCopyEnabled = false) } },
     )
 }

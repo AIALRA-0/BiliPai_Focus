@@ -1,6 +1,7 @@
 // 文件路径: feature/video/ui/components/EmotePanelSheet.kt
 package com.android.purebilibili.feature.video.ui.components
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.core.ui.AppContentColors
 
 import coil3.request.crossfade
@@ -27,13 +28,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.android.purebilibili.data.model.response.EmotePackage
 import com.android.purebilibili.data.model.response.EmoteItem
 import com.android.purebilibili.core.ui.AdaptiveLoadingIndicator
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 /**
  * [新增] 表情选择面板组件
@@ -68,7 +70,7 @@ fun EmotePanelSheet(
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 AppText(
-                    text = "表情",
+                    text = stringResource(R.string.w10v_emoji),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = AppContentColors.primaryText()
                 )
@@ -91,7 +93,7 @@ fun EmotePanelSheet(
                     contentAlignment = Alignment.Center
                 ) {
                     AppText(
-                        text = "暂无表情包",
+                        text = stringResource(R.string.w10v_no_emote_packages),
                         color = AppContentColors.secondaryText(),
                         style = MaterialTheme.typography.bodyMedium
                     )
@@ -99,15 +101,18 @@ fun EmotePanelSheet(
             } else {
                 // 表情包 Tab 栏
                 var selectedPackageIndex by remember { mutableIntStateOf(0) }
+                val packageOptions = remember(packages) {
+                    packages.mapIndexed { index, pkg ->
+                        AppSegmentOption(index, pkg.text)
+                    }
+                }
 
                 AppThemeAdaptiveTabRow(
                     // Glass indicator fills the measured slot; native geometry keeps its defaults.
                     liquidGlassAdaptIndicatorToLabel = !com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled,
                     role = com.android.purebilibili.core.ui.components.AppTabRowRole.SECONDARY,
                     centerContent = false,
-                    options = packages.mapIndexed { index, pkg ->
-                        AppSegmentOption(index, pkg.text)
-                    },
+                    options = packageOptions,
                     selectedValue = selectedPackageIndex,
                     onSelectionChange = { selectedPackageIndex = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -153,6 +158,15 @@ private fun EmoteGridItem(
     emote: EmoteItem,
     onClick: () -> Unit
 ) {
+    val context = LocalContext.current
+    val emoteRequest = remember(context, emote.url) {
+        ImageRequest.Builder(context)
+            .data(emote.url)
+            .size(128, 128)
+            .precision(coil3.size.Precision.INEXACT)
+            .crossfade(false)
+            .build()
+    }
     Box(
         modifier = Modifier
             .aspectRatio(1f)
@@ -161,11 +175,8 @@ private fun EmoteGridItem(
             .padding(4.dp),
         contentAlignment = Alignment.Center
     ) {
-        AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current)
-                .data(emote.url)
-                .crossfade(true)
-                .build(),
+        PageAwareAsyncImage(
+            model = emoteRequest,
             contentDescription = emote.text,
             modifier = Modifier.fillMaxSize()
         )

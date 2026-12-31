@@ -9,6 +9,17 @@ import kotlin.test.assertTrue
 class VideoDetailScrollCoordinatorTest {
 
     @Test
+    fun slowReleaseUsesNearestEndpointAndFastReleaseFollowsDirection() {
+        assertEquals(0f, playerCollapseSettleTarget(-49f, 100f, 0f, 400f))
+        assertEquals(-100f, playerCollapseSettleTarget(-51f, 100f, 0f, 400f))
+        assertEquals(-100f, playerCollapseSettleTarget(-12f, 100f, -600f, 400f))
+        assertEquals(0f, playerCollapseSettleTarget(-88f, 100f, 600f, 400f))
+        assertNull(playerCollapseSettleTarget(0f, 100f, -600f, 400f))
+        assertNull(playerCollapseSettleTarget(-100f, 100f, 600f, 400f))
+        assertNull(playerCollapseSettleTarget(-2f, 0f, 600f, 400f))
+    }
+
+    @Test
     fun collapseJankSignalOnlyTracksRealOffsetMovement() {
         assertTrue(
             shouldTrackVideoDetailCollapseMotion(
@@ -65,6 +76,23 @@ class VideoDetailScrollCoordinatorTest {
 
         assertEquals(-70f, update?.nextOffsetPx)
         assertEquals(-30f, update?.consumedDeltaPx)
+    }
+
+    @Test
+    fun preScrollLeavesRemainingDragForListAtCollapsedHeight() {
+        val dragPx = -80f
+        val update = requireNotNull(
+            reduceVideoDetailPreScroll(
+                currentOffsetPx = -290f,
+                deltaPx = dragPx,
+                minOffsetPx = -320f,
+                inlinePortraitScrollEnabled = true,
+                isPortraitFullscreen = false,
+            )
+        )
+
+        assertEquals(-320f, update.nextOffsetPx)
+        assertEquals(-50f, dragPx - update.consumedDeltaPx)
     }
 
     @Test

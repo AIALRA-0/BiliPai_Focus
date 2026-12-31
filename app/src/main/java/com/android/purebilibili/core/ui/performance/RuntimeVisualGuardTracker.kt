@@ -1,8 +1,10 @@
 package com.android.purebilibili.core.ui.performance
 
 import androidx.metrics.performance.FrameData
+import com.android.purebilibili.core.ui.adaptive.DeviceThermalTier
 import com.android.purebilibili.core.ui.adaptive.MotionTier
 import com.android.purebilibili.core.ui.adaptive.RuntimeVisualGuardDecision
+import com.android.purebilibili.core.ui.adaptive.applyThermalTierToVisualGuardDecision
 import com.android.purebilibili.core.ui.adaptive.isRuntimeVisualGuardHighJankWindow
 import com.android.purebilibili.core.ui.adaptive.isRuntimeVisualGuardTrackedStateKey
 import com.android.purebilibili.core.ui.adaptive.mergeRuntimeVisualGuardDecisions
@@ -32,11 +34,19 @@ internal class RuntimeVisualGuardTracker(
     @Volatile
     private var enabled: Boolean = enabled
 
+    @Volatile
+    private var thermalTier: DeviceThermalTier = DeviceThermalTier.NORMAL
+
+    @Volatile
+    private var lowEndDevice: Boolean = false
+
     private val _decision = MutableStateFlow(normalDecision())
     val decision: StateFlow<RuntimeVisualGuardDecision> = _decision.asStateFlow()
 
     /** 每个 jank 打点一个独立窗口：竖滑与横滑同帧共存时不会互相污染分母。 */
     private val signals = LinkedHashMap<String, SignalWindow>()
+    private var openWindowCount = 0
+    private var currentFrameSeq = 0L
 
     /**
      * JankStats 是 Activity 级别的，但守卫决策是进程级别的。Activity 切换时旧页面
@@ -53,6 +63,7 @@ internal class RuntimeVisualGuardTracker(
         var downgraded = false
         var forceLowBlurBudget = false
         var lastTouchedAtMs = 0L
+        var lastSeenFrameSeq = 0L
 
         val hasOpenWindow: Boolean get() = activeValue != null
     }
@@ -64,7 +75,7 @@ internal class RuntimeVisualGuardTracker(
     fun setBaseTier(tier: MotionTier) {
         if (baseTier == tier) return
         baseTier = tier
-        publish(nowMs = null)
+        publish()
     }
 
     fun setEnabled(value: Boolean) {
@@ -72,10 +83,25 @@ internal class RuntimeVisualGuardTracker(
         enabled = value
         if (!value) {
             signals.clear()
+            openWindowCount = 0
             _decision.value = normalDecision()
         } else {
-            publish(nowMs = null)
+            publish()
         }
+    }
+
+    /** 主动同步设备散热/省电档位，在撞热墙掉帧前先行收敛模糊与高耗电特效预算。 */
+    fun setThermalTier(tier: DeviceThermalTier) {
+        if (thermalTier == tier) return
+        thermalTier = tier
+        publish()
+    }
+
+    /** 标记老旧 / 低端硬件基线：视觉守卫开启时直接以低模糊预算起步，无需等连续掉帧才降档。 */
+    fun setLowEndDevice(value: Boolean) {
+        if (lowEndDevice == value) return
+        lowEndDevice = value
+        publish()
     }
 
     /** 仅切换会话所有权并清空采样窗口，保留降级记账（给需要跨会话保持降级的调用方）。 */
@@ -88,18 +114,6 @@ internal class RuntimeVisualGuardTracker(
     /**
      * 会话级重置：进入一个新的用户交互会话（详情页读取会话、首页滚动会话等）时，
      * 一并清掉**跨会话累积的降级状态**。
-     *
-     * 为什么需要：`downgraded` / `consecutiveHighJankWindows` / `lastDowngradeAtMs` 原先
-     * 只增不减，一次偶发掉帧（例如首次进入详情时叠加了多账号解析开销）会让随后几十次
-     * 进入都停留在 `MotionTier.Reduced`，主观感受就是「越进越卡」。而 60s cooldown +
-     * jank<4% 的恢复门槛在单次会话内几乎不可能满足。
-     *
-     * 语义边界：
-     * - **只重置「守卫自身的惩罚历史」**，不改 [baseTier]（设备基线档位由组合根注入）。
-     * - 当前会话的采样窗口清零，因此不会把上一会话的掉帧算进新会话的分母。
-     * - 这**不是**「按设备能力分档」：基线档位仍不因设备变化，只是不再把一次偶发掉帧
-     *   永久记账到后续会话。
-     * - 同一会话重复调用是幂等的：`onStart` 可能因配置变化重入，此时不清空正在采样的窗口。
      */
     fun beginSession(session: Any) {
         if (activeSession === session) return
@@ -110,7 +124,7 @@ internal class RuntimeVisualGuardTracker(
 
     /** 清空所有会话的降级记账（惩罚历史），保留采样窗口结构本身。 */
     fun resetDowngradeHistory() {
-        signals.values.forEach { window ->
+        for (window in signals.values) {
             window.activeValue = null
             window.frameCount = 0
             window.jankyFrameCount = 0
@@ -118,8 +132,10 @@ internal class RuntimeVisualGuardTracker(
             window.lastDowngradeAtMs = null
             window.downgraded = false
             window.forceLowBlurBudget = false
+            window.lastSeenFrameSeq = 0L
         }
-        publish(nowMs = null)
+        openWindowCount = 0
+        publish()
     }
 
     fun onFrame(session: Any, frameData: FrameData, nowMs: Long) {
@@ -129,21 +145,50 @@ internal class RuntimeVisualGuardTracker(
 
     fun onFrame(frameData: FrameData, nowMs: Long) {
         if (!enabled) return
-        val tracked = frameData.states.asSequence()
-            .filter { isRuntimeVisualGuardTrackedStateKey(it.key) }
-            .associate { it.key to it.value }
+        val states = frameData.states
+        val stateCount = states.size
+        if (stateCount == 0 && openWindowCount == 0) return
 
-        // 本帧仍在活跃的信号累加；本帧消失但窗口还开着的信号收窗结算。
-        tracked.forEach { (key, value) ->
-            accumulate(key = key, stateValue = value, isJank = frameData.isJank, nowMs = nowMs)
+        currentFrameSeq += 1L
+        val frameSeq = currentFrameSeq
+        var hasTracked = false
+        var decisionDirty = false
+
+        for (index in 0 until stateCount) {
+            val state = states[index]
+            if (isRuntimeVisualGuardTrackedStateKey(state.key)) {
+                hasTracked = true
+                if (
+                    accumulate(
+                        key = state.key,
+                        stateValue = state.value,
+                        isJank = frameData.isJank,
+                        nowMs = nowMs,
+                        frameSeq = frameSeq,
+                    )
+                ) {
+                    decisionDirty = true
+                }
+            }
         }
-        signals.entries
-            .filter { (key, window) -> window.hasOpenWindow && key !in tracked }
-            .map { it.key }
-            .forEach { key -> finishWindow(key, nowMs) }
+        if (!hasTracked && openWindowCount == 0) return
 
-        evictStaleSignals()
-        publish(nowMs)
+        if (openWindowCount > 0) {
+            for ((key, window) in signals) {
+                if (window.hasOpenWindow && window.lastSeenFrameSeq != frameSeq) {
+                    if (finishWindow(key, nowMs)) {
+                        decisionDirty = true
+                    }
+                }
+            }
+        }
+
+        if (signals.size > RUNTIME_VISUAL_GUARD_MAX_TRACKED_SIGNALS) {
+            evictStaleSignals()
+        }
+        if (decisionDirty) {
+            publish()
+        }
     }
 
     /** 测试入口：单信号简写，语义等价于卡片转场打点。 */
@@ -159,20 +204,34 @@ internal class RuntimeVisualGuardTracker(
     internal fun onFrame(stateValue: String?, isJank: Boolean, nowMs: Long) {
         if (!enabled) return
         val key = VIDEO_CARD_TRANSITION_JANK_STATE
+        var decisionDirty = false
         if (stateValue.isNullOrBlank()) {
-            if (signals[key]?.hasOpenWindow == true) finishWindow(key, nowMs)
+            if (signals[key]?.hasOpenWindow == true) {
+                decisionDirty = finishWindow(key, nowMs)
+            }
         } else {
-            accumulate(key = key, stateValue = stateValue, isJank = isJank, nowMs = nowMs)
+            currentFrameSeq += 1L
+            decisionDirty = accumulate(
+                key = key,
+                stateValue = stateValue,
+                isJank = isJank,
+                nowMs = nowMs,
+                frameSeq = currentFrameSeq,
+            )
         }
-        publish(nowMs)
+        if (decisionDirty) {
+            publish()
+        }
     }
 
     fun discardActiveWindow() {
-        signals.values.forEach { window ->
+        if (openWindowCount == 0) return
+        for (window in signals.values) {
             window.activeValue = null
             window.frameCount = 0
             window.jankyFrameCount = 0
         }
+        openWindowCount = 0
     }
 
     fun discardActiveWindow(session: Any) {
@@ -181,28 +240,46 @@ internal class RuntimeVisualGuardTracker(
         activeSession = null
     }
 
-    private fun accumulate(key: String, stateValue: String, isJank: Boolean, nowMs: Long) {
+    private fun accumulate(
+        key: String,
+        stateValue: String,
+        isJank: Boolean,
+        nowMs: Long,
+        frameSeq: Long,
+    ): Boolean {
         val window = signals.getOrPut(key) { SignalWindow() }
+        var decisionDirty = false
         // 同一信号内 state 值切换（Opening → Returning）也算一个窗口结束。
         if (window.activeValue != null && window.activeValue != stateValue) {
-            finishWindow(key, nowMs)
+            decisionDirty = finishWindow(key, nowMs)
         }
-        val refreshed = signals.getOrPut(key) { SignalWindow() }
-        refreshed.activeValue = stateValue
-        refreshed.frameCount += 1
-        if (isJank) refreshed.jankyFrameCount += 1
-        refreshed.lastTouchedAtMs = nowMs
+        if (window.activeValue == null) {
+            openWindowCount += 1
+        }
+        window.activeValue = stateValue
+        window.frameCount += 1
+        if (isJank) window.jankyFrameCount += 1
+        window.lastTouchedAtMs = nowMs
+        window.lastSeenFrameSeq = frameSeq
+        return decisionDirty
     }
 
-    private fun finishWindow(key: String, nowMs: Long) {
-        val window = signals[key] ?: return
+    private fun finishWindow(key: String, nowMs: Long): Boolean {
+        val window = signals[key] ?: return false
         val frameCount = window.frameCount
         val jankyFrameCount = window.jankyFrameCount
-        window.activeValue = null
+        if (window.activeValue != null) {
+            window.activeValue = null
+            openWindowCount = (openWindowCount - 1).coerceAtLeast(0)
+        }
         window.frameCount = 0
         window.jankyFrameCount = 0
         window.lastTouchedAtMs = nowMs
-        if (frameCount < minimumFrameCount) return
+        if (frameCount < minimumFrameCount) return false
+
+        val previousDowngraded = window.downgraded
+        val previousLowBlur = window.forceLowBlurBudget
+        val previousDowngradeAt = window.lastDowngradeAtMs
 
         val jankPercent = jankyFrameCount * 100f / frameCount
         if (window.downgraded) {
@@ -238,7 +315,11 @@ internal class RuntimeVisualGuardTracker(
             window.forceLowBlurBudget = resolved.forceLowBlurBudget
         }
 
-        recoverExpiredSignalsFromCompletedWindow(jankPercent = jankPercent, nowMs = nowMs)
+        val recoveredAny = recoverExpiredSignalsFromCompletedWindow(jankPercent = jankPercent, nowMs = nowMs)
+        return recoveredAny ||
+            window.downgraded != previousDowngraded ||
+            window.forceLowBlurBudget != previousLowBlur ||
+            window.lastDowngradeAtMs != previousDowngradeAt
     }
 
     private fun SignalWindow.applyDowngraded(resolved: RuntimeVisualGuardDecision) {
@@ -258,8 +339,10 @@ internal class RuntimeVisualGuardTracker(
      * 触发按信号独立统计，但恢复证据可以来自任意同类交互。否则用户离开一次掉帧的
      * 首页分类后，那个不再出现的 key 会永久把全局档位锁在 Reduced。
      */
-    private fun recoverExpiredSignalsFromCompletedWindow(jankPercent: Float, nowMs: Long) {
-        signals.values.filter { it.downgraded }.forEach { candidate ->
+    private fun recoverExpiredSignalsFromCompletedWindow(jankPercent: Float, nowMs: Long): Boolean {
+        var changed = false
+        for (candidate in signals.values) {
+            if (!candidate.downgraded) continue
             val resolved = resolveRuntimeVisualGuardDecision(
                 enabled = enabled,
                 baseTier = baseTier,
@@ -268,8 +351,12 @@ internal class RuntimeVisualGuardTracker(
                 lastDowngradeAtMs = candidate.lastDowngradeAtMs,
                 nowMs = nowMs,
             )
-            if (!resolved.downgraded) candidate.clearDowngrade()
+            if (!resolved.downgraded) {
+                candidate.clearDowngrade()
+                changed = true
+            }
         }
+        return changed
     }
 
     /** 只淘汰没有开着窗口、且最久未更新的信号，避免误删正在统计的交互。 */
@@ -286,20 +373,53 @@ internal class RuntimeVisualGuardTracker(
         }
     }
 
-    private fun publish(nowMs: Long?) {
+    private fun publish() {
         if (!enabled) {
-            _decision.value = normalDecision()
+            val next = normalDecision()
+            if (_decision.value != next) _decision.value = next
             return
         }
-        val perSignal = signals.values.map { window ->
-            RuntimeVisualGuardDecision(
-                effectiveMotionTier = if (window.downgraded) MotionTier.Reduced else baseTier,
-                forceLowBlurBudget = window.forceLowBlurBudget,
-                downgraded = window.downgraded,
-                nextLastDowngradeAtMs = window.lastDowngradeAtMs,
-            )
+        var hasDowngraded = false
+        for (window in signals.values) {
+            if (window.downgraded) {
+                hasDowngraded = true
+                break
+            }
         }
-        _decision.value = mergeRuntimeVisualGuardDecisions(perSignal, baseTier)
+        val merged = if (!hasDowngraded) {
+            normalDecision()
+        } else {
+            val downgradedDecisions = ArrayList<RuntimeVisualGuardDecision>()
+            for (window in signals.values) {
+                if (window.downgraded) {
+                    downgradedDecisions.add(
+                        RuntimeVisualGuardDecision(
+                            effectiveMotionTier = MotionTier.Reduced,
+                            forceLowBlurBudget = window.forceLowBlurBudget,
+                            downgraded = true,
+                            nextLastDowngradeAtMs = window.lastDowngradeAtMs,
+                        )
+                    )
+                }
+            }
+            mergeRuntimeVisualGuardDecisions(downgradedDecisions, baseTier)
+        }
+        val thermalAdjusted = applyThermalTierToVisualGuardDecision(
+            jankDecision = merged,
+            thermalTier = thermalTier,
+            enabled = enabled,
+        )
+        val next = if (lowEndDevice) {
+            thermalAdjusted.copy(
+                effectiveMotionTier = MotionTier.Reduced,
+                forceLowBlurBudget = true,
+            )
+        } else {
+            thermalAdjusted
+        }
+        if (_decision.value != next) {
+            _decision.value = next
+        }
     }
 
     private fun normalDecision() = RuntimeVisualGuardDecision(

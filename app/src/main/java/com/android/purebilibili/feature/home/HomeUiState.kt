@@ -24,6 +24,7 @@ data class UserState(
     val name: String = "",
     val mid: Long = 0,
     val level: Int = 0,
+    val isSeniorMember: Boolean = false,
     val currentLevelMinExp: Int = 0,
     val currentLevelExp: Int = 0,
     val nextLevelExp: Int = 0,
@@ -132,7 +133,9 @@ data class TodayWatchCardUiConfig(
     val showReasonHint: Boolean = true,
     val queuePreviewLimit: Int = 6,
     val enableWaterfallAnimation: Boolean = true,
-    val waterfallExponent: Float = 1.38f
+    val waterfallExponent: Float = 1.38f,
+    val strategy: com.android.purebilibili.plugin.sdk.RecommendationStrategy =
+        com.android.purebilibili.plugin.sdk.RecommendationStrategy.BALANCED,
 )
 
 /**
@@ -180,8 +183,12 @@ data class HomeUiState(
     val messageUnreadCount: Int = 0,
     //  [新增] 标签页显示索引（独立于内容分类，用于特殊分类导航后保持标签位置）
     val displayedTabIndex: Int = 0,
+    // 稳定记录当前展示的顶栏页签身份，避免标签重排后仅靠数字索引误判到分区/订阅或其他分类。
+    val displayedTabEntry: HomeTopTabEntry = HomeTopTabEntry.Category(currentCategory),
     //  [彩蛋] 刷新成功后的趣味消息
     val refreshMessage: String? = null,
+    //  [彩蛋] 趣味消息已消费键（防止旋转或返回页面后重复弹出）
+    val refreshMessageHandledKey: Long = 0L,
     //  [新增] 增量刷新新增条数（null 表示不展示）
     val refreshNewItemsCount: Int? = null,
     //  [新增] 新增条数提示触发键（用于一次性 UI 动效）

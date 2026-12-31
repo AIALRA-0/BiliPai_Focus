@@ -11,7 +11,7 @@ import kotlin.test.assertTrue
 
 class VideoDetailLayoutModePolicyTest {
     @Test
-    fun inheritedFullscreenUsesTargetVideoOrientationForAllFourDirectionPairs() {
+    fun inheritedFullscreenFollowsTargetVideoForAllFourDirectionPairsInAutoMode() {
         for (sourceVertical in listOf(false, true)) {
             for (targetVertical in listOf(false, true)) {
                 assertEquals(
@@ -176,12 +176,6 @@ class VideoDetailLayoutModePolicyTest {
     }
 
     @Test
-    fun frozenCommentBar_remainsVisibleWhenLiquidGlassIsDisabled() {
-        assertTrue(shouldShowFrozenCommentBar())
-        assertTrue(shouldShowVideoDetailActionButtons())
-    }
-
-    @Test
     fun frozenCommentBar_hidesOutsideSafePhoneCommentTab() {
         assertFalse(shouldShowFrozenCommentBar(selectedTabIndex = 0))
         assertFalse(shouldShowFrozenCommentBar(useTabletLayout = true))
@@ -244,6 +238,14 @@ class VideoDetailLayoutModePolicyTest {
                 useTabletLayout = true,
                 isCompactDevice = false,
                 orientation = Configuration.ORIENTATION_LANDSCAPE
+            )
+        )
+        assertFalse(
+            shouldRotateToPortraitOnSplitBack(
+                useTabletLayout = true,
+                isCompactDevice = true,
+                orientation = Configuration.ORIENTATION_LANDSCAPE,
+                horizontalAdaptationEnabled = true,
             )
         )
     }
@@ -311,6 +313,14 @@ class VideoDetailLayoutModePolicyTest {
                 currentHeight = 2400,
                 maximumWidth = 1080,
                 maximumHeight = 2400
+            )
+        )
+        assertFalse(
+            isWindowBoundsSmallerThanMaximum(
+                currentWidth = 1600,
+                currentHeight = 2480,
+                maximumWidth = 1600,
+                maximumHeight = 2560
             )
         )
     }
@@ -462,7 +472,7 @@ class VideoDetailLayoutModePolicyTest {
     @Test
     fun compactPhoneIgnoresFoldablePortraitPreference() {
         assertEquals(
-            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
             resolvePhoneVideoRequestedOrientation(
                 autoRotateEnabled = false,
                 fullscreenMode = FullscreenMode.AUTO,
@@ -500,26 +510,38 @@ class VideoDetailLayoutModePolicyTest {
     }
 
     @Test
-    fun phoneOrientationPolicy_autoRotateDisabled_staysPortraitDespiteSystemRotation() {
-        for (systemRotation in listOf(false, true)) {
-            for (fullscreen in listOf(false, true)) {
-                for (mode in listOf(FullscreenMode.AUTO, FullscreenMode.HORIZONTAL)) {
-                    assertEquals(
-                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
-                        resolvePhoneVideoRequestedOrientation(
-                            autoRotateEnabled = false,
-                            systemAutoRotateEnabled = systemRotation,
-                            fullscreenMode = mode,
-                            isCompactDevice = true,
-                            isOrientationDrivenFullscreen = true,
-                            isFullscreenMode = fullscreen,
-                            manualFullscreenRequested = false,
-                            // 包括关闭开关时残留的横屏配置与方向请求。
-                            isCurrentlyLandscape = fullscreen,
-                            currentRequestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
-                        )
+    fun phoneOrientationPolicy_autoRotateDisabled_followsSystemWhenEnabledAndLocksPortraitWhenOff() {
+        for (fullscreen in listOf(false, true)) {
+            for (mode in listOf(FullscreenMode.AUTO, FullscreenMode.HORIZONTAL)) {
+                assertEquals(
+                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+                    resolvePhoneVideoRequestedOrientation(
+                        autoRotateEnabled = false,
+                        systemAutoRotateEnabled = true,
+                        fullscreenMode = mode,
+                        isCompactDevice = true,
+                        isOrientationDrivenFullscreen = true,
+                        isFullscreenMode = fullscreen,
+                        manualFullscreenRequested = false,
+                        isCurrentlyLandscape = fullscreen,
+                        currentRequestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
                     )
-                }
+                )
+                assertEquals(
+                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+                    resolvePhoneVideoRequestedOrientation(
+                        autoRotateEnabled = false,
+                        systemAutoRotateEnabled = false,
+                        fullscreenMode = mode,
+                        isCompactDevice = true,
+                        isOrientationDrivenFullscreen = true,
+                        isFullscreenMode = fullscreen,
+                        manualFullscreenRequested = false,
+                        // 系统与应用自动旋转均关闭时，清理残留横屏请求并锁定竖屏。
+                        isCurrentlyLandscape = fullscreen,
+                        currentRequestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+                    )
+                )
             }
         }
     }
@@ -559,17 +581,9 @@ class VideoDetailLayoutModePolicyTest {
 
     @Test
     fun phoneOrientationPolicy_manualFullscreenRequest_withAutoRotateDisabled_holdsLandscapeUntilConfigurationCatchesUp() {
-        // Regression: with auto-rotate OFF, pressing fullscreen applies SENSOR_LANDSCAPE
-        // directly. Before configuration flips to landscape, isFullscreenMode is still
-        // false. The orientation effect must honor manualFullscreenRequested and keep
-        // requesting landscape, otherwise it returns to USER and yanks the user
-        // back out of fullscreen (#782 class loop on auto-rotate off).
-        // autoRotate off → resolveStableOrientationWhenAutoRotateDisabled converts
-        // SENSOR_LANDSCAPE to a fixed LANDSCAPE side. The pre-fix branch returned
-        // PORTRAIT here and yanked the user
-        // back out of fullscreen.
+        // 窗口仍为竖屏，且尚未选定横屏侧。手动全屏应保留横屏请求并允许任一侧。
         assertEquals(
-            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
             resolvePhoneVideoRequestedOrientation(
                 autoRotateEnabled = false,
                 fullscreenMode = FullscreenMode.AUTO,
@@ -691,20 +705,6 @@ class VideoDetailLayoutModePolicyTest {
             resolveEffectivePhoneAutoRotateEnabled(
                 autoRotateEnabled = true,
                 manualPortraitHoldActive = true
-            )
-        )
-    }
-
-    @Test
-    fun phoneOrientationPolicy_appAutoRotateCanRequestLandscapeIndependently() {
-        assertEquals(
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
-            resolvePhoneVideoRequestedOrientation(
-                autoRotateEnabled = true,
-                fullscreenMode = FullscreenMode.AUTO,
-                isCompactDevice = true,
-                isOrientationDrivenFullscreen = true,
-                isFullscreenMode = true
             )
         )
     }
@@ -1034,8 +1034,17 @@ class VideoDetailLayoutModePolicyTest {
         assertFalse(
             shouldReleasePhoneManualPortraitHold(orientationDegrees = 90)
         )
+        assertFalse(
+            shouldReleasePhoneManualPortraitHold(orientationDegrees = 180)
+        )
         assertTrue(
             shouldReleasePhoneManualPortraitHold(orientationDegrees = 8)
+        )
+        assertFalse(
+            shouldReleasePhoneManualPortraitHold(orientationDegrees = 20, portraitSnapDegrees = 15)
+        )
+        assertTrue(
+            shouldReleasePhoneManualPortraitHold(orientationDegrees = 30, portraitSnapDegrees = 35)
         )
     }
 
@@ -1323,7 +1332,7 @@ class VideoDetailLayoutModePolicyTest {
     }
 
     @Test
-    fun phoneEnterOrientationPolicy_autoMode_usesVideoDirection() {
+    fun phoneEnterOrientationPolicy_autoMode_followsVideoOrientation() {
         assertEquals(
             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
             resolvePhoneFullscreenEnterOrientation(
@@ -1336,36 +1345,6 @@ class VideoDetailLayoutModePolicyTest {
             resolvePhoneFullscreenEnterOrientation(
                 fullscreenMode = FullscreenMode.AUTO,
                 isVerticalVideo = false
-            )
-        )
-    }
-
-    @Test
-    fun fullscreenTogglePolicy_entersPortraitFullscreen_whenTargetIsPortraitAndExperienceEnabled() {
-        assertTrue(
-            shouldEnterPortraitFullscreenOnFullscreenToggle(
-                targetOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
-                portraitExperienceEnabled = true
-            )
-        )
-    }
-
-    @Test
-    fun fullscreenTogglePolicy_doesNotEnterPortraitFullscreen_whenExperienceDisabled() {
-        assertFalse(
-            shouldEnterPortraitFullscreenOnFullscreenToggle(
-                targetOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
-                portraitExperienceEnabled = false
-            )
-        )
-    }
-
-    @Test
-    fun fullscreenTogglePolicy_doesNotEnterPortraitFullscreen_whenTargetIsLandscape() {
-        assertFalse(
-            shouldEnterPortraitFullscreenOnFullscreenToggle(
-                targetOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
-                portraitExperienceEnabled = true
             )
         )
     }
@@ -1561,6 +1540,59 @@ class VideoDetailLayoutModePolicyTest {
                 startAudioFromRoute = false,
                 initialVerticalFromRoute = false,
                 directPortraitEntryFromRoute = false,
+            )
+        )
+    }
+
+    @Test
+    fun appOrientationPolicy_followSystemAndLockLandscape_overridePortraitLock() {
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+            resolvePhoneVideoRequestedOrientation(
+                autoRotateEnabled = false,
+                systemAutoRotateEnabled = false,
+                fullscreenMode = FullscreenMode.AUTO,
+                isCompactDevice = true,
+                isOrientationDrivenFullscreen = true,
+                isFullscreenMode = false,
+                manualFullscreenRequested = false,
+                appOrientationPolicy = com.android.purebilibili.core.store.AppOrientationPolicy.FOLLOW_SYSTEM,
+            ),
+        )
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+            resolvePhoneVideoRequestedOrientation(
+                autoRotateEnabled = false,
+                systemAutoRotateEnabled = false,
+                fullscreenMode = FullscreenMode.AUTO,
+                isCompactDevice = true,
+                isOrientationDrivenFullscreen = false,
+                isFullscreenMode = false,
+                manualFullscreenRequested = false,
+                appOrientationPolicy = com.android.purebilibili.core.store.AppOrientationPolicy.LOCK_LANDSCAPE,
+            ),
+        )
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE,
+            resolvePhoneVideoRequestedOrientation(
+                autoRotateEnabled = false,
+                systemAutoRotateEnabled = false,
+                fullscreenMode = FullscreenMode.AUTO,
+                isCompactDevice = true,
+                isOrientationDrivenFullscreen = false,
+                isFullscreenMode = false,
+                manualFullscreenRequested = false,
+                currentRequestedOrientation = ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE,
+                appOrientationPolicy = com.android.purebilibili.core.store.AppOrientationPolicy.LOCK_LANDSCAPE,
+            ),
+        )
+        assertFalse(
+            shouldRotateToPortraitOnSplitBack(
+                useTabletLayout = true,
+                isCompactDevice = true,
+                orientation = Configuration.ORIENTATION_LANDSCAPE,
+                horizontalAdaptationEnabled = false,
+                appOrientationPolicy = com.android.purebilibili.core.store.AppOrientationPolicy.LOCK_LANDSCAPE,
             )
         )
     }

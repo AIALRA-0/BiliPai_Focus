@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.live.components
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppText
@@ -7,15 +8,16 @@ import com.android.purebilibili.core.ui.components.AppHorizontalDivider
 
 import com.android.purebilibili.feature.live.encodeLiveDanmakuInfo
 import com.android.purebilibili.feature.live.resolveLiveMessageMedal
-import com.android.purebilibili.feature.live.liveSecondaryClick
+import com.android.purebilibili.core.ui.adaptive.onSecondaryClick
 import androidx.compose.foundation.text.appendInlineContent
 import com.android.purebilibili.data.model.response.splitLiveMessageEmotes
 import com.android.purebilibili.data.model.response.LiveMessageEmote
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -40,10 +42,17 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import com.android.purebilibili.core.ui.blur.LocalAppLowBlurBudgetForced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
@@ -65,10 +74,11 @@ import com.android.purebilibili.feature.live.resolveLiveSuperChatColor
 import com.android.purebilibili.feature.live.shouldRenderLiveDanmaku
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Send
-import coil3.compose.AsyncImage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.AppSpacingTokens
@@ -79,7 +89,10 @@ import com.android.purebilibili.core.ui.components.AppFilledIconButton
 import com.android.purebilibili.core.ui.components.AppIconButton
 import com.android.purebilibili.core.ui.components.AppIconButtonDefaults
 import com.android.purebilibili.core.ui.components.AppSurface
-
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
+import com.android.purebilibili.core.ui.AppStatusPillBus
 /**
  * 直播聊天区域组件
  * 包含：
@@ -101,7 +114,8 @@ fun LiveChatSection(
     followingLatest: Boolean = true,
     onFollowingLatestChange: (Boolean) -> Unit = {},
     active: Boolean = true,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onMenuWindowChanged: ((WindowInfo, Boolean) -> Unit)? = null,
 ) {
     val palette = rememberLiveChromePalette()
     val darkOverlay = isOverlay && palette.isDark
@@ -109,6 +123,8 @@ fun LiveChatSection(
     var openMenuSequence by remember { mutableStateOf<Long?>(null) }
     val isAnyMenuOpen = openMenuSequence != null
     val latestFollowing by rememberUpdatedState(followingLatest)
+    val pausedAt = remember(listState, followingLatest) { messages.lastOrNull()?.sequence ?: 0L }
+    val unread = if (followingLatest) 0L else ((messages.lastOrNull()?.sequence ?: 0L) - pausedAt).coerceAtLeast(0L)
     val isAwayFromBottom by remember {
         derivedStateOf { !latestFollowing && latestMessages.isNotEmpty() }
     }
@@ -118,18 +134,52 @@ fun LiveChatSection(
         messageCount = messages.size,
         followingLatest = followingLatest,
         paused = isAnyMenuOpen,
-        active = active && androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused,
+        active = active,
         onFollowingLatestChange = onFollowingLatestChange,
     )
     LaunchedEffect(messages.lastOrNull()?.sequence) {
         if (openMenuSequence != null && messages.none { it.sequence == openMenuSequence }) openMenuSequence = null
     }
+    val emoticonMap by DanmakuEmoticonMapper.emoticonMap.collectAsStateWithLifecycle()
+    val medalMeasurer = androidx.compose.ui.text.rememberTextMeasurer(cacheSize = 64)
+    val sharedEmoteResources = remember(emoticonMap) {
+        if (emoticonMap.isEmpty()) {
+            emptyMap()
+        } else {
+            buildMap(emoticonMap.size) {
+                emoticonMap.forEach { (key, url) ->
+                    put(if (key.startsWith("[")) key else "[$key]", LiveMessageEmote(url))
+                }
+            }
+        }
+    }
 
+    val sharedPattern = remember(sharedEmoteResources) { com.android.purebilibili.data.model.response.compileLiveMessageEmotePattern(sharedEmoteResources.keys) }
+    val renderContext = remember(sharedEmoteResources, sharedPattern, medalMeasurer) {
+        LiveChatRenderContext(
+            sharedEmoteResources = sharedEmoteResources,
+            sharedPattern = sharedPattern,
+            medalMeasurer = medalMeasurer,
+        )
+    }
+    val onItemMenuVisibilityChange = remember {
+        { sequence: Long, shown: Boolean ->
+            if (shown) openMenuSequence = sequence
+            else if (openMenuSequence == sequence) openMenuSequence = null
+        }
+    }
     Column(
         modifier = modifier
             .fillMaxSize()
     ) {
         // 1. 聊天列表
+        val bottomAnchored = isOverlay && !compact
+        val lowBlurBudget = LocalAppLowBlurBudgetForced.current.value
+        val fadeModifier = if (!compact && !lowBlurBudget) {
+            Modifier.liveChatEdgeFade(listState = listState, isOverlay = isOverlay)
+        } else {
+            Modifier
+        }
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -137,19 +187,29 @@ fun LiveChatSection(
         ) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(fadeModifier),
                 contentPadding = PaddingValues(
-                    horizontal = if (compact) 4.dp else 12.dp,
-                    vertical = 0.dp
+                    start = if (compact) 4.dp else 12.dp,
+                    end = if (compact) 4.dp else 12.dp,
+                    top = if (bottomAnchored) 22.dp else 4.dp,
+                    bottom = if (bottomAnchored) 10.dp else 4.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(
-                    space = if (compact) 3.dp else 8.dp,
-                    alignment = Alignment.Top
+                    space = if (compact) 3.dp else if (bottomAnchored) 6.dp else 8.dp,
+                    alignment = if (bottomAnchored) Alignment.Bottom else Alignment.Top,
                 )
             ) {
-                items(messages, key = { it.sequence }, contentType = { "live_chat" }) { entry ->
+                items(
+                    messages,
+                    key = { it.sequence },
+                    contentType = { if (it.item.isSuperChat) "live_sc" else "live_chat" }
+                ) { entry ->
                     ChatMessageItem(
+                        sequence = entry.sequence,
                         item = entry.item,
+                        renderContext = renderContext,
                         compact = compact,
                         canInteract = canInteract,
                         isAnchor = anchorUid > 0L && entry.item.uid == anchorUid,
@@ -158,10 +218,8 @@ fun LiveChatSection(
                         onAtUser = onAtUser,
                         onBlockUser = onBlockUser,
                         onReportDanmaku = onReportDanmaku,
-                        onMenuVisibilityChange = { shown ->
-                            if (shown) openMenuSequence = entry.sequence
-                            else if (openMenuSequence == entry.sequence) openMenuSequence = null
-                        }
+                        onMenuWindowChanged = onMenuWindowChanged,
+                        onMenuVisibilityChange = onItemMenuVisibilityChange,
                     )
                 }
             }
@@ -196,7 +254,7 @@ fun LiveChatSection(
                         )
                         Spacer(Modifier.width(AppSpacingTokens.ExtraSmall))
                         AppText(
-                            text = "回到底部",
+                            text = if (unread > 0) stringResource(R.string.live_unread_count, unread) else stringResource(R.string.w12_live_scroll_to_bottom),
                             color = if (darkOverlay) LiveStatusPalette.MediaContent else palette.primaryText,
                             style = MaterialTheme.typography.labelMedium
                         )
@@ -209,9 +267,18 @@ fun LiveChatSection(
 }
 
 
+@Stable
+private class LiveChatRenderContext(
+    val sharedEmoteResources: Map<String, LiveMessageEmote>,
+    val sharedPattern: Regex?,
+    val medalMeasurer: androidx.compose.ui.text.TextMeasurer,
+)
+
 @Composable
 private fun ChatMessageItem(
+    sequence: Long,
     item: LiveDanmakuItem,
+    renderContext: LiveChatRenderContext,
     compact: Boolean = false,
     canInteract: Boolean,
     isAnchor: Boolean,
@@ -220,17 +287,22 @@ private fun ChatMessageItem(
     onAtUser: (LiveDanmakuItem) -> Unit,
     onBlockUser: (LiveDanmakuItem) -> Unit,
     onReportDanmaku: (LiveDanmakuItem) -> Unit,
-    onMenuVisibilityChange: (Boolean) -> Unit = {}
+    onMenuWindowChanged: ((WindowInfo, Boolean) -> Unit)?,
+    onMenuVisibilityChange: (Long, Boolean) -> Unit = { _, _ -> }
 ) {
+    val sharedEmoteResources = renderContext.sharedEmoteResources
+    val sharedPattern = renderContext.sharedPattern
+    val medalMeasurer = renderContext.medalMeasurer
     val context = LocalContext.current
     if (item.isSuperChat) {
         LiveSuperChatCard(
             item = item, persistent = true, onExpired = {},
-            onMenuVisibilityChange = onMenuVisibilityChange,
+            onMenuVisibilityChange = { shown -> onMenuVisibilityChange(sequence, shown) },
+            onMenuWindowChanged = onMenuWindowChanged,
             onUserClick = { onUserClick(item.uid) },
             onReport = {
                 if (canInteract) onReportDanmaku(item)
-                else Toast.makeText(context, "账号未登录", Toast.LENGTH_SHORT).show()
+                else AppStatusPillBus.showOrToast(context, context.getString(R.string.w12_not_logged_in))
             },
         )
         return
@@ -240,11 +312,14 @@ private fun ChatMessageItem(
     }
     val palette = rememberLiveChromePalette()
     var showMenu by remember { mutableStateOf(false) }
-    LaunchedEffect(showMenu) {
-        onMenuVisibilityChange(showMenu)
+    if (showMenu) {
+        DisposableEffect(sequence) {
+            onMenuVisibilityChange(sequence, true)
+            onDispose { onMenuVisibilityChange(sequence, false) }
+        }
     }
     val tokens = resolveLiveBiliPaiChatBubbleTokens(isOverlay = isOverlay, isDark = palette.isDark)
-    val bubbleShape = RoundedCornerShape(tokens.cornerRadiusDp.dp)
+    val bubbleShape = remember(tokens.cornerRadiusDp) { RoundedCornerShape(tokens.cornerRadiusDp.dp) }
     val colorScheme = MaterialTheme.colorScheme
     val bubbleBackground = when {
         isOverlay -> LiveStatusPalette.MediaScrim.copy(alpha = tokens.backgroundAlpha)
@@ -266,45 +341,36 @@ private fun ChatMessageItem(
     }
     val bodyColor = if (isOverlay) LiveStatusPalette.MediaContent else readableText
     val latestOnUserClick by rememberUpdatedState(onUserClick)
-    val emoticonMap by DanmakuEmoticonMapper.emoticonMap.collectAsStateWithLifecycle()
     val replyColor = if (isOverlay) LiveStatusPalette.Reply else readableSecondaryText
 
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val bubbleWidthFraction = 1f
+    Box(modifier = Modifier.fillMaxWidth(if (isOverlay && !compact) 0.86f else 1f)) {
         val bubbleModifier = Modifier
-            .widthIn(max = maxWidth * bubbleWidthFraction)
             .clip(bubbleShape)
-            .liveSecondaryClick(if (item.uid > 0L) ({ showMenu = true }) else null)
+            .onSecondaryClick(if (item.uid > 0L) { _: Offset -> showMenu = true } else null)
             .background(bubbleBackground)
             .padding(horizontal = if (compact) 6.dp else tokens.horizontalPaddingDp.dp, vertical = if (compact) 2.dp else tokens.verticalPaddingDp.dp)
 
         Box(modifier = bubbleModifier) {
             val density = LocalDensity.current
-            val resources = remember(emoticonMap, item.inlineEmotes) {
-                buildMap {
-                    emoticonMap.forEach { (key, url) ->
-                        put(if (key.startsWith("[")) key else "[$key]", LiveMessageEmote(url))
-                    }
-                    putAll(item.inlineEmotes)
-                }
-            }
             val direct = item.emoticon ?: item.emoticonUrl?.takeIf { it.isNotBlank() && item.inlineEmotes[item.text] == null }?.let { LiveMessageEmote(it) }
-            val segments = remember(item.text, resources) { splitLiveMessageEmotes(item.text, resources.keys) }
+            val segments = remember(item.text, sharedPattern, item.inlineEmotes) {
+                splitLiveMessageEmotes(item.text, sharedPattern, item.inlineEmotes.keys)
+            }
             val medal = remember(item.medal, item.medalName, item.medalLevel, item.medalColor) { resolveLiveMessageMedal(item) }
-            val medalSize = medal?.let { rememberLiveMedalSize(it) }
+            val medalSize = medal?.let { rememberLiveMedalSize(it, medalMeasurer) }
             val anchorColor = MaterialTheme.colorScheme.primary
             val annotatedText = remember(item, segments, usernameColor, replyColor, direct, isAnchor, anchorColor, medal) {
                 androidx.compose.ui.text.buildAnnotatedString {
                     if (isAnchor) {
                         pushStyle(androidx.compose.ui.text.SpanStyle(color = anchorColor, fontWeight = FontWeight.Medium))
-                        append("主播 ")
+                        append(localizedString(R.string.w12_live_host_badge_prefix, "主播 "))
                         pop()
                     }
                     if (medal != null) appendInlineContent("sender-medal", "${medal.name} ${medal.level} ")
                     with(androidx.compose.ui.text.SpanStyle(color = usernameColor, fontWeight = FontWeight.Medium)) {
                         pushStyle(this)
                         val start = length
-                        append("${item.uname.ifBlank { "直播观众" }}: ")
+                        append("${item.uname.ifBlank { localizedString(R.string.w12_live_viewer_fallback, "直播观众") }}: ")
                         pop()
                         addLink(androidx.compose.ui.text.LinkAnnotation.Clickable(
                             tag = "sender", linkInteractionListener = { showMenu = true },
@@ -325,31 +391,63 @@ private fun ChatMessageItem(
                     }
                 }
             }
-            val inlineContentMap = remember(resources, direct, density.density, density.fontScale, medal, medalSize, compact) {
-                buildMap<String, androidx.compose.foundation.text.InlineTextContent> {
-                    fun addEmote(key: String, emote: LiveMessageEmote, standalone: Boolean) {
-                        // 独立房间表情使用像素尺寸，混排表情使用消息提供的逻辑尺寸。
-                        val width = if (standalone) (if (emote.official) emote.width else 162) / density.density else emote.width.toFloat()
-                        val height = if (standalone) (if (emote.official) emote.height else 162) / density.density else emote.height.toFloat()
-                        // 紧凑互动窗限制表情高度并保持比例，避免单个表情占满消息视口。
-                        val scale = if (compact) minOf(1f, (if (standalone) 28f else 18f) / height.coerceAtLeast(1f)) else 1f
-                        put(key, androidx.compose.foundation.text.InlineTextContent(
-                            androidx.compose.ui.text.Placeholder(
-                                width = (width * scale / density.fontScale).sp,
-                                height = (height * scale / density.fontScale).sp,
-                                placeholderVerticalAlign = androidx.compose.ui.text.PlaceholderVerticalAlign.Center,
+            val inlineContentMap = remember(context, segments, sharedEmoteResources, item.inlineEmotes, direct, density.density, density.fontScale, medal, medalSize, compact) {
+                val hasUsedEmotes = direct != null || segments.any { it.second }
+                if (!hasUsedEmotes && (medal == null || medalSize == null)) {
+                    emptyMap()
+                } else {
+                    buildMap<String, androidx.compose.foundation.text.InlineTextContent> {
+                        fun addEmote(key: String, emote: LiveMessageEmote, standalone: Boolean) {
+                            // 独立房间表情使用像素尺寸，混排表情使用消息提供的逻辑尺寸。
+                            val width = if (standalone) (if (emote.official) emote.width else 162) / density.density else emote.width.toFloat()
+                            val height = if (standalone) (if (emote.official) emote.height else 162) / density.density else emote.height.toFloat()
+                            // 紧凑互动窗限制表情高度并保持比例，避免单个表情占满消息视口。
+                            val scale = if (compact) minOf(1f, (if (standalone) 28f else 18f) / height.coerceAtLeast(1f)) else 1f
+                            val widthPx = (width * scale * density.density).toInt().coerceIn(32, 256)
+                            val heightPx = (height * scale * density.density).toInt().coerceIn(32, 256)
+                            val emoteRequest = coil3.request.ImageRequest.Builder(context)
+                                .data(emote.url)
+                                .size(widthPx, heightPx)
+                                .build()
+                            put(key, androidx.compose.foundation.text.InlineTextContent(
+                                androidx.compose.ui.text.Placeholder(
+                                    width = (width * scale / density.fontScale).sp,
+                                    height = (height * scale / density.fontScale).sp,
+                                    placeholderVerticalAlign = androidx.compose.ui.text.PlaceholderVerticalAlign.Center,
+                                )
+                            ) { PageAwareAsyncImage(model = emoteRequest, contentDescription = null, modifier = Modifier.fillMaxSize()) })
+                        }
+                        if (direct != null) {
+                            addEmote("direct-emote", direct, true)
+                        } else {
+                            segments.forEach { (text, isEmote) ->
+                                if (isEmote) {
+                                    val key = "emote:$text"
+                                    if (!containsKey(key)) {
+                                        (item.inlineEmotes[text] ?: sharedEmoteResources[text])?.let { addEmote(key, it, false) }
+                                    }
+                                }
+                            }
+                        }
+                        if (medal != null && medalSize != null) {
+                            val placeholder = with(density) {
+                                androidx.compose.ui.text.Placeholder(
+                                    width = (medalSize.width + 4.dp.roundToPx()).toDp().toSp(),
+                                    height = medalSize.height.toDp().toSp(),
+                                    placeholderVerticalAlign = androidx.compose.ui.text.PlaceholderVerticalAlign.Center,
+                                )
+                            }
+                            put(
+                                "sender-medal",
+                                androidx.compose.foundation.text.InlineTextContent(placeholder) {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize().padding(end = 4.dp),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) { LiveMedalBadge(medal) }
+                                },
                             )
-                        ) { AsyncImage(model = emote.url, contentDescription = null, modifier = Modifier.fillMaxSize()) })
+                        }
                     }
-                    resources.forEach { (key, emote) -> addEmote("emote:$key", emote, false) }
-                    if (direct != null) addEmote("direct-emote", direct, true)
-                    if (medal != null && medalSize != null) put("sender-medal", androidx.compose.foundation.text.InlineTextContent(
-                        androidx.compose.ui.text.Placeholder(
-                            width = ((medalSize.width.value + 4f) / density.fontScale).sp,
-                            height = (medalSize.height.value / density.fontScale).sp,
-                            placeholderVerticalAlign = androidx.compose.ui.text.PlaceholderVerticalAlign.Center,
-                        )
-                    ) { Box(Modifier.fillMaxSize().padding(end = 4.dp), contentAlignment = Alignment.CenterStart) { LiveMedalBadge(medal) } })
                 }
             }
             androidx.compose.foundation.text.BasicText(
@@ -363,13 +461,17 @@ private fun ChatMessageItem(
             )
         }
 
-        LiveDanmakuUserMenu(
+        if (showMenu) LiveDanmakuUserMenu(
             expanded = showMenu,
             item = item,
             canInteract = canInteract,
+            onMenuWindowChanged = onMenuWindowChanged,
             onDismiss = { showMenu = false },
             onCopyInfo = {
                 copyLiveDanmakuInfo(context, item)
+            },
+            onCopyText = {
+                copyLiveDanmakuText(context, item)
             },
             onUserClick = onUserClick,
             onAtUser = onAtUser,
@@ -384,8 +486,10 @@ private fun LiveDanmakuUserMenu(
     expanded: Boolean,
     canInteract: Boolean,
     item: LiveDanmakuItem,
+    onMenuWindowChanged: ((WindowInfo, Boolean) -> Unit)?,
     onDismiss: () -> Unit,
     onCopyInfo: () -> Unit,
+    onCopyText: () -> Unit,
     onUserClick: (Long) -> Unit,
     onAtUser: (LiveDanmakuItem) -> Unit,
     onBlockUser: (LiveDanmakuItem) -> Unit,
@@ -395,10 +499,11 @@ private fun LiveDanmakuUserMenu(
         expanded = expanded,
         onDismissRequest = onDismiss
     ) {
+        LiveChatMenuWindowEffect(onMenuWindowChanged)
         AppDropdownMenuItem(
             text = {
                 AppText(
-                    text = item.uname.ifBlank { "弹幕" },
+                    text = item.uname.ifBlank { stringResource(R.string.w12_live_danmaku_noun) },
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -408,14 +513,15 @@ private fun LiveDanmakuUserMenu(
         )
         AppHorizontalDivider()
         AppDropdownMenuItem(
-            text = { AppText("复制弹幕信息") },
+            text = { AppText(stringResource(R.string.w9v_danmaku_copy)) },
+            enabled = item.text.isNotBlank(),
             onClick = {
                 onDismiss()
-                onCopyInfo()
+                onCopyText()
             }
         )
         AppDropdownMenuItem(
-            text = { AppText("去TA的个人空间") },
+            text = { AppText(stringResource(R.string.w12_live_visit_space)) },
             enabled = item.uid > 0L,
             onClick = {
                 onDismiss()
@@ -432,7 +538,7 @@ private fun LiveDanmakuUserMenu(
             }
         )
         AppDropdownMenuItem(
-            text = { AppText("屏蔽发送者") },
+            text = { AppText(stringResource(R.string.w12_live_block_sender)) },
             enabled = item.uname.isNotBlank() || item.uid > 0L,
             onClick = {
                 onDismiss()
@@ -440,14 +546,48 @@ private fun LiveDanmakuUserMenu(
             }
         )
         AppDropdownMenuItem(
-            text = { AppText("举报选中弹幕") },
+            text = { AppText(stringResource(R.string.w12_live_report_selected_dm)) },
             enabled = item.text.isNotBlank(),
             onClick = {
                 onDismiss()
                 onReportDanmaku(item)
             }
         )
+        AppHorizontalDivider()
+        AppDropdownMenuItem(
+            text = { AppText(stringResource(R.string.w12_live_copy_danmaku_info)) },
+            onClick = {
+                onDismiss()
+                onCopyInfo()
+            }
+        )
     }
+}
+
+@Composable
+internal fun LiveChatMenuWindowEffect(onWindowChanged: ((WindowInfo, Boolean) -> Unit)?) {
+    if (onWindowChanged == null) return
+    val windowInfo = LocalWindowInfo.current
+    DisposableEffect(windowInfo, onWindowChanged) {
+        onWindowChanged(windowInfo, true)
+        onDispose { onWindowChanged(windowInfo, false) }
+    }
+}
+
+private fun copyLiveDanmakuText(
+    context: Context,
+    item: LiveDanmakuItem
+) {
+    val text = item.text.trim()
+    if (text.isEmpty()) return
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    clipboard.setPrimaryClip(
+        ClipData.newPlainText(
+            context.getString(R.string.w9v_danmaku_copy),
+            text
+        )
+    )
+    AppStatusPillBus.showOrToast(context, context.getString(R.string.w9v_danmaku_copied_toast))
 }
 
 private fun copyLiveDanmakuInfo(
@@ -457,34 +597,11 @@ private fun copyLiveDanmakuInfo(
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     clipboard.setPrimaryClip(
         ClipData.newPlainText(
-            "直播弹幕信息",
+            context.getString(R.string.w12_live_dm_clip_label),
             encodeLiveDanmakuInfo(item)
         )
     )
-    Toast.makeText(context, "已复制弹幕信息", Toast.LENGTH_SHORT).show()
-}
-
-// [新增] 用户等级组件
-@Composable
-private fun UserLevelBadge(level: Int) {
-    // 简单的胶囊样式
-    // 颜色根据等级变化 (简化处理：低等级灰/蓝，高等级橙/红)
-    val color = MaterialTheme.colorScheme.secondary
-
-    AppSurface(
-                border = androidx.compose.foundation.BorderStroke(AppSpacingTokens.Micro / 2, color),
-        shape = AppShapes.borderedContainer(ContainerLevel.Tag),
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        modifier = Modifier.padding(top = AppSpacingTokens.Micro)
-    ) {
-         AppText(
-            text = "UL$level",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = AppSpacingTokens.Micro)
-        )
-    }
+    AppStatusPillBus.showOrToast(context, context.getString(R.string.w12_live_dm_copied))
 }
 
 @Composable
@@ -501,17 +618,17 @@ internal fun LiveChatInputBar(
     canLike: Boolean = true,
     onLikeUnavailable: () -> Unit = {},
     modifier: Modifier = Modifier,
+    medalContent: (@Composable () -> Unit)? = null,
+    onLikeCountChange: (Int) -> Unit = {},
 ) {
     val palette = rememberLiveChromePalette()
     val foreground = if (isOverlay) LiveStatusPalette.MediaContent else palette.primaryText
-    AppSurface(
-        modifier = modifier,
-        color = if (compact) Color.Transparent else if (isOverlay) foreground.copy(alpha = 0.10f) else palette.surfaceElevated,
-        shape = if (compact) RectangleShape else RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-        border = null,
-    ) {
+    val liquidGlassEnabled = !compact && com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled
+    val containerShape = if (compact) RectangleShape else RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+    val containerColor = if (compact) Color.Transparent else if (isOverlay) foreground.copy(alpha = 0.10f) else palette.surfaceElevated
+    val barContent: @Composable () -> Unit = {
         Box {
-        if (!compact) androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(20.dp)) {
+        if (!compact) Spacer(Modifier.fillMaxWidth().height(20.dp).drawWithCache {
             val radius = 20.dp.toPx()
             val outline = androidx.compose.ui.graphics.Path().apply {
                 moveTo(0f, radius)
@@ -519,9 +636,9 @@ internal fun LiveChatInputBar(
                 lineTo(size.width - radius, 0f)
                 quadraticBezierTo(size.width, 0f, size.width, radius)
             }
-            drawPath(outline, foreground.copy(alpha = 0.1f), style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
-            if (showPageIndicator) {
-                val indicator = androidx.compose.ui.graphics.Path().apply {
+            val stroke = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx())
+            val indicator = if (showPageIndicator) {
+                androidx.compose.ui.graphics.Path().apply {
                     if (selectedPage == 0) {
                         moveTo(0f, radius)
                         quadraticBezierTo(0f, 0f, radius, 0f)
@@ -532,34 +649,89 @@ internal fun LiveChatInputBar(
                         quadraticBezierTo(size.width, 0f, size.width, radius)
                     }
                 }
-                drawPath(indicator, foreground.copy(alpha = 0.38f), style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
+            } else null
+            onDrawBehind {
+                drawPath(outline, foreground.copy(alpha = 0.1f), style = stroke)
+                if (indicator != null) drawPath(indicator, foreground.copy(alpha = 0.38f), style = stroke)
             }
-        }
+        })
         Row(
             // 悬浮窗内部不再消费系统栏，也不重复铺设圆角底板。
             modifier = Modifier.fillMaxWidth()
-                .then(if (compact) Modifier.height(44.dp) else Modifier.navigationBarsPadding().height(LIVE_INPUT_HEIGHT_DP.dp))
-                .clickable(onClick = onOpenSend)
-                .padding(if (compact) PaddingValues(horizontal = 4.dp) else PaddingValues(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 25.dp)),
-            verticalAlignment = if (compact) Alignment.CenterVertically else Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .then(if (compact) Modifier.height(48.dp) else Modifier.navigationBarsPadding().heightIn(min = LIVE_INPUT_HEIGHT_DP.dp))
+                .padding(if (compact) PaddingValues(horizontal = 4.dp) else PaddingValues(horizontal = 10.dp, vertical = 10.dp)),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
         ) {
-            AppIconButton(onClick = onToggleDanmaku, modifier = Modifier.size(34.dp)) {
+            AppIconButton(onClick = onToggleDanmaku, modifier = Modifier.size(if (compact) 40.dp else 48.dp)) {
                 LiveDanmakuControlIcon(
                     enabled = isDanmakuEnabled,
                     tint = if (isDanmakuEnabled) AppContentColors.selectionAccent(
                         com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled
                     ) else foreground,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(if (compact) 20.dp else 22.dp),
                 )
             }
-            AppText("发送弹幕", modifier = Modifier.weight(1f).padding(top = if (compact) 0.dp else 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, color = foreground.copy(alpha = 0.8f), style = MaterialTheme.typography.bodyMedium)
-            LiveLikeButton(tint = foreground, onLike = onLike, modifier = Modifier.size(34.dp), canLike = canLike, onUnavailable = onLikeUnavailable)
-            AppIconButton(onClick = onOpenEmote, modifier = Modifier.size(34.dp)) {
-                AppIcon(Icons.Outlined.EmojiEmotions, "表情", tint = foreground)
+            val capsuleShape = RoundedCornerShape(percent = 50)
+            val capsuleFill = foreground.copy(alpha = if (isOverlay) 0.14f else 0.10f)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = if (compact) 38.dp else 48.dp)
+                    .clickable(onClick = onOpenSend),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (compact) 34.dp else 40.dp)
+                        .clip(capsuleShape)
+                        .background(capsuleFill)
+                        .padding(horizontal = if (compact) 10.dp else 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (!compact) medalContent?.invoke()
+                    AppText(
+                        stringResource(R.string.w12_live_send_danmaku_hint),
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = foreground.copy(alpha = 0.82f),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+            LiveLikeButton(
+                tint = foreground,
+                onLike = onLike,
+                modifier = Modifier.size(if (compact) 40.dp else 48.dp),
+                canLike = canLike,
+                onUnavailable = onLikeUnavailable,
+                onCountChange = onLikeCountChange,
+            )
+            AppIconButton(onClick = onOpenEmote, modifier = Modifier.size(if (compact) 40.dp else 48.dp)) {
+                AppIcon(Icons.Outlined.EmojiEmotions, stringResource(R.string.w12_emote), tint = foreground)
             }
         }
         }
+    }
+    if (liquidGlassEnabled) {
+        com.android.purebilibili.core.ui.AppPopupSurface(
+            type = com.android.purebilibili.core.ui.AppPopupSurfaceType.SHEET,
+            shape = containerShape,
+            containerColor = containerColor,
+            modifier = modifier,
+            content = barContent,
+        )
+    } else {
+        AppSurface(
+            modifier = modifier,
+            color = containerColor,
+            shape = containerShape,
+            border = null,
+            content = barContent,
+        )
     }
 }
 
@@ -572,20 +744,37 @@ internal fun LiveLikeButton(
     modifier: Modifier = Modifier,
     canLike: Boolean = true,
     onUnavailable: () -> Unit = {},
+    onCountChange: (Int) -> Unit = {},
 ) {
     var likeCount by remember { mutableIntStateOf(0) }
     var flushJob by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
     val latestOnLike by rememberUpdatedState(onLike)
     val latestCanLike by rememberUpdatedState(canLike)
+    val latestOnCountChange by rememberUpdatedState(onCountChange)
     val pressSource = remember { MutableInteractionSource() }
     var handledPress by remember { mutableStateOf(false) }
     val palette = rememberLiveChromePalette()
     val visualSpec = remember { resolveLiveChatInputVisualSpec() }
+    val autoRepeatJob = remember { mutableStateOf<Job?>(null) }
+
+    fun stopAutoRepeat() {
+        autoRepeatJob.value?.cancel()
+        autoRepeatJob.value = null
+    }
 
     DisposableEffect(Unit) {
-        onDispose { flushJob?.cancel() }
+        onDispose {
+            autoRepeatJob.value?.cancel()
+            flushJob?.cancel()
+            val pending = likeCount
+            likeCount = 0
+            latestOnCountChange(0)
+            if (latestCanLike && pending > 0) latestOnLike(pending)
+        }
     }
+
+    LaunchedEffect(likeCount) { latestOnCountChange(likeCount) }
 
     LaunchedEffect(pressSource) {
         pressSource.interactions.collect { interaction ->
@@ -595,9 +784,18 @@ internal fun LiveLikeButton(
                     handledPress = true
                     flushJob?.cancel()
                     likeCount += 1
+                    stopAutoRepeat()
+                    autoRepeatJob.value = scope.launch {
+                        delay(500)
+                        while (currentCoroutineContext().isActive) {
+                            likeCount += 1
+                            delay(56)
+                        }
+                    }
                 }
                 is androidx.compose.foundation.interaction.PressInteraction.Release,
                 is androidx.compose.foundation.interaction.PressInteraction.Cancel -> {
+                    stopAutoRepeat()
                     if (!latestCanLike) return@collect
                     flushJob = scope.launch {
                         delay(800)
@@ -629,11 +827,11 @@ internal fun LiveLikeButton(
                 handledPress = false
             },
             interactionSource = pressSource,
-            modifier = Modifier.size(34.dp),
+            modifier = Modifier.size(48.dp),
         ) {
             AppIcon(
                 imageVector = Icons.Outlined.ThumbUpOffAlt,
-                contentDescription = "点赞",
+                contentDescription = stringResource(R.string.w12_like),
                 tint = tint,
                 modifier = Modifier.size(visualSpec.iconSizeDp.dp)
             )
@@ -671,6 +869,35 @@ internal fun LiveLikeButton(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * 仅在列表实际溢出可滚动时启用离屏合成与上下边缘渐隐，避免空闲期常驻离屏纹理。
+ */
+private fun Modifier.liveChatEdgeFade(
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    isOverlay: Boolean,
+): Modifier = graphicsLayer {
+    val needsFade = listState.canScrollBackward || (isOverlay && listState.canScrollForward)
+    compositingStrategy = if (needsFade) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+}.drawWithCache {
+    val topEdgePx = (if (isOverlay) 24.dp else 16.dp).toPx().coerceAtMost(size.height * 0.35f)
+    val bottomEdgePx = 14.dp.toPx().coerceAtMost(size.height * 0.25f)
+    val topBrush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black), startY = 0f, endY = topEdgePx)
+    val bottomBrush = Brush.verticalGradient(
+        listOf(Color.Black, Color.Transparent),
+        startY = (size.height - bottomEdgePx).coerceAtLeast(0f),
+        endY = size.height,
+    )
+    onDrawWithContent {
+        drawContent()
+        if (topEdgePx > 0f && listState.canScrollBackward) {
+            drawRect(brush = topBrush, blendMode = BlendMode.DstIn)
+        }
+        if (isOverlay && bottomEdgePx > 0f && listState.canScrollForward) {
+            drawRect(brush = bottomBrush, blendMode = BlendMode.DstIn)
         }
     }
 }

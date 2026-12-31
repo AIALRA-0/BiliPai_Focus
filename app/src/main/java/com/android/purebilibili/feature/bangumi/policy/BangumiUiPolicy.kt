@@ -90,10 +90,19 @@ internal fun resolveBangumiToggleOrientationTarget(
     isFullscreen: Boolean,
     isTablet: Boolean,
     usesInWindowFullscreen: Boolean,
+    isInMultiWindowMode: Boolean = false,
+    appOrientationPolicy: com.android.purebilibili.core.store.AppOrientationPolicy =
+        com.android.purebilibili.core.store.AppOrientationPolicy.AUTO,
 ): Int? {
-    if (isTablet || usesInWindowFullscreen) return null
+    if (usesInWindowFullscreen || (isTablet && isInMultiWindowMode)) return null
     return if (isFullscreen) {
-        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        when {
+            appOrientationPolicy == com.android.purebilibili.core.store.AppOrientationPolicy.LOCK_LANDSCAPE ->
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            isTablet || appOrientationPolicy == com.android.purebilibili.core.store.AppOrientationPolicy.FOLLOW_SYSTEM ->
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
     } else {
         ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     }
@@ -134,6 +143,19 @@ internal fun resolveBangumiEpisodePageLabel(
 
 internal fun <T> orderBangumiEpisodes(episodes: List<T>, descending: Boolean): List<T> {
     return if (descending) episodes.asReversed() else episodes
+}
+
+internal fun resolveBangumiEpisodePageForOrder(
+    episodeCount: Int,
+    sourceIndex: Int,
+    episodesPerPage: Int,
+    descending: Boolean,
+): Int {
+    if (episodeCount <= 0 || episodesPerPage <= 0 || sourceIndex !in 0 until episodeCount) {
+        return 0
+    }
+    val orderedIndex = if (descending) episodeCount - 1 - sourceIndex else sourceIndex
+    return orderedIndex / episodesPerPage
 }
 
 internal fun resolveBangumiEpisodePreviewWindow(

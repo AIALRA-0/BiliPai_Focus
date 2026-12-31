@@ -3,6 +3,7 @@ package com.android.purebilibili.core.network
 import com.android.purebilibili.core.store.StoredAccountSession
 import java.lang.reflect.Proxy
 import java.util.UUID
+import okhttp3.FormBody
 import okhttp3.Interceptor
 import okhttp3.Protocol
 import okhttp3.Request
@@ -10,6 +11,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
@@ -64,6 +66,7 @@ class AccountCookieSessionTest {
         val original = Request.Builder().url("https://api.bilibili.com/x/player/wbi/playurl")
             .tag(AccountCookieSession::class.java, main).build()
         val playback = bindPlaybackAccountCookieSession(original, vipAccount)
+        assertTrue(playback.cacheControl.noCache)
         val bound = playback.tag(AccountCookieSession::class.java)!!
         assertEquals(vipAccount.sessData, bound.sessData)
         assertTrue(vipAccount.isVip)
@@ -113,14 +116,65 @@ class AccountCookieSessionTest {
     fun `web playback headers match the final cookie account and guests clear account headers`() {
         val request = Request.Builder().url("https://api.bilibili.com/x/player/wbi/playurl")
             .header("Origin", "https://old.example").header("x-bili-mid", "999").build()
-        val loggedIn = applyWebPlaybackHeaders(request, mapOf("DedeUserID" to "123"))
+        val loggedIn = applyAccountApiHeaders(request, mapOf("DedeUserID" to "123"))
         assertEquals("123", loggedIn.header("x-bili-mid"))
         assertEquals("Dart/3.6 (dart:io)", loggedIn.header("User-Agent"))
         assertEquals("https://www.bilibili.com", loggedIn.header("Referer"))
         assertEquals(null, loggedIn.header("Origin"))
-        val guest = applyWebPlaybackHeaders(loggedIn, emptyMap())
+        val guest = applyAccountApiHeaders(loggedIn, emptyMap())
         assertEquals(null, guest.header("x-bili-mid"))
         assertEquals(null, guest.header("x-bili-aurora-eid"))
+    }
+
+    private fun commentPost(account: AccountCookieSession, csrf: String) = Request.Builder()
+        .url("https://api.bilibili.com/x/v2/reply/add")
+        .post(FormBody.Builder().add("message", "hello").add("csrf", csrf).build())
+        .tag(AccountCookieSession::class.java, account)
+        .header("Origin", "https://www.bilibili.com")
+        .header("User-Agent", "browser")
+        .header("x-bili-mid", "999")
+        .build()
+
+    @Test
+    fun `comment post sends the complete bound cookie jar and matching account headers`() {
+        val account = session(123)
+        AccountCookieStore.update(null, account, mapOf("bili_jct" to "fresh", "sid" to "extra"))
+        val request = commentPost(account, "fresh")
+        intercept(request) { sent ->
+            val cookies = sent.header("Cookie")!!.split("; ").associate {
+                it.substringBefore('=') to it.substringAfter('=')
+            }
+            assertEquals(account.seed + mapOf("bili_jct" to "fresh", "sid" to "extra"), cookies)
+            assertEquals("123", sent.header("x-bili-mid"))
+            assertEquals(encodeBiliAuroraEid("123"), sent.header("x-bili-aurora-eid"))
+            assertEquals("Dart/3.6 (dart:io)", sent.header("User-Agent"))
+            assertEquals("prod", sent.header("env"))
+            assertEquals("android64", sent.header("app-key"))
+            assertEquals("sh001", sent.header("x-bili-aurora-zone"))
+            assertEquals("https://www.bilibili.com", sent.header("Referer"))
+            assertEquals(null, sent.header("Origin"))
+            response(sent)
+        }.close()
+        val like = request.newBuilder().url("https://api.bilibili.com/x/v2/reply/action").build()
+        intercept(like) { sent ->
+            assertEquals("browser", sent.header("User-Agent"))
+            assertEquals(null, sent.header("app-key"))
+            response(sent)
+        }.close()
+    }
+
+    @Test
+    fun `a queued comment never sends with changed csrf or another account`() {
+        val account = session(123)
+        val pending = commentPost(account, "csrf-123")
+        AccountCookieStore.update(null, account, mapOf("bili_jct" to "rotated"))
+        assertFailsWith<java.net.ProtocolException> {
+            intercept(pending) { error("stale form reached network") }
+        }
+        AccountCookieStore.update(null, account, mapOf("DedeUserID" to "456"))
+        assertFailsWith<java.net.ProtocolException> {
+            intercept(commentPost(account, "rotated")) { error("wrong account reached network") }
+        }
     }
 
     @Test
@@ -131,6 +185,119 @@ class AccountCookieSessionTest {
             assertEquals(null, sent.header("Cookie"))
             response(sent)
         }.close()
+    }
+
+    @Test
+    fun `expired or blank set-cookie response does not wipe stored bili_jct`() {
+        val account = session(31)
+        AccountCookieStore.replace(null, account, account.seed)
+        val request = Request.Builder().url("https://api.bilibili.com/x/v3/fav/folder/add")
+            .tag(AccountCookieSession::class.java, account).build()
+        intercept(request) { sent ->
+            response(sent, "bili_jct=; Max-Age=0; Domain=.bilibili.com; Path=/")
+        }.close()
+        assertEquals("csrf-31", AccountCookieStore.read(null, account)["bili_jct"])
+        assertEquals("csrf-31", AccountCookieStore.cachedCookie(account.sessData, "bili_jct"))
+    }
+
+    @Test
+    fun `non-bilibili hosts bypass account session binding and main session lookup`() {
+        val imageRequest = Request.Builder().url("https://i0.hdslb.com/bfs/archive/cover.jpg").build()
+        val githubRequest = Request.Builder().url("https://raw.githubusercontent.com/org/repo/main/a.png").build()
+        val resultImage = bindBilibiliAccountSession(
+            originalRequest = imageRequest,
+            bindPurpose = { error("must not resolve purpose for image CDN") },
+            resolveMainSession = { error("must not lock TokenManager for image CDN") },
+        )
+        val resultGithub = bindBilibiliAccountSession(
+            originalRequest = githubRequest,
+            bindPurpose = { error("must not resolve purpose for GitHub") },
+            resolveMainSession = { error("must not lock TokenManager for GitHub") },
+        )
+        assertEquals(imageRequest, resultImage)
+        assertEquals(githubRequest, resultGithub)
+    }
+
+    @Test
+    fun `bilibili host reuses existing matching session tag without reallocating request`() {
+        val existing = session(42)
+        val request = Request.Builder()
+            .url("https://api.bilibili.com/x/web-interface/view?bvid=BV1xx")
+            .tag(AccountCookieSession::class.java, existing)
+            .build()
+        val bound = bindBilibiliAccountSession(
+            originalRequest = request,
+            bindPurpose = { it },
+            resolveMainSession = { error("must reuse existing tag") },
+        )
+        assertTrue(bound === request)
+        assertEquals(existing.storageKey, existing.copy(explicitCookie = true).storageKey)
+        assertEquals(64, existing.storageKey.length)
+    }
+
+    @Test
+    fun `external media retains plugin headers without binding the application session`() {
+        val client = NetworkModule.externalMediaOkHttpClient
+        assertTrue(client.cookieJar === okhttp3.CookieJar.NO_COOKIES)
+        assertTrue(client.networkInterceptors.isEmpty())
+        assertEquals(null, client.cache)
+        val isolated = client.newBuilder().addInterceptor { chain ->
+            val request = chain.request()
+            assertEquals("https://example.org/", request.header("Referer"))
+            assertEquals(null, request.header("Cookie"))
+            assertEquals(null, request.tag(AccountCookieSession::class.java))
+            response(request, null)
+        }.build()
+        val request = Request.Builder().url("https://www.bilibili.com/media")
+            .header("Referer", "https://example.org/").build()
+        isolated.newCall(request).execute().use { assertTrue(it.isSuccessful) }
+    }
+
+    @Test
+    fun `image client decouples disk cache and connection pool while keeping bilibili referer`() {
+        val imageClient = NetworkModule.buildImageOkHttpClient()
+        assertEquals(null, imageClient.cache)
+        assertFalse(imageClient.connectionPool === NetworkModule.okHttpClient.connectionPool)
+        assertEquals(0, imageClient.networkInterceptors.size)
+
+        val headerInterceptor = imageClient.interceptors.first()
+        fun runHeaderInterceptor(url: String): Request {
+            lateinit var forwarded: Request
+            val request = Request.Builder().url(url).build()
+            val chain = Proxy.newProxyInstance(
+                Interceptor.Chain::class.java.classLoader, arrayOf(Interceptor.Chain::class.java)
+            ) { _, method, args ->
+                when (method.name) {
+                    "request" -> request
+                    "proceed" -> {
+                        forwarded = args!![0] as Request
+                        response(forwarded)
+                    }
+                    else -> error("Unexpected chain method: ${method.name}")
+                }
+            } as Interceptor.Chain
+            headerInterceptor.intercept(chain).close()
+            return forwarded
+        }
+
+        val biliImg = runHeaderInterceptor("https://i0.hdslb.com/bfs/archive/cover.jpg")
+        assertEquals("https://www.bilibili.com", biliImg.header("Referer"))
+        assertTrue(!biliImg.header("User-Agent").isNullOrBlank())
+        assertEquals(null, biliImg.header("Cookie"))
+
+        val thirdPartyImg = runHeaderInterceptor("https://images.example.com/a.webp")
+        assertEquals(null, thirdPartyImg.header("Referer"))
+        assertTrue(!thirdPartyImg.header("User-Agent").isNullOrBlank())
+    }
+
+    @Test
+    fun `grpc credential snapshot rejects mismatched expected sender mid`() {
+        assertFailsWith<IllegalStateException> {
+            com.android.purebilibili.core.network.grpc.BiliGrpcClient.snapshotAccountCredentials(
+                includeAccount = true,
+                expectedAccountMid = 999_999_999L,
+            )
+        }
     }
 
     private fun response(request: Request, cookie: String? = null): Response = Response.Builder()
@@ -147,10 +314,6 @@ class AccountCookieSessionTest {
                 else -> error("Unexpected chain method: ${method.name}")
             }
         } as Interceptor.Chain
-        return AccountCookieInterceptor { _, headers ->
-            headers.values("Set-Cookie").associate { header ->
-                header.substringBefore('=') to header.substringAfter('=').substringBefore(';')
-            }
-        }.intercept(chain)
+        return AccountCookieInterceptor().intercept(chain)
     }
 }

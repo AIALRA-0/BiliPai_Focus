@@ -3,6 +3,7 @@ package com.android.purebilibili.core.store.navigation
 import android.content.Context
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -17,8 +18,31 @@ import kotlinx.coroutines.flow.map
 
 
 internal val bottomBarItemLabelsPreferencesKey = stringPreferencesKey("bottom_bar_item_labels")
+internal val phoneDockPlacementPreferencesKey = stringPreferencesKey("phone_dock_placement")
+internal val sidebarPlacementPreferencesKey = stringPreferencesKey("tablet_sidebar_placement")
+internal val startupBottomTabIdPreferencesKey = stringPreferencesKey("startup_bottom_tab_id")
+
+enum class PhoneDockPlacement(val value: String, val label: String) {
+    Horizontal("horizontal", "底部横栏"),
+    Left("left", "左侧竖栏"),
+    Right("right", "右侧竖栏");
+
+    companion object {
+        fun fromValue(value: String?): PhoneDockPlacement =
+            entries.firstOrNull { it.value == value } ?: Horizontal
+    }
+}
+
+enum class SidebarPlacement(val value: String, val label: String) {
+    Left("left", "左侧"),
+    Right("right", "右侧");
+
+    companion object {
+        fun fromValue(value: String?): SidebarPlacement =
+            entries.firstOrNull { it.value == value } ?: Left
+    }
+}
 internal val liquidIndicatorWobblePreferencesKey = booleanPreferencesKey("liquid_indicator_wobble_enabled")
-internal val liquidIndicatorDynamicLengthPreferencesKey = booleanPreferencesKey("liquid_indicator_dynamic_length_enabled")
 internal val miuixPredictiveBackMaxProgressPercentPreferencesKey =
     intPreferencesKey("miuix_predictive_back_max_progress_percent")
 
@@ -33,6 +57,8 @@ private fun normalizeBottomBarLabelItemId(rawId: String): String {
         "listen_video" -> "LISTEN_VIDEO"
         "profile", "mine", "my" -> "PROFILE"
         "favorite", "favourite" -> "FAVORITE"
+        "favorite_subscribed", "favoritesubscribed" -> "FAVORITE_SUBSCRIBED"
+        "subscriptions", "subscription", "rss" -> "SUBSCRIPTIONS"
         "live" -> "LIVE"
         "watchlater", "watch_later" -> "WATCHLATER"
         "settings" -> "SETTINGS"
@@ -66,6 +92,57 @@ internal fun parseBottomBarItemLabels(raw: String): Map<String, String> {
 }
 
 object NavigationSettingsStore {
+    private val returnHomeFromVideoChainKey = booleanPreferencesKey("return_home_from_video_chain")
+
+    fun getReturnHomeFromVideoChain(context: Context): Flow<Boolean> = context.settingsDataStore.data
+        .map { it[returnHomeFromVideoChainKey] ?: false }
+        .distinctUntilChanged()
+
+    suspend fun setReturnHomeFromVideoChain(context: Context, enabled: Boolean) {
+        context.settingsDataStore.edit { it[returnHomeFromVideoChainKey] = enabled }
+    }
+
+    suspend fun setPhoneDockPlacement(context: Context, placement: PhoneDockPlacement) {
+        context.settingsDataStore.edit { it[phoneDockPlacementPreferencesKey] = placement.value }
+    }
+
+    suspend fun setSidebarPlacement(context: Context, placement: SidebarPlacement) {
+        context.settingsDataStore.edit { it[sidebarPlacementPreferencesKey] = placement.value }
+    }
+
+    suspend fun setStartupBottomTabId(context: Context, tabId: String) {
+        val normalized = normalizeBottomBarLabelItemId(tabId)
+        context.settingsDataStore.edit { preferences ->
+            if (normalized.isBlank()) {
+                preferences.remove(startupBottomTabIdPreferencesKey)
+            } else {
+                preferences[startupBottomTabIdPreferencesKey] = normalized
+            }
+        }
+    }
+
+    private val keyVideoCompanionEnabled = booleanPreferencesKey("video_companion_enabled")
+    private val keyVideoCompanionSplitFraction = floatPreferencesKey("video_companion_split_fraction")
+
+    fun getVideoCompanionEnabled(context: Context): Flow<Boolean> = context.settingsDataStore.data
+        .map { it[keyVideoCompanionEnabled] ?: true }
+        .distinctUntilChanged()
+
+    suspend fun setVideoCompanionEnabled(context: Context, enabled: Boolean) {
+        context.settingsDataStore.edit { it[keyVideoCompanionEnabled] = enabled }
+    }
+
+    fun getVideoCompanionSplitFraction(context: Context): Flow<Float?> = context.settingsDataStore.data
+        .map { it[keyVideoCompanionSplitFraction]?.takeIf { v -> v.isFinite() && v in 0.15f..0.85f } }
+        .distinctUntilChanged()
+
+    suspend fun setVideoCompanionSplitFraction(context: Context, fraction: Float) {
+        if (!fraction.isFinite()) return
+        context.settingsDataStore.edit {
+            it[keyVideoCompanionSplitFraction] = fraction.coerceIn(0.15f, 0.85f)
+        }
+    }
+
     private val keyTabletUseSidebar = booleanPreferencesKey("tablet_use_sidebar")
     private val keySidebarExpanded = booleanPreferencesKey("sidebar_expanded")
     private val keySidebarAccountSwitcherEnabled =
@@ -75,11 +152,12 @@ object NavigationSettingsStore {
     private val keyPredictiveBackExitDirection = stringPreferencesKey("predictive_back_exit_direction")
     private val keyMiuixTransitionBlurEnabled =
         booleanPreferencesKey("miuix_transition_blur_enabled")
-    private val keySettingsContainerRealtimeBlurEnabled = booleanPreferencesKey("settings_container_realtime_blur_enabled")
     private val keySettingsContainerMorphEnabled =
         booleanPreferencesKey("settings_container_morph_enabled")
     private val keyFullScreenSwipeBackEnabled =
         booleanPreferencesKey("full_screen_swipe_back_enabled")
+    private val keyVideoFreeDragReturnEnabled =
+        booleanPreferencesKey("video_free_drag_return_enabled")
     private val keyBottomBarOrder = stringPreferencesKey("bottom_bar_order")
     private val keyBottomBarVisibleTabs = stringPreferencesKey("bottom_bar_visible_tabs")
     private val keyListenVideoMigrationComplete = booleanPreferencesKey("listen_video_bottom_tab_migration_complete")
@@ -196,10 +274,6 @@ object NavigationSettingsStore {
         }
     }
 
-    suspend fun setLiquidIndicatorDynamicLengthEnabled(context: Context, enabled: Boolean) {
-        context.settingsDataStore.edit { it[liquidIndicatorDynamicLengthPreferencesKey] = enabled }
-    }
-
     suspend fun setLiquidIndicatorWobbleEnabled(context: Context, enabled: Boolean) {
         context.settingsDataStore.edit { it[liquidIndicatorWobblePreferencesKey] = enabled }
     }
@@ -230,18 +304,10 @@ object NavigationSettingsStore {
     }
 
     /** 设置容器形变开关：开启时设置页入口以条目容器形变展开，关闭走默认导航转场。 */
-    fun getSettingsContainerRealtimeBlurEnabled(context: Context): Flow<Boolean> =
-        context.settingsDataStore.data
-            .map { preferences -> preferences[keySettingsContainerRealtimeBlurEnabled] ?: false }
-            .distinctUntilChanged()
-
-    suspend fun setSettingsContainerRealtimeBlurEnabled(context: Context, enabled: Boolean) {
-        context.settingsDataStore.edit { it[keySettingsContainerRealtimeBlurEnabled] = enabled }
-    }
-
     fun getSettingsContainerMorphEnabled(context: Context): Flow<Boolean> =
         context.settingsDataStore.data
             .map { preferences -> preferences[keySettingsContainerMorphEnabled] ?: true }
+            .distinctUntilChanged()
 
     suspend fun setSettingsContainerMorphEnabled(context: Context, enabled: Boolean) {
         context.settingsDataStore.edit { preferences ->
@@ -253,10 +319,23 @@ object NavigationSettingsStore {
     fun getFullScreenSwipeBackEnabled(context: Context): Flow<Boolean> =
         context.settingsDataStore.data
             .map { preferences -> preferences[keyFullScreenSwipeBackEnabled] ?: false }
+            .distinctUntilChanged()
 
     suspend fun setFullScreenSwipeBackEnabled(context: Context, enabled: Boolean) {
         context.settingsDataStore.edit { preferences ->
             preferences[keyFullScreenSwipeBackEnabled] = enabled
+        }
+    }
+
+    /** 视频自由跟手返回（默认关闭，开启后在安卓共享元素一镜到底下支持 360° 全向跟手拖拽与任意落点回弹）。 */
+    fun getVideoFreeDragReturnEnabled(context: Context): Flow<Boolean> =
+        context.settingsDataStore.data
+            .map { preferences -> preferences[keyVideoFreeDragReturnEnabled] ?: false }
+            .distinctUntilChanged()
+
+    suspend fun setVideoFreeDragReturnEnabled(context: Context, enabled: Boolean) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[keyVideoFreeDragReturnEnabled] = enabled
         }
     }
 }

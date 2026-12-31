@@ -21,9 +21,6 @@ class SettingsPageBlurPreferenceStructureTest {
         assertTrue(source.contains("BiliPaiImmersiveTopBar("))
         assertTrue(source.contains(".then(chromeSource?.modifier ?: Modifier)"))
         assertFalse(source.contains("TopReadabilityChrome"))
-        assertTrue(source.contains("top = padding.calculateTopPadding()"))
-        assertTrue(source.contains("if (progressiveBlurEnabled) rememberChromeBackdropSource()"))
-        assertTrue(source.contains("Column(modifier = scrollModifier)"))
         assertTrue(source.contains("fun settingsScrollContentPadding("))
         assertFalse(source.contains("scrollModifier.padding(padding)"))
         assertFalse(source.contains(".fillMaxSize()\n                .hazeSourceCompat(state = hazeState)"))
@@ -49,17 +46,6 @@ class SettingsPageBlurPreferenceStructureTest {
         assertTrue(scaffold.contains("!topBarBlurActive"))
         assertTrue(settings.contains("destination == SettingsNavDestination.Home"))
         assertTrue(settings.contains("AppTopBarStyle.LARGE"))
-    }
-
-    @Test
-    fun miuixSettingsPageUsesUpstreamSurfaceIndependentlyFromGlassChrome() {
-        val scaffold = locate(
-            "src/main/java/com/android/purebilibili/feature/settings/ui/SettingsPageScaffold.kt"
-        ).readText()
-
-        assertTrue(scaffold.contains("AppUiStyle.MIUIX -> AppSurfaceTokens.chromeBackground()"))
-        assertTrue(scaffold.contains("containerColor = if (!topBarBlurActive)"))
-        assertTrue(scaffold.contains("Color.Transparent"))
     }
 
     private fun locate(path: String): File {

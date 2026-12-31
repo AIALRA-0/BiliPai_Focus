@@ -14,7 +14,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
+import com.android.purebilibili.core.ui.components.appCombinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -54,6 +54,8 @@ import com.android.purebilibili.core.ui.skeleton.rememberContentSkeletonBlockCol
 import com.android.purebilibili.core.ui.skeleton.rememberContentSkeletonPulseState
 import com.android.purebilibili.feature.home.components.cards.HORIZONTAL_VIDEO_CARD_COVER_WIDTH_DP
 import com.android.purebilibili.feature.home.components.cards.HorizontalVideoCardFrame
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 /**
  * Shared visual frame for personal-list media rows.
@@ -73,7 +75,7 @@ internal fun PersonalMediaCardFrame(
     selected: Boolean = false,
     stacked: Boolean = false,
     enabled: Boolean = true,
-    coverAspectRatio: Float = com.android.purebilibili.core.ui.videoCardCoverAspectRatio(),
+    coverAspectRatio: Float? = null,
     allowPortraitCover: Boolean = false,
     horizontalCoverMaxWidthDp: Float? = null,
     supportingContent: (@Composable () -> Unit)? = null,
@@ -85,7 +87,8 @@ internal fun PersonalMediaCardFrame(
     stackedSupportingContentAtBottom: Boolean = false,
 ) {
     val fontScale = LocalDensity.current.fontScale
-    val minimumHeight = resolvePersonalMediaCardMinHeightDp(fontScale).dp
+    val resolvedCoverAspectRatio = coverAspectRatio ?: com.android.purebilibili.core.ui.nonGridVideoCardCoverAspectRatio()
+    val minimumHeight = resolvePersonalMediaCardMinHeightDp(fontScale, resolvedCoverAspectRatio).dp
     val cardShape = AppShapes.container(ContainerLevel.Card)
     val cardSurface = wallpaperMediaCardSurface(AppSurfaceTokens.cardContainer(), cardShape)
 
@@ -96,7 +99,7 @@ internal fun PersonalMediaCardFrame(
             .clip(cardShape)
             .then(nativeSnapshotModifier)
             .then(cardSurface.modifier)
-            .combinedClickable(
+            .appCombinedClickable(
                 enabled = enabled,
                 onClick = appActionWithFeedback(onClick),
                 onLongClick = onLongClick,
@@ -106,11 +109,15 @@ internal fun PersonalMediaCardFrame(
     ) {
         Box {
             if (stacked) {
+                val stackedCoverAspectRatio = resolvedCoverAspectRatio
                 Column(
                     modifier = if (stackedSupportingContentAtBottom) Modifier.fillMaxHeight() else Modifier,
                 ) {
                     Box(
-                        modifier = coverModifier.fillMaxWidth().aspectRatio(coverAspectRatio).clip(cardShape),
+                        modifier = coverModifier
+                            .fillMaxWidth()
+                            .aspectRatio(stackedCoverAspectRatio)
+                            .clip(cardShape),
                     ) {
                         coverContent()
                         Box(modifier = Modifier.fillMaxSize().then(coverOverlayModifier)) {
@@ -155,13 +162,13 @@ internal fun PersonalMediaCardFrame(
                     horizontalCoverMaxWidthDp = horizontalCoverMaxWidthDp,
                     infoContent = {
                         overlineContent?.invoke()
-                        androidx.compose.material3.ProvideTextStyle(
+                        com.android.purebilibili.core.ui.ProvideAppTextStyle(
                             com.android.purebilibili.feature.home.components.cards.horizontalVideoCardTypography().title,
                         ) { headlineContent() }
                     },
                     supportingContent = supportingContent?.let { content ->
                         {
-                            androidx.compose.material3.ProvideTextStyle(
+                            com.android.purebilibili.core.ui.ProvideAppTextStyle(
                                 com.android.purebilibili.feature.home.components.cards.horizontalVideoCardTypography().author,
                                 content = content,
                             )
@@ -224,7 +231,7 @@ internal fun PersonalCardSelectMask(
             ) {
                 AppIcon(
                     Icons.Rounded.Check,
-                    contentDescription = "已选择",
+                    contentDescription = stringResource(R.string.w14_selected),
                     tint = AppContentColors.accent(),
                     modifier = Modifier.size(20.dp),
                 )
@@ -240,14 +247,22 @@ internal fun PersonalMediaCardSkeleton(
     stacked: Boolean = false,
     horizontalCoverMaxWidthDp: Float? = null,
 ) {
-    val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
-        respectComponentMotion = false,
-    )
-    val color = blockColor ?: rememberContentSkeletonBlockColor(rememberContentSkeletonPulseState(animated = animationGate.active))
+    val gateModifier: Modifier
+    val color: () -> Color
+    if (blockColor != null) {
+        gateModifier = Modifier
+        color = blockColor
+    } else {
+        val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
+            respectComponentMotion = false,
+        )
+        gateModifier = animationGate.modifier
+        color = rememberContentSkeletonBlockColor(rememberContentSkeletonPulseState(animated = animationGate.active))
+    }
     val cardShape = AppShapes.container(ContainerLevel.Card)
 
     AppSurface(
-        modifier = modifier.then(animationGate.modifier)
+        modifier = modifier.then(gateModifier)
             .fillMaxWidth(),
         shape = cardShape,
         color = AppSurfaceTokens.cardContainer(),

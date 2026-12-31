@@ -1,5 +1,18 @@
 Third-party source notices
 
+Settings icon assets:
+Phosphor Icons, MIT, @phosphor-icons/core 2.1.1.
+https://github.com/phosphor-icons/core
+Selected assets/regular SVG paths converted to 24dp Android VectorDrawable resources.
+License retained in licenses/phosphor_icons.LICENSE.
+
+Image loading placeholder asset:
+PiliPlus contributors, GPL-3.0, revision d635f20e22becbc6587c05c7a03671a4a9a3db9f.
+https://github.com/bggRGjQaUbCoE/PiliPlus
+assets/images/loading.png copied unchanged to drawable-nodpi/bili_image_placeholder.png.
+Android drawing and shared ImageLoader integration are implemented locally.
+License retained in artwork/third-party/piliplus/LICENSE.
+
 Source and copyright notices consolidated from implementation comments.
 
 Image preview and original-file saving behavior reference:
@@ -204,9 +217,8 @@ Coin selection interaction and content display/filter behavior referenced agains
 PiliPlus (GPL-3.0): lib/pages/video/pay_coins/view.dart,
 lib/pages/setting/models/extra_settings.dart, lib/models/dynamics/result.dart,
 and lib/grpc/reply.dart. https://github.com/bggRGjQaUbCoE/PiliPlus
-When Blue Snow Maid animation is enabled, the Android implementation retains
-BiliPai's character artwork. The disabled path adapts the coin-selection layout,
-gestures and finite animation timeline from lib/pages/video/pay_coins/view.dart
+The coin-selection layout, gestures and finite animation timeline adapt
+lib/pages/video/pay_coins/view.dart
 at revision 3d0aed958b3b7e59c39c121196f189f429719904, and includes its raster
 assets from assets/images/paycoins/ as drawable-nodpi/coin_toss_*.png:
 ic_22_mario.png, ic_22_gun_sister.png, ic_22_not_enough_pay.png,
@@ -244,6 +256,13 @@ menu renderer, frame adapter and presentation lifecycle are implemented for Bili
 No Glasmio runtime dependency or bundled Apple assets are included.
 Apache-2.0 license text: design-system/src/main/assets/licenses/AndroidLiquidGlass.LICENSE.
 
+Liquid glass value controls:
+AndroidLiquidGlass, Copyright 2025 Kyant, Apache-2.0.
+https://github.com/Kyant0/AndroidLiquidGlass/tree/kmp
+Adapted the catalog's LiquidToggle, LiquidSlider and DampedDragAnimation for
+the application's theme, gesture arbitration, and backdrop recording controls.
+Apache-2.0 license text: design-system/src/main/assets/licenses/AndroidLiquidGlass.LICENSE.
+
 Adjacent navigation/search glass contact reference:
 Glasmio, Copyright 2026 NEORUAA, Apache-2.0.
 https://github.com/NEORUAA/Glasmio/blob/main/glasmio-glass/src/main/java/io/github/neoruaa/glasmio/glass/NavigationNativeUnion.kt
@@ -268,8 +287,10 @@ License retained in artwork/third-party/piliplus/LICENSE.
 Video-card motion behavioral references:
 Official API and demonstration: https://gitee.com/itgsa_sharedviewkit/SharedViewDemo
 Motion parameter observations: device ROM OS4.0.0.16.XPCCNXM, HyperViewScale.
-Official supported-device integration: gsai.sdk:sharedview-kit:1.0.0.5,
-published at http://nexus.itgsa.com:5566/repository/sharedViewKit/.
+Official supported-device integration: gsai.sdk:sharedview-kit:1.0.0.6.
+ITGSA distributes the SDK separately from the Demo's MIT-licensed source.
+Artifact: https://gitee.com/itgsa_sharedviewkit/SharedViewDemo/blob/8a353abbd49ca922ae70253236efab81c68f1c3c/app/libs/sharedview-kit-1.0.0.6.aar
+SHA-256: 3aa639d89ea1d4a5f299f02ca5ea7e1491c36e358677e3988a81563a94a47b24
 The application fallback motion controller is authored locally using Compose animation APIs;
 no decompiled ROM implementation is bundled in the application.
 Rounded-window protocol adapter: locally authored calls to the ROM-provided
@@ -287,3 +308,67 @@ Official developer documentation: https://dev.mi.com/xiaomihyperos/documentation
 Protocol field tables and Binder callback contract consulted on 2026-11-06.
 The receiver, cache-release orchestration and tests are implemented locally;
 no vendor SDK or sample source is bundled for this protocol.
+
+Liquid glass continuous corners:
+Miuix, revision 496f81ae9 (Apache-2.0).
+https://github.com/compose-miuix-ui/miuix/blob/496f81ae9/miuix-squircle/src/commonMain/kotlin/top/yukonga/miuix/kmp/squircle/SquirclePath.kt
+Copyright 2026, compose-miuix-ui contributors.
+GlassCornerGeometry.kt adapts the contour solver and convexity correction
+for glass surfaces with fixed extension and Compose-managed corner sizes.
+Apache-2.0 license text: design-system/src/main/assets/licenses/AndroidLiquidGlass.LICENSE.
+
+Liquid glass rim lighting:
+Miuix, version 0.9.5-rc06 (Apache-2.0).
+https://github.com/compose-miuix-ui/miuix/tree/v0.9.5-rc06/miuix-material
+Copyright 2026, compose-miuix-ui contributors.
+GlassContourRim.kt adapts the edge light gates, color and stroke model to
+the shared continuous contour field and bevel normals.
+Apache-2.0 license text: design-system/src/main/assets/licenses/AndroidLiquidGlass.LICENSE.
+
+Glass popup predictive-back interaction behavior reference:
+Miuix, version 0.9.4-b7a5f08f-SNAPSHOT (Apache-2.0).
+https://github.com/compose-miuix-ui/miuix
+miuix-glass/src/commonMain/kotlin/top/yukonga/miuix/kmp/glass/GlassPopupBackProgress.kt
+miuix-glass/src/commonMain/kotlin/top/yukonga/miuix/kmp/glass/GlassTransformPopup.kt
+Copyright 2026, compose-miuix-ui contributors.
+Full gesture progress and independent cancellation recovery inform the local
+AppGlassPopupPredictiveBack.kt and popupPredictiveBackFrame implementations.
+
+Video danmaku input and style panel interaction reference:
+PiliPlus, revision d635f20e22becbc6587c05c7a03671a4a9a3db9f (GPL-3.0).
+https://github.com/bggRGjQaUbCoE/PiliPlus
+Reference paths: lib/pages/video/send_danmaku/view.dart,
+lib/pages/common/publish/common_publish_page.dart.
+PiliPlus contributors; GPL-3.0. BiliPai uses its existing Compose input,
+account, theme and danmaku send components. Distributed under GPLv3.
+License copy: artwork/third-party/piliplus/LICENSE in the source distribution.
+
+Client visual asset alignment with the local PiliPlus source (GPL-3.0),
+revision d635f20e22becbc6587c05c7a03671a4a9a3db9f:
+assets/images/ai.png, trending_banner.png, topic-header-bg.png,
+assets/fonts/digital_id_num.ttf and custom_icon.ttf are included unchanged as
+bili_ai_summary.png, bili_trending_banner.png, bili_topic_header.png,
+bili_digital_id.ttf and bili_client_icons.ttf. The newer icon font is independent
+of piliplus_custom_icons.ttf and uses lib/common/widgets/custom_icon.dart mappings.
+Danmaku pointer bubble and dynamic decoration number behavior reference
+lib/plugin/pl_player/view/widgets.dart, lib/pages/dynamics/widgets/author_panel.dart
+and lib/models/dynamics/result.dart.
+Source: https://github.com/bggRGjQaUbCoE/PiliPlus
+License copy: artwork/third-party/piliplus/LICENSE. Distributed under GPLv3.
+
+AI bot comment detection
+Source: https://github.com/liyupi/dafeiyu-cleaner/tree/v1.4.0
+Copyright (c) 2026 大肥鱼消除计划 contributors
+MIT license text: app/src/main/assets/licenses/dafeiyu-cleaner.LICENSE.
+
+Cronet Bundled
+--------------
+Source: https://chromium.googlesource.com/chromium/src/+/refs/tags/155.0.8059.16/
+Google Maven artifact: org.chromium.net:cronet-bundled:500.1.0
+The library's distributed license text, including its bundled dependencies,
+is reproduced in cronet-bundled.LICENSE.
+
+Foldable hinge-driven frosted unfold interaction reference:
+marcoazeem/duo-open (MIT).
+https://github.com/marcoazeem/duo-open
+The in-app Compose RuntimeShader, AGSL frosted refraction shader, hinge angle tracking, and resting auto-clear behavior in BiliPai are implemented independently locally without copying upstream shader source.

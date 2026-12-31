@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.dynamic.components
 
+import androidx.compose.runtime.Immutable
 import com.android.purebilibili.core.store.SettingsManager.DynamicDetailImageLayout
 import com.android.purebilibili.core.util.BilibiliUrlParser
 import com.android.purebilibili.core.util.BilibiliNavigationTarget
@@ -8,6 +9,7 @@ import com.android.purebilibili.core.util.hasCommentLocation
 import com.android.purebilibili.data.model.response.ArchiveMajor
 import com.android.purebilibili.data.model.response.ArticleMajor
 import com.android.purebilibili.data.model.response.DrawItem
+import com.android.purebilibili.data.model.response.DynamicAuthorModule
 import com.android.purebilibili.data.model.response.DynamicItem
 import com.android.purebilibili.data.model.response.LiveRcmdMajor
 import com.android.purebilibili.data.model.response.OpusContentBlock
@@ -17,6 +19,7 @@ import com.android.purebilibili.data.model.response.OpusPic
 import com.android.purebilibili.data.model.response.UgcSeasonMajor
 import com.android.purebilibili.data.repository.DynamicRepository
 import com.android.purebilibili.feature.dynamic.model.LiveContentInfo
+import com.android.purebilibili.feature.video.player.PlaylistItem
 import kotlinx.serialization.json.Json
 
 internal sealed interface DynamicCardPrimaryAction {
@@ -35,7 +38,6 @@ internal sealed interface DynamicCardMediaAction {
         val initialIndex: Int
     ) : DynamicCardMediaAction
 
-    data class OpenDynamicDetail(val dynamicId: String) : DynamicCardMediaAction
 
     data object None : DynamicCardMediaAction
 }
@@ -111,6 +113,88 @@ internal fun resolveDynamicWatchLaterAid(item: DynamicItem): Long? {
         ?.takeIf { it > 0L }
         ?.let { return it }
     return major.ugc_season?.aid?.takeIf { it > 0L }
+}
+
+@Immutable
+data class DynamicVideoCardMenuConfig(
+    val watchLaterAid: Long? = null,
+    val onWatchLaterClick: ((Long) -> Unit)? = null,
+    val downloadBvid: String? = null,
+    val downloadTitle: String? = null,
+    val onDownloadVideo: ((bvid: String, title: String) -> Unit)? = null,
+    val copyableBvid: String? = null,
+    val queueItem: PlaylistItem? = null,
+) {
+    val hasAnyAction: Boolean
+        get() = (watchLaterAid != null && onWatchLaterClick != null) ||
+            (!downloadBvid.isNullOrBlank() && onDownloadVideo != null) ||
+            !copyableBvid.isNullOrBlank() ||
+            queueItem != null
+}
+
+internal fun resolveDynamicArchiveVideoMenuConfig(
+    archive: ArchiveMajor,
+    author: DynamicAuthorModule?,
+    fallbackTitle: String,
+    onWatchLaterClick: ((Long) -> Unit)? = null,
+    onDownloadVideo: ((bvid: String, title: String) -> Unit)? = null,
+): DynamicVideoCardMenuConfig {
+    val playableBvid = resolveArchivePlayableBvid(archive)
+    val bvid = playableBvid?.takeIf { it.startsWith("BV", ignoreCase = true) }
+    val watchLaterAid = archive.aid.trim().toLongOrNull()?.takeIf { it > 0L }
+    val resolvedTitle = archive.title.trim().ifBlank { fallbackTitle }
+    return DynamicVideoCardMenuConfig(
+        watchLaterAid = watchLaterAid,
+        onWatchLaterClick = onWatchLaterClick,
+        downloadBvid = bvid,
+        downloadTitle = bvid?.let { resolvedTitle },
+        onDownloadVideo = onDownloadVideo,
+        copyableBvid = bvid,
+        queueItem = bvid?.let {
+            PlaylistItem(
+                bvid = it,
+                title = resolvedTitle,
+                cover = normalizeDynamicCoverUrl(archive.cover),
+                owner = author?.name.orEmpty(),
+                ownerFace = author?.face.orEmpty(),
+            )
+        },
+    )
+}
+
+internal fun resolveDynamicUgcSeasonVideoMenuConfig(
+    season: UgcSeasonMajor,
+    seasonArchive: ArchiveMajor,
+    author: DynamicAuthorModule?,
+    fallbackTitle: String,
+    onWatchLaterClick: ((Long) -> Unit)? = null,
+    onDownloadVideo: ((bvid: String, title: String) -> Unit)? = null,
+): DynamicVideoCardMenuConfig {
+    val playableBvid = resolveUgcSeasonPlayableBvid(season)
+    val bvid = playableBvid?.takeIf { it.startsWith("BV", ignoreCase = true) }
+    val watchLaterAid = season.archive?.aid?.trim()?.toLongOrNull()?.takeIf { it > 0L }
+        ?: season.aid.takeIf { it > 0L }
+        ?: seasonArchive.aid.trim().toLongOrNull()?.takeIf { it > 0L }
+    val resolvedTitle = seasonArchive.title.trim()
+        .ifBlank { season.title.trim() }
+        .ifBlank { fallbackTitle }
+    return DynamicVideoCardMenuConfig(
+        watchLaterAid = watchLaterAid,
+        onWatchLaterClick = onWatchLaterClick,
+        downloadBvid = bvid,
+        downloadTitle = bvid?.let { resolvedTitle },
+        onDownloadVideo = onDownloadVideo,
+        copyableBvid = bvid,
+        queueItem = bvid?.let {
+            PlaylistItem(
+                bvid = it,
+                title = resolvedTitle,
+                cover = normalizeDynamicCoverUrl(seasonArchive.cover.ifBlank { season.cover }),
+                owner = author?.name.orEmpty(),
+                ownerFace = author?.face.orEmpty(),
+            )
+        },
+    )
 }
 
 internal fun resolveUgcSeasonArchiveFallback(season: UgcSeasonMajor): ArchiveMajor? {
@@ -323,7 +407,9 @@ internal fun resolveDynamicOpusLinkCardAction(card: OpusLinkCard): DynamicOpusLi
     val url = card.jumpUrl.trim()
     if (url.isBlank()) return DynamicOpusLinkCardAction.None
     val target = BilibiliNavigationTargetParser.parse(url)
-    if (target?.hasCommentLocation == true) return DynamicOpusLinkCardAction.OpenExternalUrl(url)
+    if (target?.hasCommentLocation == true ||
+        (target is BilibiliNavigationTarget.Video && target.hasPlaybackLocation)
+    ) return DynamicOpusLinkCardAction.OpenExternalUrl(url)
     return when (target) {
         is BilibiliNavigationTarget.Video -> DynamicOpusLinkCardAction.OpenVideo(target.videoId)
         is BilibiliNavigationTarget.Dynamic -> DynamicOpusLinkCardAction.OpenDynamicDetail(target.dynamicId)
@@ -343,6 +429,8 @@ internal fun resolveDynamicOpusLinkCardAction(card: OpusLinkCard): DynamicOpusLi
         )
         is BilibiliNavigationTarget.Match -> DynamicOpusLinkCardAction.OpenMatch(target.contestId)
         is BilibiliNavigationTarget.ArticleCollection,
+        is BilibiliNavigationTarget.Topic,
+        is BilibiliNavigationTarget.FavoriteFolder,
         is BilibiliNavigationTarget.CommentDetail,
         is BilibiliNavigationTarget.Music,
         is BilibiliNavigationTarget.Search,
@@ -419,7 +507,7 @@ internal fun resolveDynamicCardPrimaryAction(item: DynamicItem): DynamicCardPrim
     live?.id?.trim()?.toLongOrNull()?.takeIf { it > 0L }?.let { roomId ->
         return DynamicCardPrimaryAction.OpenLive(
             roomId = roomId,
-            title = live.title.ifBlank { "直播间" },
+            title = live.title.ifBlank { com.android.purebilibili.feature.dynamic.w11DynStr(com.android.purebilibili.R.string.w11_live_room, "直播间") },
             uname = target.modules.module_author?.name.orEmpty()
         )
     }
@@ -439,19 +527,10 @@ internal fun resolveDynamicCardPrimaryAction(item: DynamicItem): DynamicCardPrim
 internal fun resolveDynamicCardMediaAction(
     item: DynamicItem,
     clickedIndex: Int,
-    isDetail: Boolean = true
 ): DynamicCardMediaAction {
     val target = item.orig ?: item
     val major = target.modules.module_dynamic?.major
     if (major == null) return DynamicCardMediaAction.None
-    if (!isDetail && major.opus != null) {
-        val dynamicId = target.id_str.trim()
-        return if (dynamicId.isNotEmpty()) {
-            DynamicCardMediaAction.OpenDynamicDetail(dynamicId)
-        } else {
-            DynamicCardMediaAction.None
-        }
-    }
     val opusImages = major.opus?.let { resolveRenderableOpusPics(it.pics) }.orEmpty()
     val drawImages = major.draw?.let { resolveRenderableDrawItems(it.items) }.orEmpty()
     val images = when {
@@ -547,7 +626,7 @@ private fun resolveLivePrimaryAction(
     val uname = fallbackName.ifBlank { liveInfo.uid.takeIf { it > 0 }?.toString().orEmpty() }
     return DynamicCardPrimaryAction.OpenLive(
         roomId = roomId,
-        title = title.ifBlank { "直播间" },
+        title = title.ifBlank { com.android.purebilibili.feature.dynamic.w11DynStr(com.android.purebilibili.R.string.w11_live_room, "直播间") },
         uname = uname
     )
 }

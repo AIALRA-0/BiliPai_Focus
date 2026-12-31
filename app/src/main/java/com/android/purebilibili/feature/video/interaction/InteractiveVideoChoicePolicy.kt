@@ -13,7 +13,7 @@ data class InteractiveChoiceUiModel(
 
 data class InteractiveChoicePanelUiState(
     val visible: Boolean = false,
-    val title: String = "剧情分支",
+    val title: String = com.android.purebilibili.core.network.NetworkModule.appContext?.getString(com.android.purebilibili.R.string.w10b_story_branch_title) ?: "剧情分支",
     val edgeId: Long = 0L,
     val questionId: Long = 0L,
     val questionType: Int = 1,
@@ -66,6 +66,18 @@ internal fun resolveInteractiveCountdownUpdateIntervalMs(remainingMs: Long): Lon
 
 internal fun resolveInteractiveQuestionTriggerMs(edgeStartPositionMs: Long, triggerOffsetMs: Long): Long {
     return (edgeStartPositionMs + triggerOffsetMs).coerceAtLeast(0L)
+}
+
+/**
+ * B 站互动视频 `start_time_r < 0`（常见为 -1）表示该分支问题在视频播完（STATE_ENDED）时弹出，
+ * 不能 clamp 成 0ms 在起播瞬间弹出。
+ */
+internal fun resolveInteractiveQuestionTriggerMsOrNull(
+    edgeStartPositionMs: Long,
+    startTimeR: Int
+): Long? {
+    if (startTimeR < 0) return null
+    return resolveInteractiveQuestionTriggerMs(edgeStartPositionMs, startTimeR.toLong())
 }
 
 internal fun resolveInteractiveChoiceCid(

@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.home.components
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.core.ui.AppContentColors
 
 import com.android.purebilibili.core.ui.AppSpacingTokens
@@ -22,7 +23,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -49,15 +54,14 @@ import com.android.purebilibili.core.ui.adaptive.MotionTier
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
 import dev.chrisbanes.haze.HazeState
-import coil3.compose.AsyncImage
 import java.io.File
 import top.yukonga.miuix.kmp.blur.Backdrop as MiuixBackdrop
 
 @Composable
 internal fun HomeTopTabChrome(
-    currentTabHeight: Dp,
-    tabAlpha: Float,
-    tabContentAlpha: Float,
+    tabHeightState: State<Dp>,
+    tabAlphaState: State<Float>,
+    tabContentAlphaState: State<Float>,
     containerZIndex: Float = -1f,
     tabHorizontalPadding: Dp,
     tabVerticalPadding: Dp,
@@ -111,24 +115,25 @@ internal fun HomeTopTabChrome(
         (AppSpacingTokens.DoubleExtraLarge + AppSpacingTokens.Small).toPx()
     }
     val showCollapsedHandle = gestureEnabled && isTabsCollapsed
+    val showTabContent by remember(tabAlphaState, tabContentAlphaState) {
+        derivedStateOf(structuralEqualityPolicy()) { tabAlphaState.value > 0f && tabContentAlphaState.value > 0f }
+    }
     val safeTabHorizontalPadding = tabHorizontalPadding.coerceAtLeast(AppSpacingTokens.None)
     val safeTabVerticalPadding = tabVerticalPadding.coerceAtLeast(AppSpacingTokens.None)
-    val containerAlpha = if (showCollapsedHandle) {
-        tabAlpha
-    } else {
-        tabAlpha * tabContentAlpha
-    }
-    // Alpha is draw-only during scroll. Keep it out of the tab content's composition path.
-    val containerAlphaProvider = rememberUpdatedState(containerAlpha)
-    val tabContentAlphaProvider = rememberUpdatedState(tabContentAlpha)
     val hasSkinBackground = !skinBackgroundImagePath.isNullOrBlank()
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .zIndex(containerZIndex)
-            .height(currentTabHeight)
-            .graphicsLayer { alpha = containerAlphaProvider.value }
+            .homeHeaderDeferredHeight { tabHeightState.value }
+            .graphicsLayer {
+                alpha = if (showCollapsedHandle) {
+                    tabAlphaState.value
+                } else {
+                    tabAlphaState.value * tabContentAlphaState.value
+                }
+            }
             .offset { IntOffset(x = 0, y = tabVerticalOffset.roundToPx()) }
             .then(
                 if (gestureEnabled && onTabsCollapsedChange != null) {
@@ -163,7 +168,7 @@ internal fun HomeTopTabChrome(
                 }
             )
     ) {
-        BoxWithConstraints(
+        if (showTabContent) BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = safeTabHorizontalPadding, vertical = safeTabVerticalPadding)
@@ -171,8 +176,20 @@ internal fun HomeTopTabChrome(
             val shouldWrap = wrapDockWidth &&
                 dockCategoryCount > 0 &&
                 maxWidth > AppSpacingTokens.None
-            // 分栏 dock 宽度封顶于顶部三控件合计宽度。
-            val cappedMaxWidth = minOf(maxWidth.value, maxDockWidth.value)
+            // 分栏 dock 宽度封顶于顶部三控件合计宽度；竖向折痕（Book 姿态）下收束到单侧半屏避免跨折痕。
+            val adaptiveInfo = com.android.purebilibili.core.util.LocalAppWindowAdaptiveInfo.current
+            val verticalDockPlacement = LocalVerticalPhoneDockSpace.current?.placement
+            val hingeBounds = adaptiveInfo.foldingFeature.hingeBounds
+            val hingeSlot = resolveHomeTopTabHingeSafeSlot(
+                containerWidthDp = maxWidth.value,
+                maxDockWidthDp = maxDockWidth.value,
+                shouldAvoidHinge = adaptiveInfo.shouldAvoidHinge,
+                hingeOrientation = adaptiveInfo.foldingFeature.hingeOrientation,
+                hingeLeftDp = hingeBounds?.let { with(density) { it.left.toDp().value } },
+                hingeRightDp = hingeBounds?.let { with(density) { it.right.toDp().value } },
+                verticalDockPlacement = verticalDockPlacement,
+            )
+            val cappedMaxWidth = hingeSlot.maxWidthDp
             val dockWidth = if (shouldWrap) {
                 if (isTabFloating) {
                     resolveHomeTopTabFloatingDockWidth(
@@ -197,14 +214,13 @@ internal fun HomeTopTabChrome(
                     ).dp
                 }
             } else {
-                maxWidth
+                cappedMaxWidth.dp
             }
-            // 包裹 dock 始终在可用顶部区域内居中，不受标签样式和数量影响。
-            val dockAlignment = Alignment.Center
+            val dockAlignment = hingeSlot.alignment
             val dockModifier = Modifier
                 .align(dockAlignment)
                 .width(dockWidth)
-                .widthIn(max = maxDockWidth)
+                .widthIn(max = cappedMaxWidth.dp)
                 .fillMaxHeight()
 
             // 内容层独立占据同一槽位；无外壳和皮肤时不创建空的装饰层。
@@ -273,7 +289,7 @@ internal fun HomeTopTabChrome(
                                 Modifier
                             }
                         )
-                        .graphicsLayer { alpha = tabContentAlphaProvider.value }
+                        .graphicsLayer { alpha = tabContentAlphaState.value }
                 ) {
                     if (drawChromeSurface && !hasSkinBackground) {
                         Box(
@@ -299,7 +315,7 @@ internal fun HomeTopTabChrome(
                         }
                     }
                     if (!skinBackgroundImagePath.isNullOrBlank()) {
-                        AsyncImage(
+                        PageAwareAsyncImage(
                             model = File(skinBackgroundImagePath),
                             contentDescription = null,
                             contentScale = ContentScale.FillWidth,
@@ -318,7 +334,7 @@ internal fun HomeTopTabChrome(
             Box(
                 modifier = dockModifier
                     .graphicsLayer {
-                        alpha = tabContentAlphaProvider.value
+                        alpha = tabContentAlphaState.value
                         clip = false
                     },
                 contentAlignment = Alignment.Center

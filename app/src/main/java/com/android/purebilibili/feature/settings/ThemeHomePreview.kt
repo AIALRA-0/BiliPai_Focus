@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.android.purebilibili.R
 import com.android.purebilibili.core.ui.AppContentColors
+import com.android.purebilibili.core.ui.AppInteractionColors
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.AppSpacingTokens
 import com.android.purebilibili.core.ui.AppSurfaceTokens
@@ -40,6 +41,7 @@ import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.feature.home.components.BottomNavItem
 import com.android.purebilibili.feature.home.components.resolveBottomNavItemLabel
 import com.android.purebilibili.feature.home.components.resolveMaterialBottomBarIcon
+import com.android.purebilibili.core.util.localizedString
 
 /** 预览里示意的底栏项目；只用于体现配色，不触发真实导航。 */
 private val THEME_PREVIEW_BOTTOM_ITEMS = listOf(
@@ -50,9 +52,10 @@ private val THEME_PREVIEW_BOTTOM_ITEMS = listOf(
 )
 
 /** 预览里的示意文案：写成真实内容而不是占位色条，观感接近渲染完成的首页。 */
-private val THEME_PREVIEW_TITLES = listOf("城市的另一面", "听见生活的节奏")
-private const val THEME_PREVIEW_META = "UP主 · 12.3万播放"
-private const val THEME_PREVIEW_SEARCH_HINT = "搜索感兴趣的视频"
+private val THEME_PREVIEW_TITLES: List<String>
+    get() = listOf(localizedString(R.string.w16b_prev_video_1, "城市的另一面"), localizedString(R.string.w16b_prev_video_2, "听见生活的节奏"))
+private val THEME_PREVIEW_META: String get() = localizedString(R.string.w16b_prev_video_meta, "UP主 · 12.3万播放")
+private val THEME_PREVIEW_SEARCH_HINT: String get() = localizedString(R.string.w16b_lg_prev_srch_hint, "搜索感兴趣的视频")
 
 /**
  * 首页配色预览。
@@ -75,7 +78,7 @@ internal fun ThemeHomePreview(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .semantics { contentDescription = "首页配色预览" },
+            .semantics { contentDescription = localizedString(R.string.w16b_home_pal_prev_title, "首页配色预览") },
         verticalArrangement = Arrangement.spacedBy(AppSpacingTokens.Medium),
     ) {
         ThemePreviewTopBar(expanded = expanded)
@@ -111,7 +114,7 @@ private fun ThemePreviewTopBar(modifier: Modifier = Modifier, expanded: Boolean 
             horizontalArrangement = Arrangement.spacedBy(AppSpacingTokens.ExtraSmall),
         ) {
             AppIcon(
-                imageVector = rememberMaterialSymbol(R.drawable.ms_search_24),
+                imageVector = rememberSettingsVector(R.drawable.ms_search_24),
                 contentDescription = null,
                 tint = searchContent,
                 modifier = Modifier.size(16.dp),
@@ -131,7 +134,7 @@ private fun ThemePreviewTopBar(modifier: Modifier = Modifier, expanded: Boolean 
             contentAlignment = Alignment.Center,
         ) {
             AppIcon(
-                imageVector = rememberMaterialSymbol(R.drawable.ms_person_24),
+                imageVector = rememberSettingsVector(R.drawable.ms_person_24),
                 contentDescription = null,
                 tint = AppSurfaceTokens.onPrimaryContainer(),
                 modifier = Modifier.size(18.dp),
@@ -153,7 +156,7 @@ private fun ThemePreviewCard(coverVariant: Int, modifier: Modifier = Modifier, e
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 10f)
+                .aspectRatio(com.android.purebilibili.core.ui.videoCardCoverAspectRatio())
                 .clip(coverShape)
                 .background(AppSurfaceTokens.primaryContainer())
                 .border(AppSurfaceTokens.OutlineWidth, AppSurfaceTokens.divider(), coverShape),
@@ -184,10 +187,14 @@ private fun ThemePreviewBottomBar(
     onSelected: ((Int) -> Unit)? = null,
 ) {
     val nativeMiuix = isMiuixNonGlassEnabled()
-    val navigationColors = com.android.purebilibili.core.ui.AppInteractionColors.nativeNavigation(
+    val navigationColors = AppInteractionColors.nativeNavigation(
         com.android.purebilibili.core.ui.AppNavigationColorRole.BAR,
     )
-    val selectedContainer = navigationColors?.selectedContainer ?: AppSurfaceTokens.selectionContainer()
+    val selectedContainer = if (nativeMiuix) {
+        AppInteractionColors.miuixNavigationBarIndicatorColor()
+    } else {
+        AppSurfaceTokens.selectionContainer()
+    }
     val selectedContent = navigationColors?.selectedContent ?: AppSurfaceTokens.primary()
     val idleContent = navigationColors?.unselectedContent ?: AppContentColors.secondaryText()
     Row(
@@ -223,13 +230,21 @@ private fun ThemePreviewBottomBar(
                         .background(if (selected && !nativeMiuix) selectedContainer else Color.Transparent),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AppIcon(
-                        imageVector = if (nativeMiuix) com.android.purebilibili.feature.home.components.resolveHomeNavigationBarIcon(item, selected)
-                            else resolveMaterialBottomBarIcon(item, selected),
-                        contentDescription = null,
-                        tint = if (selected) selectedContent else idleContent,
-                        modifier = Modifier.size(if (expanded) 24.dp else 18.dp),
-                    )
+                    if (nativeMiuix) {
+                        AppIcon(
+                            imageVector = com.android.purebilibili.feature.home.components.resolveHomeNavigationBarIcon(item, selected),
+                            contentDescription = null,
+                            tint = if (selected) selectedContent else idleContent,
+                            modifier = Modifier.size(if (expanded) 24.dp else 18.dp),
+                        )
+                    } else {
+                        androidx.compose.material3.Icon(
+                            imageVector = resolveMaterialBottomBarIcon(item, selected),
+                            contentDescription = null,
+                            tint = if (selected) selectedContent else idleContent,
+                            modifier = Modifier.size(if (expanded) 24.dp else 18.dp),
+                        )
+                    }
                 }
                 AppText(
                     text = resolveBottomNavItemLabel(item),

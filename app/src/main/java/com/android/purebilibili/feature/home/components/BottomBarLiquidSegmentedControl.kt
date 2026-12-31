@@ -16,7 +16,13 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.CollectionInfo
+import androidx.compose.ui.semantics.CollectionItemInfo
+import androidx.compose.ui.semantics.collectionInfo
+import androidx.compose.ui.semantics.collectionItemInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -28,13 +34,12 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import com.android.purebilibili.core.ui.components.AppBlurredNumericText
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.AppNativeTabRow
 import com.android.purebilibili.core.ui.components.AppSegmentOption
@@ -46,7 +51,7 @@ import com.android.purebilibili.core.ui.components.rememberMeasuredTabMinWidth
 import com.android.purebilibili.core.ui.components.resolveLiquidGlassTabSlotHorizontalPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -55,7 +60,12 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ColorProducer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.zIndex
@@ -69,6 +79,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.android.purebilibili.core.ui.rememberAppSemanticVisualPolicy
@@ -80,6 +91,7 @@ import com.android.purebilibili.core.ui.animation.DampedDragAnimationState
 import com.android.purebilibili.core.ui.animation.DampedDragTrackingMode
 import com.android.purebilibili.feature.home.components.miuix.inspectDragGestures
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collect
 import com.android.purebilibili.core.ui.blur.currentUnifiedBlurIntensity
 import com.android.purebilibili.core.ui.blur.shouldAllowHomeChromeLiquidGlass
 import com.android.purebilibili.core.ui.motion.BottomBarMotionProfile
@@ -99,11 +111,6 @@ import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sign
-
-private object NativeUnderlinedSegmentedControlMotion {
-    const val IndicatorDurationMillis = 250
-    val IndicatorEasing = EaseOut
-}
 
 internal fun resolveSegmentedControlLiquidGlassEnabled(
     storedLiquidGlassEnabled: Boolean,
@@ -442,20 +449,29 @@ fun BottomBarLiquidSegmentedControl(
     liquidGlassAdaptIndicatorToLabel: Boolean = true,
     liquidGlassAlignShellStart: Boolean = false,
     liquidGlassLabelHorizontalPadding: Dp? = null,
-    // Geometry-only labels for asynchronous badges. Native renderers and visible text ignore them.
+    // Reserve room for asynchronous counts without changing the displayed labels.
     liquidGlassMeasurementLabels: List<String>? = null,
     liquidGlassAnimateLabelWidthChanges: Boolean = false,
     // Explicit native placement opt-in, independent from glass-only geometry and shared defaults.
     centerNativeContent: Boolean = false,
     // Glass-only indicator measurement can follow visible labels while slots reserve badge limits.
     liquidGlassIndicatorMeasurementLabels: List<String>? = null,
+    liquidGlassAllowHorizontalOverflow: Boolean = true,
 ): Unit = AppExactTouchTargets {
     if (items.isEmpty()) return@AppExactTouchTargets
     val effectiveLabelFontSize = com.android.purebilibili.core.ui.appTabLabelFontSize(labelFontSize)
-    if (com.android.purebilibili.core.ui.isMiuixNonGlassEnabled()) {
-        val nativeOptions = remember(items) {
-            items.mapIndexed { index, label -> AppSegmentOption(index, label) }
+    val reservedLabels = liquidGlassMeasurementLabels?.takeIf { it.size == items.size }
+    val nativeOptions = remember(items, reservedLabels) {
+        items.mapIndexed { index, label ->
+            AppSegmentOption(
+                value = index,
+                label = label,
+                measurementLabel = reservedLabels?.get(index),
+                fixedMeasurementLabelWidth = reservedLabels != null,
+            )
         }
+    }
+    if (com.android.purebilibili.core.ui.isMiuixNonGlassEnabled()) {
         // Fixed liquid slots and capture heights are visual hints, not native
         // content constraints. Let the opaque renderer fit labels and font scale.
         AppNativeTabRow(
@@ -480,10 +496,21 @@ fun BottomBarLiquidSegmentedControl(
         )
         return@AppExactTouchTargets
     }
-    val shellHeight = height.coerceAtLeast(0.dp)
+    val labelHeight = with(LocalDensity.current) {
+        if (effectiveLabelFontSize.isSp) {
+            effectiveLabelFontSize.toDp() * 1.55f + containerVerticalPadding * 2
+        } else {
+            0.dp
+        }
+    }
+    val shellHeight = maxOf(height, labelHeight)
     val horizontalPadding = containerHorizontalPadding.coerceAtLeast(0.dp)
     val fixedItemWidth = itemWidth?.coerceAtLeast(0.dp)
-    val shellModifier = if (fixedItemWidth != null) {
+    val androidNativeLiquidGlassEnabled =
+        com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled
+    val shellModifier = if (!androidNativeLiquidGlassEnabled) {
+        modifier
+    } else if (fixedItemWidth != null) {
         modifier.width(fixedItemWidth * items.size + horizontalPadding * 2)
     } else {
         modifier.fillMaxWidth()
@@ -494,7 +521,7 @@ fun BottomBarLiquidSegmentedControl(
         val renderedItemWidth = fixedItemWidth ?: if (!constraints.hasBoundedWidth) {
             rememberMeasuredTabMinWidth(
                 requestedMinWidth = AppChromeSizeTokens.CompactTabMinWidth,
-                labels = items,
+                labels = reservedLabels ?: items,
                 textStyle = MaterialTheme.typography.labelLarge.copy(
                     fontSize = effectiveLabelFontSize,
                     fontWeight = FontWeight.SemiBold,
@@ -505,12 +532,7 @@ fun BottomBarLiquidSegmentedControl(
         }
         val visualPolicy = rememberAppSemanticVisualPolicy()
         // Material selection shares the same resolved theme as its parent and glass child.
-        val androidNativeLiquidGlassEnabled =
-            com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled
         if (!androidNativeLiquidGlassEnabled) {
-            val nativeOptions = remember(items) {
-                items.mapIndexed { index, label -> AppSegmentOption(index, label) }
-            }
             val nativeItemWidth = renderedItemWidth ?:
                 (maxWidth - horizontalPadding * 2).coerceAtLeast(0.dp) / items.size
             val nativeModifier = (if (renderedItemWidth == null) Modifier.fillMaxWidth() else Modifier)
@@ -612,6 +634,7 @@ fun BottomBarLiquidSegmentedControl(
         BottomBarFloatingSegmentedControl(
             adaptIndicatorToLabel = liquidGlassAdaptIndicatorToLabel,
             liquidGlassAlignShellStart = liquidGlassAlignShellStart,
+            liquidGlassAllowHorizontalOverflow = liquidGlassAllowHorizontalOverflow,
             items = items,
             liquidGlassMeasurementLabels = liquidGlassIndicatorMeasurementLabels
                 ?.takeIf { it.size == items.size } ?: glassMeasurementLabels,
@@ -673,27 +696,29 @@ internal fun AndroidNativeUnderlinedSegmentedControl(
     val selectedTextColor = selectedTextColorOverride ?: AppContentColors.accent()
     val unselectedTextColor = unselectedTextColorOverride
         ?: resolveLiquidSegmentedControlUnselectedTextColor(AppContentColors.primaryText(), enabled)
-    val underlineShape = CircleShape
     val density = LocalDensity.current
     val measuredLabelWidths: SnapshotStateList<Float> = remember(items) {
         List(itemCount) { 0f }.toMutableStateList()
     }
-    val animatedSelectedIndex by animateFloatAsState(
+    val animatedSelectedIndex = animateFloatAsState(
         targetValue = safeSelectedIndex.toFloat(),
-        animationSpec = tween(
-            durationMillis = NativeUnderlinedSegmentedControlMotion.IndicatorDurationMillis,
-            easing = NativeUnderlinedSegmentedControlMotion.IndicatorEasing,
-        ),
+        animationSpec = tween(durationMillis = 300, easing = AppMotionEasing.StandardEase),
         label = "nativeUnderlinePosition",
     )
-    val indicatorPosition = resolveSegmentedControlIndicatorPosition(
-        internalPosition = animatedSelectedIndex,
-        externalPosition = indicatorPositionProvider?.invoke(),
-        itemCount = itemCount
-    )
-
-    SideEffect {
-        onIndicatorPositionChanged?.invoke(indicatorPosition)
+    val latestPositionProvider = rememberUpdatedState(indicatorPositionProvider)
+    val latestPositionChanged = rememberUpdatedState(onIndicatorPositionChanged)
+    val currentPosition = remember(animatedSelectedIndex, itemCount) {
+        {
+            resolveSegmentedControlIndicatorPosition(
+                internalPosition = animatedSelectedIndex.value,
+                externalPosition = latestPositionProvider.value?.invoke(),
+                itemCount = itemCount,
+            )
+        }
+    }
+    LaunchedEffect(currentPosition) {
+        snapshotFlow { currentPosition() }
+            .collect { latestPositionChanged.value?.invoke(it) }
     }
 
     BoxWithConstraints(
@@ -708,13 +733,12 @@ internal fun AndroidNativeUnderlinedSegmentedControl(
             .height(height)
     ) {
         val segmentWidth = maxWidth / itemCount
-        val underlineGeometry = resolveNativeUnderlineGeometry(
-            indicatorPosition = indicatorPosition,
-            segmentWidthDp = segmentWidth.value,
-            labelWidthsDp = measuredLabelWidths,
-        )
+        val effectiveAllowLabelOverflow = allowLabelOverflow && density.fontScale <= 1.15f
         Row(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .selectableGroup()
+                .semantics { collectionInfo = CollectionInfo(rowCount = 1, columnCount = itemCount) },
             verticalAlignment = Alignment.CenterVertically
         ) {
             items.forEachIndexed { index, label ->
@@ -723,20 +747,28 @@ internal fun AndroidNativeUnderlinedSegmentedControl(
                     modifier = Modifier
                         .width(segmentWidth)
                         .fillMaxHeight()
-                        .clickable(enabled = enabled) { onSelected(index) },
+                        .selectable(selected = selected, enabled = enabled, role = Role.Tab) { onSelected(index) }
+                        .semantics {
+                            collectionItemInfo = CollectionItemInfo(
+                                rowIndex = 0, rowSpan = 1, columnIndex = index, columnSpan = 1,
+                            )
+                        },
                     contentAlignment = Alignment.Center
                 ) {
-                    AppText(
+                    AppBlurredNumericText(
                         text = label,
                         modifier = Modifier.then(
-                            if (allowLabelOverflow) {
+                            if (effectiveAllowLabelOverflow) {
                                 Modifier.wrapContentWidth(unbounded = true)
                             } else {
                                 Modifier
                             }
                         ),
                         tapToCopyEnabled = false,
-                        color = if (selected) selectedTextColor else unselectedTextColor,
+                        colorProducer = ColorProducer {
+                            val weight = (1f - kotlin.math.abs(currentPosition() - index)).coerceIn(0f, 1f)
+                            lerp(unselectedTextColor, selectedTextColor, weight)
+                        },
                         fontSize = labelFontSize,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
@@ -753,12 +785,27 @@ internal fun AndroidNativeUnderlinedSegmentedControl(
         }
         Box(
             modifier = Modifier
-                .align(Alignment.BottomStart)
-                .offset(x = underlineGeometry.offsetDp.dp)
-                .width(underlineGeometry.widthDp.dp)
-                .height(AppSpacingTokens.ExtraSmall - AppSpacingTokens.Micro / 2)
-                .clip(underlineShape)
-                .background(selectedTextColor)
+                .matchParentSize()
+                .drawBehind {
+                    // 原生下划线独立消费逐帧位置，文字与点击区域不随动画重组。
+                    val geometry = resolveNativeUnderlineGeometry(
+                        indicatorPosition = currentPosition(),
+                        segmentWidthDp = segmentWidth.value,
+                        labelWidthsDp = measuredLabelWidths,
+                    )
+                    val widthPx = geometry.widthDp.dp.toPx()
+                    val offsetPx = geometry.offsetDp.dp.toPx()
+                    val thickness = (AppSpacingTokens.ExtraSmall - AppSpacingTokens.Micro / 2).toPx()
+                    drawRoundRect(
+                        color = selectedTextColor,
+                        topLeft = Offset(
+                            if (layoutDirection == LayoutDirection.Rtl) size.width - offsetPx - widthPx else offsetPx,
+                            size.height - thickness,
+                        ),
+                        size = Size(widthPx, thickness),
+                        cornerRadius = CornerRadius(thickness / 2f),
+                    )
+                }
         )
     }
 }
@@ -783,7 +830,15 @@ internal fun BottomBarLiquidSegmentedLabels(
     modifier: Modifier = Modifier
 ) {
     Row(
-        modifier = modifier,
+        modifier = modifier.then(
+            if (interactive) {
+                Modifier
+                    .selectableGroup()
+                    .semantics { collectionInfo = CollectionInfo(rowCount = 1, columnCount = items.size) }
+            } else {
+                Modifier
+            }
+        ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         items.forEachIndexed { index, label ->
@@ -822,20 +877,28 @@ internal fun BottomBarLiquidSegmentedLabels(
                     .clip(RoundedCornerShape(indicatorCorner))
                     .then(
                         if (interactive) {
-                            Modifier.clickable(
-                                enabled = enabled,
-                                interactionSource = interactionSource,
-                                indication = null
-                            ) {
-                                onSelected(index)
-                            }
-                        } else {
                             Modifier
+                                .selectable(
+                                    selected = index == selectedIndex,
+                                    role = Role.Tab,
+                                    enabled = enabled,
+                                    interactionSource = interactionSource,
+                                    indication = null
+                                ) {
+                                    onSelected(index)
+                                }
+                                .semantics {
+                                    collectionItemInfo = CollectionItemInfo(
+                                        rowIndex = 0, rowSpan = 1, columnIndex = index, columnSpan = 1,
+                                    )
+                                }
+                        } else {
+                            Modifier.clearAndSetSemantics { }
                         }
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                AppText(
+                AppBlurredNumericText(
                     text = label,
                     tapToCopyEnabled = false,
                     color = textColor,

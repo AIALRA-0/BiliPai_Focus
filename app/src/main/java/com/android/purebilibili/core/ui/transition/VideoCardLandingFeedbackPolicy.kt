@@ -1,42 +1,29 @@
 package com.android.purebilibili.core.ui.transition
 
-import kotlin.math.atan
-import kotlin.math.exp
-import kotlin.math.sin
-import kotlin.math.sqrt
-
 internal const val VIDEO_CARD_LANDING_DAMPING = 0.80f
 internal const val VIDEO_CARD_LANDING_STIFFNESS = 400f
+internal const val VIDEO_CARD_LANDING_HANDOFF_MAX_SCALE = 1.25f
 internal class VideoCardLandingMotion(
     val dampingRatio: Float,
     val stiffness: Float,
     val maxEdgeCompressionDp: Float,
     val maxScaleCompression: Float,
-) {
-    // Cache the unit-velocity spring response once per layout profile, not per card/frame.
-    val peakResponseSeconds: Float = run {
-        val omega = sqrt(stiffness)
-        val dampedOmega = omega * sqrt(1f - dampingRatio * dampingRatio)
-        val decay = dampingRatio * omega
-        val peakTime = atan(dampedOmega / decay) / dampedOmega
-        exp(-decay * peakTime) * sin(dampedOmega * peakTime) / dampedOmega
-    }
-}
+)
 
 private val stackedLandingMotion = VideoCardLandingMotion(
-    VIDEO_CARD_LANDING_DAMPING, VIDEO_CARD_LANDING_STIFFNESS, 1.1f, 0.012f,
+    VIDEO_CARD_LANDING_DAMPING, VIDEO_CARD_LANDING_STIFFNESS, 1.45f, 0.015f,
 )
 private val horizontalLandingMotion = VideoCardLandingMotion(
     dampingRatio = 0.84f,
     stiffness = 320f,
-    maxEdgeCompressionDp = 1.25f,
-    maxScaleCompression = 0.009f,
+    maxEdgeCompressionDp = 1.35f,
+    maxScaleCompression = 0.010f,
 )
 private val coverLandingMotion = VideoCardLandingMotion(
-    VIDEO_CARD_LANDING_DAMPING, VIDEO_CARD_LANDING_STIFFNESS, 0.65f, 0.008f,
+    VIDEO_CARD_LANDING_DAMPING, VIDEO_CARD_LANDING_STIFFNESS, 0.75f, 0.009f,
 )
 
-/** Custom card-morph profiles only: native material defaults and stacked cards stay unchanged. */
+/** Custom card-morph profiles only: native material defaults keep their own controls. */
 internal fun resolveVideoCardLandingMotion(sourceLayout: VideoCardSourceLayout): VideoCardLandingMotion =
     when (sourceLayout) {
         VideoCardSourceLayout.STACKED -> stackedLandingMotion
@@ -60,16 +47,44 @@ internal fun resolveVideoCardLandingEdgeCompressionDp(
     return minOf(motion.maxEdgeCompressionDp, longestEdgeDp * motion.maxScaleCompression / 2f)
 }
 
-internal fun resolveVideoCardLandingImpulseVelocity(
-    edgeCompressionDp: Float,
-    sourceLayout: VideoCardSourceLayout,
-): Float {
-    if (!edgeCompressionDp.isFinite() || edgeCompressionDp <= 0f) return 0f
-    val motion = resolveVideoCardLandingMotion(sourceLayout)
-    return edgeCompressionDp.coerceAtMost(motion.maxEdgeCompressionDp) / motion.peakResponseSeconds
+/**
+ * 落位首帧的压缩随释放速度缩放：松手越果断，承接的压缩越深。
+ *
+ * [releaseVelocity] 为导航驱动的提交速度（进度/秒）：预测返回甩手约 2–4/s，
+ * 返回键/程序化返回为 0（保持基线 1x 手感）。基准增益 0.1/s，区间 [0.85, 1.4]。
+ */
+internal fun resolveVideoCardLandingImpulseScale(releaseVelocity: Float): Float {
+    if (!releaseVelocity.isFinite()) return 1f
+    return (1f + releaseVelocity * 0.1f).coerceIn(0.85f, 1.4f)
 }
 
-/** Outward release is deliberately smaller than compression, with a separate 0.3% scale cap. */
+/** 从飞行层接手时直接处于压缩状态，再向零释放，不能在卡片显形后追加一次向内挤压。 */
+internal fun resolveVideoCardLandingHandoffTravelDp(
+    edgeCompressionDp: Float,
+    releaseVelocity: Float,
+): Float {
+    if (!edgeCompressionDp.isFinite() || edgeCompressionDp <= 0f) return 0f
+    return edgeCompressionDp * resolveVideoCardLandingImpulseScale(releaseVelocity)
+        .coerceIn(0.85f, VIDEO_CARD_LANDING_HANDOFF_MAX_SCALE)
+}
+
+/**
+ * 系统接口落位与引擎落位共用的压缩行程：同一布局在同一卡片宽度下
+ * 必须得到同一边缘行程，切「一镜到底接口」不改变落位手感。
+ */
+internal fun resolveVideoCardLandingEdgeTravelDp(
+    longestEdgeDp: Float,
+    sourceLayout: VideoCardSourceLayout,
+): Float {
+    return resolveVideoCardLandingEdgeCompressionDp(
+        widthPx = longestEdgeDp,
+        heightPx = longestEdgeDp,
+        density = 1f,
+        sourceLayout = sourceLayout,
+    )
+}
+
+/** Outward release is deliberately smaller than compression, with a separate 0.22% scale cap. */
 internal fun resolveVideoCardLandingReleaseDp(
     widthPx: Float,
     heightPx: Float,
@@ -79,11 +94,11 @@ internal fun resolveVideoCardLandingReleaseDp(
     val compression = resolveVideoCardLandingEdgeCompressionDp(widthPx, heightPx, density, sourceLayout)
     if (compression <= 0f) return 0f
     val edgeCap = when (sourceLayout) {
-        VideoCardSourceLayout.STACKED -> 0.30f
-        VideoCardSourceLayout.SIDE_BY_SIDE -> 0.34f
-        VideoCardSourceLayout.COVER_ONLY -> 0.18f
+        VideoCardSourceLayout.STACKED -> 0.48f
+        VideoCardSourceLayout.SIDE_BY_SIDE -> 0.42f
+        VideoCardSourceLayout.COVER_ONLY -> 0.24f
     }
-    return minOf(edgeCap, compression * 0.30f, maxOf(widthPx, heightPx) / density * 0.0015f)
+    return minOf(edgeCap, compression * 0.35f, maxOf(widthPx, heightPx) / density * 0.0022f)
 }
 
 internal fun resolveVideoCardLandingScale(
@@ -92,13 +107,18 @@ internal fun resolveVideoCardLandingScale(
     density: Float,
     edgeCompressionDp: Float,
     sourceLayout: VideoCardSourceLayout,
+    maxCompressionScale: Float = 1f,
 ): Float {
     if (!widthPx.isFinite() || !heightPx.isFinite() || widthPx <= 0f || heightPx <= 0f ||
         !density.isFinite() || density <= 0f ||
         !edgeCompressionDp.isFinite()
     ) return 1f
     val longestEdgePx = maxOf(widthPx, heightPx)
-    val limit = resolveVideoCardLandingEdgeCompressionDp(widthPx, heightPx, density, sourceLayout)
+    val scaleMultiplier = if (maxCompressionScale.isFinite()) {
+        maxCompressionScale.coerceIn(1f, VIDEO_CARD_LANDING_HANDOFF_MAX_SCALE)
+    } else 1f
+    val limit = resolveVideoCardLandingEdgeCompressionDp(widthPx, heightPx, density, sourceLayout) *
+        scaleMultiplier
     val releaseLimit = resolveVideoCardLandingReleaseDp(widthPx, heightPx, density, sourceLayout)
     // Signed travel: positive compresses, negative briefly releases beyond the original size.
     // Bound outward motion separately so a small card never receives a large text-scale pulse.

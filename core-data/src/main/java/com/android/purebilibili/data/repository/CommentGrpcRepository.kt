@@ -35,6 +35,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import com.android.purebilibili.data.core.R
+import com.android.purebilibili.core.util.coreDataLocalizedString
 
 // 评论 gRPC 读取为两端共用能力；手机功能层（翻译、排序常量）直接消费。
 object CommentGrpcRepository {
@@ -70,7 +72,7 @@ object CommentGrpcRepository {
         return ProtoWire.message(*fields.toTypedArray())
     }
 
-    fun getMainList(
+    suspend fun getMainList(
         oid: Long,
         type: Int,
         mode: Int,
@@ -80,7 +82,7 @@ object CommentGrpcRepository {
             return Result.failure(IllegalArgumentException("Unsupported gRPC reply mode: $mode"))
         }
         return runCatching {
-            val response = BiliGrpcClient.request(
+            val response = BiliGrpcClient.requestCancellable(
                 path = PATH_MAIN_LIST,
                 baseUrl = BASE_URL,
                 message = buildMainListRequest(
@@ -91,7 +93,7 @@ object CommentGrpcRepository {
                 )
             )
             parseMainListReply(response)
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     // 完整楼层必须从开头分页。rpid 定位会返回中间窗口，单向分页无法补回之前的回复。
@@ -148,7 +150,7 @@ object CommentGrpcRepository {
         return ProtoWire.message(*fields.toTypedArray())
     }
 
-    fun getDetailList(
+    suspend fun getDetailList(
         oid: Long,
         type: Int,
         root: Long,
@@ -156,7 +158,7 @@ object CommentGrpcRepository {
         nextOffset: String?
     ): Result<ReplyData> {
         return runCatching {
-            val response = BiliGrpcClient.request(
+            val response = BiliGrpcClient.requestCancellable(
                 path = PATH_DETAIL_LIST,
                 baseUrl = BASE_URL,
                 message = buildDetailListRequest(
@@ -168,10 +170,10 @@ object CommentGrpcRepository {
                 )
             )
             parseDetailListReply(response)
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
-    fun getDialogList(
+    suspend fun getDialogList(
         oid: Long,
         type: Int,
         root: Long,
@@ -179,7 +181,7 @@ object CommentGrpcRepository {
         nextOffset: String?
     ): Result<ReplyData> {
         return runCatching {
-            val response = BiliGrpcClient.request(
+            val response = BiliGrpcClient.requestCancellable(
                 path = PATH_DIALOG_LIST,
                 baseUrl = BASE_URL,
                 message = buildDialogListRequest(
@@ -191,7 +193,7 @@ object CommentGrpcRepository {
                 )
             )
             parseDialogListReply(response)
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     /**
@@ -209,7 +211,7 @@ object CommentGrpcRepository {
                 ProtoWire.int64(2, oid),
                 ProtoWire.packedInt64(3, listOf(rpid))
             )
-            val response = BiliGrpcClient.request(
+            val response = BiliGrpcClient.requestCancellable(
                 path = PATH_TRANSLATE_REPLY,
                 baseUrl = BASE_URL,
                 message = request
@@ -381,6 +383,7 @@ object CommentGrpcRepository {
             config = ReplyConfig(showUpFlag = subject.showUpAction),
             replies = root.replies.orEmpty(),
             root = root,
+            upper = subject.upMid.takeIf { it > 0L }?.let { ReplyUpper(mid = it) },
             control = ReplyPageControl(
                 title = subject.title,
                 backgroundText = subject.backgroundText,
@@ -414,6 +417,7 @@ object CommentGrpcRepository {
             cursor = cursor.copy(allCount = subject.count.toInt()),
             config = ReplyConfig(showUpFlag = subject.showUpAction),
             replies = replies,
+            upper = subject.upMid.takeIf { it > 0L }?.let { ReplyUpper(mid = it) },
             control = ReplyPageControl(
                 title = subject.title,
                 backgroundText = subject.backgroundText,
@@ -528,6 +532,7 @@ object CommentGrpcRepository {
     private fun parseMember(bytes: ByteArray): com.android.purebilibili.data.model.response.ReplyMember {
         var mid = 0L
         var name = ""
+        var sex = ""
         var face = ""
         var level = 0
         var vipType = 0
@@ -549,6 +554,7 @@ object CommentGrpcRepository {
             when (field.number) {
                 1 -> mid = field.varint
                 2 -> name = ProtoWire.stringValue(field)
+                3 -> sex = ProtoWire.stringValue(field)
                 4 -> face = ProtoWire.stringValue(field)
                 5 -> level = field.varint.toInt()
                 6 -> officialVerifyType = field.varint.toInt()
@@ -570,7 +576,8 @@ object CommentGrpcRepository {
 
         return com.android.purebilibili.data.model.response.ReplyMember(
             mid = mid.toString(),
-            uname = name.ifBlank { "未知用户" },
+            uname = name.ifBlank { coreDataLocalizedString(R.string.cd_unknown_user, "未知用户") },
+            sex = sex,
             avatar = face,
             isSeniorMember = isSeniorMember,
             levelInfo = ReplyLevelInfo(currentLevel = level),
@@ -742,20 +749,31 @@ object CommentGrpcRepository {
         return ReplyRichTextOpus(opusId = opusId, oid = oid)
     }
 
-    private fun parsePicture(bytes: ByteArray): ReplyPicture {
+    internal fun parsePicture(bytes: ByteArray): ReplyPicture {
         var src = ""
         var width = 0
         var height = 0
         var size = 0f
+        var topRightIcon = ""
+        var playGifThumbnail = false
         ProtoWire.parseFields(bytes).forEach { field ->
             when (field.number) {
                 1 -> src = ProtoWire.stringValue(field)
                 2 -> width = ProtoWire.doubleValue(field).toInt()
                 3 -> height = ProtoWire.doubleValue(field).toInt()
                 4 -> size = ProtoWire.doubleValue(field).toFloat()
+                5 -> topRightIcon = ProtoWire.stringValue(field)
+                6 -> playGifThumbnail = field.varint != 0L
             }
         }
-        return ReplyPicture(imgSrc = src, imgWidth = width, imgHeight = height, imgSize = size)
+        return ReplyPicture(
+            imgSrc = src,
+            imgWidth = width,
+            imgHeight = height,
+            imgSize = size,
+            topRightIcon = topRightIcon,
+            playGifThumbnail = playGifThumbnail,
+        )
     }
 
     private fun parseReplyControl(bytes: ByteArray): GrpcReplyControl {

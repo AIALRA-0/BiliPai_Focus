@@ -1,6 +1,9 @@
 // 文件路径: feature/bangumi/BangumiTimelineScreen.kt
 package com.android.purebilibili.feature.bangumi
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
+import com.android.purebilibili.app.rememberStatusBarLazyListState
+
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.AppHorizontalDivider
@@ -9,7 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
+import com.android.purebilibili.core.ui.components.AppLazyRow as LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -33,11 +36,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 //  已改用 AppContentColors.accent()
 import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.data.model.response.TimelineDay
 import com.android.purebilibili.data.model.response.TimelineEpisode
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 /**
  * 番剧时间表组件
@@ -65,7 +69,7 @@ fun BangumiTimelineContent(
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     AppButton(onClick = onRetry) {
-                        AppText("重试")
+                        AppText(stringResource(R.string.w12_retry))
                     }
                 }
             }
@@ -111,7 +115,7 @@ private fun BangumiTimelineScreenSkeleton(modifier: Modifier = Modifier) {
             userScrollEnabled = false,
             modifier = Modifier.fillMaxSize(),
         ) {
-            items(7) {
+            items(7, key = { "timeline_skeleton_$it" }, contentType = { "timeline_skeleton" }) {
                 AppSurface(
                     shape = AppShapes.container(ContainerLevel.Card),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -195,6 +199,7 @@ private fun TimelineView(
         val episodes = selectedDay?.episodes.orEmpty()
         if (episodes.isNotEmpty()) {
             LazyColumn(
+                state = rememberStatusBarLazyListState(),
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize()
@@ -215,7 +220,7 @@ private fun TimelineView(
                 contentAlignment = Alignment.Center
             ) {
                 AppText(
-                    "今日无更新",
+                    stringResource(R.string.w12_pgm_no_updates_today),
                     color = AppContentColors.secondaryText()
                 )
             }
@@ -230,7 +235,7 @@ private fun DayChip(
     onClick: () -> Unit
 ) {
     val isToday = day.isToday == 1
-    val weekDays = listOf("", "周一", "周二", "周三", "周四", "周五", "周六", "周日")
+    val weekDays = listOf("", stringResource(R.string.w12_weekday_mon), stringResource(R.string.w12_weekday_tue), stringResource(R.string.w12_weekday_wed), stringResource(R.string.w12_weekday_thu), stringResource(R.string.w12_weekday_fri), stringResource(R.string.w12_weekday_sat), stringResource(R.string.w12_weekday_sun))
     val weekDay = weekDays.getOrElse(day.dayOfWeek) { "" }
 
     // 解析日期获取月日
@@ -264,7 +269,7 @@ private fun DayChip(
         label = {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 AppText(
-                    text = if (isToday) "今天" else weekDay,
+                    text = if (isToday) stringResource(R.string.w12_today) else weekDay,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Normal,
                     color = when {
@@ -295,12 +300,19 @@ private fun TimelineEpisodeCard(
 ) {
     val isFollowed = episode.follow == 1
     val isDelayed = episode.delay == 1
+    val transition = rememberBangumiCardTransition(
+        seasonId = episode.seasonId,
+        epId = episode.episodeId,
+        onClick = onClick,
+    )
 
     AppSurface(
-        onClick = onClick,
+        onClick = transition.onClick,
         shape = AppShapes.container(ContainerLevel.Card),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(transition.modifier)
     ) {
         Row(
             modifier = Modifier.padding(12.dp),
@@ -312,7 +324,7 @@ private fun TimelineEpisodeCard(
                     .size(80.dp, 60.dp)
                     .clip(AppShapes.container(ContainerLevel.Field))
             ) {
-                AsyncImage(
+                PageAwareAsyncImage(
                     model = FormatUtils.fixImageUrl(
                         resolveTimelineEpisodeCover(episode, preferEpisodeCover = true)
                     ),
@@ -331,7 +343,7 @@ private fun TimelineEpisodeCard(
                             .padding(horizontal = 4.dp, vertical = 2.dp)
                     ) {
                         AppText(
-                            "追番",
+                            stringResource(R.string.w12_pgm_follow_anime),
                             style = MaterialTheme.typography.labelSmall,
                             color = AppContentColors.onAccent()
                         )
@@ -349,7 +361,7 @@ private fun TimelineEpisodeCard(
                     text = episode.title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
 

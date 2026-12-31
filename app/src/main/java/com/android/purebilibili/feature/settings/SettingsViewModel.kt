@@ -2,12 +2,17 @@
 package com.android.purebilibili.feature.settings
 
 import android.app.Application
+import com.android.purebilibili.core.ui.AppStatusPillBus
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.IOException
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.android.purebilibili.core.store.DEFAULT_APP_ICON_KEY
 import com.android.purebilibili.core.store.AppIconAppearance
+import com.android.purebilibili.core.store.DEFAULT_CARD_TRANSITION_ENABLED
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.store.PlaybackPreferencesSettings
 import com.android.purebilibili.core.store.BottomBarSearchAutoExpandMode
@@ -25,14 +30,14 @@ import com.android.purebilibili.core.store.normalizeAppIconKey
 import com.android.purebilibili.core.store.resolveAppIconLauncherAlias
 import com.android.purebilibili.core.store.supportsAppIconAppearance
 import com.android.purebilibili.core.theme.AppFontWeightPreset
+import com.android.purebilibili.core.theme.AppLineHeightPreset
+import com.android.purebilibili.core.theme.AppReadingFontSizePreset
 import com.android.purebilibili.core.theme.AppFontSizePreset
 import com.android.purebilibili.core.theme.AppUiScalePreset
 import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.ui.AppIconStyle
 import com.android.purebilibili.core.ui.AppListItemStyle
 import com.android.purebilibili.core.ui.blur.BlurIntensity
-import com.android.purebilibili.core.ui.transition.VIDEO_SHARED_TRANSITION_CUSTOM_DEFAULT_MILLIS
-import com.android.purebilibili.core.ui.transition.VideoSharedTransitionSpeed
 import com.android.purebilibili.core.util.CacheClearTarget
 import com.android.purebilibili.core.util.CacheUtils
 import com.android.purebilibili.core.theme.SeedPaletteStyle
@@ -55,6 +60,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 enum class SettingsDiagnosticsLoadState {
     NOT_LOADED,
@@ -67,6 +74,7 @@ internal fun shouldStartSettingsDiagnostics(
     jobActive: Boolean,
 ): Boolean = loadState != SettingsDiagnosticsLoadState.LOADED && !jobActive
 
+@androidx.compose.runtime.Stable
 data class SettingsUiState(
     val themeSelection: AppUiStyle = AppUiStyle.MATERIAL3,
     val hwDecode: Boolean = true,
@@ -83,6 +91,8 @@ data class SettingsUiState(
     val colorContrast: Contrast = Contrast.Default,
     val appFontSizePreset: AppFontSizePreset = AppFontSizePreset.DEFAULT,
     val appFontWeightPreset: AppFontWeightPreset = AppFontWeightPreset.FOLLOW_THEME,
+    val appLineHeightPreset: AppLineHeightPreset = AppLineHeightPreset.STANDARD,
+    val appReadingFontSizePreset: AppReadingFontSizePreset = AppReadingFontSizePreset.FOLLOW_APP,
     val appFontFileName: String = "",
     val appFontDisplayName: String = "",
     val appUiScalePreset: AppUiScalePreset = AppUiScalePreset.STANDARD,
@@ -93,21 +103,18 @@ data class SettingsUiState(
     val appIcon: String = DEFAULT_APP_ICON_KEY,
     val appIconStyle: AppIconStyle = AppIconStyle.AUTO,
     val appListItemStyle: AppListItemStyle = AppListItemStyle.AUTO,
-    val isBottomBarFloating: Boolean = true,
-    val bottomBarLabelMode: Int = 1,  // 0=图标+文字, 1=仅图标, 2=仅文字
-    val headerBlurEnabled: Boolean = true,
-    val progressiveTopBlurEnabled: Boolean = true,
+    val isBottomBarFloating: Boolean = false,
+    val bottomBarLabelMode: Int = 0,  // 0=图标+文字, 1=仅图标, 2=仅文字
+    val headerBlurEnabled: Boolean = false,
+    val progressiveTopBlurEnabled: Boolean = false,
     val progressiveTopFadeEnabled: Boolean = true,
-    val bottomBarBlurEnabled: Boolean = true,
+    val bottomBarBlurEnabled: Boolean = false,
     val blurIntensity: BlurIntensity = BlurIntensity.THIN,  //  模糊强度
     val displayMode: Int = 0,
     val cardAnimationEnabled: Boolean = false,     //  卡片进场动画（默认关闭）
-    val cardTransitionEnabled: Boolean = false,    //  卡片过渡动画（默认关闭）
-    val videoSharedTransitionSpeed: VideoSharedTransitionSpeed = VideoSharedTransitionSpeed.STANDARD,
-    val videoSharedTransitionCustomDurationMillis: Int =
-        VIDEO_SHARED_TRANSITION_CUSTOM_DEFAULT_MILLIS,
+    val cardTransitionEnabled: Boolean = DEFAULT_CARD_TRANSITION_ENABLED,
     val smartVisualGuardEnabled: Boolean = false, // [Retired] 智能流畅优先已下线
-    val cacheSize: String = "计算中…",
+    val cacheSize: String = localizedString(R.string.w16a_calculating_dots, "计算中…"),
     val cacheBreakdown: CacheUtils.CacheBreakdown? = null,  //  详细缓存统计
     val installedApkSha256: String? = null,
     val currentReleaseEvidence: AppUpdateCheckResult? = null,
@@ -126,13 +133,13 @@ data class SettingsUiState(
     val hapticFeedbackEnabled: Boolean = true,
     val topBarLiquidGlassEnabled: Boolean = false,
     val homeSearchLiquidGlassEnabled: Boolean = false,
-    val bottomBarLiquidGlassEnabled: Boolean = true,
+    val bottomBarLiquidGlassEnabled: Boolean = false,
     val bottomBarSearchEnabled: Boolean = false,
     val bottomBarSearchAutoExpandMode: BottomBarSearchAutoExpandMode =
         BottomBarSearchAutoExpandMode.EXPAND_AT_HOME_TOP,
     val bottomBarSearchLayoutMode: BottomBarSearchLayoutMode =
         BottomBarSearchLayoutMode.FULL_DOCK,
-    val androidNativeLiquidGlassEnabled: Boolean = true,
+    val androidNativeLiquidGlassEnabled: Boolean = false,
     val liquidGlassStyle: com.android.purebilibili.core.store.LiquidGlassStyle = com.android.purebilibili.core.store.LiquidGlassStyle.CLASSIC, // [New]
     val liquidGlassMode: LiquidGlassMode = LiquidGlassMode.BALANCED,
     val liquidGlassStrength: Float = 0.52f,
@@ -173,6 +180,8 @@ data class ExtraSettings(
     val appListItemStyle: AppListItemStyle,
     val appFontSizePreset: AppFontSizePreset,
     val appFontWeightPreset: AppFontWeightPreset,
+    val appLineHeightPreset: AppLineHeightPreset,
+    val appReadingFontSizePreset: AppReadingFontSizePreset,
     val appFontFileName: String,
     val appFontDisplayName: String,
     val appUiScalePreset: AppUiScalePreset,
@@ -187,19 +196,17 @@ data class ExtraSettings(
     val displayMode: Int,
     val cardAnimationEnabled: Boolean,
     val cardTransitionEnabled: Boolean,
-    val videoSharedTransitionSpeed: VideoSharedTransitionSpeed,
-    val videoSharedTransitionCustomDurationMillis: Int,
     val smartVisualGuardEnabled: Boolean,
     val hapticFeedbackEnabled: Boolean, // [Restored]
     val topBarLiquidGlassEnabled: Boolean = false,
     val homeSearchLiquidGlassEnabled: Boolean = false,
-    val bottomBarLiquidGlassEnabled: Boolean = true,
+    val bottomBarLiquidGlassEnabled: Boolean = false,
     val bottomBarSearchEnabled: Boolean = false,
     val bottomBarSearchAutoExpandMode: BottomBarSearchAutoExpandMode =
         BottomBarSearchAutoExpandMode.EXPAND_AT_HOME_TOP,
     val bottomBarSearchLayoutMode: BottomBarSearchLayoutMode =
         BottomBarSearchLayoutMode.FULL_DOCK,
-    val androidNativeLiquidGlassEnabled: Boolean = true,
+    val androidNativeLiquidGlassEnabled: Boolean = false,
     val liquidGlassStyle: com.android.purebilibili.core.store.LiquidGlassStyle, // [New]
     val liquidGlassMode: LiquidGlassMode, // [New]
     val liquidGlassStrength: Float, // [New]
@@ -246,6 +253,8 @@ private data class BaseSettings(
     val colorContrast: Contrast,
     val appFontSizePreset: AppFontSizePreset,
     val appFontWeightPreset: AppFontWeightPreset,
+    val appLineHeightPreset: AppLineHeightPreset,
+    val appReadingFontSizePreset: AppReadingFontSizePreset,
     val appFontFileName: String,
     val appFontDisplayName: String,
     val appUiScalePreset: AppUiScalePreset,
@@ -266,8 +275,6 @@ private data class BaseSettings(
     val displayMode: Int, //  新增
     val cardAnimationEnabled: Boolean, //  卡片进场动画
     val cardTransitionEnabled: Boolean, //  卡片过渡动画
-    val videoSharedTransitionSpeed: VideoSharedTransitionSpeed,
-    val videoSharedTransitionCustomDurationMillis: Int,
     val smartVisualGuardEnabled: Boolean, // [New]
     val hapticFeedbackEnabled: Boolean, // [新增]
     val topBarLiquidGlassEnabled: Boolean,
@@ -366,6 +373,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val appListItemStyle: AppListItemStyle,
         val appFontSizePreset: AppFontSizePreset,
         val appFontWeightPreset: AppFontWeightPreset,
+        val appLineHeightPreset: AppLineHeightPreset,
+        val appReadingFontSizePreset: AppReadingFontSizePreset,
         val appFontFileName: String,
         val appFontDisplayName: String,
         val appUiScalePreset: AppUiScalePreset,
@@ -373,7 +382,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     )
 
     // 本地状态流：缓存大小
-    private val _cacheSize = MutableStateFlow("计算中…")
+    private val _cacheSize = MutableStateFlow(localizedString(R.string.w16a_calculating_dots, "计算中…"))
     private val _cacheBreakdown = MutableStateFlow<CacheUtils.CacheBreakdown?>(null)
     private val _diagnosticsState = MutableStateFlow(DiagnosticsState())
     private var diagnosticsLoadJob: Job? = null
@@ -426,6 +435,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         SettingsManager.getAppListItemStyle(context).asAnyFlow(),
         SettingsManager.getAppFontSizePreset(context).asAnyFlow(),
         SettingsManager.getAppFontWeightPreset(context).asAnyFlow(),
+        SettingsManager.getAppLineHeightPreset(context).asAnyFlow(),
+        SettingsManager.getAppReadingFontSizePreset(context).asAnyFlow(),
         SettingsManager.getAppFontFileName(context).asAnyFlow(),
         SettingsManager.getAppFontDisplayName(context).asAnyFlow(),
         SettingsManager.getAppUiScalePreset(context).asAnyFlow(),
@@ -439,10 +450,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             appListItemStyle = values[4] as AppListItemStyle,
             appFontSizePreset = values[5] as AppFontSizePreset,
             appFontWeightPreset = values[6] as AppFontWeightPreset,
-            appFontFileName = values[7] as String,
-            appFontDisplayName = values[8] as String,
-            appUiScalePreset = values[9] as AppUiScalePreset,
-            appDpiOverridePercent = values[10] as Int
+            appLineHeightPreset = values[7] as AppLineHeightPreset,
+            appReadingFontSizePreset = values[8] as AppReadingFontSizePreset,
+            appFontFileName = values[9] as String,
+            appFontDisplayName = values[10] as String,
+            appUiScalePreset = values[11] as AppUiScalePreset,
+            appDpiOverridePercent = values[12] as Int
         )
     }
     
@@ -452,8 +465,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         SettingsManager.getDisplayMode(context).asAnyFlow(),
         SettingsManager.getCardAnimationEnabled(context).asAnyFlow(), // [Restored]
         SettingsManager.getCardTransitionEnabled(context).asAnyFlow(),
-        SettingsManager.getVideoSharedTransitionSpeed(context).asAnyFlow(),
-        SettingsManager.getVideoSharedTransitionCustomDurationMillis(context).asAnyFlow(),
         SettingsManager.getSmartVisualGuardEnabled(context).asAnyFlow(), // [New]
         SettingsManager.getHapticFeedbackEnabled(context).asAnyFlow(), // [新增]
         SettingsManager.getTopBarLiquidGlassEnabled(context).asAnyFlow(),
@@ -477,25 +488,23 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val displayMode = values[2] as Int
         val cardAnimation = values[3] as Boolean
         val cardTransition = values[4] as Boolean
-        val videoSharedTransitionSpeed = values[5] as VideoSharedTransitionSpeed
-        val videoSharedTransitionCustomDurationMillis = values[6] as Int
-        val smartVisualGuard = values[7] as Boolean
-        val hapticFeedback = values[8] as Boolean
-        val topBarLiquidGlass = values[9] as Boolean
-        val homeSearchLiquidGlass = values[10] as Boolean
-        val bottomBarLiquidGlass = values[11] as Boolean
-        val bottomBarSearch = values[12] as Boolean
-        val bottomBarSearchAutoExpandMode = values[13] as BottomBarSearchAutoExpandMode
-        val bottomBarSearchLayoutMode = values[14] as BottomBarSearchLayoutMode
-        val androidNativeLiquidGlass = values[15] as Boolean
-        val liquidGlassStyle = values[16] as com.android.purebilibili.core.store.LiquidGlassStyle
-        val liquidGlassMode = values[17] as LiquidGlassMode
-        val liquidGlassStrength = values[18] as Float
-        val liquidGlassProgress = values[19] as Float
-        val tabletUseSidebar = values[20] as Boolean
-        val headerCollapse = values[21] as Boolean
-        val gridColumnCount = values[22] as Int
-        val homeFeedCardWidthPreset = values[23] as HomeFeedCardWidthPreset
+        val smartVisualGuard = values[5] as Boolean
+        val hapticFeedback = values[6] as Boolean
+        val topBarLiquidGlass = values[7] as Boolean
+        val homeSearchLiquidGlass = values[8] as Boolean
+        val bottomBarLiquidGlass = values[9] as Boolean
+        val bottomBarSearch = values[10] as Boolean
+        val bottomBarSearchAutoExpandMode = values[11] as BottomBarSearchAutoExpandMode
+        val bottomBarSearchLayoutMode = values[12] as BottomBarSearchLayoutMode
+        val androidNativeLiquidGlass = values[13] as Boolean
+        val liquidGlassStyle = values[14] as com.android.purebilibili.core.store.LiquidGlassStyle
+        val liquidGlassMode = values[15] as LiquidGlassMode
+        val liquidGlassStrength = values[16] as Float
+        val liquidGlassProgress = values[17] as Float
+        val tabletUseSidebar = values[18] as Boolean
+        val headerCollapse = values[19] as Boolean
+        val gridColumnCount = values[20] as Int
+        val homeFeedCardWidthPreset = values[21] as HomeFeedCardWidthPreset
         
         data class Ui2(
             val f: Boolean,
@@ -503,8 +512,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             val d: Int,
             val ca: Boolean,
             val ct: Boolean,
-            val vsts: VideoSharedTransitionSpeed,
-            val vstcdm: Int,
             val svg: Boolean,
             val h: Boolean,
             val tlg: Boolean,
@@ -529,8 +536,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             displayMode,
             cardAnimation,
             cardTransition,
-            videoSharedTransitionSpeed,
-            videoSharedTransitionCustomDurationMillis,
             smartVisualGuard,
             hapticFeedback,
             topBarLiquidGlass,
@@ -562,6 +567,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             appListItemStyle = ui1.appListItemStyle,
             appFontSizePreset = ui1.appFontSizePreset,
             appFontWeightPreset = ui1.appFontWeightPreset,
+            appLineHeightPreset = ui1.appLineHeightPreset,
+            appReadingFontSizePreset = ui1.appReadingFontSizePreset,
             appFontFileName = ui1.appFontFileName,
             appFontDisplayName = ui1.appFontDisplayName,
             appUiScalePreset = ui1.appUiScalePreset,
@@ -571,8 +578,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             displayMode = ui2.d,
             cardAnimationEnabled = ui2.ca,
             cardTransitionEnabled = ui2.ct,
-            videoSharedTransitionSpeed = ui2.vsts,
-            videoSharedTransitionCustomDurationMillis = ui2.vstcdm,
             smartVisualGuardEnabled = ui2.svg,
             hapticFeedbackEnabled = ui2.h, // [新增]
             topBarLiquidGlassEnabled = ui2.tlg,
@@ -657,6 +662,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             colorContrast = core.colorContrast,
             appFontSizePreset = extra.appFontSizePreset,
             appFontWeightPreset = extra.appFontWeightPreset,
+            appLineHeightPreset = extra.appLineHeightPreset,
+            appReadingFontSizePreset = extra.appReadingFontSizePreset,
             appFontFileName = extra.appFontFileName,
             appFontDisplayName = extra.appFontDisplayName,
             appUiScalePreset = extra.appUiScalePreset,
@@ -677,9 +684,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             displayMode = extra.displayMode,
             cardAnimationEnabled = extra.cardAnimationEnabled,
             cardTransitionEnabled = extra.cardTransitionEnabled,
-            videoSharedTransitionSpeed = extra.videoSharedTransitionSpeed,
-            videoSharedTransitionCustomDurationMillis =
-                extra.videoSharedTransitionCustomDurationMillis,
             smartVisualGuardEnabled = extra.smartVisualGuardEnabled,
             hapticFeedbackEnabled = extra.hapticFeedbackEnabled, // [新增]
             topBarLiquidGlassEnabled = extra.topBarLiquidGlassEnabled,
@@ -728,6 +732,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             colorContrast = settings.colorContrast,
             appFontSizePreset = settings.appFontSizePreset,
             appFontWeightPreset = settings.appFontWeightPreset,
+            appLineHeightPreset = settings.appLineHeightPreset,
+            appReadingFontSizePreset = settings.appReadingFontSizePreset,
             appFontFileName = settings.appFontFileName,
             appFontDisplayName = settings.appFontDisplayName,
             appUiScalePreset = settings.appUiScalePreset,
@@ -748,9 +754,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             displayMode = settings.displayMode,
             cardAnimationEnabled = settings.cardAnimationEnabled,
             cardTransitionEnabled = settings.cardTransitionEnabled,
-            videoSharedTransitionSpeed = settings.videoSharedTransitionSpeed,
-            videoSharedTransitionCustomDurationMillis =
-                settings.videoSharedTransitionCustomDurationMillis,
             smartVisualGuardEnabled = settings.smartVisualGuardEnabled,
             hapticFeedbackEnabled = settings.hapticFeedbackEnabled, // [新增]
             topBarLiquidGlassEnabled = settings.topBarLiquidGlassEnabled,
@@ -871,18 +874,188 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             SettingsManager.setUiStyle(context, selection)
         }
     }
+
+    private val lastAppearanceChange = MutableStateFlow<AppearanceUndo?>(null)
+    internal val appearanceUndo = lastAppearanceChange.asStateFlow()
+
+    internal fun applyAppearanceRecipe(recipe: AppearanceSceneRecipe) = applySceneRecipe { context ->
+        var undo: AppearanceUndo? = null
+        val cached = try {
+            editAppearanceRecipe(context, recipe) { undo = applyAppearancePreferences(it, recipe) }
+        } catch (error: IOException) {
+            reportRecipeFailure(error)
+            return@applySceneRecipe
+        }
+        if (undo != null) lastAppearanceChange.value = undo
+        com.android.purebilibili.core.util.AnalyticsHelper.logRecipeApplied(
+            category = "appearance", recipeId = recipe.name.lowercase(),
+        )
+        AppStatusPillBus.showOrToast(context, when {
+            !cached -> context.getString(R.string.recipe_cache_warning)
+            undo == null -> context.getString(R.string.recipe_unchanged)
+            else -> recipe.summaryToast
+        })
+    }
+
+    internal fun undoAppearanceRecipe(change: AppearanceUndo) = applySceneRecipe { context ->
+        if (lastAppearanceChange.value !== change) return@applySceneRecipe
+        var restored = false
+        val cached = try {
+            editAppearanceRecipe(context, change.recipe) { restored = change.restore(it) }
+        } catch (error: IOException) {
+            reportRecipeFailure(error)
+            return@applySceneRecipe
+        }
+        lastAppearanceChange.value = null
+        val message = when {
+            !restored -> R.string.recipe_undo_conflict
+            !cached -> R.string.recipe_cache_warning
+            else -> R.string.recipe_restored
+        }
+        AppStatusPillBus.showOrToast(context, context.getString(message))
+    }
+
+    internal fun clearAppearanceUndo() {
+        lastAppearanceChange.value = null
+    }
+
+    internal data class PlaybackUndo(
+        val recipe: PlaybackSceneRecipe,
+        val completionBehavior: com.android.purebilibili.core.store.PlaybackCompletionBehavior,
+        val autoPlay: Boolean,
+        val videoAmbientEnabled: Boolean,
+        val stopPlaybackOnExit: Boolean,
+        val backgroundPlaybackEnabled: Boolean,
+        val loudnessNormalizationEnabled: Boolean,
+        val sleepTimerFadeOutEnabled: Boolean,
+        val sleepTimerFadeDurationSec: Int,
+        val longPressSpeedLockEnabled: Boolean,
+        val twoFingerVerticalSpeedEnabled: Boolean,
+        val twoFingerHorizontalSpeedEnabled: Boolean,
+    )
+
+    private val lastPlaybackChange = MutableStateFlow<PlaybackUndo?>(null)
+    internal val playbackUndo = lastPlaybackChange.asStateFlow()
+
+    internal fun applyPlaybackRecipe(recipe: PlaybackSceneRecipe) = applySceneRecipe { context ->
+        val snapshot = PlaybackUndo(
+            recipe = recipe,
+            completionBehavior = SettingsManager.getPlaybackCompletionBehavior(context).first(),
+            autoPlay = SettingsManager.getAutoPlay(context).first(),
+            videoAmbientEnabled = SettingsManager.getVideoAmbientSettings(context).first().enabled,
+            stopPlaybackOnExit = SettingsManager.getStopPlaybackOnExit(context).first(),
+            backgroundPlaybackEnabled = SettingsManager.getBackgroundPlaybackEnabled(context).first(),
+            loudnessNormalizationEnabled = SettingsManager.getLoudnessNormalizationEnabled(context).first(),
+            sleepTimerFadeOutEnabled = SettingsManager.getSleepTimerFadeOutEnabled(context).first(),
+            sleepTimerFadeDurationSec = SettingsManager.getSleepTimerFadeDurationSec(context).first(),
+            longPressSpeedLockEnabled = SettingsManager.getLongPressSpeedLockEnabled(context).first(),
+            twoFingerVerticalSpeedEnabled = SettingsManager.getTwoFingerVerticalSpeedEnabled(context).first(),
+            twoFingerHorizontalSpeedEnabled = SettingsManager.getTwoFingerHorizontalSpeedEnabled(context).first(),
+        )
+        when (recipe) {
+            PlaybackSceneRecipe.BINGE_IMMERSIVE -> {
+                SettingsManager.setPlaybackCompletionBehavior(
+                    context,
+                    com.android.purebilibili.core.store.PlaybackCompletionBehavior.CONTINUE_CURRENT_LOGIC,
+                )
+                SettingsManager.setAutoPlay(context, true)
+                SettingsManager.setVideoAmbientEnabled(context, true)
+            }
+            PlaybackSceneRecipe.LATE_NIGHT_PODCAST -> {
+                SettingsManager.setStopPlaybackOnExit(context, false)
+                SettingsManager.setBackgroundPlaybackEnabled(context, true)
+                SettingsManager.setLoudnessNormalizationEnabled(context, true)
+                SettingsManager.setSleepTimerFadeOutEnabled(context, true)
+                SettingsManager.setSleepTimerFadeDurationSec(context, 20)
+            }
+            PlaybackSceneRecipe.SPEED_RUNNER -> {
+                SettingsManager.setPlaybackCompletionBehavior(
+                    context,
+                    com.android.purebilibili.core.store.PlaybackCompletionBehavior.CONTINUE_CURRENT_LOGIC,
+                )
+                SettingsManager.setAutoPlay(context, true)
+                SettingsManager.setLongPressSpeedLockEnabled(context, true)
+                SettingsManager.setTwoFingerVerticalSpeedEnabled(context, true)
+            }
+        }
+        lastPlaybackChange.value = snapshot
+        com.android.purebilibili.core.util.AnalyticsHelper.logRecipeApplied(
+            category = "playback",
+            recipeId = recipe.name.lowercase(),
+        )
+        AppStatusPillBus.showOrToast(context, recipe.summaryToast)
+    }
+
+    internal fun undoPlaybackRecipe(change: PlaybackUndo) = applySceneRecipe { context ->
+        if (lastPlaybackChange.value !== change) return@applySceneRecipe
+        when (change.recipe) {
+            PlaybackSceneRecipe.BINGE_IMMERSIVE -> {
+                SettingsManager.setPlaybackCompletionBehavior(context, change.completionBehavior)
+                SettingsManager.setAutoPlay(context, change.autoPlay)
+                SettingsManager.setVideoAmbientEnabled(context, change.videoAmbientEnabled)
+            }
+            PlaybackSceneRecipe.LATE_NIGHT_PODCAST -> {
+                SettingsManager.setBackgroundPlaybackEnabled(context, change.backgroundPlaybackEnabled)
+                SettingsManager.setStopPlaybackOnExit(context, change.stopPlaybackOnExit)
+                SettingsManager.setLoudnessNormalizationEnabled(context, change.loudnessNormalizationEnabled)
+                SettingsManager.setSleepTimerFadeOutEnabled(context, change.sleepTimerFadeOutEnabled)
+                SettingsManager.setSleepTimerFadeDurationSec(context, change.sleepTimerFadeDurationSec)
+            }
+            PlaybackSceneRecipe.SPEED_RUNNER -> {
+                SettingsManager.setPlaybackCompletionBehavior(context, change.completionBehavior)
+                SettingsManager.setAutoPlay(context, change.autoPlay)
+                SettingsManager.setLongPressSpeedLockEnabled(context, change.longPressSpeedLockEnabled)
+                SettingsManager.setTwoFingerVerticalSpeedEnabled(context, change.twoFingerVerticalSpeedEnabled)
+                SettingsManager.setTwoFingerHorizontalSpeedEnabled(context, change.twoFingerHorizontalSpeedEnabled)
+            }
+        }
+        lastPlaybackChange.value = null
+        AppStatusPillBus.showOrToast(context, context.getString(R.string.recipe_restored))
+    }
+
+    internal fun clearPlaybackUndo() {
+        lastPlaybackChange.value = null
+    }
+
+    private fun reportRecipeFailure(error: IOException) {
+        com.android.purebilibili.core.util.Logger.e("SettingsViewModel", "Appearance preference write failed", error)
+        AppStatusPillBus.showOrToast(context, context.getString(R.string.recipe_save_failed))
+    }
+
+    private var recipeJob: Job? = null
+
+    // 配方包含多项写入。滚出列表不应中断保存，连续点按也不应交叉写入。
+    internal fun applySceneRecipe(apply: suspend (Context) -> Unit) {
+        if (recipeJob?.isActive == true) return
+        recipeJob = viewModelScope.launch { apply(context) }
+    }
+
+    fun setThemePresentation(selection: AppUiStyle, liquidGlassEnabled: Boolean) {
+        viewModelScope.launch {
+            SettingsManager.setThemePresentation(context, selection, liquidGlassEnabled)
+            com.android.purebilibili.core.util.AnalyticsHelper.logSettingChange("ui_style", selection.name.lowercase())
+        }
+    }
+
+    fun setThemeSwitchTransitionStyle(style: com.android.purebilibili.core.theme.ThemeSwitchTransitionStyle) {
+        viewModelScope.launch {
+            SettingsManager.setThemeSwitchTransitionStyle(context, style)
+        }
+    }
     fun setDarkThemeSchedule(schedule: DarkThemeSchedule) {
         viewModelScope.launch { SettingsManager.setDarkThemeSchedule(context, schedule) }
     }
 
     fun setThemeMode(mode: AppThemeMode) { 
         viewModelScope.launch { 
-            SettingsManager.setThemeMode(context, mode)
+            SettingsManager.setThemeMode(context, mode, disableSchedule = true)
+            com.android.purebilibili.core.util.AnalyticsHelper.logSettingChange("theme_mode", mode.name.lowercase())
         } 
     }
     fun setDarkThemeStyle(style: DarkThemeStyle) {
         viewModelScope.launch {
             SettingsManager.setDarkThemeStyle(context, style)
+            com.android.purebilibili.core.util.AnalyticsHelper.logSettingChange("dark_theme_style", style.name.lowercase())
         }
     }
     fun setAppLanguage(appLanguage: AppLanguage) {
@@ -929,6 +1102,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setAppFontWeightPreset(preset: AppFontWeightPreset) {
         viewModelScope.launch { SettingsManager.setAppFontWeightPreset(context, preset) }
     }
+    fun setAppLineHeightPreset(preset: AppLineHeightPreset) {
+        viewModelScope.launch { SettingsManager.setAppLineHeightPreset(context, preset) }
+    }
+    fun setAppReadingFontSizePreset(preset: AppReadingFontSizePreset) {
+        viewModelScope.launch { SettingsManager.setAppReadingFontSizePreset(context, preset) }
+    }
     fun setAppFontFile(fileName: String, displayName: String) {
         viewModelScope.launch { SettingsManager.setAppFontFile(context, fileName, displayName) }
     }
@@ -963,71 +1142,50 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             val normalizedIconKey = normalizeAppIconKey(iconKey)
             // 1. 保存偏好
             SettingsManager.setAppIcon(context, normalizedIconKey)
-            applyLauncherAliasForCurrentSplashIconSetting(normalizedIconKey)
+            com.android.purebilibili.core.store.syncAppLauncherIcon(context)
+        }
+    }
+
+    fun setAppIconDarkOverrideEnabled(enabled: Boolean) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            SettingsManager.setAppIconDarkOverrideEnabled(context, enabled)
+            com.android.purebilibili.core.store.syncAppLauncherIcon(context)
+        }
+    }
+
+    fun setAppIconDark(iconKey: String) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val normalizedIconKey = normalizeAppIconKey(iconKey)
+            SettingsManager.setAppIconDark(context, normalizedIconKey)
+            com.android.purebilibili.core.store.syncAppLauncherIcon(context)
+        }
+    }
+
+    fun applyBiliPaiIconColor(
+        colors: com.android.purebilibili.core.store.BiliPaiIconColorSettings,
+        appPrimaryColor: Int,
+        forDarkMode: Boolean = false,
+    ) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            com.android.purebilibili.core.store.setBiliPaiIconColorSettings(context, colors)
+            if (forDarkMode) {
+                SettingsManager.setAppIconDark(context, com.android.purebilibili.core.store.BILIPAI_THEME_ICON_KEY)
+            } else {
+                SettingsManager.setAppIcon(context, com.android.purebilibili.core.store.BILIPAI_THEME_ICON_KEY)
+            }
+            com.android.purebilibili.core.store.syncAppThemeLauncherIcon(
+                context,
+                com.android.purebilibili.core.store.resolveBiliPaiThemeIconIndex(colors.foreground ?: appPrimaryColor, colors.background),
+            )
         }
     }
 
     fun setAppIconAppearance(appearance: AppIconAppearance) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             SettingsManager.setAppIconAppearance(context, appearance)
-            val currentIcon = SettingsManager.getAppIconSync(context)
+            val currentIcon = SettingsManager.getEffectiveAppIconSync(context)
             if (!supportsAppIconAppearance(currentIcon)) return@launch
-            applyLauncherAliasForCurrentSplashIconSetting(
-                iconKey = currentIcon,
-                appearance = appearance
-            )
-        }
-    }
-
-    private suspend fun applyLauncherAliasForCurrentSplashIconSetting(
-        iconKey: String,
-        appearance: AppIconAppearance = SettingsManager.getAppIconAppearanceSync(context)
-    ) {
-        val normalizedIconKey = normalizeAppIconKey(iconKey)
-        // 2. 应用 Alias
-        val pm = context.packageManager
-        val packageName = context.packageName
-        val splashIconVisible = SettingsManager.isSplashIconAnimationEnabledSync(context)
-
-        val targetAlias = resolveAppIconLauncherAlias(
-            packageName = packageName,
-            rawKey = normalizedIconKey,
-            splashIconVisible = splashIconVisible,
-            appearance = appearance
-        )
-        val allUniqueAliases = allManagedAppIconLauncherAliases(packageName)
-
-        android.util.Log.d("SettingsViewModel", "Switching icon to: $normalizedIconKey, splashIconVisible=$splashIconVisible -> $targetAlias")
-
-        try {
-            // 第一步：先启用目标 alias（确保始终有一个活动入口点）
-            // ⚠️ [修复] 在尝试杀死进程的操作前，再次延迟，确保 DataStore/SharedPrefs 完全写入磁盘
-            kotlinx.coroutines.delay(100)
-
-            pm.setComponentEnabledSetting(
-                android.content.ComponentName(packageName, targetAlias),
-                android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                android.content.pm.PackageManager.DONT_KILL_APP
-            )
-            android.util.Log.d("SettingsViewModel", "Enabled alias: $targetAlias")
-
-            // 第二步：立即禁用其他 alias，避免部分桌面出现“双图标”残留
-            allUniqueAliases
-                .filter { it != targetAlias }
-                .forEach { aliasFullName ->
-                    try {
-                        pm.setComponentEnabledSetting(
-                            android.content.ComponentName(packageName, aliasFullName),
-                            android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                            android.content.pm.PackageManager.DONT_KILL_APP
-                        )
-                    } catch (e: Exception) {
-                        android.util.Log.w("SettingsViewModel", "Failed to disable alias: $aliasFullName", e)
-                    }
-                }
-            android.util.Log.d("SettingsViewModel", "Icon switch completed: $normalizedIconKey")
-        } catch (e: Exception) {
-            android.util.Log.e("SettingsViewModel", "Failed to switch app icon to $normalizedIconKey", e)
+            com.android.purebilibili.core.store.syncAppLauncherIcon(context)
         }
     }
 
@@ -1104,18 +1262,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun setVideoSharedTransitionSpeed(speed: VideoSharedTransitionSpeed) {
-        viewModelScope.launch {
-            SettingsManager.setVideoSharedTransitionSpeed(context, speed)
-        }
-    }
-
-    fun setVideoSharedTransitionCustomDurationMillis(durationMillis: Int) {
-        viewModelScope.launch {
-            SettingsManager.setVideoSharedTransitionCustomDurationMillis(context, durationMillis)
-        }
-    }
-
     fun toggleSmartVisualGuard(value: Boolean) {
         viewModelScope.launch {
             SettingsManager.setSmartVisualGuardEnabled(context, value)
@@ -1123,24 +1269,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
     
     //  [新增] 首页展示模式
-    fun setDisplayMode(mode: Int) { 
-        viewModelScope.launch { 
-            // 兼容旧的 shared preferences
-            context.getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE)
-                .edit().putInt("display_mode", mode).apply()
-            // 触发 flow 更新 (如果需要，或者仅仅依赖 prefs 监听? 这里简化处理，假设 ViewModel 只负责写，读在 flow 中)
-            // 实际上这里的 flow 是基于 SettingsManager (DataStore) 的。
-            // 如果 display_mode 还是 SharedPreferences，我们需要一个 flow 来通过 DataStore 或者手动构建。
-            //为了简单统一，建议迁移到 SettingsManager。但为了不破坏 HomeScreen 读取，我们先保持 Prefs，
-            // 并在 SettingsManager 中增加对 display_mode 的支持 (或者直接在这里用 MutableStateFlow 桥接?)
-            // 鉴于 HomeScreen 可能直接读 Prefs，我们这里只需写 Prefs。
-            // 但为了 UI 响应，我们需要通知 UIState。
-            // 由于 SettingsManager 目前不管理 display_mode，我们需要添加它。
-            // 既然要 refactor，就彻底点。
-            SettingsManager.setDisplayMode(context, mode)
-        } 
+    fun setDisplayMode(mode: Int) {
+        viewModelScope.launch { SettingsManager.setDisplayMode(context, mode) }
     }
-    
+
     //  [新增] 实验性功能
     fun toggleAuto1080p(value: Boolean) { viewModelScope.launch { SettingsManager.setAuto1080p(context, value) } }
     fun toggleAutoSkipOpEd(value: Boolean) { viewModelScope.launch { SettingsManager.setAutoSkipOpEd(context, value) } }
@@ -1154,17 +1286,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     // [New] Splash Screen
     fun toggleSplashEnabled(value: Boolean) { viewModelScope.launch { SettingsManager.setSplashEnabled(context, value) } }
     fun toggleSplashRandomEnabled(value: Boolean) { viewModelScope.launch { SettingsManager.setSplashRandomEnabled(context, value) } }
-    fun setStartupAnimationStyle(value: com.android.purebilibili.core.store.StartupAnimationStyle) {
-        viewModelScope.launch {
-            SettingsManager.setStartupAnimationStyle(context, value)
-        }
-    }
-
     fun toggleSplashIconAnimationEnabled(value: Boolean) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             SettingsManager.setSplashIconAnimationEnabled(context, value)
-            val currentIcon = SettingsManager.getAppIconSync(context)
-            applyLauncherAliasForCurrentSplashIconSetting(currentIcon)
+            com.android.purebilibili.core.store.syncAppLauncherIcon(context)
         }
     }
 
@@ -1192,10 +1317,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun toggleAndroidNativeLiquidGlass(enabled: Boolean) {
         viewModelScope.launch {
             SettingsManager.setAndroidNativeLiquidGlassEnabled(context, enabled)
-            if (enabled) {
-                SettingsManager.setBottomBarBlurEnabled(context, false)
-                SettingsManager.setHeaderBlurEnabled(context, false)
-            }
+            com.android.purebilibili.core.util.AnalyticsHelper.logSettingChange("liquid_glass", enabled.toString())
         }
     }
 
@@ -1251,6 +1373,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         com.android.purebilibili.core.store.CLASSIC_FROSTED_GLASS_PROGRESS
                     else -> null
                 },
+                preserveFullEdgeDragDispersion = true,
             )
         }
     }
@@ -1303,7 +1426,10 @@ internal class SettingsViewModelFactory(
 }
 
 // Move DisplayMode enum here to be accessible
-enum class DisplayMode(val title: String, val description: String, val value: Int) {
-    DoubleGrid(title = "多列网格", description = "按屏幕宽度排列多列视频", value = 0),
-    SingleColumn(title = "单列视频", description = "每行显示一个视频", value = 1)
+enum class DisplayMode(private val defaultTitle: String, private val defaultDescription: String, val titleRes: Int, val descriptionRes: Int, val value: Int) {
+    DoubleGrid(defaultTitle = "多列网格", defaultDescription = "按屏幕宽度排列多列视频", titleRes = R.string.home_settings_display_mode_grid, descriptionRes = R.string.home_settings_display_mode_grid_desc, value = 0),
+    SingleColumn(defaultTitle = "单列视频", defaultDescription = "按窗口宽度自动显示一列或两列大封面视频", titleRes = R.string.home_settings_display_mode_single, descriptionRes = R.string.home_settings_display_mode_single_desc, value = 1);
+
+    val title: String get() = localizedString(titleRes, defaultTitle)
+    val description: String get() = localizedString(descriptionRes, defaultDescription)
 }

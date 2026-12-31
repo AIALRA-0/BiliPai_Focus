@@ -13,6 +13,9 @@ internal class PlaybackHistorySession {
     private var cid: Long = 0L
     private var started = false
 
+    fun boundMedia(): Pair<String, Long>? =
+        if (bvid.isNotBlank() && cid > 0L) bvid to cid else null
+
     fun bindMedia(bvid: String, cid: Long, preserveStarted: Boolean = false) {
         if (preserveStarted && this.bvid == bvid && this.cid == cid) return
         this.bvid = bvid
@@ -24,8 +27,10 @@ internal class PlaybackHistorySession {
         if (isPlaying && bvid.isNotBlank() && cid > 0L) started = true
     }
 
-    fun canWriteHistory(bvid: String, cid: Long): Boolean =
-        started && bvid.isNotBlank() && cid > 0L && this.bvid == bvid && this.cid == cid
+    fun isBoundTo(bvid: String, cid: Long): Boolean =
+        bvid.isNotBlank() && cid > 0L && this.bvid == bvid && this.cid == cid
+
+    fun canWriteHistory(bvid: String, cid: Long): Boolean = started && isBoundTo(bvid, cid)
 
     fun captureProgress(
         bvid: String,

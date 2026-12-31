@@ -1,10 +1,14 @@
 package com.android.purebilibili.feature.video.screen
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.safeDrawing
@@ -12,7 +16,19 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import com.android.purebilibili.core.ui.AppAlertDialog
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ThumbDown
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import com.android.purebilibili.core.ui.AppContentColors
+import com.android.purebilibili.core.ui.AppIcons
+import com.android.purebilibili.core.ui.AppModalBottomSheet
+import com.android.purebilibili.core.ui.AppModalPresentation
+import com.android.purebilibili.core.ui.components.AppIcon
+import com.android.purebilibili.core.ui.components.AppPrimaryButton
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.AppTextButton
 import androidx.compose.runtime.Composable
@@ -24,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -31,12 +48,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.android.purebilibili.feature.video.share.VideoShareFeedbackEvents
-import com.android.purebilibili.feature.video.viewmodel.VideoMaidAction
-import com.android.purebilibili.core.ui.BlueSnowMaidAnimation
-import com.android.purebilibili.core.ui.MaidAnimation
+import com.android.purebilibili.feature.video.viewmodel.VideoActionIndicator
+import com.android.purebilibili.core.ui.rememberAppShareIcon
 import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.feature.video.ui.feedback.LikeBurstAnchorRegistry
 import com.android.purebilibili.feature.video.ui.components.LikeBurstAnimation
+import com.android.purebilibili.feature.video.ui.components.PlaybackHttp3Notice
 import com.android.purebilibili.feature.video.ui.components.TripleSuccessAnimation
 import com.android.purebilibili.feature.video.ui.components.VideoActionFeedbackHost
 import com.android.purebilibili.feature.video.ui.feedback.TripleCelebrationPlacement
@@ -51,18 +68,24 @@ import com.android.purebilibili.feature.video.viewmodel.VideoEngagementViewModel
 import com.android.purebilibili.feature.video.viewmodel.VideoPlaybackViewModel
 import dev.chrisbanes.haze.HazeState
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BoxScope.VideoDetailFeedbackOverlayAdapter(
     playbackViewModel: VideoPlaybackViewModel,
     engagementViewModel: VideoEngagementViewModel,
     engagementState: VideoEngagementUiState,
     playbackEventState: VideoDetailPlaybackEventState,
+    snackbarHostState: androidx.compose.material3.SnackbarHostState,
     hazeState: HazeState,
     isFullscreenMode: Boolean,
     isLandscape: Boolean,
     reducedMotion: Boolean,
+    http3NoticeEnabled: Boolean,
 ) {
     val feedbackBottomInsetDp = WindowInsets.navigationBars
         .asPaddingValues()
@@ -78,36 +101,30 @@ internal fun BoxScope.VideoDetailFeedbackOverlayAdapter(
     val safeEndPadding = safePadding.calculateEndPadding(LocalLayoutDirection.current)
     val likeBurstPlacement = resolveLikeBurstPlacement(safePadding.calculateBottomPadding().value.roundToInt())
     val window = com.android.purebilibili.core.util.LocalAppWindowAdaptiveInfo.current.windowSizeClass
-    val compactCelebration = isFullscreenMode || isLandscape || window.heightDp < 480.dp
     val availableHeight = window.heightDp.value - safePadding.calculateTopPadding().value -
         likeBurstPlacement.bottomInsetDp
     val availableWidth = window.widthDp.value - safePadding.calculateLeftPadding(LocalLayoutDirection.current).value -
         safePadding.calculateRightPadding(LocalLayoutDirection.current).value - 32f
     val hasFeedbackSpace = availableHeight >= 96f && availableWidth >= 96f
-    val celebrationSize = minOf(
-        availableHeight - 32f, availableWidth,
-        if (compactCelebration) 180f else 220f
-    ).coerceAtLeast(1f).dp
-    val likeSize = minOf(availableHeight, availableWidth, 144f).coerceAtLeast(1f).dp
+    val likeSize = if (reducedMotion) 72.dp else 88.dp
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwner, engagementViewModel) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             VideoShareFeedbackEvents.events.collect { engagementViewModel.showShareFeedback(it) }
         }
     }
-    LaunchedEffect(hasFeedbackSpace, engagementState.likeBurstVisible, engagementState.tripleCelebrationId, engagementState.maidActionId) {
+    LaunchedEffect(hasFeedbackSpace, engagementState.likeBurstVisible, engagementState.tripleCelebrationId, engagementState.actionIndicatorId) {
         if (!hasFeedbackSpace) {
             if (engagementState.likeBurstVisible) engagementViewModel.dismissLikeBurst()
-            engagementViewModel.dismissMaidAction(engagementState.maidActionId)
+            engagementViewModel.dismissActionIndicator(engagementState.actionIndicatorId)
             engagementViewModel.cancelTripleCelebration(engagementState.tripleCelebrationId)
         }
     }
-    if ((engagementState.likeBurstVisible || engagementState.maidAction != null) && hasFeedbackSpace) {
-        // 锚定点赞图标：女仆中心对齐图标右缘、底边压在图标顶部，形成站在图标右上角的姿态；
-        // 图标位置缺失时退回旧的右下角静态 inset 布局。
+    if ((engagementState.likeBurstVisible || engagementState.actionIndicator != null) && hasFeedbackSpace) {
+        // 即时反馈显示在互动图标上方。
         val likeIconBounds = LikeBurstAnchorRegistry.likeIcon.bounds
         val density = LocalDensity.current
-        val maidSizePx = with(density) { likeSize.toPx() }
+        val feedbackSizePx = with(density) { likeSize.toPx() }
         val configuration = LocalConfiguration.current
         val screenWidthPx = with(density) { configuration.screenWidthDp.dp.toPx() }
         val screenHeightPx = with(density) { configuration.screenHeightDp.dp.toPx() }
@@ -117,17 +134,17 @@ internal fun BoxScope.VideoDetailFeedbackOverlayAdapter(
         val horizontalLeadPx = with(density) { 4.dp.toPx() }
         val verticalOverlapPx = with(density) { 12.dp.toPx() }
         val anchoredOffset: IntOffset? = likeIconBounds?.let { bounds ->
-            val x = bounds.right - maidSizePx / 2f + horizontalLeadPx
-            val y = bounds.top - maidSizePx + verticalOverlapPx
+            val x = bounds.right - feedbackSizePx / 2f + horizontalLeadPx
+            val y = bounds.top - feedbackSizePx + verticalOverlapPx
             IntOffset(
                 x.roundToInt()
                     .coerceIn(
                         sideSafePx.roundToInt(),
-                        (screenWidthPx - sideSafePx - maidSizePx).roundToInt().coerceAtLeast(sideSafePx.roundToInt())
+                        (screenWidthPx - sideSafePx - feedbackSizePx).roundToInt().coerceAtLeast(sideSafePx.roundToInt())
                     ),
                 y.roundToInt()
                     .coerceAtLeast(topSafePx.roundToInt())
-                    .coerceAtMost((screenHeightPx - bottomSafePx - maidSizePx).roundToInt())
+                    .coerceAtMost((screenHeightPx - bottomSafePx - feedbackSizePx).roundToInt())
             )
         }
         Box(
@@ -146,8 +163,8 @@ internal fun BoxScope.VideoDetailFeedbackOverlayAdapter(
         ) {
             // 以事件 ID 为 key：连续点赞时（visible 保持 true）也强制重挂、重播动画，
             // 同时旧实例的延迟 onFinished 不会误关新一次动画。
-            val action = engagementState.maidAction
-            key(action, engagementState.maidActionId, engagementState.likeBurstId) {
+            val action = engagementState.actionIndicator
+            key(action, engagementState.actionIndicatorId, engagementState.likeBurstId) {
                 if (action == null) {
                     LikeBurstAnimation(
                         visible = true,
@@ -156,18 +173,22 @@ internal fun BoxScope.VideoDetailFeedbackOverlayAdapter(
                         onAnimationEnd = { engagementViewModel.dismissLikeBurst(engagementState.likeBurstId) },
                     )
                 } else {
-                    BlueSnowMaidAnimation(
-                        animation = when (action) {
-                            VideoMaidAction.DISLIKE -> MaidAnimation.DISLIKE_CONFIRMED
-                            VideoMaidAction.SHARE -> MaidAnimation.SHARE_READY
-                            VideoMaidAction.COIN -> MaidAnimation.COIN_SUCCESS
-                        },
-                        modifier = Modifier.size(likeSize),
-                        reducedMotion = reducedMotion,
-                        staticDisplayDurationMs = 1_000L,
-                        completionHoldDurationMs = if (action == VideoMaidAction.DISLIKE) 400L else 500L,
-                        onFinished = { engagementViewModel.dismissMaidAction(engagementState.maidActionId) }
-                    )
+                    LaunchedEffect(engagementState.actionIndicatorId) {
+                        delay(if (reducedMotion) 400L else 800L)
+                        engagementViewModel.dismissActionIndicator(engagementState.actionIndicatorId)
+                    }
+                    Box(Modifier.size(likeSize), contentAlignment = Alignment.Center) {
+                        AppIcon(
+                            imageVector = when (action) {
+                                VideoActionIndicator.DISLIKE -> Icons.Filled.ThumbDown
+                                VideoActionIndicator.SHARE -> rememberAppShareIcon()
+                                VideoActionIndicator.COIN -> AppIcons.BiliCoin
+                            },
+                            contentDescription = null,
+                            tint = AppContentColors.accent(),
+                            modifier = Modifier.size(32.dp),
+                        )
+                    }
                 }
             }
         }
@@ -194,8 +215,6 @@ internal fun BoxScope.VideoDetailFeedbackOverlayAdapter(
             key(engagementState.tripleCelebrationId) {
                 TripleSuccessAnimation(
                     visible = true,
-                    isCompact = compactCelebration,
-                    size = celebrationSize,
                     reducedMotion = reducedMotion,
                     onAnimationEnd = {
                         engagementViewModel.completeTripleCelebration(engagementState.tripleCelebrationId)
@@ -235,26 +254,79 @@ internal fun BoxScope.VideoDetailFeedbackOverlayAdapter(
         backgroundAlphaOverride = feedbackHintAlpha,
     )
 
+    PlaybackHttp3Notice(
+        enabled = http3NoticeEnabled && popupMessage == null && !engagementState.tripleCelebrationVisible,
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(end = safeEndPadding + 16.dp, bottom = feedbackBottomInsetDp.dp),
+    )
+
+    LaunchedEffect(playbackViewModel) {
+        playbackViewModel.coverSavedShareEvents.collect { (title, coverUrl) ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = feedbackContext.getString(R.string.w10v_cover_saved),
+                actionLabel = feedbackContext.getString(R.string.w10v_share),
+                duration = androidx.compose.material3.SnackbarDuration.Short,
+            )
+            if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+                val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(android.content.Intent.EXTRA_SUBJECT, title)
+                    putExtra(android.content.Intent.EXTRA_TEXT, "$title\n$coverUrl")
+                }
+                feedbackContext.startActivity(
+                    android.content.Intent.createChooser(shareIntent, feedbackContext.getString(R.string.w10v_share_video_cover))
+                )
+            }
+        }
+    }
+    com.android.purebilibili.core.ui.components.AppSnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(bottom = feedbackBottomInsetDp.dp),
+    )
+
     val resumePlaybackSuggestion by playbackViewModel.resumePlaybackSuggestion.collectAsStateWithLifecycle()
     resumePlaybackSuggestion?.let { suggestion ->
-        AppAlertDialog(
+        AppModalBottomSheet(
             onDismissRequest = playbackViewModel::dismissResumePlaybackSuggestion,
-            title = { AppText("继续播放") },
-            text = {
+            presentationOverride = AppModalPresentation.BottomSheet,
+            modifier = Modifier.widthIn(max = 560.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 AppText(
-                    text = "检测到上次播放到 ${suggestion.targetLabel}（${FormatUtils.formatDuration(suggestion.positionMs)}），是否跳转继续播放？",
+                    text = stringResource(R.string.w10v_last_played_at_fmt, FormatUtils.formatDuration(suggestion.positionMs)),
+                    style = MaterialTheme.typography.titleLarge,
                 )
-            },
-            confirmButton = {
-                AppTextButton(onClick = playbackViewModel::continueResumePlaybackSuggestion) {
-                    AppText("跳转")
+                AppText(
+                    text = suggestion.targetLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AppContentColors.secondaryText(),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AppTextButton(onClick = playbackViewModel::dismissResumePlaybackSuggestion) {
+                        AppText(stringResource(R.string.w10v_later))
+                    }
+                    AppPrimaryButton(
+                        text = stringResource(R.string.w10v_continue_playing),
+                        onClick = playbackViewModel::continueResumePlaybackSuggestion,
+                    )
                 }
-            },
-            dismissButton = {
-                AppTextButton(onClick = playbackViewModel::dismissResumePlaybackSuggestion) {
-                    AppText("稍后")
-                }
-            },
-        )
+            }
+        }
     }
 }

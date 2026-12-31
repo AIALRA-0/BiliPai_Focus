@@ -98,4 +98,37 @@ class DownloadStoragePolicyTest {
             displayed
         )
     }
+
+    @Test
+    fun structuredExportPolicy_buildsGroupSubfolderEpisodeBaseAndSubtitleNames() {
+        val task = DownloadTask(
+            bvid = "BV1xx411c7mD",
+            cid = 123L,
+            title = "开篇导学",
+            cover = "",
+            ownerName = "Uploader/Name",
+            ownerFace = "",
+            duration = 0,
+            quality = 80,
+            qualityDesc = "1080P",
+            videoUrl = "https://example.com/v.m4s",
+            audioUrl = "https://example.com/a.m4s",
+            groupKey = "season:99",
+            groupTitle = "高数强化/合集",
+            episodeLabel = "P1"
+        )
+
+        assertEquals("Uploader_Name", resolveExportAuthorFolderName(task))
+        assertEquals("高数强化_合集", resolveExportSubfolderName(task))
+        val baseName = buildStructuredExportBaseName(task)
+        assertEquals("P1_开篇导学_Uploader_Name_1080P", baseName)
+        assertEquals(
+            "P1_开篇导学_Uploader_Name_1080P.srt",
+            buildSafeSubtitleExportDisplayName(baseName, languageCode = "ai-zh", isOnlySubtitle = true)
+        )
+        assertEquals(
+            "P1_开篇导学_Uploader_Name_1080P.en.srt",
+            buildSafeSubtitleExportDisplayName(baseName, languageCode = "en", isOnlySubtitle = false)
+        )
+    }
 }

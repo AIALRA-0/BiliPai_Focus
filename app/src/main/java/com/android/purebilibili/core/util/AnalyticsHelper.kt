@@ -4,6 +4,9 @@ import android.content.Context
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
+import com.android.purebilibili.feature.download.DownloadFailureReason
+import com.android.purebilibili.feature.download.DownloadOutcome
+import com.android.purebilibili.feature.download.DownloadStage
 import com.android.purebilibili.BuildConfig
 import com.google.firebase.analytics.FirebaseAnalytics
 import java.time.LocalDate
@@ -144,12 +147,28 @@ object AnalyticsHelper {
     }
     
     /**
-     * 初始化 Analytics (在 Application 中调用)
+     * 初始化 Analytics (在延迟遥测任务或开关开启时调用)。
+     * 禁用且 Firebase 未初始化时不唤醒 Firebase/GMS。
      */
     fun init(context: Context, enabled: Boolean): Unit = synchronized(telemetryLock) {
         try {
-            appContext = context.applicationContext
-            val instance = FirebaseAnalytics.getInstance(context)
+            val applicationContext = context.applicationContext
+            appContext = applicationContext
+            if (!enabled && !FirebaseRuntime.isInitialized(applicationContext)) {
+                if (isEnabled) collectionGeneration++
+                startupEvents.setEnabled(false)
+                collectionEnabledState.value = false
+                analyticsReady = true
+                return
+            }
+            if (!FirebaseRuntime.ensureInitialized(applicationContext)) {
+                if (isEnabled != enabled) collectionGeneration++
+                startupEvents.setEnabled(false)
+                collectionEnabledState.value = false
+                analyticsReady = true
+                return
+            }
+            val instance = FirebaseAnalytics.getInstance(applicationContext)
             // Collection state must be applied before properties or queued events.
             instance.setAnalyticsCollectionEnabled(enabled)
             if (isEnabled != enabled) collectionGeneration++
@@ -169,6 +188,13 @@ object AnalyticsHelper {
 
     /** Disabling collection also discards startup events and duplicate suppression history. */
     fun setEnabled(enabled: Boolean): Unit = synchronized(telemetryLock) {
+        if (enabled && analytics == null) {
+            appContext?.let { init(it, enabled = true) }
+            if (analytics != null) {
+                CrashReporter.setLastEvent("analytics_collection_enabled")
+            }
+            return
+        }
         if (isEnabled != enabled) collectionGeneration++
         startupEvents.setEnabled(enabled)
         collectionEnabledState.value = enabled
@@ -180,7 +206,9 @@ object AnalyticsHelper {
                 startupEvents.activate { (name, params) -> instance.logEvent(name, params) }
                 analyticsReady = true
             }
-            CrashReporter.setLastEvent("analytics_collection_${if (enabled) "enabled" else "disabled"}")
+            if (enabled) {
+                CrashReporter.setLastEvent("analytics_collection_enabled")
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to set Analytics enabled state", e)
         }
@@ -734,6 +762,30 @@ object AnalyticsHelper {
         }
     }
     
+    internal fun logDownloadStage(
+        generation: Long,
+        stage: DownloadStage,
+        outcome: DownloadOutcome,
+        attempt: Int?,
+        reason: DownloadFailureReason?,
+        httpStatus: Int?,
+    ) {
+        try {
+            synchronized(telemetryLock) {
+                if (generation != collectionGeneration || !isEnabled) return
+                logAnalyticsEvent("download_stage") {
+                    param("stage", stage.name.lowercase())
+                    param("outcome", outcome.name.lowercase())
+                    attempt?.let { param("attempt", it.toLong()) }
+                    reason?.let { param("reason", it.name.lowercase()) }
+                    httpStatus?.takeIf { it in 100..599 }?.let { param("http_status", it.toLong()) }
+                }
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "Failed to log download stage", error)
+        }
+    }
+
     /**
      * 记录画质切换
      */
@@ -928,6 +980,70 @@ object AnalyticsHelper {
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to log home return animation performance", e)
+        }
+    }
+
+    /**
+     * 记录场景配方应用（仅记录分类与配方枚举名，不含个人信息）
+     */
+    fun logRecipeApplied(category: String, recipeId: String) {
+        if (!isEnabled) return
+        if (shouldDropByRateLimit("recipe_applied", "$category:$recipeId", minIntervalMs = 700L)) return
+        try {
+            logAnalyticsEvent("recipe_applied") {
+                param("category", category.take(32))
+                param("recipe_id", recipeId.take(48))
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to log recipe applied", e)
+        }
+    }
+
+    /**
+     * 记录备份、导出、导入与传输操作（仅记录渠道与动作类型，不含路径或账号信息）
+     */
+    fun logBackupAction(channel: String, action: String) {
+        if (!isEnabled) return
+        if (shouldDropByRateLimit("backup_action", "$channel:$action", minIntervalMs = 700L)) return
+        try {
+            logAnalyticsEvent("backup_action") {
+                param("channel", channel.take(32))
+                param("action", action.take(32))
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to log backup action", e)
+        }
+    }
+
+    /**
+     * 记录插件或扩展操作（仅记录类型与动作，不含插件地址或规则内容）
+     */
+    fun logPluginAction(pluginType: String, action: String) {
+        if (!isEnabled) return
+        if (shouldDropByRateLimit("plugin_action", "$pluginType:$action", minIntervalMs = 700L)) return
+        try {
+            logAnalyticsEvent("plugin_action") {
+                param("plugin_type", pluginType.take(32))
+                param("action", action.take(32))
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to log plugin action", e)
+        }
+    }
+
+    /**
+     * 记录关键功能入口或交互使用（仅记录功能名与动作名，不含用户内容）
+     */
+    fun logFeatureAction(feature: String, action: String) {
+        if (!isEnabled) return
+        if (shouldDropByRateLimit("feature_action", "$feature:$action", minIntervalMs = 700L)) return
+        try {
+            logAnalyticsEvent("feature_action") {
+                param("feature", feature.take(32))
+                param("action", action.take(48))
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to log feature action", e)
         }
     }
 }

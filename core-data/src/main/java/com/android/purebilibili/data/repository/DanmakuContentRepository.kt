@@ -1,7 +1,12 @@
 // 文件路径: data/repository/DanmakuContentRepository.kt
 package com.android.purebilibili.data.repository
 
+import android.os.SystemClock
 import com.android.purebilibili.core.network.NetworkModule
+import com.android.purebilibili.core.network.grpc.BiliGrpcClient
+import com.android.purebilibili.core.network.grpc.BiliGrpcException
+import com.android.purebilibili.core.network.grpc.ProtoWire
+import com.android.purebilibili.core.store.TokenManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -17,9 +22,21 @@ data class DanmakuCacheStats(
     val totalBytes: Long
 )
 
+private data class DanmakuRawCacheKey(
+    val cid: Long,
+    val authenticated: Boolean,
+)
+
 private data class DanmakuSegmentCacheKey(
     val cid: Long,
-    val segmentIndex: Int
+    val segmentIndex: Int,
+    val authenticated: Boolean,
+    val requireWeights: Boolean,
+)
+
+private data class DanmakuSegmentPayload(
+    val bytes: ByteArray,
+    val cacheable: Boolean,
 )
 
 /**
@@ -35,39 +52,67 @@ object DanmakuContentRepository {
 
     const val DANMAKU_SEGMENT_DURATION_MS = 360_000L
     private const val DANMAKU_SEGMENT_SAFE_FALLBACK_COUNT = 3
+    private const val DANMAKU_GRPC_BASE_URL = "https://app.bilibili.com"
+    private const val DANMAKU_SEGMENT_GRPC_PATH =
+        "/bilibili.community.service.dm.v1.DM/DmSegMobile"
 
     // 弹幕数据缓存 - 避免横竖屏切换等场景重复下载
-    private val danmakuCache = LinkedHashMap<Long, ByteArray>(5, 0.75f, true)
+    private val danmakuCache = LinkedHashMap<DanmakuRawCacheKey, ByteArray>(5, 0.75f, true)
     private const val MAX_DANMAKU_CACHE_COUNT = 3  // 最多缓存3个视频的弹幕
     private const val MAX_DANMAKU_CACHE_BYTES = 4L * 1024 * 1024
     private var danmakuCacheBytes = 0L
+    private var danmakuRawCacheGeneration = 0L
 
     // Protobuf 弹幕分段缓存
     private val danmakuSegmentCache =
         LinkedHashMap<DanmakuSegmentCacheKey, ByteArray>(12, 0.75f, true)
-    private const val MAX_SEGMENT_CACHE_COUNT = 12
-    private const val MAX_SEGMENT_CACHE_BYTES = 12L * 1024 * 1024
+    private val danmakuSegmentRequests = OnDemandRequestCache<DanmakuSegmentCacheKey, ByteArray?>(
+        maxEntries = 1,
+        maxAgeMs = 0L,
+    )
+    private const val MAX_SEGMENT_CACHE_COUNT = 8
+    private const val MAX_SEGMENT_CACHE_BYTES = 8L * 1024 * 1024
     private const val MAX_SEGMENT_PARALLELISM = 3
+    private const val DANMAKU_GRPC_RETRY_INTERVAL_MS = 30_000L
     private var danmakuSegmentCacheBytes = 0L
+    private var danmakuSegmentCacheGeneration = 0L
+    @Volatile
+    private var danmakuGrpcRetryAtMs = 0L
+
+    private fun isDanmakuRequestAuthenticated(): Boolean {
+        TokenManager.awaitRestore()
+        return !TokenManager.sessDataCache.isNullOrBlank()
+    }
 
     /** 清除弹幕缓存 */
     fun clearCache() {
         synchronized(danmakuCache) {
             danmakuCache.clear()
             danmakuCacheBytes = 0L
+            danmakuRawCacheGeneration++
         }
         synchronized(danmakuSegmentCache) {
             danmakuSegmentCache.clear()
             danmakuSegmentCacheBytes = 0L
+            danmakuSegmentCacheGeneration++
         }
+        danmakuSegmentRequests.clearCompleted()
+        danmakuGrpcRetryAtMs = 0L
         android.util.Log.d("DanmakuRepo", "Danmaku cache cleared")
     }
 
     /** Evict only a segment whose bytes failed protocol parsing. */
-    fun invalidateDanmakuSegment(cid: Long, segmentIndex: Int) {
+    fun invalidateDanmakuSegment(cid: Long, segmentIndex: Int, requireWeights: Boolean) {
+        danmakuSegmentRequests.invalidateWhere {
+            it.cid == cid && it.segmentIndex == segmentIndex && it.requireWeights == requireWeights
+        }
         synchronized(danmakuSegmentCache) {
-            danmakuSegmentCache.remove(DanmakuSegmentCacheKey(cid, segmentIndex))?.let {
-                danmakuSegmentCacheBytes -= it.size.toLong()
+            listOf(true, false).forEach { authenticated ->
+                danmakuSegmentCache.remove(
+                    DanmakuSegmentCacheKey(cid, segmentIndex, authenticated, requireWeights)
+                )?.let {
+                    danmakuSegmentCacheBytes -= it.size.toLong()
+                }
             }
         }
     }
@@ -109,9 +154,11 @@ object DanmakuContentRepository {
      * 获取 XML 格式弹幕原始数据（旧版 API，后备路径）
      */
     suspend fun getDanmakuRawData(cid: Long): ByteArray? = withContext(Dispatchers.IO) {
+        val cacheKey = DanmakuRawCacheKey(cid = cid, authenticated = isDanmakuRequestAuthenticated())
         // 先检查缓存
-        synchronized(danmakuCache) {
-            danmakuCache[cid]?.let { return@withContext it }
+        val expectedGeneration = synchronized(danmakuCache) {
+            danmakuCache[cacheKey]?.let { return@withContext it }
+            danmakuRawCacheGeneration
         }
 
         try {
@@ -153,23 +200,25 @@ object DanmakuContentRepository {
             }
 
             // 存入缓存（限制条目数与字节数）
-            if (result != null && result.isNotEmpty()) {
+            if (result != null && result.isNotEmpty() && cacheKey.authenticated == !TokenManager.sessDataCache.isNullOrBlank()) {
                 val entrySize = result.size.toLong()
                 if (entrySize <= MAX_DANMAKU_CACHE_BYTES) {
                     synchronized(danmakuCache) {
-                        danmakuCache.remove(cid)?.let { danmakuCacheBytes -= it.size.toLong() }
+                        if (danmakuRawCacheGeneration == expectedGeneration) {
+                            danmakuCache.remove(cacheKey)?.let { danmakuCacheBytes -= it.size.toLong() }
 
-                        val iterator = danmakuCache.entries.iterator()
-                        while (iterator.hasNext() &&
-                            (danmakuCache.size >= MAX_DANMAKU_CACHE_COUNT ||
-                                danmakuCacheBytes + entrySize > MAX_DANMAKU_CACHE_BYTES)
-                        ) {
-                            val eldest = iterator.next()
-                            danmakuCacheBytes -= eldest.value.size.toLong()
-                            iterator.remove()
+                            val iterator = danmakuCache.entries.iterator()
+                            while (iterator.hasNext() &&
+                                (danmakuCache.size >= MAX_DANMAKU_CACHE_COUNT ||
+                                    danmakuCacheBytes + entrySize > MAX_DANMAKU_CACHE_BYTES)
+                            ) {
+                                val eldest = iterator.next()
+                                danmakuCacheBytes -= eldest.value.size.toLong()
+                                iterator.remove()
+                            }
+                            danmakuCache[cacheKey] = result
+                            danmakuCacheBytes += entrySize
                         }
-                        danmakuCache[cid] = result
-                        danmakuCacheBytes += entrySize
                     }
                 }
             }
@@ -188,46 +237,116 @@ object DanmakuContentRepository {
      */
     suspend fun getDanmakuSegment(
         cid: Long,
-        segmentIndex: Int
+        segmentIndex: Int,
+        requireWeights: Boolean = false,
     ): ByteArray? = withContext(Dispatchers.IO) {
         require(segmentIndex >= 1) { "segmentIndex must be one-based" }
-        val cacheKey = DanmakuSegmentCacheKey(cid, segmentIndex)
+        val cacheKey = DanmakuSegmentCacheKey(
+            cid = cid,
+            segmentIndex = segmentIndex,
+            authenticated = isDanmakuRequestAuthenticated(),
+            requireWeights = requireWeights,
+        )
         synchronized(danmakuSegmentCache) {
             danmakuSegmentCache[cacheKey]?.let { return@withContext it }
         }
 
-        val bytes = try {
-            api.getDanmakuSeg(oid = cid, segmentIndex = segmentIndex).bytes()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            android.util.Log.w("DanmakuRepo", "Segment $segmentIndex failed: ${e.message}")
-            return@withContext null
-        }
-        // A successful empty protobuf body is a valid segment with no comments.
-        // Reserve null for fetch failures so playback can retry those segments.
+        danmakuSegmentRequests.getOrLoad(cacheKey) {
+            val expectedGeneration = synchronized(danmakuSegmentCache) {
+                danmakuSegmentCache[cacheKey]?.let { return@getOrLoad it }
+                danmakuSegmentCacheGeneration
+            }
 
-        val entrySize = bytes.size.toLong()
-        if (entrySize <= MAX_SEGMENT_CACHE_BYTES) {
-            synchronized(danmakuSegmentCache) {
-                danmakuSegmentCache.remove(cacheKey)?.let { removed ->
-                    danmakuSegmentCacheBytes -= removed.size.toLong()
+            val payload = try {
+                fetchDanmakuSegment(
+                    cid = cid,
+                    segmentIndex = segmentIndex,
+                    requireWeights = requireWeights,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("DanmakuRepo", "Segment $segmentIndex failed: ${e.message}")
+                return@getOrLoad null
+            }
+            val bytes = payload.bytes
+            // A successful empty protobuf body is a valid segment with no comments.
+            // Reserve null for fetch failures so playback can retry those segments.
+
+            val entrySize = bytes.size.toLong()
+            if (payload.cacheable &&
+                entrySize <= MAX_SEGMENT_CACHE_BYTES &&
+                cacheKey.authenticated == !TokenManager.sessDataCache.isNullOrBlank()
+            ) {
+                synchronized(danmakuSegmentCache) {
+                    if (danmakuSegmentCacheGeneration == expectedGeneration) {
+                        danmakuSegmentCache.remove(cacheKey)?.let { removed ->
+                            danmakuSegmentCacheBytes -= removed.size.toLong()
+                        }
+                        val iterator = danmakuSegmentCache.entries.iterator()
+                        while (
+                            iterator.hasNext() &&
+                            (danmakuSegmentCache.size >= MAX_SEGMENT_CACHE_COUNT ||
+                                danmakuSegmentCacheBytes + entrySize > MAX_SEGMENT_CACHE_BYTES)
+                        ) {
+                            val eldest = iterator.next()
+                            danmakuSegmentCacheBytes -= eldest.value.size.toLong()
+                            iterator.remove()
+                        }
+                        danmakuSegmentCache[cacheKey] = bytes
+                        danmakuSegmentCacheBytes += entrySize
+                    }
                 }
-                val iterator = danmakuSegmentCache.entries.iterator()
-                while (
-                    iterator.hasNext() &&
-                    (danmakuSegmentCache.size >= MAX_SEGMENT_CACHE_COUNT ||
-                        danmakuSegmentCacheBytes + entrySize > MAX_SEGMENT_CACHE_BYTES)
-                ) {
-                    val eldest = iterator.next()
-                    danmakuSegmentCacheBytes -= eldest.value.size.toLong()
-                    iterator.remove()
+            }
+            bytes
+        }
+    }
+
+    /**
+     * gRPC 分段接口返回的 weight 才与智能云屏蔽等级一致；HTTP seg.so 的 weight
+     * 是另一套取值，直接用于过滤会失效。gRPC 不可用时仍回退 HTTP，避免整段弹幕缺失，
+     * 但回退结果不进入持久缓存，下一次播放会重新尝试 gRPC。
+     */
+    private suspend fun fetchDanmakuSegment(
+        cid: Long,
+        segmentIndex: Int,
+        requireWeights: Boolean,
+    ): DanmakuSegmentPayload {
+        if (!requireWeights) {
+            val bytes = api.getDanmakuSeg(oid = cid, segmentIndex = segmentIndex).bytes()
+            return DanmakuSegmentPayload(bytes = bytes, cacheable = true)
+        }
+
+        if (SystemClock.elapsedRealtime() >= danmakuGrpcRetryAtMs) {
+            try {
+                val request = ProtoWire.message(
+                    ProtoWire.int64(2, cid),
+                    ProtoWire.int32(3, 1),
+                    ProtoWire.int64(4, segmentIndex.toLong()),
+                )
+                val bytes = BiliGrpcClient.requestCancellable(
+                    path = DANMAKU_SEGMENT_GRPC_PATH,
+                    message = request,
+                    baseUrl = DANMAKU_GRPC_BASE_URL,
+                )
+                danmakuGrpcRetryAtMs = 0L
+                return DanmakuSegmentPayload(bytes = bytes, cacheable = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Segment-level business errors should not disable gRPC for the whole video.
+                if (e !is BiliGrpcException || e.businessCode == null) {
+                    danmakuGrpcRetryAtMs = SystemClock.elapsedRealtime() + DANMAKU_GRPC_RETRY_INTERVAL_MS
                 }
-                danmakuSegmentCache[cacheKey] = bytes
-                danmakuSegmentCacheBytes += entrySize
+                android.util.Log.w(
+                    "DanmakuRepo",
+                    "gRPC segment $segmentIndex failed, falling back to seg.so: ${e.message}"
+                )
             }
         }
-        bytes
+
+        val bytes = api.getDanmakuSeg(oid = cid, segmentIndex = segmentIndex).bytes()
+        return DanmakuSegmentPayload(bytes = bytes, cacheable = false)
     }
 
     /**
@@ -240,7 +359,8 @@ object DanmakuContentRepository {
     suspend fun getDanmakuSegments(
         cid: Long,
         durationMs: Long,
-        metadataSegmentCount: Int? = null
+        metadataSegmentCount: Int? = null,
+        requireWeights: Boolean = false,
     ): List<ByteArray> = withContext(Dispatchers.IO) {
         val segmentCount = resolveSegmentCount(durationMs, metadataSegmentCount)
 
@@ -253,7 +373,7 @@ object DanmakuContentRepository {
                 async {
                     semaphore.withPermit {
                         try {
-                            getDanmakuSegment(cid, index)?.let { SegmentResult(index, it) }
+                            getDanmakuSegment(cid, index, requireWeights)?.let { SegmentResult(index, it) }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {

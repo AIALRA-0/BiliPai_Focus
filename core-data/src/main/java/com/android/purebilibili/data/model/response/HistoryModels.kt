@@ -1,6 +1,7 @@
 // 文件路径: data/model/response/HistoryModels.kt
 package com.android.purebilibili.data.model.response
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
@@ -51,7 +52,24 @@ data class HistoryData(
     val history: HistoryPage? = null,
     val stat: Stat? = null,
     val progress: Int = -1,
-    val view_at: Long = 0
+    val view_at: Long = 0,
+    val badge: String? = null,
+    val badges: List<VideoContentBadge> = emptyList(),
+    val rights: VideoRights? = null,
+    @SerialName("is_charging_arc")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isChargingArc: Boolean = false,
+    @SerialName("is_upower_exclusive")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusive: Boolean = false,
+    @SerialName("is_upower_exclusive_with_qa")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusiveWithQa: Boolean = false,
+    @SerialName("elec_arc_type")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val elecArcType: Int = 0,
+    @SerialName("charging_pay")
+    val chargingPay: WatchLaterChargingPay? = null,
 ) {
     fun toVideoItem(): VideoItem {
         val rawBusiness = history?.business.orEmpty()
@@ -75,6 +93,13 @@ data class HistoryData(
             duration = duration,
             progress = progress,
             view_at = view_at,
+            rights = rights,
+            isChargingArc = isChargingArc,
+            isUpowerExclusive = isUpowerExclusive,
+            isUpowerExclusiveWithQa = isUpowerExclusiveWithQa,
+            elecArcType = elecArcType,
+            chargingPay = chargingPay,
+            badges = badges + listOfNotNull(badge?.trim()?.takeIf { it.isNotBlank() }?.let(::VideoContentBadge)),
             isVertical = resolveKnownVerticalVideo(
                 isVerticalVideo = false,
                 coverUrl = resolvedCover
@@ -96,7 +121,8 @@ data class HistoryData(
             roomId = if (business == HistoryBusiness.LIVE) (history?.oid ?: 0) else 0,
             cid = history?.cid ?: 0,
             page = history?.page ?: 1,
-            progress = progress
+            progress = progress,
+            playbackStats = stat,
         )
     }
 }
@@ -149,5 +175,6 @@ data class HistoryItem(
     val roomId: Long = 0,         // 直播间 ID
     val cid: Long = 0,            // 历史分P CID
     val page: Int = 1,            // 历史分P号
-    val progress: Int = -1        // 服务端历史进度（秒）
+    val progress: Int = -1,       // 服务端历史进度（秒）
+    val playbackStats: Stat? = null // 历史接口缺少 stat 时保留未知状态
 )

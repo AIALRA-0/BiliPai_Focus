@@ -3,7 +3,7 @@ package com.android.purebilibili.feature.settings
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.components.appElasticPress
 
-
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,9 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Button
@@ -21,7 +19,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -36,13 +33,19 @@ import androidx.compose.ui.unit.dp
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.AppAlertDialog
 import com.android.purebilibili.core.ui.ContainerLevel
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.ui.AppDialogAction
 
 /** Material 3 renderer: native AlertDialog hierarchy and standard action buttons. */
 @Composable
 internal fun Material3AppUpdateDialog(
     state: AppUpdateDialogState,
     actions: AppUpdateDialogActions,
+    contentScrollState: ScrollState,
 ) {
+    val isDownloading = state.downloadState.isActiveDownload()
     AppAlertDialog(
         onDismissRequest = actions.onDismissRequest,
         title = {
@@ -55,12 +58,12 @@ internal fun Material3AppUpdateDialog(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = if (state.showReleaseNotesOnly) "更新日志" else "发现新版本",
+                        text = if (state.showReleaseNotesOnly) stringResource(R.string.w16a_upd_changelog_title) else stringResource(R.string.w16a_upd_available_title),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "版本 ${state.update.latestVersion}",
+                        text = stringResource(R.string.w16a_upd_ver_fmt, state.update.latestVersion),
                         style = MaterialTheme.typography.bodyMedium,
                         color = AppContentColors.secondaryText(),
                         maxLines = 1,
@@ -73,19 +76,20 @@ internal fun Material3AppUpdateDialog(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
-                        contentDescription = "关闭",
+                        contentDescription = localizedString(R.string.w15_off, "关闭"),
                     )
                 }
             }
         },
         text = {
-            Material3UpdateContent(state = state, actions = actions)
+            Material3UpdateContent(state = state, actions = actions, scrollState = contentScrollState)
         },
         confirmButton = {
-            if (!state.showReleaseNotesOnly) {
-                Button(
+            if (state.showPrimaryAction) {
+                AppDialogAction(
                     onClick = actions.onPrimaryAction,
-                    enabled = !state.downloadState.isActiveDownload(), modifier = Modifier.appElasticPress(enabled = !state.downloadState.isActiveDownload()),
+                    enabled = !isDownloading,
+                    modifier = Modifier.appElasticPress(enabled = !isDownloading),
                 ) {
                     Text(
                         text = appUpdatePrimaryLabel(state.downloadState, state.hasAsset),
@@ -95,12 +99,12 @@ internal fun Material3AppUpdateDialog(
                 }
             }
         },
-        dismissButton = if (state.showReleaseNotesOnly) {
+        dismissButton = if (!state.showSecondaryAction) {
             null
         } else {
             {
                 TextButton(
-                    onClick = if (state.downloadState.isActiveDownload()) {
+                    onClick = if (isDownloading) {
                         actions.onCancelDownload
                     } else {
                         actions.onDismissRequest
@@ -108,7 +112,7 @@ internal fun Material3AppUpdateDialog(
                     modifier = Modifier.appElasticPress(),
                 ) {
                     Text(
-                        text = if (state.downloadState.isActiveDownload()) "取消下载" else "稍后",
+                        text = if (isDownloading) stringResource(R.string.w16a_upd_cancel_dl) else stringResource(R.string.w10v_later),
                         maxLines = 1,
                         softWrap = false,
                     )
@@ -123,6 +127,7 @@ internal fun Material3AppUpdateDialog(
 private fun Material3UpdateContent(
     state: AppUpdateDialogState,
     actions: AppUpdateDialogActions,
+    scrollState: ScrollState,
     modifier: Modifier = Modifier,
 ) {
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
@@ -144,16 +149,16 @@ private fun Material3UpdateContent(
                 // 容器高度受限时让出空间给下载渠道按钮，日志自身滚动。
                 .weight(1f, fill = false)
                 .heightIn(max = contentMaxHeightDp.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Material3VersionCard(state = state)
-            if (!state.showReleaseNotesOnly && state.downloadState.status != AppUpdateDownloadStatus.IDLE) {
+            if (state.downloadState.status != AppUpdateDownloadStatus.IDLE) {
                 Material3DownloadStatus(state = state.downloadState)
             }
+            Material3VersionCard(state = state)
             Material3ReleaseNotes(releaseNotes = state.update.releaseNotes)
         }
-        Material3DownloadChannels(actions = actions)
+        AppUpdateDownloadChannels(state = state, actions = actions)
     }
 }
 
@@ -176,12 +181,12 @@ private fun Material3VersionCard(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Material3VersionValue(
-                    label = "当前版本",
+                    label = localizedString(R.string.w16a_upd_cur_ver, "当前版本"),
                     value = state.update.currentVersion,
                     modifier = Modifier.weight(1f),
                 )
                 Material3VersionValue(
-                    label = "更新至",
+                    label = localizedString(R.string.w16a_upd_target_ver, "更新至"),
                     value = state.update.latestVersion,
                     emphasized = true,
                     modifier = Modifier.weight(1f),
@@ -189,7 +194,7 @@ private fun Material3VersionCard(
             }
             state.preferredAssetName?.takeUnless { state.showReleaseNotesOnly }?.let { assetName ->
                 Text(
-                    text = "安装包  $assetName",
+                    text = stringResource(R.string.w16a_upd_asset_fmt, assetName),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppContentColors.secondaryText(),
                     maxLines = 1,
@@ -254,15 +259,15 @@ private fun Material3DownloadStatus(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 } else {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    com.android.purebilibili.core.ui.components.AppLinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
             }
             if (state.status == AppUpdateDownloadStatus.COMPLETED) {
                 Text(
                     text = if (state.checksumProvided) {
-                        "SHA-256 完整性校验已通过"
+                        stringResource(R.string.w16a_upd_sha_ok)
                     } else {
-                        "此 Release 未提供 SHA-256 校验信息"
+                        stringResource(R.string.w16a_upd_no_sha_info)
                     },
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -278,7 +283,7 @@ private fun Material3ReleaseNotes(
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            text = "本次更新",
+            text = localizedString(R.string.about_current_release_title, "本次更新"),
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
         )
@@ -311,45 +316,6 @@ private fun Material3ReleaseNotes(
                     style = MaterialTheme.typography.bodyMedium,
                     color = AppContentColors.secondaryText(),
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun Material3DownloadChannels(
-    actions: AppUpdateDialogActions,
-    modifier: Modifier = Modifier,
-) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = "其他下载渠道",
-            style = MaterialTheme.typography.labelLarge,
-            color = AppContentColors.secondaryText(),
-        )
-        Row(
-            modifier = Modifier
-                .align(Alignment.CenterHorizontally)
-                .widthIn(max = 320.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedButton(
-                onClick = actions.onOpenRelease,
-                modifier = Modifier
-                    .weight(1f)
-                    .sizeIn(minHeight = 48.dp)
-                    .appElasticPress(),
-            ) {
-                Text("正式版下载", maxLines = 1, softWrap = false)
-            }
-            OutlinedButton(
-                onClick = actions.onOpenTestRelease,
-                modifier = Modifier
-                    .weight(1f)
-                    .sizeIn(minHeight = 48.dp)
-                    .appElasticPress(),
-            ) {
-                Text("测试版下载", maxLines = 1, softWrap = false)
             }
         }
     }

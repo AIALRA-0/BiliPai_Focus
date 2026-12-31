@@ -48,10 +48,14 @@ import top.yukonga.miuix.kmp.anim.folmeSpring
 import com.android.purebilibili.core.ui.motion.folmeExpandEnterTransition
 import com.android.purebilibili.core.ui.motion.folmeExpandExitTransition
 import top.yukonga.miuix.kmp.basic.BasicComponent
+import com.android.purebilibili.core.ui.toCachedImageVector
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.ArrowRight
+import top.yukonga.miuix.kmp.icon.symbol.Next
+import top.yukonga.miuix.kmp.symbol.SymbolWeights
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.basic.Text as MiuixText
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 /**
  * AI Video Summary Card — adaptive native card (M3 Card / Miuix Card).
@@ -67,8 +71,9 @@ fun AiSummaryCard(
     if (!hasAiSummaryContent(aiSummary)) return
 
     val modelResult = requireNotNull(aiSummary?.modelResult)
-    val collapsedPreview = remember(modelResult.summary, modelResult.outline) {
-        modelResult.summary.takeIf { it.isNotBlank() } ?: "查看分段总结和时间点"
+    val summaryFallback = stringResource(R.string.w10v_ai_summary_fallback)
+    val collapsedPreview = remember(modelResult.summary, modelResult.outline, summaryFallback) {
+        modelResult.summary.takeIf { it.isNotBlank() } ?: summaryFallback
     }
     var expanded by remember { mutableStateOf(defaultExpanded) }
     val useMiuix = LocalAppUiStyle.current == AppUiStyle.MIUIX
@@ -101,16 +106,11 @@ fun AiSummaryCard(
                 LeadingIconBadge(
                     containerColor = AppContentColors.accent().copy(alpha = 0.12f),
                 ) {
-                    AppIcon(
-                        imageVector = Icons.Filled.AutoAwesome,
-                        contentDescription = null,
-                        tint = AppContentColors.accent(),
-                        modifier = Modifier.size(18.dp),
-                    )
+                    com.android.purebilibili.core.ui.ClientAiSummaryIcon(Modifier.size(18.dp))
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     AppText(
-                        text = "AI 总结",
+                        text = stringResource(R.string.w10v_ai_summary),
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = AppContentColors.primaryText(),
                     )
@@ -125,7 +125,7 @@ fun AiSummaryCard(
                 }
                 AppIcon(
                     imageVector = if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
-                    contentDescription = if (expanded) "收起" else "展开",
+                    contentDescription = stringResource(if (expanded) R.string.w10v_collapse else R.string.w10v_expand),
                     tint = AppContentColors.secondaryText(),
                     modifier = Modifier.size(20.dp),
                 )
@@ -181,13 +181,9 @@ fun AiSummaryCard(
                         onClick = onCreateNoteDraftClick,
                         modifier = Modifier.align(Alignment.End),
                     ) {
-                        AppIcon(
-                            imageVector = Icons.Filled.AutoAwesome,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
+                        com.android.purebilibili.core.ui.ClientAiSummaryIcon(Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        AppText("生成笔记草稿")
+                        AppText(stringResource(R.string.w10v_gen_note_draft))
                     }
                 }
             }
@@ -209,24 +205,20 @@ private fun MiuixAiSummaryHeader(
     )
     // BasicComponent supplies Miuix's native row layout, touch target and indication.
     // Body content stays outside its clickable area so timestamps do not collapse it.
+    val expandedStateDesc = stringResource(if (expanded) R.string.w10v_expanded_state else R.string.w10v_collapsed_state)
     BasicComponent(
-        modifier = modifier.semantics { stateDescription = if (expanded) "已展开" else "已收起" },
+        modifier = modifier.semantics { stateDescription = expandedStateDesc },
         onClick = onToggle,
-        onClickLabel = if (expanded) "收起 AI 总结" else "展开 AI 总结",
+        onClickLabel = stringResource(if (expanded) R.string.w10v_collapse_ai_summary else R.string.w10v_expand_ai_summary),
         role = Role.Button,
         startAction = {
             LeadingIconBadge(containerColor = AppSurfaceTokens.primary().copy(alpha = 0.12f)) {
-                AppIcon(
-                    imageVector = Icons.Filled.AutoAwesome,
-                    contentDescription = null,
-                    tint = AppSurfaceTokens.primary(),
-                    modifier = Modifier.size(18.dp)
-                )
+                com.android.purebilibili.core.ui.ClientAiSummaryIcon(Modifier.size(18.dp))
             }
         },
         endActions = {
             AppIcon(
-                imageVector = MiuixIcons.Basic.ArrowRight,
+                imageVector = MiuixIcons.Symbol.Next.toCachedImageVector(SymbolWeights.Light),
                 contentDescription = null,
                 tint = AppSurfaceTokens.onSurfaceVariantActions(),
                 modifier = Modifier
@@ -236,7 +228,7 @@ private fun MiuixAiSummaryHeader(
         }
     ) {
         MiuixText(
-            text = "AI 总结",
+            text = stringResource(R.string.w10v_ai_summary),
             style = MiuixTheme.textStyles.headline1,
             fontWeight = FontWeight.Medium,
             color = AppSurfaceTokens.onSurface()

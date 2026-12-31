@@ -134,6 +134,39 @@ class VideoDetailSystemBarsPolicyTest {
     }
 
     @Test
+    fun visibilityPolicy_globalHideStatusBar_hidesStatusBarOutsideFullscreenButNotInPip() {
+        val inlinePolicy = resolveVideoDetailSystemBarsVisibilityPolicy(
+            isFullscreenMode = false,
+            hideVideoPageStatusBar = false,
+            isInPipMode = false,
+            isScreenActive = true,
+            hideGlobalStatusBar = true,
+        )
+        assertEquals(true, inlinePolicy.hideStatusBars)
+        assertEquals(false, inlinePolicy.hideNavigationBars)
+
+        val pipPolicy = resolveVideoDetailSystemBarsVisibilityPolicy(
+            isFullscreenMode = false,
+            hideVideoPageStatusBar = false,
+            isInPipMode = true,
+            isScreenActive = true,
+            hideGlobalStatusBar = true,
+        )
+        assertEquals(false, pipPolicy.hideStatusBars)
+    }
+
+    @Test
+    fun portraitMediaHasNoTopInsetWhenStatusBarIsHidden() {
+        assertEquals(
+            0f,
+            resolveVideoDetailPortraitPlayerTopInsetDp(
+                stableStatusBarHeightDp = 42f,
+                hideStatusBars = true,
+            )
+        )
+    }
+
+    @Test
     fun applySpec_ordinaryHiddenStatusBarOnlyHidesStatusBars() {
         val spec = resolveVideoDetailSystemBarsApplySpec(
             visibilityPolicy = VideoDetailSystemBarsVisibilityPolicy(
@@ -198,6 +231,30 @@ class VideoDetailSystemBarsPolicyTest {
         assertEquals(0x12345678, spec.navigationBarColor)
         assertEquals(true, spec.lightStatusBars)
         assertEquals(true, spec.lightNavigationBars)
+    }
+
+    @Test
+    fun applySpec_tabletPlayerBackdropMakesOnlyTheStatusBarTransparent() {
+        val background = 0x12345678
+        val spec = resolveVideoDetailSystemBarsApplySpec(
+            visibilityPolicy = VideoDetailSystemBarsVisibilityPolicy(
+                hideStatusBars = false,
+                hideNavigationBars = false,
+            ),
+            useTabletLayout = true,
+            isLightBackground = true,
+            backgroundColor = background,
+            transparentColor = 0,
+            blackColor = 0xFF000000.toInt(),
+            transientBarsBehavior = 2,
+            useTabletPlayerStatusBarBackdrop = true,
+        )
+
+        assertEquals(VideoDetailHiddenSystemBars.NONE, spec.hiddenBars)
+        assertEquals(0, spec.statusBarColor)
+        assertEquals(background, spec.navigationBarColor)
+        assertFalse(spec.lightStatusBars)
+        assertTrue(spec.lightNavigationBars)
     }
 
     @Test
@@ -268,31 +325,11 @@ class VideoDetailSystemBarsPolicyTest {
 
     @Test
     fun portraitPlayerTopInset_alwaysReservesStatusBarWhenBarsVisible() {
-        // 详情页内联播放器始终沉浸：开关只切换背景条样式（实时模糊 / 纯黑），
-        // 不再决定是否预留状态栏高度。
-        assertEquals(
-            0f,
-            resolveVideoDetailPortraitPlayerTopInsetDp(
-                stableStatusBarHeightDp = 24f,
-                hideStatusBars = true,
-                immersiveStatusBarBackdropEnabled = false,
-            )
-        )
         assertEquals(
             24f,
             resolveVideoDetailPortraitPlayerTopInsetDp(
                 stableStatusBarHeightDp = 24f,
                 hideStatusBars = false,
-                immersiveStatusBarBackdropEnabled = false,
-            )
-        )
-        assertEquals(
-            24f,
-            resolveVideoDetailPortraitPlayerTopInsetDp(
-                stableStatusBarHeightDp = 24f,
-                hideStatusBars = false,
-                immersiveStatusBarBackdropEnabled = true,
-                isSharedCardTransition = true,
             )
         )
     }
@@ -324,11 +361,19 @@ class VideoDetailSystemBarsPolicyTest {
     }
 
     @Test
-    fun restorePolicy_restoresSystemBarsAsSoonAsExitTransitionStarts() {
+    fun restorePolicy_waitsForCommittedPredictiveReturn() {
+        assertFalse(
+            shouldRestoreSystemBarsDuringVideoDetailExitTransition(
+                isExitTransitionInProgress = true,
+                isActuallyLeaving = false,
+                isCommittedCardReturn = false,
+            )
+        )
         assertTrue(
             shouldRestoreSystemBarsDuringVideoDetailExitTransition(
                 isExitTransitionInProgress = true,
-                isActuallyLeaving = false
+                isActuallyLeaving = false,
+                isCommittedCardReturn = true,
             )
         )
     }

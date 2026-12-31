@@ -1,25 +1,35 @@
 package com.android.purebilibili.feature.video.player
 
 import android.content.Context
-import android.widget.Toast
+import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.android.purebilibili.core.store.ContentDisplayPreferences
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.feature.video.screen.findActivity
 import java.util.WeakHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import com.android.purebilibili.R
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 internal class PlayerBackgroundPlaybackSession {
     private val mutableSelection = MutableStateFlow<Boolean?>(null)
@@ -36,7 +46,7 @@ internal class PlayerBackgroundPlaybackSession {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            Toast.makeText(context, "后台播放已临时调整，默认值保存失败，请稍后重试", Toast.LENGTH_SHORT).show()
+            AppStatusPillBus.showOrToast(context, context.getString(R.string.w10b_bg_playback_save_err))
         }
     }
 }
@@ -44,6 +54,15 @@ internal class PlayerBackgroundPlaybackSession {
 /** 按播放器与内容隔离；后端同步读取同一份状态，不依赖菜单是否仍在组合中。 */
 internal object PlayerBackgroundPlaybackSessions {
     private val owners = WeakHashMap<Any, LinkedHashMap<String, PlayerBackgroundPlaybackSession>>()
+    private val timerPauseVersions = WeakHashMap<ExoPlayer, Long>()
+
+    fun timerPauseVersion(player: ExoPlayer): Long = timerPauseVersions[player] ?: 0L
+
+    fun pauseForSleepTimer(player: ExoPlayer) {
+        timerPauseVersions[player] = timerPauseVersion(player) + 1
+        // An already background-paused player emits no second playWhenReady event.
+        player.pause()
+    }
 
     @Synchronized
     fun forContent(owner: Any, key: String): PlayerBackgroundPlaybackSession {
@@ -71,50 +90,119 @@ internal fun rememberPlayerBackgroundPlaybackSession(owner: Any?, key: String): 
         if (owner == null) PlayerBackgroundPlaybackSession() else PlayerBackgroundPlaybackSessions.forContent(owner, key)
     }
 
-/** 独立番剧播放器的生命周期规则：不允许后台时暂停，返回前台再恢复；画中画保持原路径。 */
+/** 番剧与离线视频在后台按播放偏好暂停，长期闲置时释放解码资源，画中画继续使用当前播放器。 */
 @Composable
-internal fun PlayerBackgroundPlaybackLifecycleEffect(player: ExoPlayer, key: String, isInPipMode: Boolean) {
+internal fun PlayerBackgroundPlaybackLifecycleEffect(
+    player: ExoPlayer,
+    key: String,
+    isInPipMode: Boolean,
+    sleepDeadlineMs: () -> Long?,
+) {
     val context = LocalContext.current
     val activity = context.findActivity()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    val latestKey by rememberUpdatedState(key)
     val latestPip by rememberUpdatedState(isInPipMode)
-    DisposableEffect(player, key, lifecycleOwner, activity) {
-        var resumeOnForeground = false
-        var applyingPause = false
-        fun pauseIfNeeded() {
-            val inPip = latestPip || activity?.isInPictureInPictureMode == true
-            val enabled = PlayerBackgroundPlaybackSessions.effective(
-                player, key, SettingsManager.getBackgroundPlaybackEnabledSync(context),
-            )
-            if (!inPip && !enabled) {
-                resumeOnForeground = resumeOnForeground ||
-                    (player.playWhenReady && player.playbackState != androidx.media3.common.Player.STATE_ENDED)
-                applyingPause = true
-                try { player.pause() } finally { applyingPause = false }
+    val latestSleepDeadline by rememberUpdatedState(sleepDeadlineMs)
+    DisposableEffect(player, lifecycleOwner, activity, context) {
+        var savedBackgroundPlaybackEnabled: Boolean? = null
+        var resumeItem: MediaItem? = null
+        var timerVersionAtPause = 0L
+        var pauseRequestedByLifecycle = false
+        var releaseJob: Job? = null
+        var releasedItem: MediaItem? = null
+
+        fun isStopped() = !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        fun isInPip() = latestPip || activity?.isInPictureInPictureMode == true
+        fun canRelease() = isStopped() && !isInPip() && !player.playWhenReady &&
+            player.currentMediaItem != null && player.playbackState != Player.STATE_IDLE
+
+        fun prepareReleasedItem() {
+            val item = releasedItem ?: return
+            releasedItem = null
+            if (player.currentMediaItem == item && player.playbackState == Player.STATE_IDLE) {
+                player.prepare()
             }
         }
-        val playerListener = object : androidx.media3.common.Player.Listener {
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (!playWhenReady && !applyingPause && reason == androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
-                    resumeOnForeground = false
+
+        fun updateBackgroundPlayback() {
+            if (!isStopped()) return
+            val enabled = PlayerBackgroundPlaybackSessions.selection(player, latestKey)
+                ?: savedBackgroundPlaybackEnabled
+            if (isInPip() || (player.playWhenReady && enabled != false)) {
+                releaseJob?.cancel()
+                if (player.playWhenReady) prepareReleasedItem()
+                return
+            }
+            if (player.playWhenReady) {
+                if (player.playbackState != Player.STATE_ENDED) {
+                    resumeItem = player.currentMediaItem
+                    timerVersionAtPause = PlayerBackgroundPlaybackSessions.timerPauseVersion(player)
                 }
-                if (playWhenReady && !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) pauseIfNeeded()
+                pauseRequestedByLifecycle = true
+                player.pause()
+            }
+            if (canRelease() && releaseJob?.isActive != true) {
+                releaseJob = scope.launch {
+                    delay(SHORT_BACKGROUND_LIGHT_MODE_MS)
+                    if (canRelease()) {
+                        releasedItem = player.currentMediaItem
+                        // MediaItem 和当前进度留在播放器中，回到前台可重新准备。
+                        player.stop()
+                    }
+                }
+            }
+        }
+
+        val playerListener = object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady) {
+                    if (pauseRequestedByLifecycle) {
+                        pauseRequestedByLifecycle = false
+                        return
+                    }
+                    resumeItem = null
+                }
+                updateBackgroundPlayback()
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                updateBackgroundPlayback()
             }
         }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> pauseIfNeeded()
-                Lifecycle.Event.ON_START -> if (resumeOnForeground) {
-                    resumeOnForeground = false
-                    player.play()
+                Lifecycle.Event.ON_STOP -> updateBackgroundPlayback()
+                Lifecycle.Event.ON_START -> {
+                    releaseJob?.cancel()
+                    prepareReleasedItem()
+                    val shouldResume = resumeItem != null && resumeItem == player.currentMediaItem
+                    resumeItem = null
+                    val sleepDue = latestSleepDeadline()?.let { it <= SystemClock.elapsedRealtime() } == true
+                    if (shouldResume && !sleepDue &&
+                        player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+                        timerVersionAtPause == PlayerBackgroundPlaybackSessions.timerPauseVersion(player)
+                    ) {
+                        player.play()
+                    }
                 }
                 else -> Unit
             }
         }
         player.addListener(playerListener)
-        if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) pauseIfNeeded()
         lifecycleOwner.lifecycle.addObserver(observer)
+        val settingsJob = scope.launch {
+            combine(SettingsManager.effectiveBackgroundPlayback(context), snapshotFlow { latestPip to latestKey }) { enabled, _ ->
+                enabled
+            }.collect { enabled ->
+                savedBackgroundPlaybackEnabled = enabled
+                updateBackgroundPlayback()
+            }
+        }
         onDispose {
+            settingsJob.cancel()
+            releaseJob?.cancel()
             lifecycleOwner.lifecycle.removeObserver(observer)
             player.removeListener(playerListener)
         }

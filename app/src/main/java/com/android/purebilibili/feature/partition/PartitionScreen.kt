@@ -1,9 +1,12 @@
 // 文件路径: feature/partition/PartitionScreen.kt
 package com.android.purebilibili.feature.partition
 
+import com.android.purebilibili.core.ui.liquidglass.primitives.GlassCapsuleShape
+import com.android.purebilibili.app.StatusBarScrollToTopHandler
 import com.android.purebilibili.feature.home.collectAsHomeFeedState
 
 import com.android.purebilibili.core.ui.AppContentColors
+import com.android.purebilibili.core.ui.AppInteractionColors
 import com.android.purebilibili.core.ui.LocalGlobalWallpaperBackdropVisible
 import com.android.purebilibili.core.ui.wallpaper.LocalGlobalWallpaperBackdropSource
 import com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource
@@ -17,11 +20,23 @@ import com.android.purebilibili.core.util.HapticType
 import com.android.purebilibili.core.util.rememberHapticFeedback
 import com.android.purebilibili.feature.home.components.LiquidDockHapticPolicy
 import com.android.purebilibili.core.util.animateScrollToTop
+import com.android.purebilibili.core.store.navigation.PhoneDockPlacement
+import com.android.purebilibili.core.ui.components.AppDropdownMenu
+import com.android.purebilibili.core.ui.components.AppDropdownMenuItem
+import com.android.purebilibili.core.ui.components.AppGlassMenu
+import com.android.purebilibili.core.ui.components.AppGlassMenuAnchor
+import com.android.purebilibili.core.ui.components.AppSurface
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import com.android.purebilibili.core.ui.rememberAppCheckCircleIcon
+import com.android.purebilibili.core.ui.rememberAppChevronDownIcon
+import com.android.purebilibili.feature.home.components.LocalVerticalPhoneDockSpace
+import com.android.purebilibili.feature.home.components.VerticalPhoneDockEdgePadding
+import com.android.purebilibili.feature.home.components.verticalPhoneDockProtectedEdges
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.theme.LocalAppUiStyle
 
-import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.background
@@ -35,13 +50,12 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.core.EaseOut
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.material.icons.Icons
@@ -93,7 +107,10 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -101,8 +118,6 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.util.fastCoerceIn
-import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
@@ -117,14 +132,11 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
 import com.android.purebilibili.feature.home.components.miuix.DampedDragTrackingMode
 import com.android.purebilibili.core.ui.AdaptivePullToRefreshBox
 import com.android.purebilibili.core.ui.ImmersiveAppScaffold as AppScaffold
 import com.android.purebilibili.core.ui.AppTopBar
 import com.android.purebilibili.core.ui.AppShapes
-import com.android.purebilibili.core.ui.motion.AppMotionTokens
 import com.android.purebilibili.core.ui.AppSemanticIconFamily
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.ContainerLevel
@@ -132,6 +144,7 @@ import com.android.purebilibili.core.ui.AdaptiveLoadingIndicator
 import com.android.purebilibili.core.ui.skeleton.ContentMediaListSkeleton
 import com.android.purebilibili.core.util.resolveReplaceRefreshPage
 import com.android.purebilibili.core.ui.LocalSharedTransitionEnabled
+import com.android.purebilibili.core.ui.transition.LocalSystemVideoCardCaptureEnabled
 import com.android.purebilibili.core.ui.globalWallpaperAwareBackground
 import com.android.purebilibili.core.util.responsiveContentWidth
 import com.android.purebilibili.core.ui.rememberAppBackIcon
@@ -141,18 +154,30 @@ import com.android.purebilibili.core.store.BottomBarLiquidGlassPreset
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.ui.rememberAppChromeLiquidGlassEnabled
 import com.android.purebilibili.core.ui.rememberAppTopChromePolicy
+import com.android.purebilibili.core.ui.LocalComponentMotionEnabled
+import com.android.purebilibili.core.ui.rememberDecorativeAnimationGate
 import com.android.purebilibili.core.ui.transition.LocalVideoCardSharedElementSourceRoute
 import com.android.purebilibili.data.model.response.BangumiType
 import com.android.purebilibili.data.model.response.VideoItem
 import com.android.purebilibili.data.repository.VideoRepository
 import com.android.purebilibili.feature.common.resolveIndexedVideoLazyKey
+import com.android.purebilibili.feature.home.components.cards.HORIZONTAL_VIDEO_CARD_COVER_ASPECT_RATIO
 import com.android.purebilibili.feature.home.components.cards.HomeStyleSingleColumnVideoCard
+import com.android.purebilibili.feature.home.components.cards.resolvePlainHorizontalVideoCoverWidthDp
 import com.android.purebilibili.feature.home.components.biliPaiFloatingDockCaptureSurface
 import com.android.purebilibili.feature.home.components.biliPaiFloatingDockShell
+import com.android.purebilibili.feature.home.components.drawHomeIndicatorSurface
 import com.android.purebilibili.feature.home.components.resolveAndroidNativeBottomBarTuning
 import com.android.purebilibili.feature.home.components.resolveAndroidNativeFloatingBottomBarContainerColor
 import com.android.purebilibili.feature.home.components.BottomBarIndicatorLayerTransform
 import com.android.purebilibili.feature.home.components.FloatingBottomBarGeometryMode
+import com.android.purebilibili.feature.home.components.DOCK_SHELL_ELASTIC_GAIN
+import com.android.purebilibili.feature.home.components.DockDragEdgeScrollSpeed
+import com.android.purebilibili.feature.home.components.resolveCompactDockPressBloomDp
+import com.android.purebilibili.feature.home.components.resolveDockDragEdgeScrollFraction
+import com.android.purebilibili.feature.home.components.resolveDockDragTranslationPx
+import com.android.purebilibili.feature.home.components.resolveVerticalDockShellStretchScale
+import com.android.purebilibili.feature.home.components.shouldUseBottomBarCombinedIndicatorBackdrop
 import com.android.purebilibili.feature.home.components.resolveFloatingDockIndicatorHeightDp
 import com.android.purebilibili.feature.home.components.resolveFloatingDockIndicatorGeometry
 import com.android.purebilibili.feature.home.components.resolveFloatingDockIndicatorCornerRadiusDp
@@ -173,7 +198,6 @@ import com.android.purebilibili.feature.home.components.resolveBottomBarIndicato
 import com.android.purebilibili.feature.home.components.resolveBottomBarLiquidGlassHighlightAlpha
 import com.android.purebilibili.feature.home.components.resolveBottomBarRefractionMotionProfile
 import com.android.purebilibili.feature.home.components.resolveSharedBottomBarCapsuleShape
-import com.android.purebilibili.feature.home.components.rememberBottomBarIndicatorLayerScaleTransform
 import com.android.purebilibili.feature.home.components.normalizeTopTabLabelMode
 import com.android.purebilibili.feature.home.components.resolveSegmentedControlMotionProgress
 import com.android.purebilibili.feature.home.components.resolveSegmentedControlMotionSpec
@@ -191,6 +215,7 @@ import dev.chrisbanes.haze.hazeSource
 import com.android.purebilibili.core.ui.blur.unifiedBlur
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -199,14 +224,21 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 /**
  *  分区数据类
  */
 data class PartitionCategory(
     val id: Int,
-    val name: String
+    val name: String,
+    @androidx.annotation.StringRes val nameRes: Int? = null,
 )
+
+@Composable
+internal fun PartitionCategory.localizedName(): String =
+    nameRes?.let { stringResource(it) } ?: name
 
 /**
  *  所有分区列表 (参考官方 Bilibili API)
@@ -215,42 +247,42 @@ data class PartitionCategory(
  */
 val allPartitions = listOf(
     // === 视频分区（支持 newlist API）===
-    PartitionCategory(1, "动画"),
-    PartitionCategory(13, "番剧"),      // 特殊分区
-    PartitionCategory(167, "国创"),     // 特殊分区
-    PartitionCategory(3, "音乐"),
-    PartitionCategory(129, "舞蹈"),
-    PartitionCategory(4, "游戏"),
-    PartitionCategory(36, "知识"),
-    PartitionCategory(188, "科技"),
-    PartitionCategory(234, "运动"),
-    PartitionCategory(223, "汽车"),
-    PartitionCategory(160, "生活"),
-    PartitionCategory(211, "美食"),
-    PartitionCategory(217, "动物圈"),
-    PartitionCategory(119, "鬼畜"),
-    PartitionCategory(155, "时尚"),
-    PartitionCategory(202, "资讯"),
-    PartitionCategory(5, "娱乐"),
+    PartitionCategory(1, "动画", R.string.w10v_part_anime),
+    PartitionCategory(13, "番剧", R.string.w10v_part_bangumi),      // 特殊分区
+    PartitionCategory(167, "国创", R.string.w10v_part_guochuang),     // 特殊分区
+    PartitionCategory(3, "音乐", R.string.w10v_part_music),
+    PartitionCategory(129, "舞蹈", R.string.w10v_part_dance),
+    PartitionCategory(4, "游戏", R.string.w10v_part_game),
+    PartitionCategory(36, "知识", R.string.w10v_part_knowledge),
+    PartitionCategory(188, "科技", R.string.w10v_part_tech),
+    PartitionCategory(234, "运动", R.string.w10v_part_sports),
+    PartitionCategory(223, "汽车", R.string.w10v_part_car),
+    PartitionCategory(160, "生活", R.string.w10v_part_life),
+    PartitionCategory(211, "美食", R.string.w10v_part_food),
+    PartitionCategory(217, "动物圈", R.string.w10v_part_animal),
+    PartitionCategory(119, "鬼畜", R.string.w10v_part_kichiku),
+    PartitionCategory(155, "时尚", R.string.w10v_part_fashion),
+    PartitionCategory(202, "资讯", R.string.w10v_part_info),
+    PartitionCategory(5, "娱乐", R.string.w10v_part_ent),
     // === 特殊分区（番剧/电影等使用不同 API）===
-    PartitionCategory(23, "电影"),      // 特殊分区
-    PartitionCategory(11, "电视剧"),    // 特殊分区
-    PartitionCategory(177, "纪录片"),   // 特殊分区
-    PartitionCategory(181, "影视")      // 特殊分区
+    PartitionCategory(23, "电影", R.string.w10v_part_movie),      // 特殊分区
+    PartitionCategory(11, "电视剧", R.string.w10v_part_tv),    // 特殊分区
+    PartitionCategory(177, "纪录片", R.string.w10v_part_doc),   // 特殊分区
+    PartitionCategory(181, "影视", R.string.w10v_part_cinephile)      // 特殊分区
 )
 
 internal val partitionTabs = listOf(
-    PartitionCategory(0, "全站"), PartitionCategory(13, "番剧"),
-    PartitionCategory(167, "国创"), PartitionCategory(1, "动画"),
-    PartitionCategory(3, "音乐"), PartitionCategory(129, "舞蹈"),
-    PartitionCategory(4, "游戏"), PartitionCategory(36, "知识"),
-    PartitionCategory(188, "科技"), PartitionCategory(234, "运动"),
-    PartitionCategory(223, "汽车"), PartitionCategory(211, "美食"),
-    PartitionCategory(217, "动物"), PartitionCategory(119, "鬼畜"),
-    PartitionCategory(155, "时尚"), PartitionCategory(5, "娱乐"),
-    PartitionCategory(181, "影视"), PartitionCategory(177, "记录"),
-    PartitionCategory(23, "电影"), PartitionCategory(11, "剧集"),
-    PartitionCategory(-7, "综艺"),
+    PartitionCategory(0, "全站", R.string.w10v_part_all), PartitionCategory(13, "番剧", R.string.w10v_part_bangumi),
+    PartitionCategory(167, "国创", R.string.w10v_part_guochuang), PartitionCategory(1, "动画", R.string.w10v_part_anime),
+    PartitionCategory(3, "音乐", R.string.w10v_part_music), PartitionCategory(129, "舞蹈", R.string.w10v_part_dance),
+    PartitionCategory(4, "游戏", R.string.w10v_part_game), PartitionCategory(36, "知识", R.string.w10v_part_knowledge),
+    PartitionCategory(188, "科技", R.string.w10v_part_tech), PartitionCategory(234, "运动", R.string.w10v_part_sports),
+    PartitionCategory(223, "汽车", R.string.w10v_part_car), PartitionCategory(211, "美食", R.string.w10v_part_food),
+    PartitionCategory(217, "动物", R.string.w10v_part_animal_short), PartitionCategory(119, "鬼畜", R.string.w10v_part_kichiku),
+    PartitionCategory(155, "时尚", R.string.w10v_part_fashion), PartitionCategory(5, "娱乐", R.string.w10v_part_ent),
+    PartitionCategory(181, "影视", R.string.w10v_part_cinephile), PartitionCategory(177, "记录", R.string.w10v_part_doc_short),
+    PartitionCategory(23, "电影", R.string.w10v_part_movie), PartitionCategory(11, "剧集", R.string.w10v_part_tv_short),
+    PartitionCategory(-7, "综艺", R.string.w10v_part_variety),
 )
 
 private val PartitionSideRailItemHeight = 48.dp
@@ -329,6 +361,7 @@ internal fun resolvePartitionSideRailIndicatorHorizontalPadding(
     )
 }
 
+@androidx.compose.runtime.Immutable
 data class PartitionFeedUiState(
     val selectedPartition: PartitionCategory = partitionTabs.first(),
     val videos: List<VideoItem> = emptyList(),
@@ -337,6 +370,8 @@ data class PartitionFeedUiState(
     val error: String? = null
 )
 
+private const val PARTITION_RANKING_CACHE_MAX_ENTRIES = 6
+
 class PartitionFeedViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(PartitionFeedUiState())
     val uiState = _uiState.asStateFlow()
@@ -344,10 +379,43 @@ class PartitionFeedViewModel : ViewModel() {
     private var currentPage = 1
     private var hasMore = true
     private var requestGeneration = 0
-    private val rankingCache = mutableMapOf<Int, PartitionFeedUiState>()
+    private val rankingCache = object : LinkedHashMap<Int, PartitionFeedUiState>(
+        8,
+        0.75f,
+        true
+    ) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<Int, PartitionFeedUiState>?
+        ): Boolean = size > PARTITION_RANKING_CACHE_MAX_ENTRIES
+    }
+    private var backgroundTrimJob: kotlinx.coroutines.Job? = null
+
+    private val backgroundMemoryTrimListener =
+        object : com.android.purebilibili.core.lifecycle.BackgroundManager.BackgroundStateListener {
+            override fun onEnterBackground() {
+                backgroundTrimJob?.cancel()
+                backgroundTrimJob = viewModelScope.launch {
+                    kotlinx.coroutines.delay(com.android.purebilibili.core.lifecycle.DEEP_BACKGROUND_TRIM_DELAY_MS)
+                    if (!com.android.purebilibili.core.lifecycle.BackgroundManager.isInBackground) return@launch
+                    rankingCache.clear()
+                }
+            }
+
+            override fun onEnterForeground() {
+                backgroundTrimJob?.cancel()
+                backgroundTrimJob = null
+            }
+        }
 
     init {
+        com.android.purebilibili.core.lifecycle.BackgroundManager.addListener(backgroundMemoryTrimListener)
         loadSelectedPartition(mode = PartitionLoadMode.RESET)
+    }
+
+    override fun onCleared() {
+        com.android.purebilibili.core.lifecycle.BackgroundManager.removeListener(backgroundMemoryTrimListener)
+        backgroundTrimJob?.cancel()
+        super.onCleared()
     }
 
     fun selectPartition(partition: PartitionCategory) {
@@ -420,7 +488,7 @@ class PartitionFeedViewModel : ViewModel() {
             } else {
                 val rid = if (partition.id == 0) 0 else
                     com.android.purebilibili.data.repository.VideoCatalogRepository.resolveRegionRankingRid(partition.id)
-                if (rid == null) Result.failure(IllegalArgumentException("不支持的分区榜单"))
+                if (rid == null) Result.failure(IllegalArgumentException(com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_part_unsupported_rank) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_part_unsupported_rank) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_part_unsupported_rank) ?: "不支持的分区榜单"))
                 else VideoRepository.getRankingVideos(rid = rid)
             }
             if (generation != requestGeneration) return@launch
@@ -446,7 +514,7 @@ class PartitionFeedViewModel : ViewModel() {
                             isLoading = false,
                             isRefreshing = false,
                             error = if (nextVideos.isEmpty()) {
-                                if (isRefresh || isReset) "没有更多内容了" else state.error
+                                if (isRefresh || isReset) com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_no_more_content) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_no_more_content) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_no_more_content) ?: "没有更多内容了" else state.error
                             } else {
                                 null
                             }
@@ -454,11 +522,12 @@ class PartitionFeedViewModel : ViewModel() {
                     }
                 }
                 .onFailure { error ->
+                    if (error is kotlinx.coroutines.CancellationException) throw error
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             isRefreshing = false,
-                            error = error.message ?: "加载失败"
+                            error = error.message ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_load_failed) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_load_failed) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_load_failed) ?: "加载失败"
                         )
                     }
                 }
@@ -483,6 +552,9 @@ fun PartitionScreen(
     onBangumiClick: (Int) -> Unit = {},
     onBangumiSeasonClick: (Long) -> Unit = {},
 ) {
+    var scrollToTopRequestId by remember { mutableIntStateOf(0) }
+    StatusBarScrollToTopHandler { scrollToTopRequestId += 1 }
+
     val headerBlurEnabled =
         com.android.purebilibili.core.ui.LocalAppThemeConfig.current.headerBlurEnabled
     val hazeState = if (
@@ -498,15 +570,15 @@ fun PartitionScreen(
         modifier = Modifier.fillMaxSize(),
         topBar = {
             AppTopBar(
-                title = "分区",
+                title = stringResource(R.string.w10v_part_title),
                 navigationIcon = {
                     AppIconButton(onClick = onBack) {
-                        AppIcon(rememberAppBackIcon(), contentDescription = "返回")
+                        AppIcon(rememberAppBackIcon(), contentDescription = stringResource(R.string.w10v_back))
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = if (headerBlurActive) Color.Transparent else AppSurfaceTokens.background(),
-                    scrolledContainerColor = if (headerBlurActive) Color.Transparent else AppSurfaceTokens.background()
+                    containerColor = if (headerBlurActive) Color.Transparent else MaterialTheme.colorScheme.background,
+                    scrolledContainerColor = if (headerBlurActive) Color.Transparent else MaterialTheme.colorScheme.background
                 ),
                 modifier = Modifier.then(
                     if (headerBlurActive) {
@@ -532,6 +604,7 @@ fun PartitionScreen(
             onVideoClick = { video -> onVideoClick(video.bvid, video.cid, video.pic) },
             onBangumiClick = onBangumiClick,
             onBangumiSeasonClick = onBangumiSeasonClick,
+            scrollToTopRequestId = scrollToTopRequestId,
         )
     }
 }
@@ -549,6 +622,7 @@ fun PartitionContent(
         end = 16.dp
     ),
     sideRailTopPaddingProvider: () -> Dp = { contentPadding.calculateTopPadding() },
+    rightGlassRailBottomPadding: Dp = contentPadding.calculateBottomPadding(),
     hazeState: HazeState? = null,
     onVideoClick: (VideoItem) -> Unit = {},
     onBangumiClick: (Int) -> Unit = {},
@@ -558,7 +632,7 @@ fun PartitionContent(
     viewModel: PartitionFeedViewModel = viewModel()
 ) {
     val context = LocalContext.current
-    val homeSettings by SettingsManager.getHomeSettings(context).collectAsStateWithLifecycle(initialValue = HomeSettings())
+    val homeSettings by SettingsManager.getHomeSettings(context).collectAsStateWithLifecycle(initialValue = remember { SettingsManager.getInitialHomeSettings() })
     val topChromeIconFamily = rememberAppTopChromePolicy().effectiveIconFamily
     val liquidGlassIndicatorEnabled = rememberAppChromeLiquidGlassEnabled(
         androidNativeEnabled = homeSettings.otherGlassEnabled,
@@ -581,6 +655,18 @@ fun PartitionContent(
     }
     val activeListState = if (state.selectedPartition.id == 0) listState
         else rankingListStates.getValue(state.selectedPartition.id)
+    val feedScrollInProgress = com.android.purebilibili.feature.home.LocalHomeFeedScrollInProgress.current
+    LaunchedEffect(activeListState, pageWorkActive, feedScrollInProgress) {
+        if (!pageWorkActive) return@LaunchedEffect
+        snapshotFlow { activeListState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling -> feedScrollInProgress.value = scrolling }
+    }
+    DisposableEffect(pageWorkActive, feedScrollInProgress) {
+        onDispose {
+            if (pageWorkActive) feedScrollInProgress.value = false
+        }
+    }
 
     LaunchedEffect(scrollToTopRequestId) {
         if (scrollToTopRequestId <= 0) return@LaunchedEffect
@@ -589,23 +675,24 @@ fun PartitionContent(
         }
     }
     val layoutDirection = LocalLayoutDirection.current
-    val sideRailOnRight = homeSettings.partitionSideRailOnRight
+    val density = LocalDensity.current
+    val dockSpace = LocalVerticalPhoneDockSpace.current
+    val dockEdges = verticalPhoneDockProtectedEdges()
+    val dockOnLeft = dockSpace?.placement == PhoneDockPlacement.Left
+    val dockInset = if (dockSpace != null) {
+        val safeEdge = if (dockOnLeft) dockEdges.getLeft(density, layoutDirection)
+            else dockEdges.getRight(density, layoutDirection)
+        dockSpace.width + VerticalPhoneDockEdgePadding + 8.dp + with(density) { safeEdge.toDp() }
+    } else 0.dp
+    val sideRailOnRight = resolvePartitionRailOnRight(homeSettings.partitionSideRailOnRight, dockSpace?.placement)
     val leftPadding = contentPadding.calculateLeftPadding(layoutDirection)
     val rightPadding = contentPadding.calculateRightPadding(layoutDirection)
     val railOuterPadding = if (sideRailOnRight) rightPadding else leftPadding
     val topPadding = contentPadding.calculateTopPadding()
     val bottomPadding = contentPadding.calculateBottomPadding()
     // 给标签保留文字缩放空间，侧栏和内容间距在所有材质下使用同一布局。
-    val sideRailWidth = 56.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.35f) + railOuterPadding
-    var sideRailVideoPushTargetPx by remember { mutableFloatStateOf(0f) }
-    val sideRailVideoPushPx = animateFloatAsState(
-        targetValue = sideRailVideoPushTargetPx,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessLow
-        ),
-        label = "partitionVideoListPush"
-    )
+    val sideRailWidth = 56.dp * density.fontScale.coerceIn(1f, 1.35f) + railOuterPadding
+    val sideRailVideoPushPx = remember { mutableStateOf<(() -> Float)?>(null) }
 
     val shouldLoadMore by remember(activeListState, state.videos.size, state.isLoading) {
         derivedStateOf {
@@ -619,12 +706,17 @@ fun PartitionContent(
         }
     }
 
-    Column(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .globalWallpaperAwareBackground()
+            .then(if (dockSpace != null) Modifier.clipToBounds() else Modifier)
             .responsiveContentWidth(maxWidth = 1000.dp)
     ) {
+        val videoOuterPadding = if (sideRailOnRight) leftPadding else rightPadding
+        // Dock 只参与分区导航的选型和避让，视频列表与首页推荐流一样铺到 Dock 下方。
+        val unobscuredVideoWidth = maxWidth - dockInset - sideRailWidth - 4.dp - videoOuterPadding
+        val showCompactSelector = shouldShowCompactPartitionSelector(dockSpace?.placement, unobscuredVideoWidth)
         Layout(
             modifier = Modifier
                 .fillMaxSize()
@@ -638,61 +730,70 @@ fun PartitionContent(
                     }
                 ),
             content = {
-                PartitionSideRail(
-                    partitions = partitionTabs,
-                    selectedId = state.selectedPartition.id,
-                    labelMode = homeSettings.topTabLabelMode,
-                    iconFamily = topChromeIconFamily,
-                    modifier = Modifier
-                        .width(sideRailWidth)
-                        // 侧栏按当前顶栏的可见高度测量，收起后释放顶部空间；
-                        // 在测量阶段读取滚动状态，玻璃、MD3、Miuix 共用视口规则。
-                        .layout { measurable, constraints ->
-                            val top = sideRailTopPaddingProvider().roundToPx()
-                                .coerceIn(0, constraints.maxHeight)
-                            val rail = measurable.measure(constraints.offset(vertical = -top))
-                            layout(rail.width, rail.height + top) {
-                                rail.placeRelative(0, top)
-                            }
-                        }
-                        // 横向外边距和底部避让仅用于玻璃；原生侧栏继续使用列表内边距。
-                        .then(
-                            if (liquidGlassIndicatorEnabled) {
-                                Modifier.padding(start = 4.dp, end = 4.dp, bottom = bottomPadding)
-                            } else Modifier
-                        )
-                        .zIndex(if (liquidGlassIndicatorEnabled) 1f else 0f),
-                    contentPadding = if (liquidGlassIndicatorEnabled) {
-                        PaddingValues(
-                            horizontal = ((railOuterPadding + 4.dp) / 2 - 4.dp).coerceAtLeast(4.dp),
-                            // 竖向首末项与左右边沿共用 dock 的比例内缩，避免固定 8dp 多留一层空白。
-                            vertical = com.android.purebilibili.feature.home.components
-                                .resolveFloatingDockRestIndicatorVerticalInsetDp(
-                                    (sideRailWidth - 8.dp).value,
-                                ).dp,
-                        )
-                    } else PaddingValues(
-                        start = if (sideRailOnRight) 4.dp else railOuterPadding,
-                        top = 8.dp,
-                        bottom = bottomPadding,
-                        end = if (sideRailOnRight) railOuterPadding else 4.dp
-                    ),
-                    liquidGlassIndicatorEnabled = liquidGlassIndicatorEnabled,
-                    liquidGlassPreset = homeSettings.bottomBarLiquidGlassPreset,
-                    liquidGlassTuning = liquidGlassTuning,
-                    onVideoListPushChanged = { sideRailVideoPushTargetPx = it },
-                    onPartitionSelected = viewModel::selectPartition
-                )
+                if (showCompactSelector) {
+                    CompactPartitionSelector(
+                        selected = state.selectedPartition,
+                        onSelected = viewModel::selectPartition,
+                        modifier = Modifier
+                            .partitionNavigationTopInset(sideRailTopPaddingProvider)
+                            .absolutePadding(
+                                left = leftPadding + if (dockOnLeft) dockInset else 0.dp,
+                                right = rightPadding + if (dockOnLeft) 0.dp else dockInset,
+                            ),
+                    )
+                } else {
+                    PartitionSideRail(
+                        partitions = partitionTabs,
+                        selectedId = state.selectedPartition.id,
+                        labelMode = homeSettings.topTabLabelMode,
+                        iconFamily = topChromeIconFamily,
+                        modifier = Modifier
+                            .width(sideRailWidth)
+                            .partitionNavigationTopInset(sideRailTopPaddingProvider)
+                            // 右侧玻璃 dock 可独立于视频列表占位，左侧保留底部浮钮的空间。
+                            .then(
+                                if (liquidGlassIndicatorEnabled) {
+                                    Modifier.padding(
+                                        start = 4.dp,
+                                        end = 4.dp,
+                                        bottom = if (sideRailOnRight) rightGlassRailBottomPadding else bottomPadding,
+                                    )
+                                } else Modifier
+                            )
+                            .zIndex(if (liquidGlassIndicatorEnabled) 1f else 0f),
+                        contentPadding = if (liquidGlassIndicatorEnabled) {
+                            PaddingValues(
+                                horizontal = ((railOuterPadding + 4.dp) / 2 - 4.dp).coerceAtLeast(4.dp),
+                                // 竖向首末项与左右边沿共用 dock 的比例内缩（约 4dp），保持四边等距同心。
+                                vertical = com.android.purebilibili.feature.home.components
+                                    .resolveFloatingDockRestIndicatorVerticalInsetDp(
+                                        (sideRailWidth - 8.dp).value,
+                                    ).dp,
+                            )
+                        } else PaddingValues(
+                            start = if (sideRailOnRight) 4.dp else railOuterPadding,
+                            top = 8.dp,
+                            bottom = bottomPadding,
+                            end = if (sideRailOnRight) railOuterPadding else 4.dp
+                        ),
+                        liquidGlassIndicatorEnabled = liquidGlassIndicatorEnabled,
+                        liquidGlassPreset = homeSettings.bottomBarLiquidGlassPreset,
+                        liquidGlassTuning = liquidGlassTuning,
+                        videoListPush = sideRailVideoPushPx,
+                        onPartitionSelected = viewModel::selectPartition
+                    )
+                }
 
                 // Match list content top (status/insets + 8dp) so indicator sits above first row.
-                val partitionRefreshIndicatorTopInset = topPadding + 8.dp
+                val partitionRefreshIndicatorTopInset = if (showCompactSelector) 8.dp else topPadding + 8.dp
                 AdaptivePullToRefreshBox(
                     isRefreshing = state.isRefreshing,
                     onRefresh = viewModel::refresh,
                     indicatorTopInset = partitionRefreshIndicatorTopInset,
                     modifier = Modifier
                         .graphicsLayer {
-                            translationX = sideRailVideoPushPx.value * if (sideRailOnRight) -1f else 1f
+                            translationX = if (showCompactSelector) 0f
+                                else (sideRailVideoPushPx.value?.invoke() ?: 0f) * if (sideRailOnRight) -1f else 1f
                         }
                 ) {
                     PartitionVideoList(
@@ -700,9 +801,9 @@ fun PartitionContent(
                         listState = activeListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues.Absolute(
-                            left = if (sideRailOnRight) leftPadding else 4.dp,
+                            left = if (showCompactSelector || sideRailOnRight) leftPadding else 4.dp,
                             top = partitionRefreshIndicatorTopInset,
-                            right = if (sideRailOnRight) 4.dp else rightPadding,
+                            right = if (showCompactSelector || !sideRailOnRight) rightPadding else 4.dp,
                             bottom = bottomPadding
                         ),
                         onVideoClick = { video ->
@@ -713,22 +814,142 @@ fun PartitionContent(
                 }
             },
         ) { measurables, constraints ->
-            // 两种位置只改变摆放，保持侧栏与列表的组合身份及滚动状态。
-            // 所有材质共用正常测量，不查询内部懒列表的固有尺寸。
-            val rail = measurables[0].measure(constraints.copy(minWidth = 0))
-            val list = measurables[1].measure(
-                Constraints.fixed(constraints.maxWidth - rail.width, constraints.maxHeight)
-            )
+            // 切换分区选择方式时，视频列表保留同一个布局槽位和滚动位置。
+            val selector = measurables[0].measure(constraints.copy(minWidth = 0, minHeight = 0))
+            val listWidth = constraints.maxWidth - if (showCompactSelector) 0 else selector.width
+            val listHeight = constraints.maxHeight - if (showCompactSelector) selector.height else 0
+            val list = measurables[1].measure(Constraints.fixed(listWidth, listHeight))
             layout(constraints.maxWidth, constraints.maxHeight) {
-                rail.place(if (sideRailOnRight) list.width else 0, 0)
-                list.place(if (sideRailOnRight) 0 else rail.width, 0)
+                if (showCompactSelector) {
+                    selector.placeRelative(0, 0)
+                    list.place(0, selector.height)
+                } else {
+                    selector.place(if (sideRailOnRight) list.width else 0, 0)
+                    list.place(if (sideRailOnRight) 0 else selector.width, 0)
+                }
+            }
+        }
+    }
+}
+
+internal fun resolvePartitionRailOnRight(preferRight: Boolean, dockPlacement: PhoneDockPlacement?): Boolean =
+    when (dockPlacement) {
+        PhoneDockPlacement.Left -> true
+        PhoneDockPlacement.Right -> false
+        else -> preferRight
+    }
+
+internal fun shouldShowCompactPartitionSelector(dockPlacement: PhoneDockPlacement?, videoContentWidth: Dp): Boolean =
+    (dockPlacement == PhoneDockPlacement.Left || dockPlacement == PhoneDockPlacement.Right) &&
+        videoContentWidth < 260.dp
+
+private fun Modifier.partitionNavigationTopInset(topPadding: () -> Dp): Modifier =
+    layout { measurable, constraints ->
+        val top = topPadding().roundToPx().coerceIn(0, constraints.maxHeight)
+        val content = measurable.measure(constraints.offset(vertical = -top))
+        layout(content.width, content.height + top) {
+            content.placeRelative(0, top)
+        }
+    }
+
+@Composable
+private fun CompactPartitionSelector(
+    selected: PartitionCategory,
+    onSelected: (PartitionCategory) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val dismiss = { expanded = false }
+    val items: @Composable (Boolean) -> Unit = { showSelectionIcon ->
+        partitionTabs.forEach { partition ->
+            val isSelected = partition.id == selected.id
+            AppDropdownMenuItem(
+                text = { AppText(partition.localizedName(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                selected = isSelected,
+                trailingIcon = if (showSelectionIcon && isSelected) {
+                    {
+                        AppIcon(
+                            rememberAppCheckCircleIcon(),
+                            contentDescription = null,
+                            tint = AppContentColors.accent(),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                } else null,
+                onClick = {
+                    dismiss()
+                    onSelected(partition)
+                },
+            )
+        }
+    }
+    val animate = LocalComponentMotionEnabled.current &&
+        !com.android.purebilibili.core.ui.motion.rememberSystemReduceMotion()
+    val arrowRotation = animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = if (animate) tween(160) else snap(),
+        label = "PartitionSelectorArrow",
+    )
+    val accent = AppContentColors.accent()
+    val pill = AppShapes.container(ContainerLevel.Pill)
+    Box(modifier) {
+        AppGlassMenuAnchor(onOpen = { expanded = true }) {
+            AppSurface(
+                onClick = { expanded = true },
+                shape = pill,
+                color = Color.Transparent,
+            ) {
+                Box(
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .background(accent.copy(alpha = if (expanded) 0.18f else 0.10f), pill)
+                            .heightIn(min = 34.dp)
+                            .padding(start = 14.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        AppText(
+                            selected.localizedName(),
+                            modifier = Modifier.weight(1f, fill = false),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppContentColors.primaryText(),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        AppIcon(
+                            rememberAppChevronDownIcon(),
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = arrowRotation.value },
+                        )
+                    }
+                }
+            }
+            val glassHandled = AppGlassMenu(
+                expanded = expanded,
+                onDismissRequest = dismiss,
+                minWidth = 152.dp,
+                maxWidth = 184.dp,
+                maxHeight = 320.dp,
+                fitWholeItems = true,
+                showScrollbar = true,
+                longPressDragSelection = true,
+            ) {
+                Column { items(true) }
+            }
+            if (!glassHandled) {
+                AppDropdownMenu(expanded = expanded, onDismissRequest = dismiss) { items(false) }
             }
         }
     }
 }
 
 @Composable
-private fun PartitionSideRail(
+internal fun PartitionSideRail(
     partitions: List<PartitionCategory>,
     selectedId: Int,
     labelMode: Int,
@@ -738,7 +959,7 @@ private fun PartitionSideRail(
     liquidGlassIndicatorEnabled: Boolean,
     liquidGlassPreset: BottomBarLiquidGlassPreset,
     liquidGlassTuning: LiquidGlassTuning,
-    onVideoListPushChanged: (Float) -> Unit,
+    videoListPush: MutableState<(() -> Float)?>,
     onPartitionSelected: (PartitionCategory) -> Unit
 ) {
     val listState = rememberLazyListState()
@@ -748,9 +969,10 @@ private fun PartitionSideRail(
     }
     val selectedIndex = partitions.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
     val density = LocalDensity.current
-    // 玻璃侧栏使用纵向槽位；随文字缩放保留胶囊比例，原生 MD3/Miuix 沿用 48dp。
+    // 玻璃侧栏使用 72dp 竖向椭圆胶囊槽位（对齐 VerticalPhoneDock 与 LiquidGlassSideBar），
+    // 随文字缩放保持纵向比例；原生 MD3/Miuix 沿用 48dp。
     val railItemHeight = if (liquidGlassIndicatorEnabled) {
-        64.dp * density.fontScale.coerceIn(1f, 1.35f)
+        72.dp * density.fontScale.coerceIn(1f, 1.35f)
     } else PartitionSideRailItemHeight
     val animationScope = rememberCoroutineScope()
     val motionSpec = remember { resolveSegmentedControlMotionSpec() }
@@ -780,8 +1002,14 @@ private fun PartitionSideRail(
     val maxTabIndex = (itemCount - 1).coerceAtLeast(0)
     val onSelectedLatest by rememberUpdatedState(onPartitionSelected)
     val partitionsLatest by rememberUpdatedState(partitions)
-    val offsetAnimation = remember { Animatable(0f) }
     val holder = remember { PartitionSideRailDragHolder() }
+    val selectedIndexLatest by rememberUpdatedState(selectedIndex)
+    val reduceMotion = com.android.purebilibili.core.ui.motion.rememberSystemReduceMotion()
+    val animate = !reduceMotion && LocalComponentMotionEnabled.current
+    val railGate = rememberDecorativeAnimationGate(
+        respectComponentMotion = false,
+        respectSystemReduceMotion = false,
+    )
     val haptic = rememberHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.NAVIGATION)
     val latestHaptic by rememberUpdatedState(haptic)
     val hapticsEnabled by rememberUpdatedState(
@@ -805,7 +1033,24 @@ private fun PartitionSideRail(
         )
     }
 
-    val dampedDragAnimation = remember(animationScope, itemCount, density, liquidGlassIndicatorEnabled, gestureHaptics) {
+    val railHighlight = if (animate) {
+        remember(animationScope, holder, listState, density, liquidGlassIndicatorEnabled) {
+            InteractiveHighlight(
+                continuousCorners = liquidGlassIndicatorEnabled,
+                animationScope = animationScope,
+                pressProgressProvider = { holder.instance?.pressProgress ?: 0f },
+                position = { size, _ ->
+                    resolvePartitionSideRailInteractiveHighlightPosition(
+                        railWidthPx = size.width,
+                        indicatorOffsetPx = railOffset(holder.instance?.value ?: selectedIndexLatest.toFloat()),
+                        itemHeightPx = holder.itemHeightPx,
+                    )
+                },
+            )
+        }
+    } else null
+
+    val dampedDragAnimation = remember(animationScope, itemCount, density, liquidGlassIndicatorEnabled, gestureHaptics, animate, railGate) {
         DampedDragAnimation(
             animationScope = animationScope,
             initialValue = selectedIndex.toFloat(),
@@ -814,8 +1059,10 @@ private fun PartitionSideRail(
             initialScale = 1f,
             pressedScale = indicatorGeometry.pressedScale,
             trackingMode = DampedDragTrackingMode.DIRECT,
-            useMiuixIndicatorMotion = liquidGlassIndicatorEnabled,
+            useMiuixIndicatorMotion = liquidGlassIndicatorEnabled && animate,
+            animateGestureFeedback = animate,
             canDrag = { offset ->
+                if (!railGate.interactiveVisible) return@DampedDragAnimation false
                 val animation = holder.instance ?: return@DampedDragAnimation true
                 if (holder.itemSlotHeightPx <= 0f) return@DampedDragAnimation false
                 val indicatorY = railOffset(animation.value)
@@ -823,67 +1070,69 @@ private fun PartitionSideRail(
                 globalTouchY in 0f..holder.totalHeightPx &&
                     shouldStartPartitionSideRailIndicatorDrag(offset.y, 0f, holder.itemHeightPx)
             },
-            onDragStarted = {
+            onDragStarted = { point ->
                 if (liquidGlassIndicatorEnabled) {
                     gestureHaptics.start(targetValue, itemCount, touchSlopPx / holder.itemSlotHeightPx.coerceAtLeast(1f))
                 }
                 holder.dragCenterY = railOffset(value) + holder.itemHeightPx / 2f
+                railHighlight?.start(point)
             },
             onDragStopped = {
                 holder.dragCenterY = Float.NaN
-                val targetIndex = targetValue.fastRoundToInt().fastCoerceIn(0, maxTabIndex)
-                if (liquidGlassIndicatorEnabled) updateValue(targetIndex.toFloat())
-                else animateToValue(targetIndex.toFloat(), animatePress = false)
+                railHighlight?.release()
+                val targetIndex = settleSelection()
                 val hadGestureFeedback = gestureHaptics.finish()
-                partitionsLatest.getOrNull(targetIndex)?.let { partition ->
+                partitionsLatest.getOrNull(targetIndex)?.takeIf { targetIndex != selectedIndexLatest }?.let { partition ->
                     if (liquidGlassIndicatorEnabled && hadGestureFeedback) {
                         AppActionHaptics.runWithoutAdditionalFeedback { onSelectedLatest(partition) }
                     } else onSelectedLatest(partition)
                 }
-                holder.offsetJob?.cancel()
-                holder.offsetJob = animationScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    offsetAnimation.animateTo(0f, AppMotionTokens.floatingDockOffsetSpring())
-                }
+            },
+            onDragCancelled = {
+                holder.dragCenterY = Float.NaN
+                railHighlight?.release()
+                gestureHaptics.finish()
+                if (animate) animateToValue(selectedIndexLatest.toFloat(), animatePress = false)
+                else snapTo(selectedIndexLatest.toFloat())
             },
             onDrag = { _, dragAmount ->
                 if (holder.itemSlotHeightPx > 0f) {
-                    if (liquidGlassIndicatorEnabled) {
-                        val center = if (holder.dragCenterY.isFinite()) holder.dragCenterY
-                            else railOffset(targetValue) + holder.itemHeightPx / 2f
-                        holder.dragCenterY = (center + dragAmount.y).coerceIn(0f, holder.totalHeightPx)
+                    railHighlight?.let { it.updatePosition(it.currentPosition + dragAmount) }
+                    val center = if (holder.dragCenterY.isFinite()) holder.dragCenterY
+                        else railOffset(targetValue) + holder.itemHeightPx / 2f
+                    holder.dragCenterY = (center + dragAmount.y).coerceIn(0f, holder.totalHeightPx)
+                    val delta = if (liquidGlassIndicatorEnabled) {
                         val visibleCenter = resolvePartitionRailDragCenter(
                             holder.dragCenterY, holder.totalHeightPx, holder.itemHeightPx,
                         )
-                        updateValue(
-                            (targetValue + (visibleCenter - railOffset(targetValue) - holder.itemHeightPx / 2f) /
-                                holder.itemSlotHeightPx).fastCoerceIn(0f, maxTabIndex.toFloat())
-                        )
-                    } else {
-                        updateValue(
-                            (targetValue + dragAmount.y / holder.itemSlotHeightPx)
-                                .fastCoerceIn(0f, maxTabIndex.toFloat()),
-                        )
-                    }
-                    if (liquidGlassIndicatorEnabled && gestureHaptics.update(targetValue, SystemClock.uptimeMillis()) && hapticsEnabled) {
+                        visibleCenter - railOffset(targetValue) - holder.itemHeightPx / 2f
+                    } else dragAmount.y
+                    val next = dragBySlotExtent(delta, holder.itemSlotHeightPx)
+                    if (liquidGlassIndicatorEnabled && gestureHaptics.update(next, SystemClock.uptimeMillis()) && hapticsEnabled) {
                         latestHaptic(HapticType.GESTURE_STEP)
-                    }
-                    holder.offsetJob?.cancel()
-                    holder.offsetJob = animationScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                        offsetAnimation.snapTo(offsetAnimation.value + dragAmount.y)
                     }
                 }
             },
         ).also { holder.instance = it }
     }
 
-    val visualWorkActive = com.android.purebilibili.core.ui.rememberVisualWorkActive()
-    val reduceMotion = com.android.purebilibili.core.ui.motion.rememberSystemReduceMotion()
+    val visualWorkActive = railGate.active
+    val dragInteractionActive = railGate.interactiveVisible
+    LaunchedEffect(dampedDragAnimation, dragInteractionActive, railHighlight) {
+        if (!dragInteractionActive) {
+            dampedDragAnimation.cancelDrag(resetIdleFeedback = true)
+            dampedDragAnimation.snapTo(selectedIndexLatest.toFloat())
+            holder.dragCenterY = Float.NaN
+            gestureHaptics.finish()
+            railHighlight?.cancel()
+        }
+    }
     val edgeSizePx = with(density) { 56.dp.toPx() }
-    val maximumScrollSpeedPx = with(density) { 360.dp.toPx() }
-    // 只有实际拖动到边缘才创建逐帧任务；隐藏、失焦、退到后台或减少动态效果时取消。
-    LaunchedEffect(dampedDragAnimation, listState, liquidGlassIndicatorEnabled, visualWorkActive, reduceMotion, edgeSizePx, maximumScrollSpeedPx) {
+    val maximumScrollSpeedPx = with(density) { DockDragEdgeScrollSpeed.toPx() }
+    // 只有实际拖动到边缘才创建逐帧任务；隐藏、退到后台或减少动态效果时取消。
+    LaunchedEffect(dampedDragAnimation, listState, dragInteractionActive, animate, edgeSizePx, maximumScrollSpeedPx) {
         snapshotFlow {
-            if (!liquidGlassIndicatorEnabled || !visualWorkActive || reduceMotion || !dampedDragAnimation.isDragging) 0f else {
+            if (!dragInteractionActive || !animate || !dampedDragAnimation.isDragging) 0f else {
                 resolvePartitionRailEdgeScrollFraction(
                     holder.dragCenterY, holder.totalHeightPx, edgeSizePx,
                     listState.canScrollBackward, listState.canScrollForward,
@@ -900,72 +1149,69 @@ private fun PartitionSideRail(
                 if (kotlin.math.abs(consumed) < 0.01f) break
                 // 抵消列表滚动，指示器留在手指附近，索引继续经过新进入视口的分类。
                 if (holder.itemSlotHeightPx > 0f) {
-                    dampedDragAnimation.updateValue(
-                        (dampedDragAnimation.targetValue + consumed / holder.itemSlotHeightPx)
-                            .fastCoerceIn(0f, maxTabIndex.toFloat()),
-                    )
-                    if (gestureHaptics.update(dampedDragAnimation.targetValue, SystemClock.uptimeMillis()) && hapticsEnabled) {
+                    val next = dampedDragAnimation.dragBySlotExtent(consumed, holder.itemSlotHeightPx)
+                    if (hapticsEnabled && gestureHaptics.update(next, SystemClock.uptimeMillis())) {
                         latestHaptic(HapticType.GESTURE_STEP)
                     }
                 }
             }
         }
     }
-    // 点击、拖动松手及外部选择都把目标完整带回可视范围；减少动态效果时直接滚动。
-    LaunchedEffect(selectedIndex, dampedDragAnimation.isDragging, liquidGlassIndicatorEnabled, visualWorkActive, reduceMotion) {
-        if (!liquidGlassIndicatorEnabled || !visualWorkActive || dampedDragAnimation.isDragging) return@LaunchedEffect
+    // 点击、拖动松手及外部选择都把目标完整带回可视范围；减少动态效果或失焦时直接滚动。
+    LaunchedEffect(selectedIndex, dampedDragAnimation.isDragging, dragInteractionActive, visualWorkActive, animate) {
+        if (!dragInteractionActive || dampedDragAnimation.isDragging) return@LaunchedEffect
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.isNotEmpty() }.first { it }
         val top = railOffset(selectedIndex.toFloat())
         val inset = holder.contentTopPaddingPx
         val bottom = top + holder.itemHeightPx
+        val viewportBottom = holder.totalHeightPx - holder.contentBottomPaddingPx
         val delta = when {
             top < inset -> top - inset
-            bottom > holder.totalHeightPx - inset -> bottom - (holder.totalHeightPx - inset)
+            bottom > viewportBottom -> bottom - viewportBottom
             else -> 0f
         }
         if (delta != 0f) {
-            if (reduceMotion) listState.scrollBy(delta) else listState.animateScrollBy(delta)
+            if (animate && visualWorkActive) listState.animateScrollBy(delta) else listState.scrollBy(delta)
         }
     }
 
-    LaunchedEffect(selectedIndex, dampedDragAnimation, liquidGlassIndicatorEnabled) {
+    LaunchedEffect(selectedIndex, dampedDragAnimation, visualWorkActive, animate) {
         // Glass clicks start their spring before submitting selection. Do not restart it
         // when the selected content changes; external selections use the same feedback.
-        if (!liquidGlassIndicatorEnabled || dampedDragAnimation.targetValue != selectedIndex.toFloat()) {
-            dampedDragAnimation.animateToValue(
-                selectedIndex.toFloat(),
-                animatePress = liquidGlassIndicatorEnabled,
-            )
+        if (!dampedDragAnimation.isDragging && dampedDragAnimation.targetValue != selectedIndex.toFloat()) {
+            if (animate && visualWorkActive) {
+                dampedDragAnimation.animateToValue(selectedIndex.toFloat(), animatePress = liquidGlassIndicatorEnabled)
+            } else dampedDragAnimation.snapTo(selectedIndex.toFloat())
         }
     }
     val activatePartition: (Int) -> Unit = { index ->
         partitions.getOrNull(index)?.let { partition ->
-            if (liquidGlassIndicatorEnabled) dampedDragAnimation.animateToValue(index.toFloat())
+            if (liquidGlassIndicatorEnabled && animate && visualWorkActive && index != selectedIndex) {
+                dampedDragAnimation.animateToValue(index.toFloat())
+            }
             onPartitionSelected(partition)
         }
     }
-    val railHighlight = if (liquidGlassIndicatorEnabled &&
-        com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current
-    ) {
-        remember(animationScope, dampedDragAnimation, listState) {
-            InteractiveHighlight(
-                animationScope = animationScope,
-                position = { size, _ ->
-                    resolvePartitionSideRailInteractiveHighlightPosition(
-                        railWidthPx = size.width,
-                        indicatorOffsetPx = railOffset(dampedDragAnimation.value),
-                        itemHeightPx = holder.itemHeightPx,
-                    )
-                },
-            )
-        }
-    } else null
+    val useVideoListPush = animate && visualWorkActive &&
+        resolveHomeSelectionIndicatorStyle(LocalAppUiStyle.current, liquidGlassIndicatorEnabled) !=
+        HomeSelectionIndicatorStyle.MD3_UNDERLINE
+    if (useVideoListPush) {
+        PartitionVideoPushEffect(
+            videoListPush,
+            dampedDragAnimation,
+            railHighlight,
+            liquidGlassIndicatorEnabled,
+            holder,
+        )
+    }
 
     // Overscroll stretches drawing without changing LazyList layout offsets. Render it once
     // around the list, indicator and glyph source so they cannot separate during edge pulls.
     // This shared placement applies to glass and native MD3/Miuix; their styling stays separate.
     BoxWithConstraints(
         modifier = modifier
-            .fillMaxHeight(),
+            .fillMaxHeight()
+            .then(railGate.modifier),
     ) {
         // 在约束作用域内读取宽度，内层 Box 仅使用计算结果。
         val railDockWidth = maxWidth
@@ -977,6 +1223,7 @@ private fun PartitionSideRail(
         holder.itemHeightPx = itemHeightPx
         holder.totalHeightPx = with(density) { maxHeight.toPx() }
         holder.contentTopPaddingPx = contentTopPaddingPx
+        holder.contentBottomPaddingPx = with(density) { contentPadding.calculateBottomPadding().toPx() }
         val nativeIndicatorPadding = resolvePartitionSideRailIndicatorHorizontalPadding(
             contentPadding = railContentPadding,
             layoutDirection = LocalLayoutDirection.current,
@@ -990,18 +1237,15 @@ private fun PartitionSideRail(
                 shellHeightDp = railDockWidth.value,
             ).dp
         } else (railDockWidth - nativeIndicatorPadding.start - nativeIndicatorPadding.end).coerceAtLeast(0.dp)
-        val indicatorHeight = if (liquidGlassIndicatorEnabled) railItemHeight
-            else PartitionSideRailIndicatorHeight
+        val indicatorHeight = if (liquidGlassIndicatorEnabled) {
+            railItemHeight
+        } else PartitionSideRailIndicatorHeight
         val indicatorHorizontalPadding = if (liquidGlassIndicatorEnabled) {
             val inset = ((railDockWidth - indicatorWidth) / 2).coerceAtLeast(0.dp)
             PartitionSideRailIndicatorHorizontalPadding(inset, inset)
         } else nativeIndicatorPadding
         val railIndicatorShape = if (liquidGlassIndicatorEnabled) {
-            RoundedCornerShape(resolveFloatingDockIndicatorCornerRadiusDp(
-                shellThicknessDp = railDockWidth.value,
-                indicatorThicknessDp = indicatorWidth.value,
-                indicatorSlotExtentDp = indicatorHeight.value,
-            ).dp)
+            GlassCapsuleShape
         } else resolveSharedBottomBarCapsuleShape()
         val railGeometry = if (liquidGlassIndicatorEnabled) {
             resolveFloatingDockIndicatorGeometry(
@@ -1012,7 +1256,6 @@ private fun PartitionSideRail(
         } else indicatorGeometry
         val railDragScaleTarget = railGeometry.pressedScale
         SideEffect { dampedDragAnimation.pressedScale = railDragScaleTarget }
-        val maxVideoPushPx = with(density) { PartitionVideoListMaxPush.toPx() }
         val currentIndicatorOffsetPxProvider = {
             val naturalTop = railOffset(dampedDragAnimation.value)
             if (liquidGlassIndicatorEnabled && dampedDragAnimation.isDragging) {
@@ -1031,6 +1274,8 @@ private fun PartitionSideRail(
             panelOffsetDp = 0f,
             dragScaleTarget = railDragScaleTarget,
         ).dp
+        val globalDragFeedbackEnabled =
+            com.android.purebilibili.core.ui.LocalAppThemeConfig.current.globalDragFeedbackEnabled
         // 扩大滚动效果的横向绘制边界，再还原内部布局宽度；玻璃关闭时保持原生边界。
         Box(
             modifier = Modifier
@@ -1048,59 +1293,99 @@ private fun PartitionSideRail(
                     if (liquidGlassIndicatorEnabled) Modifier.padding(captureSafeInset)
                     else Modifier
                 )
-                .then(railHighlight?.gestureModifier ?: Modifier),
+                .then(
+                    if (liquidGlassIndicatorEnabled && railHighlight != null && globalDragFeedbackEnabled) {
+                        Modifier.graphicsLayer {
+                            translationX = resolveDockDragTranslationPx(
+                                crossAxisExtentPx = size.width,
+                                dragPx = railHighlight.offset.x,
+                            )
+                        }
+                    } else Modifier,
+                ),
         ) {
-            val railPageBackdrop = rememberLayerBackdrop()
-            val railContentBackdrop = rememberLayerBackdrop()
-            val glassPageSource = if (liquidGlassIndicatorEnabled) {
-                rememberChromeBackdropSource(drawContentToScreen = false)
-            } else null
-            val glassContentSource = if (liquidGlassIndicatorEnabled) {
-                rememberChromeBackdropSource(drawContentToScreen = false)
-            } else null
+            val qualityTier = com.android.purebilibili.core.ui.liquidglass.policy.LocalGlassQualityTier.current.value
             val globalWallpaperSource = LocalGlobalWallpaperBackdropSource.current
             val globalWallpaperVisible = LocalGlobalWallpaperBackdropVisible.current
-            val wallpaperBackdrop = if (liquidGlassIndicatorEnabled) {
+            val hasReadyWallpaper = globalWallpaperSource?.takeIf {
+                globalWallpaperVisible && it.isReady
+            } != null || LocalHomeWallpaperBackdrop.current != null
+            val sideRailIndicatorActive by remember(dampedDragAnimation, animate, visualWorkActive) {
+                derivedStateOf(structuralEqualityPolicy()) {
+                    animate && visualWorkActive && (
+                        dampedDragAnimation.isDragging ||
+                            dampedDragAnimation.pressProgress > 0.001f ||
+                            abs(dampedDragAnimation.velocity) > 0.01f ||
+                            abs(dampedDragAnimation.value - dampedDragAnimation.targetValue) > 0.01f
+                        )
+                }
+            }
+            val backdropPlan = resolvePartitionSideRailBackdropPlan(
+                liquidGlassEnabled = liquidGlassIndicatorEnabled,
+                recordingAllowed = com.android.purebilibili.core.ui.blur.LocalChromeBackdropRecordingAllowed.current,
+                lowBlurBudgetForced = com.android.purebilibili.core.ui.performance.isLowBlurBudgetForced(),
+                allowsRealtimeBackdrop = qualityTier.allowsRealtimeBackdrop,
+                allowsRefraction = qualityTier.allowsRefraction,
+                hasWallpaperBackdrop = hasReadyWallpaper,
+                indicatorActive = sideRailIndicatorActive,
+            )
+            val recordGlass = backdropPlan.recordGlass
+            val glassPageSource = if (backdropPlan.recordFallbackPage) {
+                rememberChromeBackdropSource(drawContentToScreen = false)
+            } else null
+            val glassContentSource = if (backdropPlan.allocateContentStripSource) {
+                rememberChromeBackdropSource(
+                    drawContentToScreen = false,
+                    recordingEnabled = backdropPlan.recordContentStrip,
+                )
+            } else null
+            val wallpaperBackdrop = if (recordGlass) {
                 globalWallpaperSource?.takeIf {
                     globalWallpaperVisible && it.isReady
                 }?.backdrop ?: LocalHomeWallpaperBackdrop.current
             } else null
             // Only wallpaper/background siblings are safe sources: the enclosing page records
             // this indicator too. Keep the original native capture path when glass is disabled.
-            val sampledPageBackdrop = wallpaperBackdrop ?: glassPageSource?.backdrop ?: railPageBackdrop
-            val sampledContentBackdrop = glassContentSource?.backdrop ?: railContentBackdrop
-            val combinedBackdrop = rememberCombinedBackdrop(sampledPageBackdrop, sampledContentBackdrop)
+            val sampledPageBackdrop = wallpaperBackdrop ?: glassPageSource?.backdrop
+            val sampledContentBackdrop = if (backdropPlan.recordContentStrip) glassContentSource?.backdrop else null
+            val combinedBackdrop = if (sampledPageBackdrop != null && sampledContentBackdrop != null) {
+                rememberCombinedBackdrop(sampledPageBackdrop, sampledContentBackdrop)
+            } else null
             // Reserve the same overflow as the home dock so the indicator lens can
             // sample pixels just outside the rail bounds without clipping.
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .bottomBarMatchedCaptureOverflow(captureSafeInset)
-                    .then(
-                        glassPageSource?.modifier ?: Modifier.alpha(0f).then(
-                            if (com.android.purebilibili.core.ui.blur.LocalChromeBackdropRecordingAllowed.current) {
-                                Modifier.layerBackdrop(railPageBackdrop)
-                            } else Modifier
-                        )
-                    )
-                    .background(AppSurfaceTokens.background())
-                    .then(railHighlight?.modifier ?: Modifier)
-            )
+            // 不要把按压高光画进底层页面源：高光会被外壳顶部/底部半圆弧的强折射二次扭曲成黑弯月。
+            if (glassPageSource != null) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .bottomBarMatchedCaptureOverflow(captureSafeInset)
+                        .then(glassPageSource.modifier)
+                        .background(AppSurfaceTokens.background())
+                )
+            }
 
             if (liquidGlassIndicatorEnabled) {
                 val darkTheme = com.android.purebilibili.core.ui.isAppInDarkTheme()
-                val dockTuning = resolveAndroidNativeBottomBarTuning(blurEnabled = true, darkTheme = darkTheme)
+                val dockTuning = resolveAndroidNativeBottomBarTuning(blurEnabled = recordGlass, darkTheme = darkTheme)
                 val dockContainerColor = resolveAndroidNativeFloatingBottomBarContainerColor(
                     surfaceColor = AppSurfaceTokens.cardContainer(),
                     tuning = dockTuning,
-                    glassEnabled = true,
-                    blurEnabled = true,
+                    glassEnabled = recordGlass,
+                    blurEnabled = recordGlass,
                     blurIntensity = com.android.purebilibili.core.ui.blur.currentUnifiedBlurIntensity(),
                     liquidGlassPreset = liquidGlassPreset,
                     liquidGlassTuning = liquidGlassTuning,
+                    globalWallpaperVisible = globalWallpaperVisible,
                 )
                 // 外壳只采样独立背景源，不采样自身、分类文字或选中指示器。
-                // 窄侧栏以实际宽度限制折射强度，避免纵向胶囊两侧光学边沿相撞。
+                // 窄侧栏以实际宽度限制折射强度；无壁纸纯色背景时进一步收敛外壳折射，
+                // 避免顶部/底部半圆弧把外部黑边折成月牙状暗影。
+                val effectiveShellLensIntensity = if (wallpaperBackdrop != null) {
+                    dockShellLensIntensity
+                } else {
+                    dockShellLensIntensity * 0.45f
+                }
+                val shellBloomDp = resolveCompactDockPressBloomDp(railDockWidth.value) * DOCK_SHELL_ELASTIC_GAIN
                 Box(
                     Modifier
                         .matchParentSize()
@@ -1108,38 +1393,69 @@ private fun PartitionSideRail(
                             backdrop = sampledPageBackdrop,
                             containerColor = dockContainerColor,
                             pressProgress = 0f,
-                            shape = resolveSharedBottomBarCapsuleShape(),
-                            lensIntensity = dockShellLensIntensity,
+                            shape = railIndicatorShape,
+                            enabled = sampledPageBackdrop != null,
+                            lensIntensity = effectiveShellLensIntensity,
                             liquidGlassTuning = liquidGlassTuning,
+                            interactionLayerBlock = if (animate && visualWorkActive) {
+                                {
+                                    scaleY = resolveVerticalDockShellStretchScale(
+                                        size.height, shellBloomDp.dp.toPx(), dampedDragAnimation.pressProgress,
+                                    )
+                                }
+                            } else null,
+                            readabilitySurfaceColor = AppSurfaceTokens.background(),
                         ),
                 )
-                // 与横向标签栏相同：隐藏采样带按静止指示器厚度录制玻璃、文字与高光。
-                // 纵向取窄于外壳的实际内容宽度，放大透镜跨过材质边界后形成左右缝隙和色散。
+                // 与顶部标签栏保持一致：隐藏采样带按完整侧栏宽度录制玻璃、文字、高光与壳体边缘轮廓，
+                // 避免指示器放大后壳体左右亮边断裂或只采到纯灰导致色散不可见；条目内边距与可见列表 1:1 对齐。
                 // 此层不显示到屏幕，也不回采可见外壳或移动指示器。
-                Column(
+                if (glassContentSource != null && sampledPageBackdrop != null && backdropPlan.recordContentStrip) Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        // Match the visible LazyColumn's horizontal content bounds exactly.
-                        .padding(start = indicatorHorizontalPadding.start, end = indicatorHorizontalPadding.end)
                         .wrapContentHeight(align = Alignment.Top, unbounded = true)
                         .clearAndSetSemantics {}
                         .graphicsLayer {
                             translationY = railOffset(0f)
                             clip = false
                         }
-                        .then(requireNotNull(glassContentSource).modifier)
+                        .then(glassContentSource.modifier)
                         .biliPaiFloatingDockCaptureSurface(
                             backdrop = sampledPageBackdrop,
                             containerColor = dockContainerColor,
-                            shape = resolveSharedBottomBarCapsuleShape(),
+                            shape = railIndicatorShape,
                             liquidGlassTuning = liquidGlassTuning,
                         )
+                        .drawWithContent {
+                            drawContent()
+                            val strokePx = 1.5.dp.toPx()
+                            val rimColor = if (darkTheme) {
+                                Color.White.copy(alpha = 0.55f)
+                            } else {
+                                Color.White.copy(alpha = 0.72f)
+                            }
+                            drawLine(
+                                color = rimColor,
+                                start = Offset(strokePx * 0.5f, 0f),
+                                end = Offset(strokePx * 0.5f, size.height),
+                                strokeWidth = strokePx,
+                            )
+                            drawLine(
+                                color = rimColor,
+                                start = Offset(size.width - strokePx * 0.5f, 0f),
+                                end = Offset(size.width - strokePx * 0.5f, size.height),
+                                strokeWidth = strokePx,
+                            )
+                        }
                         .then(railHighlight?.modifier ?: Modifier),
                     verticalArrangement = Arrangement.spacedBy(PartitionSideRailItemSpacing),
                 ) {
                     partitions.forEach { partition ->
                         Box(
-                            Modifier.fillMaxWidth().height(railItemHeight),
+                            Modifier
+                                .fillMaxWidth()
+                                .height(railItemHeight)
+                                .padding(horizontal = railHorizontalInset),
                             contentAlignment = Alignment.Center,
                         ) {
                             PartitionSideRailItem(
@@ -1152,8 +1468,7 @@ private fun PartitionSideRail(
                                 onClick = {},
                                 interactive = false,
                                 contentColorOverride = AppContentColors.selectionAccent(liquidGlassIndicatorEnabled),
-                                itemHeight = indicatorHeight,
-                                modifier = Modifier.width(indicatorWidth),
+                                itemHeight = railItemHeight,
                             )
                         }
                     }
@@ -1167,8 +1482,39 @@ private fun PartitionSideRail(
                     .fillMaxSize()
                     .zIndex(if (liquidGlassIndicatorEnabled) 0f else 2f)
                     .then(
-                        if (liquidGlassIndicatorEnabled) Modifier.clip(resolveSharedBottomBarCapsuleShape())
-                        else Modifier
+                        if (liquidGlassIndicatorEnabled) {
+                            Modifier
+                                .clip(railIndicatorShape)
+                                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                .drawWithContent {
+                                    drawContent()
+                                    val fadePx = 16.dp.toPx().coerceAtMost(size.height * 0.25f)
+                                    if (fadePx > 0f && listState.canScrollBackward) {
+                                        drawRect(
+                                            brush = Brush.verticalGradient(
+                                                colors = listOf(Color.Transparent, Color.Black),
+                                                startY = 0f,
+                                                endY = fadePx,
+                                            ),
+                                            size = androidx.compose.ui.geometry.Size(size.width, fadePx),
+                                            blendMode = BlendMode.DstIn,
+                                        )
+                                    }
+                                    if (fadePx > 0f && listState.canScrollForward) {
+                                        val startY = size.height - fadePx
+                                        drawRect(
+                                            brush = Brush.verticalGradient(
+                                                colors = listOf(Color.Black, Color.Transparent),
+                                                startY = startY,
+                                                endY = size.height,
+                                            ),
+                                            topLeft = Offset(0f, startY),
+                                            size = androidx.compose.ui.geometry.Size(size.width, fadePx),
+                                            blendMode = BlendMode.DstIn,
+                                        )
+                                    }
+                                }
+                        } else Modifier
                     )
                     .then(railHighlight?.modifier ?: Modifier),
                 contentPadding = railContentPadding,
@@ -1176,29 +1522,34 @@ private fun PartitionSideRail(
             ) {
                 itemsIndexed(
                     items = partitions,
-                    key = { _, partition -> partition.id }
+                    key = { _, partition -> partition.id },
+                    contentType = { _, _ -> "partition" },
                 ) { index, partition ->
+                    val isSelected = partition.id == selectedId
+                    val selectionProgress by remember(dampedDragAnimation, index) {
+                        derivedStateOf(structuralEqualityPolicy()) {
+                            resolvePartitionSideRailItemSelectionProgress(index, dampedDragAnimation.value)
+                        }
+                    }
                     PartitionSideRailItem(
                         partition = partition,
                         itemHeight = railItemHeight,
-                        selected = partition.id == selectedId,
-                        selectionProgress = resolvePartitionSideRailItemSelectionProgress(
-                            itemIndex = index,
-                            indicatorPosition = dampedDragAnimation.value
-                        ),
+                        selected = isSelected,
+                        selectionProgress = selectionProgress,
                         showIcon = showIcon,
                         showText = showText,
                         iconFamily = iconFamily,
                         selectedAccent = AppContentColors.selectionAccent(liquidGlassIndicatorEnabled),
-                        onClick = { activatePartition(index) }
+                        onClick = { activatePartition(index) },
+                        modifier = if (!liquidGlassIndicatorEnabled && isSelected) {
+                            dampedDragAnimation.verticalModifier
+                        } else Modifier,
                     )
                 }
             }
 
             PartitionSideRailMovingIndicator(
                 dragAnimation = dampedDragAnimation,
-                dragOffsetPx = offsetAnimation.value,
-                itemSlotHeightPx = itemSlotHeightPx,
                 itemHeightPx = itemHeightPx,
                 indicatorHeight = indicatorHeight,
                 indicatorShape = railIndicatorShape,
@@ -1207,28 +1558,34 @@ private fun PartitionSideRail(
                 indicatorWidth = indicatorWidth,
                 dockWidth = railDockWidth,
                 liquidGlassIndicatorEnabled = liquidGlassIndicatorEnabled,
+                indicatorEffectsEnabled = liquidGlassIndicatorEnabled && animate && visualWorkActive && recordGlass,
                 liquidGlassPreset = liquidGlassPreset,
                 liquidGlassTuning = liquidGlassTuning,
                 contentBackdrop = combinedBackdrop,
                 backdrop = sampledPageBackdrop,
-                maxVideoPushPx = maxVideoPushPx,
                 horizontalPadding = indicatorHorizontalPadding,
-                onVideoListPushChanged = onVideoListPushChanged,
-                interactionModifier = Modifier
-                    .then(dampedDragAnimation.modifier)
-                    .clickable(
+                interactionModifier = if (liquidGlassIndicatorEnabled) {
+                    dampedDragAnimation.verticalModifier.clickable(
                         interactionSource = null,
                         indication = null,
                         role = Role.Tab,
                         onClick = {
                             activatePartition(selectedIndex)
                         },
-                    )
-                    .clearAndSetSemantics {},
+                    ).clearAndSetSemantics {}
+                } else Modifier,
                 modifier = Modifier.matchParentSize().drawWithContent {
+                    // 横向允许按压放大跨出壳体左右边沿产生色散；纵向限制在侧栏胶囊范围内，
+                    // 防止列表滚动把选中项移出视口后，指示器飞出顶部盖住状态栏或飞出底部盖住底栏。
+                    val verticalOverflowPx = resolvePartitionSideRailIndicatorVerticalClipOverflowPx(
+                        pressProgress = dampedDragAnimation.pressProgress,
+                        indicatorHeightPx = itemHeightPx,
+                    )
                     clipRect(
-                        left = -size.width, right = size.width * 2f,
-                        top = -size.height, bottom = size.height * 2f,
+                        left = -size.width,
+                        right = size.width * 2f,
+                        top = -verticalOverflowPx,
+                        bottom = size.height + verticalOverflowPx,
                     ) {
                         this@drawWithContent.drawContent()
                     }
@@ -1237,12 +1594,35 @@ private fun PartitionSideRail(
         }
     }
 }
+@Composable
+private fun PartitionVideoPushEffect(
+    videoListPush: MutableState<(() -> Float)?>,
+    dampedDragAnimation: DampedDragAnimation,
+    railHighlight: InteractiveHighlight?,
+    liquidGlassIndicatorEnabled: Boolean,
+    holder: PartitionSideRailDragHolder,
+) {
+    val maxVideoPushPx = with(LocalDensity.current) { PartitionVideoListMaxPush.toPx() }
+    DisposableEffect(videoListPush, dampedDragAnimation, railHighlight, maxVideoPushPx, liquidGlassIndicatorEnabled) {
+        videoListPush.value = {
+            val dragOffset = railHighlight?.offset?.y ?: 0f
+            resolvePartitionVideoListPushPx(
+                pressProgress = if (liquidGlassIndicatorEnabled && !dampedDragAnimation.isDragging && dragOffset == 0f) {
+                    0f
+                } else dampedDragAnimation.pressProgress,
+                dragOffsetPx = dragOffset,
+                itemSlotHeightPx = holder.itemSlotHeightPx,
+                maxPushPx = maxVideoPushPx,
+            )
+        }
+        onDispose { videoListPush.value = null }
+    }
+}
+
 
 @Composable
 private fun PartitionSideRailMovingIndicator(
     dragAnimation: DampedDragAnimation,
-    dragOffsetPx: Float,
-    itemSlotHeightPx: Float,
     itemHeightPx: Float,
     indicatorHeight: androidx.compose.ui.unit.Dp,
     indicatorShape: androidx.compose.ui.graphics.Shape,
@@ -1251,13 +1631,12 @@ private fun PartitionSideRailMovingIndicator(
     indicatorWidth: androidx.compose.ui.unit.Dp,
     dockWidth: androidx.compose.ui.unit.Dp,
     liquidGlassIndicatorEnabled: Boolean,
+    indicatorEffectsEnabled: Boolean,
     liquidGlassPreset: BottomBarLiquidGlassPreset,
     liquidGlassTuning: LiquidGlassTuning,
-    contentBackdrop: top.yukonga.miuix.kmp.blur.Backdrop,
-    backdrop: top.yukonga.miuix.kmp.blur.Backdrop,
-    maxVideoPushPx: Float,
+    contentBackdrop: top.yukonga.miuix.kmp.blur.Backdrop?,
+    backdrop: top.yukonga.miuix.kmp.blur.Backdrop?,
     horizontalPadding: PartitionSideRailIndicatorHorizontalPadding,
-    onVideoListPushChanged: (Float) -> Unit,
     interactionModifier: Modifier = Modifier,
     modifier: Modifier = Modifier
 ) {
@@ -1267,9 +1646,6 @@ private fun PartitionSideRailMovingIndicator(
         liquidGlassEnabled = liquidGlassIndicatorEnabled,
     )
     if (selectionIndicatorStyle == HomeSelectionIndicatorStyle.MD3_UNDERLINE) {
-        SideEffect {
-            onVideoListPushChanged(0f)
-        }
         Box(modifier = modifier) {
             Box(
                 modifier = Modifier
@@ -1297,94 +1673,108 @@ private fun PartitionSideRailMovingIndicator(
 
     val shape = indicatorShape
     val isDarkTheme = com.android.purebilibili.core.ui.isAppInDarkTheme()
-    val motionSpec = remember { resolveSegmentedControlMotionSpec() }
-    val pressProgress = dragAnimation.pressProgress
-    val refractionMotionProfile = resolveBottomBarRefractionMotionProfile(
-        position = dragAnimation.value,
-        velocity = dragAnimation.velocity,
-        isDragging = dragAnimation.isDragging,
-        motionSpec = motionSpec
-    )
-    val motionProgress = resolveSegmentedControlMotionProgress(
-        pressProgress = pressProgress,
-        refractionProgress = refractionMotionProfile.progress,
-        tapPressRefractionEnabled = true
-    )
-    val videoListPushPx = resolvePartitionVideoListPushPx(
-        // Glass selection bloom belongs to the lens; only a real rail drag pushes the feed.
-        pressProgress = if (liquidGlassIndicatorEnabled && !dragAnimation.isDragging && dragOffsetPx == 0f) {
-            0f
-        } else pressProgress,
-        dragOffsetPx = dragOffsetPx,
-        itemSlotHeightPx = itemSlotHeightPx,
-        maxPushPx = maxVideoPushPx
-    )
-    SideEffect {
-        onVideoListPushChanged(videoListPushPx)
-    }
-    // Glass renders the controller's X/Y springs directly, so shrink starts near the
-    // position target. Native controls retain their existing independent scale timing.
-    val indicatorLayerScaleTransform = if (liquidGlassIndicatorEnabled) {
-        null // 玻璃由绘制阶段的 provider 读取实时弹簧值。
-    } else {
-        rememberBottomBarIndicatorLayerScaleTransform(
-            active = dragAnimation.isDragging || pressProgress > 0f,
-            target = dragScaleTarget,
-        )
-    }
-    val indicatorLensSpec = resolveBottomBarBackdropPresetIndicatorLens(
-        progress = pressProgress
-    )
-
+    val qualityTier = com.android.purebilibili.core.ui.liquidglass.policy.LocalGlassQualityTier.current.value
+    val opticalBackdrop = if (shouldUseBottomBarCombinedIndicatorBackdrop(liquidGlassPreset)) {
+        contentBackdrop
+    } else backdrop
+    val indicatorHeightPx = with(density) { indicatorHeight.toPx() }
+    val centeringOffsetPx = ((itemHeightPx - indicatorHeightPx) / 2f).coerceAtLeast(0f)
+    val idleColor = resolveAndroidNativeIdleIndicatorSurfaceColor(darkTheme = isDarkTheme)
     Box(modifier = modifier) {
-        val indicatorHeightPx = with(density) { indicatorHeight.toPx() }
-        val centeringOffsetPx = ((itemHeightPx - indicatorHeightPx) / 2f).coerceAtLeast(0f)
-        val centeredIndicatorOffsetPx = 0f
-        Box(
-            modifier = Modifier.graphicsLayer {
-                translationY = indicatorOffsetPxProvider() + centeringOffsetPx
-            }
-        ) {
-            BottomBarMatchedLiquidIndicator(
-                visible = true,
-                dockContentAlpha = 1f,
-                indicatorTranslationXPx = with(density) { horizontalPadding.start.toPx() },
-                indicatorTranslationYPx = centeredIndicatorOffsetPx,
-                indicatorPanelOffsetPx = 0f,
-                indicatorWidth = indicatorWidth,
-                indicatorHeight = indicatorHeight,
-                shellShape = shape,
-                liquidGlassPreset = liquidGlassPreset,
-                contentBackdrop = contentBackdrop,
-                backdrop = backdrop,
-                indicatorLensSpec = indicatorLensSpec,
-                liquidGlassTuning = liquidGlassTuning,
-                effectivePressProgress = pressProgress,
-                indicatorIdleSurfaceColor = resolveAndroidNativeIdleIndicatorSurfaceColor(
-                    darkTheme = isDarkTheme,
-                ),
-                glassEnabled = liquidGlassIndicatorEnabled,
-                motionProgress = motionProgress,
-                velocityItemsPerSecond = dragAnimation.velocity,
-                isDragging = dragAnimation.isDragging,
-                indicatorLayerScaleProgress = 0f,
-                indicatorLayerScaleTransform = indicatorLayerScaleTransform,
-                dragScaleTarget = dragScaleTarget,
-                bottomBarMotionSpec = motionSpec,
-                isDarkTheme = isDarkTheme,
-                orientation = BottomBarLiquidOrientation.VERTICAL,
-                opticalShellExtentDp = dockWidth.value,
-                indicatorScaleTransformProvider = if (liquidGlassIndicatorEnabled) {
-                    { BottomBarIndicatorLayerTransform(scaleX = dragAnimation.scaleX, scaleY = dragAnimation.scaleY) }
-                } else null,
-                wobblePosition = { dragAnimation.value },
-                wobbleSelection = { dragAnimation.targetValue.roundToInt() },
-                wobbleReady = { dragAnimation.isReadyForRecoil },
-                wobbleLastIndex = dragAnimation.valueRange.endInclusive.roundToInt(),
-                indicatorAlignment = Alignment.TopStart,
-                interactionModifier = interactionModifier,
+        if (!liquidGlassIndicatorEnabled || opticalBackdrop == null || !qualityTier.allowsRealtimeBackdrop) {
+            Box(
+                modifier = Modifier
+                    .graphicsLayer {
+                        translationX = horizontalPadding.start.toPx()
+                        translationY = indicatorOffsetPxProvider() + centeringOffsetPx
+                    }
+                    .size(indicatorWidth, indicatorHeight)
+                    .then(
+                        if (liquidGlassIndicatorEnabled) {
+                            Modifier
+                                .clip(shape)
+                                .drawBehind {
+                                    drawHomeIndicatorSurface(
+                                        progress = 0f,
+                                        darkTheme = isDarkTheme,
+                                        idleColor = idleColor,
+                                    )
+                                }
+                        } else {
+                            Modifier.background(AppInteractionColors.miuixNavigationBarIndicatorColor(), shape)
+                        }
+                    ),
             )
+        } else {
+            val effectiveIndicatorEffectsEnabled = indicatorEffectsEnabled && qualityTier.allowsRefraction
+            val motionSpec = remember { resolveSegmentedControlMotionSpec() }
+            val pressProgress = dragAnimation.pressProgress
+            val refractionMotionProfile = resolveBottomBarRefractionMotionProfile(
+                position = dragAnimation.value,
+                velocity = dragAnimation.velocity,
+                isDragging = dragAnimation.isDragging,
+                motionSpec = motionSpec
+            )
+            val motionProgress = resolveSegmentedControlMotionProgress(
+                pressProgress = pressProgress,
+                refractionProgress = refractionMotionProfile.progress,
+                tapPressRefractionEnabled = true
+            )
+            val indicatorLensSpec = resolveBottomBarBackdropPresetIndicatorLens(
+                progress = pressProgress
+            )
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    translationY = indicatorOffsetPxProvider() + centeringOffsetPx
+                }
+            ) {
+                BottomBarMatchedLiquidIndicator(
+                    visible = true,
+                    dockContentAlpha = 1f,
+                    indicatorTranslationXPx = with(density) { horizontalPadding.start.toPx() },
+                    indicatorPanelOffsetPx = 0f,
+                    indicatorWidth = indicatorWidth,
+                    indicatorHeight = indicatorHeight,
+                    shellShape = shape,
+                    liquidGlassPreset = liquidGlassPreset,
+                    contentBackdrop = contentBackdrop,
+                    backdrop = backdrop,
+                    indicatorLensSpec = indicatorLensSpec,
+                    liquidGlassTuning = liquidGlassTuning,
+                    effectivePressProgress = pressProgress,
+                    indicatorIdleSurfaceColor = idleColor,
+                    glassEnabled = true,
+                    indicatorEffectsEnabled = effectiveIndicatorEffectsEnabled,
+                    motionProgress = motionProgress,
+                    velocityItemsPerSecond = dragAnimation.velocity,
+                    isDragging = dragAnimation.isDragging,
+                    indicatorLayerScaleProgress = 0f,
+                    dragScaleTarget = dragScaleTarget,
+                    bottomBarMotionSpec = motionSpec,
+                    isDarkTheme = isDarkTheme,
+                    orientation = BottomBarLiquidOrientation.VERTICAL,
+                    opticalShellExtentDp = dockWidth.value,
+                    indicatorScaleTransformProvider = {
+                        BottomBarIndicatorLayerTransform(scaleX = dragAnimation.scaleX, scaleY = dragAnimation.scaleY)
+                    },
+                    wobblePosition = { dragAnimation.value },
+                    wobbleSelection = { dragAnimation.targetValue.roundToInt() },
+                    wobbleReady = { dragAnimation.isReadyForRecoil },
+                    wobbleLastIndex = dragAnimation.valueRange.endInclusive.roundToInt(),
+                    indicatorAlignment = Alignment.TopStart,
+                    interactionModifier = Modifier,
+                )
+            }
         }
+        Box(
+            modifier = Modifier
+                .graphicsLayer {
+                    translationX = horizontalPadding.start.toPx()
+                    translationY = indicatorOffsetPxProvider() + centeringOffsetPx
+                }
+                .size(indicatorWidth, indicatorHeight)
+                .then(interactionModifier)
+        )
     }
 }
 
@@ -1458,12 +1848,24 @@ private fun PartitionSideRailItem(
                 Spacer(modifier = Modifier.height(1.dp))
             }
             if (showText) {
+                val fontScale = LocalDensity.current.fontScale.coerceAtLeast(0.01f)
                 AppText(
-                    text = partition.name,
+                    text = partition.localizedName(),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
-                    style = if (showIcon) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+                    style = com.android.purebilibili.core.ui.appTextStyleWithLineHeightStyle(
+                        com.android.purebilibili.feature.home.components.DockLabelLineHeightStyle
+                    ),
+                    fontSize = com.android.purebilibili.feature.home.components.resolveFloatingDockLabelFontSize(
+                        showIcon = showIcon,
+                        showText = true,
+                        fontScale = fontScale,
+                    ),
+                    lineHeight = com.android.purebilibili.feature.home.components.resolveFloatingDockLabelLineHeight(
+                        showIcon = showIcon,
+                        fontScale = fontScale,
+                    ),
                     fontWeight = if (selected || clampedSelectionProgress > 0.5f) {
                         FontWeight.SemiBold
                     } else {
@@ -1547,7 +1949,7 @@ private class PartitionSideRailDragHolder {
     var itemHeightPx: Float = 0f
     var totalHeightPx: Float = 0f
     var contentTopPaddingPx: Float = 0f
-    var offsetJob: Job? = null
+    var contentBottomPaddingPx: Float = 0f
     var dragCenterY by mutableFloatStateOf(Float.NaN)
 }
 
@@ -1570,18 +1972,20 @@ private fun PartitionVideoList(
         .getHomePublishTimeVisible(context)
         .collectAsStateWithLifecycle(initialValue = true)
     val sharedTransitionEnabled = LocalSharedTransitionEnabled.current
+    val sourceCaptureEnabled = sharedTransitionEnabled || LocalSystemVideoCardCaptureEnabled.current
     val sharedElementSourceRoute = LocalVideoCardSharedElementSourceRoute.current
         ?.takeIf { it.isNotBlank() }
         ?: "partition"
     when {
         state.videos.isEmpty() && state.isLoading -> {
             BoxWithConstraints(modifier = modifier.fillMaxHeight().padding(contentPadding)) {
+                val partitionCoverAspectRatio = com.android.purebilibili.core.ui.videoCardCoverAspectRatio()
                 ContentMediaListSkeleton(
                     modifier = Modifier.fillMaxSize(),
                     itemCount = 8,
                     contentPadding = PaddingValues(0.dp),
-                    mediaRowCoverWidth = com.android.purebilibili.feature.home.components.cards
-                        .resolvePlainHorizontalVideoCoverWidthDp(maxWidth.value, 16f / 10f).dp,
+                    mediaRowCoverWidth = resolvePlainHorizontalVideoCoverWidthDp(maxWidth.value, partitionCoverAspectRatio).dp,
+                    mediaRowCoverAspectRatio = partitionCoverAspectRatio,
                     mediaRowContentPadding = PaddingValues(vertical = 6.dp),
                     mediaRowContentGap = 10.dp,
                 )
@@ -1599,7 +2003,8 @@ private fun PartitionVideoList(
         else -> {
             LazyColumn(
                 state = listState,
-                modifier = modifier.fillMaxHeight(),
+                modifier = modifier
+                    .fillMaxHeight(),
                 contentPadding = contentPadding,
                 // 剧集卡片带完整背景，需要独立卡片间距；普通透明视频行保留紧凑间距。
                 // 这是内容类型差异，玻璃、MD3、Miuix 共用，不修改各材质的卡片内部尺寸。
@@ -1617,15 +2022,16 @@ private fun PartitionVideoList(
                             aid = video.aid,
                             cid = video.cid
                         )
-                    }
+                    },
+                    contentType = { _, video -> if (video.contentType == "pgc_rank") "pgc_rank" else "video" },
                 ) { _, video ->
                     if (video.contentType == "pgc_rank") {
                         PartitionSeasonRankCard(video = video, onClick = { onVideoClick(video) })
                     } else HomeStyleSingleColumnVideoCard(
                         video = video,
                         sourceRoute = sharedElementSourceRoute,
-                        coverAspectRatio = 16f / 10f,
                         transitionEnabled = sharedTransitionEnabled,
+                        sourceCaptureEnabled = sourceCaptureEnabled,
                         showUpBadge = showUpBadges,
                         durationStyle = homeDurationStyle,
                         showPublishTime = showHomePublishTime,
@@ -1659,6 +2065,7 @@ internal fun PartitionSeasonRankCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     // 剧集榜单共用系统窗口来源登记，覆盖番剧、国创、影视与纪录片；不改变卡片材质和布局。
     val transition = com.android.purebilibili.feature.bangumi.rememberBangumiCardTransition(
         seasonId = video.id,
@@ -1691,8 +2098,7 @@ internal fun PartitionSeasonRankCard(
                 )
             }
             AppText(
-                text = "${com.android.purebilibili.core.util.FormatUtils.formatStat(video.stat.view.toLong())} 播放 · " +
-                    "${com.android.purebilibili.core.util.FormatUtils.formatStat(video.stat.favorite.toLong())} 追剧",
+                text = stringResource(R.string.w10v_part_views_follow_fmt, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, video.stat.view.toLong()), com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, video.stat.favorite.toLong())),
                 style = typography.statistic,
                 color = AppContentColors.secondaryText(),
             )
@@ -1722,12 +2128,61 @@ internal fun resolvePartitionRailEdgeScrollFraction(
     canScrollBackward: Boolean,
     canScrollForward: Boolean,
 ): Float {
-    if (!center.isFinite() || viewportHeight <= 0f || edgeSize <= 0f) return 0f
-    val edge = edgeSize.coerceAtMost(viewportHeight / 2f)
-    return when {
-        center < edge && canScrollBackward -> -((edge - center) / edge).coerceIn(0f, 1f)
-        center > viewportHeight - edge && canScrollForward ->
-            ((center - viewportHeight + edge) / edge).coerceIn(0f, 1f)
-        else -> 0f
+    val fraction = resolveDockDragEdgeScrollFraction(center, viewportHeight, edgeSize)
+    return if ((fraction < 0f && canScrollBackward) || (fraction > 0f && canScrollForward)) fraction else 0f
+}
+
+internal data class PartitionSideRailBackdropPlan(
+    val recordGlass: Boolean,
+    val recordFallbackPage: Boolean,
+    val allocateContentStripSource: Boolean,
+    val recordContentStrip: Boolean,
+)
+
+/**
+ * 统一决策分区侧边栏的离屏录制计划：
+ * - 低预算或质量档位禁止实时背景时彻底停录；
+ * - 已有就绪全局壁纸时不再额外录制无消费者的纯色回退层；
+ * - 仅在允许折射且指示器运动活跃时录制内容采样带。
+ */
+internal fun resolvePartitionSideRailBackdropPlan(
+    liquidGlassEnabled: Boolean,
+    recordingAllowed: Boolean,
+    lowBlurBudgetForced: Boolean,
+    allowsRealtimeBackdrop: Boolean,
+    allowsRefraction: Boolean,
+    hasWallpaperBackdrop: Boolean,
+    indicatorActive: Boolean,
+): PartitionSideRailBackdropPlan {
+    val recordGlass = liquidGlassEnabled &&
+        recordingAllowed &&
+        !lowBlurBudgetForced &&
+        allowsRealtimeBackdrop
+    if (!recordGlass) {
+        return PartitionSideRailBackdropPlan(
+            recordGlass = false,
+            recordFallbackPage = false,
+            allocateContentStripSource = false,
+            recordContentStrip = false,
+        )
     }
+    return PartitionSideRailBackdropPlan(
+        recordGlass = true,
+        recordFallbackPage = !hasWallpaperBackdrop,
+        allocateContentStripSource = allowsRefraction,
+        recordContentStrip = allowsRefraction && indicatorActive,
+    )
+}
+
+/**
+ * 静止时纵向裁切严格贴合侧栏胶囊（0px 溢出），防止选中项滑出视口后指示器飞到状态栏或底栏；
+ * 仅在按压放大期间允许少量纵向膨胀余量。
+ */
+internal fun resolvePartitionSideRailIndicatorVerticalClipOverflowPx(
+    pressProgress: Float,
+    indicatorHeightPx: Float,
+): Float {
+    val pressed = pressProgress.coerceIn(0f, 1f)
+    if (pressed <= 0.001f || indicatorHeightPx <= 0f) return 0f
+    return indicatorHeightPx * 0.22f * pressed
 }

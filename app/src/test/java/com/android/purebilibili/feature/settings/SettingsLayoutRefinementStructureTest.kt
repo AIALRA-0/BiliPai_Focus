@@ -17,8 +17,8 @@ class SettingsLayoutRefinementStructureTest {
         assertFalse(rootList.contains("resolveSettingsRootGroups(categories)"))
         assertTrue(rootList.contains("SettingsCardGroup"))
         assertTrue(rootList.contains("settingsDestinationCopy(SettingsSearchTarget.DONATE)"))
-        assertTrue(sections.contains("SettingsSectionTitle(title = \"来源与验证\")"))
-        assertTrue(sections.contains("SettingsSectionTitle(title = \"使用与反馈\")"))
+        assertTrue(sections.contains("SettingsSectionTitle(title = stringResource(R.string.about_group_source_verification))"))
+        assertTrue(sections.contains("SettingsSectionTitle(title = stringResource(R.string.about_group_usage_feedback))"))
     }
 
     @Test
@@ -39,7 +39,7 @@ class SettingsLayoutRefinementStructureTest {
         assertTrue(commentSection.contains("SettingsSearchFocusIds.PLAYBACK_COMMENTS"))
         assertTrue(commentSection.contains("playbackControls = false"))
         val content = playback.substringAfter("    LazyColumn(")
-        val sectionKeys = Regex("item\\(key = SettingsSearchFocusIds\\.(PLAYBACK_[A-Z_]+)\\)")
+        val sectionKeys = Regex("""item\(key = SettingsSearchFocusIds\.(PLAYBACK_[A-Z_]+) \+ "_title"\)""")
             .findAll(content).map { match -> match.groupValues[1] }.toList()
         val focusSource = source("src/main/java/com/android/purebilibili/feature/settings/SettingsSearchFocusPolicy.kt")
         val focusKeys = Regex("SettingsSearchFocusIds\\.(PLAYBACK_[A-Z_]+)")

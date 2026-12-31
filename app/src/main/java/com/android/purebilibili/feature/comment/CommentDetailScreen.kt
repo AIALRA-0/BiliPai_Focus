@@ -1,6 +1,5 @@
 package com.android.purebilibili.feature.comment
 
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -11,6 +10,7 @@ import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -29,6 +29,7 @@ import com.android.purebilibili.core.ui.ContainerLevel
 import com.android.purebilibili.core.ui.AdaptiveLoadingIndicator
 import com.android.purebilibili.core.ui.AppTopBar
 import com.android.purebilibili.core.ui.ImmersiveAppScaffold as AppScaffold
+import com.android.purebilibili.core.ui.LocalGlobalWallpaperBackdropVisible
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppIconButton
 import com.android.purebilibili.core.ui.rememberAppBackIcon
@@ -36,17 +37,21 @@ import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.data.model.CommentFraudStatus
 import com.android.purebilibili.data.model.response.EmotePackage
 import com.android.purebilibili.data.repository.CommentRepository
-import com.android.purebilibili.data.repository.resolveCommentFraudLightMessage
-import com.android.purebilibili.data.repository.shouldShowCommentFraudResultDialog
-import com.android.purebilibili.feature.video.ui.components.CommentFraudResultDialog
+import com.android.purebilibili.feature.comment.visibility.CommentVisibilityResultDialog
 import com.android.purebilibili.feature.dynamic.components.ImagePreviewDialog
 import com.android.purebilibili.feature.dynamic.components.ImagePreviewSourceAnchor
 import com.android.purebilibili.feature.dynamic.components.ImagePreviewTextContent
 import com.android.purebilibili.feature.message.feed.MessageFeedError
+import com.android.purebilibili.feature.share.LocalReplyShareContext
+import com.android.purebilibili.feature.share.commentDetailReplyShareContext
 import com.android.purebilibili.feature.video.ui.components.CommentInputDialog
 import com.android.purebilibili.feature.video.ui.components.SubReplyDetailContent
 import com.android.purebilibili.feature.video.ui.components.rememberVideoCommentAppearance
+import com.android.purebilibili.feature.video.ui.components.replyMenuCallbacks
 import com.android.purebilibili.feature.video.viewmodel.commentComposerDraftKey
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,24 +82,23 @@ fun CommentDetailScreen(
         }
     }
 
-    LaunchedEffect(fraudResult) {
-        val result = fraudResult ?: return@LaunchedEffect
-        resolveCommentFraudLightMessage(result.status)?.let { message ->
-            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-            viewModel.dismissFraudResult()
-        }
-    }
-
     fraudResult?.let { result ->
-        if (shouldShowCommentFraudResultDialog(result.status)) {
-            CommentFraudResultDialog(
-                status = result.status,
-                onDismiss = viewModel::dismissFraudResult,
-                onDeleteComment = if (result.status == CommentFraudStatus.SHADOW_BANNED) {
-                    { viewModel.startDissolve(result.rpid) }
-                } else null
-            )
-        }
+        CommentVisibilityResultDialog(
+            oid = result.oid,
+            type = result.type,
+            status = result.status,
+            message = result.message,
+            onDismiss = viewModel::dismissFraudResult,
+            onDeleteComment = if (result.status == CommentFraudStatus.SHADOW_BANNED) {
+                {
+                    if (subReplyState.rootReply?.rpid == result.rpid) {
+                        viewModel.deleteComment(result.rpid)
+                    } else {
+                        viewModel.startDissolve(result.rpid)
+                    }
+                }
+            } else null,
+        )
     }
 
     var previewImages by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -119,21 +123,27 @@ fun CommentDetailScreen(
         onDispose { viewModel.close() }
     }
 
-    BackHandler(enabled = true) {
-        if (subReplyState.conversationAnchor != null && subReplyState.rootReply != null) {
-            viewModel.closeConversation()
-        } else {
-            onBack()
-        }
+    // 只有页内会话需要拦截；整页返回交给导航宿主提供跟手预览。
+    com.android.purebilibili.core.ui.LocalNavigationBackHandler(
+        enabled = subReplyState.conversationAnchor != null && subReplyState.rootReply != null
+    ) {
+        viewModel.closeConversation()
     }
 
+    CompositionLocalProvider(
+        LocalReplyShareContext provides commentDetailReplyShareContext(
+            oid = oid,
+            type = type,
+            enterUri = enterUri,
+        ),
+    ) {
     AppScaffold(
         topBar = {
             AppTopBar(
-                title = "评论详情",
+                title = stringResource(R.string.w10v_comment_detail),
                 navigationIcon = {
                     AppIconButton(onClick = onBack) {
-                        AppIcon(rememberAppBackIcon(), contentDescription = "返回")
+                        AppIcon(rememberAppBackIcon(), contentDescription = stringResource(R.string.w10v_back))
                     }
                 },
                 actions = {
@@ -143,7 +153,7 @@ fun CommentDetailScreen(
                         ) {
                             AppIcon(
                                 imageVector = Icons.Outlined.OpenInBrowser,
-                                contentDescription = "前往"
+                                contentDescription = stringResource(R.string.w10v_go_to)
                             )
                         }
                     }
@@ -155,7 +165,10 @@ fun CommentDetailScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = paddingValues.calculateTopPadding())
-                .background(appearance.panelColor)
+                .then(
+                    if (LocalGlobalWallpaperBackdropVisible.current) Modifier
+                    else Modifier.background(appearance.panelColor)
+                )
         ) {
             val rootReply = subReplyState.rootReply
             when {
@@ -169,7 +182,7 @@ fun CommentDetailScreen(
                 }
                 subReplyState.error != null && rootReply == null && subReplyState.items.isEmpty() -> {
                     MessageFeedError(
-                        text = subReplyState.error ?: "加载失败",
+                        text = subReplyState.error ?: stringResource(R.string.w10v_load_failed),
                         onRetry = {
                             viewModel.loadInitial(
                                 oid = oid,
@@ -204,11 +217,15 @@ fun CommentDetailScreen(
                         isConversationMode = subReplyState.conversationAnchor != null,
                         conversationAnchorId = subReplyState.conversationAnchor?.rpid ?: 0L,
                         dissolvingIds = subReplyState.dissolvingIds,
+                        upMid = subReplyState.upMid,
                         currentMid = currentMid,
                         onDissolveStart = viewModel::startDissolve,
                         onDeleteComment = viewModel::deleteComment,
-                        onCheckCommentFraud = if (type == 1) viewModel::checkCommentFraud else null,
-                        onCommentLike = viewModel::likeComment,
+                        onCheckCommentFraud = viewModel::checkCommentFraud,
+                        menuCallbacks = viewModel.replyMenuCallbacks { message ->
+                            AppStatusPillBus.showOrToast(context, message)
+                        },
+                        onCommentLike = rememberCommentLikeAction(viewModel::likeComment),
                         onCommentHate = viewModel::hateComment,
                         likedComments = likedComments,
                         hatedComments = hatedComments,
@@ -255,6 +272,7 @@ fun CommentDetailScreen(
             }
             CommentInputDialog(
                 visible = showCommentInput,
+                allowImageAttachment = false,
                 draftKey = composerKey,
                 onDismiss = {
                     if (viewModel.composerDrafts.value.sessionId == composerSessionId) {
@@ -267,7 +285,6 @@ fun CommentDetailScreen(
                         viewModel.composerDrafts.value.completedSessionId != composerSessionId &&
                         viewModel.replyingTo.value?.rpid == composerReplyRpid && !viewModel.isSending.value
                     ) {
-                        viewModel.updateCommentDraft(composerSessionId, composerReplyRpid, text, uris, sync)
                         viewModel.sendReply(text, uris, sync)
                     }
                 },
@@ -275,12 +292,14 @@ fun CommentDetailScreen(
                 replyToName = replyingTo?.member?.uname,
                 emotePackages = emotePackages,
                 initialText = composerDraft?.text.orEmpty(),
+                initialMentions = composerDraft?.mentions.orEmpty(),
                 initialImageUris = composerDraft?.imageUris.orEmpty(),
                 initialSyncToDynamic = composerDraft?.syncToDynamic ?: false,
-                onDraftChange = { text, images, sync ->
-                    viewModel.updateCommentDraft(composerSessionId, composerReplyRpid, text, images, sync)
+                onDraftChange = { text, images, sync, mentions ->
+                    viewModel.updateCommentDraft(composerSessionId, composerReplyRpid, text, images, sync, mentions)
                 }
             )
         }
+    }
     }
 }

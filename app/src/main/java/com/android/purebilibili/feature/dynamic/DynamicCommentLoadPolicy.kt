@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.dynamic
 
+import androidx.compose.runtime.Immutable
 import com.android.purebilibili.data.model.response.CommentMainListContinuation
 import com.android.purebilibili.data.model.response.DynamicItem
 import com.android.purebilibili.data.model.response.ReplyData
@@ -9,6 +10,10 @@ import com.android.purebilibili.feature.dynamic.components.resolveDynamicCardPri
 import com.android.purebilibili.feature.video.viewmodel.SubReplyPageRequest
 import com.android.purebilibili.feature.video.viewmodel.SubReplyUiState
 import com.android.purebilibili.feature.video.viewmodel.mergeSentSubReplies
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlin.math.ceil
 
@@ -21,7 +26,8 @@ internal const val DYNAMIC_COMMENT_PAGE_SIZE = 30
 
 internal data class DynamicCommentPayload(
     val replies: List<ReplyItem>,
-    val totalCount: Int
+    val totalCount: Int,
+    val pinnedReplyIds: Set<Long> = emptySet(),
 )
 
 internal data class DynamicCommentLoadAttempt(
@@ -33,6 +39,7 @@ internal data class DynamicCommentLoadAttempt(
     val isEnd: Boolean = true,
     val grpcNextOffset: String? = null,
     val mainListContinuation: CommentMainListContinuation? = null,
+    val pinnedReplyIds: Set<Long> = emptySet(),
 )
 
 internal data class DynamicDetailInteractionModel(
@@ -45,8 +52,9 @@ internal fun resolveDynamicCommentPayload(
     fallbackCount: Int,
     includeHotReplies: Boolean = true
 ): DynamicCommentPayload {
+    val topReplies = data.collectTopReplies()
     val replies = buildList {
-        addAll(data.collectTopReplies())
+        addAll(topReplies)
         if (includeHotReplies) {
             addAll(data.hots.orEmpty())
         }
@@ -59,7 +67,8 @@ internal fun resolveDynamicCommentPayload(
             data.getAllCount(),
             fallbackCount,
             replies.size
-        )
+        ),
+        pinnedReplyIds = topReplies.mapTo(mutableSetOf()) { it.rpid },
     )
 }
 
@@ -155,9 +164,11 @@ internal fun resolveDynamicSubReplyStateAfterFailure(
  * 加载完成时会依次发射，中间帧会出现「评论已经渲染但 loading 仍为 true」这类不一致状态，
  * 表现就是列表先跳一下再稳定。收敛成一个对象后，一次发射即一个完整画面。
  */
+@Immutable
 internal data class DynamicCommentUiState(
-    val comments: List<ReplyItem> = emptyList(),
+    val comments: ImmutableList<ReplyItem> = persistentListOf(),
     val totalCount: Int = 0,
+    val totalCountKnown: Boolean = false,
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
     val isLoadingMore: Boolean = false,
@@ -169,6 +180,7 @@ internal data class DynamicCommentUiState(
     val pinnedTargetReplyId: Long = 0L,
     val pinnedReply: ReplyItem? = null,
     val pinnedReplyError: String? = null,
+    val pinnedReplyIds: ImmutableSet<Long> = persistentSetOf(),
 )
 
 /** Route-local placement does not change the server order or the cached first page. */
@@ -217,6 +229,7 @@ internal data class DynamicCommentCacheSnapshot(
     val cachedAtMs: Long,
     val mainListContinuation: CommentMainListContinuation? = null,
     val remoteReplies: List<ReplyItem> = replies,
+    val pinnedReplyIds: Set<Long> = emptySet(),
 )
 
 /**
@@ -224,6 +237,8 @@ internal data class DynamicCommentCacheSnapshot(
  *
  * 生命周期与 ViewModel 一致，不落盘；退出动态详情不清空，这样「返回再进」仍能秒出。
  */
+private const val DYNAMIC_COMMENT_CACHE_MAX_REPLIES = 80
+
 internal class DynamicCommentCache(private val maxEntries: Int = 12) {
 
     private val entries = LinkedHashMap<String, DynamicCommentCacheSnapshot>()
@@ -246,6 +261,10 @@ internal class DynamicCommentCache(private val maxEntries: Int = 12) {
         if (dynamicId.isBlank() || snapshot.replies.isEmpty()) return
         val key = keyOf(dynamicId, sortModeApiMode)
         entries.remove(key)
+        // 展示列表和远端基线必须对应同一个翻页游标，不能截短其中一份后沿用深页游标。
+        if (snapshot.replies.size > DYNAMIC_COMMENT_CACHE_MAX_REPLIES ||
+            snapshot.remoteReplies.size > DYNAMIC_COMMENT_CACHE_MAX_REPLIES
+        ) return
         entries[key] = snapshot
         while (entries.size > maxEntries) {
             val oldestKey = entries.keys.firstOrNull() ?: break

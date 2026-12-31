@@ -8,6 +8,7 @@ import com.android.purebilibili.core.store.LiquidGlassReadabilityMode
 import com.android.purebilibili.core.store.resolveLiquidGlassAdvancedPreset
 import com.android.purebilibili.core.store.resolveLegacyLiquidGlassProgress
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -331,6 +332,58 @@ class LiquidGlassTuningTest {
             assertEquals(0.5f, resolveLiquidGlassIndicatorChromaticAberration(tuning), 0.0001f)
             assertEquals(0f, tuning.shellChromaticAberrationAmount, 0.0001f)
         }
+    }
+
+    @Test
+    fun `near anchor chromatic slider snaps invisible shell dispersion to zero while higher sliders keep it`() {
+        val nearAnchor = resolveLiquidGlassTuning(
+            progress = 0f,
+            advancedSettings = LiquidGlassAdvancedSettings(chromaticAberration = 0.56173533f),
+        )
+        val elevated = resolveLiquidGlassTuning(
+            progress = 0f,
+            advancedSettings = LiquidGlassAdvancedSettings(chromaticAberration = 0.70f),
+        )
+
+        assertEquals(0f, nearAnchor.shellChromaticAberrationAmount, 0.0001f)
+        assertTrue(elevated.shellChromaticAberrationAmount > LIQUID_GLASS_CHROMATIC_ABERRATION_DEADZONE)
+    }
+
+    @Test
+    fun `clear glass downsamples only during active scroll and returns to full resolution at rest`() {
+        val t3 = com.android.purebilibili.core.ui.liquidglass.policy.GlassQualityTier.T3_FULL
+        val t1 = com.android.purebilibili.core.ui.liquidglass.policy.GlassQualityTier.T1_LIGHT
+
+        assertEquals(1f, resolveLiquidGlassScrollDownscaleFactor(blurRadiusPx = 0f, isScrolling = false, qualityTier = t3), 0.0001f)
+        assertEquals(
+            LIQUID_GLASS_CLEAR_SCROLL_DOWNSCALE_FACTOR,
+            resolveLiquidGlassScrollDownscaleFactor(blurRadiusPx = 0f, isScrolling = true, qualityTier = t3),
+            0.0001f,
+        )
+        assertEquals(1f, resolveLiquidGlassScrollDownscaleFactor(blurRadiusPx = 12f, isScrolling = true, qualityTier = t3), 0.0001f)
+        assertEquals(4f, resolveLiquidGlassScrollDownscaleFactor(blurRadiusPx = 0f, isScrolling = false, qualityTier = t1), 0.0001f)
+    }
+
+    @Test
+    fun `full edge drag dispersion defaults enabled and disables indicator chromatic aberration when off`() {
+        val defaultTuning = resolveLiquidGlassTuning(progress = 0.5f)
+        assertTrue(defaultTuning.fullEdgeDragDispersion)
+        assertEquals(0.5f, resolveLiquidGlassIndicatorChromaticAberration(defaultTuning), 0.0001f)
+
+        val disabledSettings = com.android.purebilibili.core.store.resolveLiquidGlassAdvancedSettings(
+            presetValue = com.android.purebilibili.core.store.LiquidGlassAdvancedPreset.BALANCED.value,
+            contentReadability = null,
+            chromaticAberration = null,
+            contentDistortion = null,
+            fullEdgeDragDispersion = false,
+        )
+        assertFalse(disabledSettings.fullEdgeDragDispersion)
+        val disabledTuning = resolveLiquidGlassTuning(
+            progress = 0.5f,
+            advancedSettings = disabledSettings,
+        )
+        assertFalse(disabledTuning.fullEdgeDragDispersion)
+        assertEquals(0f, resolveLiquidGlassIndicatorChromaticAberration(disabledTuning), 0.0001f)
     }
 
 }

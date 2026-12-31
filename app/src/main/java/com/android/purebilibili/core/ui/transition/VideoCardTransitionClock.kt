@@ -23,7 +23,7 @@ import kotlin.math.roundToInt
  * 背景 blur / scrim 和壁纸 depth 读取 [depthProgress]。卡片位置、尺寸与圆角
  * 由同一导航 settle 时间采样各属性弹簧，不注册独立帧循环。
  *
- * Miuix 主链路：只跟随 NavDisplay，包含预测 seek/commit/cancel 和真实结束帧。
+ * 跟随页面转场进度，包含预测返回预览、提交、取消和真实结束帧。
  * ## 无 Nav 主驱动的兼容路径优先级（高 → 低）
  * 1. **预测手势** [gestureBackProgress]
  * 2. **Shared morph**（详情 AVS 与 sharedBounds 同一 Transition 的 progress）
@@ -363,8 +363,12 @@ internal data class VideoCardTransitionTimelineSpec(
     val returnEasing: Easing,
 ) {
     companion object {
-        fun fromDurationMillis(durationMillis: Int): VideoCardTransitionTimelineSpec {
-            val hero = resolveVideoHeroMotionSpec(durationMillis)
+        fun fromDurationMillis(
+            durationMillis: Int,
+            motionConfig: com.android.purebilibili.core.store.CardTransitionMotionConfig =
+                com.android.purebilibili.core.store.CardTransitionMotionConfig.Standard,
+        ): VideoCardTransitionTimelineSpec {
+            val hero = resolveVideoHeroMotionSpec(durationMillis, motionConfig = motionConfig)
             return VideoCardTransitionTimelineSpec(
                 durationMillis = hero.enterDurationMillis,
                 enterEasing = hero.enterSpatialSpec,
@@ -374,8 +378,12 @@ internal data class VideoCardTransitionTimelineSpec(
     }
 }
 
-internal fun resolveVideoCardTimelineSpec(durationMillis: Int): VideoCardTransitionTimelineSpec =
-    VideoCardTransitionTimelineSpec.fromDurationMillis(durationMillis)
+internal fun resolveVideoCardTimelineSpec(
+    durationMillis: Int,
+    motionConfig: com.android.purebilibili.core.store.CardTransitionMotionConfig =
+        com.android.purebilibili.core.store.CardTransitionMotionConfig.Standard,
+): VideoCardTransitionTimelineSpec =
+    VideoCardTransitionTimelineSpec.fromDurationMillis(durationMillis, motionConfig)
 
 /**
  * 是否应采用 shared morph 回灌作为 depth 主源。
@@ -528,7 +536,39 @@ internal fun resolveMorphAlignedFallbackDurationMs(
     return (timelineDurationMs.coerceAtLeast(0) * span).roundToInt().coerceAtLeast(0)
 }
 
+internal fun isVideoCardTransitionHighPriorityActive(
+    state: VideoCardTransitionSettleState,
+): Boolean = when (state) {
+    VideoCardTransitionSettleState.AutoEnter,
+    VideoCardTransitionSettleState.AutoReturn,
+    VideoCardTransitionSettleState.InteractiveSeek,
+    VideoCardTransitionSettleState.CancelRestore,
+    -> true
+    VideoCardTransitionSettleState.Idle,
+    VideoCardTransitionSettleState.Held,
+    -> false
+}
+
 @Composable
 internal fun rememberVideoCardTransitionClock(): VideoCardTransitionClock {
-    return androidx.compose.runtime.remember { VideoCardTransitionClock() }
+    val clock = androidx.compose.runtime.remember { VideoCardTransitionClock() }
+    val motionToken = androidx.compose.runtime.remember(clock) { Any() }
+    // 通过 snapshotFlow 追踪转场活跃态并接入高优动画锁，避免在组合阶段读取 clock.settleState 引发重组。
+    androidx.compose.runtime.LaunchedEffect(clock, motionToken) {
+        androidx.compose.runtime.snapshotFlow {
+            isVideoCardTransitionHighPriorityActive(clock.settleState)
+        }.collect { active ->
+            if (active) {
+                com.android.purebilibili.core.ui.HighPriorityMotionLock.acquire(motionToken)
+            } else {
+                com.android.purebilibili.core.ui.HighPriorityMotionLock.release(motionToken)
+            }
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(clock, motionToken) {
+        onDispose {
+            com.android.purebilibili.core.ui.HighPriorityMotionLock.release(motionToken)
+        }
+    }
+    return clock
 }

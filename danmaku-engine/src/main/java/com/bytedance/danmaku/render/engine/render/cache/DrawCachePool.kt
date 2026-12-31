@@ -42,7 +42,7 @@ class DrawCachePool : IDrawCachePool {
         }
         var pool = mCachedPool[drawType]
         if (pool == null) {
-            pool = Pools.SimplePool(64)
+            pool = Pools.SimplePool(POOL_CAPACITY)
             mCachedPool.put(drawType, pool)
         }
         @Suppress("UNCHECKED_CAST")
@@ -55,9 +55,25 @@ class DrawCachePool : IDrawCachePool {
     override fun release(item: DrawItem<DanmakuData>) {
         var pool = mCachedPool[item.getDrawType()]
         if (pool == null) {
-            pool = Pools.SimplePool(64)
+            pool = Pools.SimplePool(POOL_CAPACITY)
             mCachedPool.put(item.getDrawType(), pool)
         }
         pool.release(item.apply { recycle() })
+    }
+
+    override fun clear() {
+        for (index in 0 until mCachedPool.size()) {
+            val pool = mCachedPool.valueAt(index)
+            while (pool.acquire() != null) {
+                // Drain cached DrawItems so recycled RenderNode/Paint references can be collected.
+            }
+        }
+        mCachedPool.clear()
+    }
+
+    private companion object {
+        // Dense multi-track bursts routinely exceed 64 active items; trimCachePool()/stop()
+        // still drains the pool on window replacement or playback stop.
+        const val POOL_CAPACITY = 192
     }
 }

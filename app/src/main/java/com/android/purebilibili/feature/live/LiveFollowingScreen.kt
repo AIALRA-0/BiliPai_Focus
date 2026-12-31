@@ -1,5 +1,8 @@
 package com.android.purebilibili.feature.live
 
+import com.android.purebilibili.core.util.toUserFriendlyMessage
+
+import com.android.purebilibili.app.StatusBarScrollableContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
@@ -43,7 +46,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -58,9 +60,13 @@ import com.android.purebilibili.core.util.responsiveContentWidth
 import com.android.purebilibili.data.model.response.LiveRoom
 import com.android.purebilibili.data.repository.LiveRepository
 import kotlinx.coroutines.launch
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
 
 @Composable
 fun LiveFollowingScreen(
+    onLogin: () -> Unit,
     onBack: () -> Unit,
     onLiveClick: (Long, String, String) -> Unit
 ) {
@@ -83,6 +89,7 @@ fun LiveFollowingScreen(
     var isLoadingMore by remember { mutableStateOf(false) }
     var isRefreshing by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
+    StatusBarScrollableContent(gridState)
     var totalCount by remember { mutableStateOf<Int?>(null) }
     var hasMore by remember { mutableStateOf(false) }
     var nextPage by remember { mutableIntStateOf(1) }
@@ -91,6 +98,7 @@ fun LiveFollowingScreen(
     var items by remember { mutableStateOf<List<LiveRoom>>(emptyList()) }
     val coroutineScope = rememberCoroutineScope()
     val requests = remember { LiveBrowseRequestPolicy() }
+    var pagesWithoutProgress by remember { mutableIntStateOf(0) }
 
     fun mergeRooms(current: List<LiveRoom>, next: List<LiveRoom>, refresh: Boolean): List<LiveRoom> {
         return if (refresh) {
@@ -112,12 +120,17 @@ fun LiveFollowingScreen(
                 .onSuccess { page ->
                     if (!requests.succeed(request, page.nextPage)) return@onSuccess
                     val merged = mergeRooms(items, page.items, refresh)
-                    val advanced = refresh || page.items.isEmpty() || merged.size > items.size
+                    val previousSize = if (refresh) 0 else items.size
+                    pagesWithoutProgress = when {
+                        merged.size > previousSize -> 0
+                        refresh -> 1
+                        else -> pagesWithoutProgress + 1
+                    }
                     items = merged
                     totalCount = page.totalCount
                     // 分页包含未开播主播；已收齐直播房间后不再遍历后面的未开播页。
-                    val reachedLiveTotal = page.totalCount?.let { it > 0 && merged.size >= it } == true
-                    hasMore = page.hasMore && advanced && !reachedLiveTotal
+                    val reachedLiveTotal = page.totalCount?.let { merged.size >= it } == true
+                    hasMore = page.hasMore && pagesWithoutProgress < 2 && !reachedLiveTotal
                     nextPage = page.nextPage
                     isLoading = false
                     isRefreshing = false
@@ -125,8 +138,8 @@ fun LiveFollowingScreen(
                 }
                 .onFailure {
                     if (!requests.fail(request)) return@onFailure
-                    if (refresh) error = it.message ?: "加载关注直播失败"
-                    else loadMoreError = it.message ?: "加载更多失败"
+                    if (refresh) error = it.toUserFriendlyMessage(localizedString(R.string.w12_live_following_load_failed, "加载关注直播失败"))
+                    else loadMoreError = it.toUserFriendlyMessage(localizedString(R.string.w12_load_more_failed, "加载更多失败"))
                     isLoading = false
                     isRefreshing = false
                     isLoadingMore = false
@@ -141,42 +154,33 @@ fun LiveFollowingScreen(
         totalCount = null
         hasMore = false
         nextPage = 1
-        isLoading = true
-        loadPage(refresh = true)
+        error = null
+        loadMoreError = null
+        isLoadingMore = false
+        isRefreshing = false
+        isLoading = accountIdentity.mid != null
+        if (isLoading) loadPage(refresh = true)
     }
 
-    // 在列表层观察实际视口，避免页脚预组合或加载文字变化触发分页。
-    // 页码也是观察依据：过滤未开播主播后的空页仍可继续，失败则等待手动重试。
-    LaunchedEffect(gridState, accountIdentity) {
-        snapshotFlow {
-            val layout = gridState.layoutInfo
-            val footerVisible = layout.visibleItemsInfo.any {
-                it.key == "following_load_more" &&
-                    it.offset.y < layout.viewportEndOffset &&
-                    it.offset.y + it.size.height > layout.viewportStartOffset
-            }
-            Triple(
-                nextPage,
-                footerVisible || items.isEmpty(),
-                hasMore && !isLoading && !isRefreshing && !isLoadingMore &&
-                    error == null && loadMoreError == null,
-            )
-        }.collect { (_, visible, canLoad) ->
-            if (visible && canLoad) loadPage(refresh = false)
-        }
-    }
+    LiveGridPagination(
+        grid = gridState,
+        enabled = hasMore && !isLoading && !isRefreshing && !isLoadingMore &&
+            error == null && loadMoreError == null,
+        nextPage = nextPage,
+        onLoadMore = { loadPage(refresh = false) },
+    )
 
     AppScaffold(
         blurContentReady = !isLoading,
         modifier = Modifier.fillMaxSize(),
         topBar = {
             AppTopBar(
-                title = totalCount?.let { "${it}人正在直播" } ?: "关注直播",
+                title = totalCount?.let { stringResource(R.string.w12_live_following_count_fmt, it) } ?: stringResource(R.string.w12_live_following_title),
                 navigationIcon = {
                     AppIconButton(onClick = onBack) {
                         AppIcon(
                             imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = "返回",
+                            contentDescription = stringResource(R.string.w12_back),
                         )
                     }
                 },
@@ -188,29 +192,33 @@ fun LiveFollowingScreen(
     ) { innerPadding ->
         AdaptivePullToRefreshBox(
             isRefreshing = isRefreshing,
-            onRefresh = { loadPage(refresh = true) },
+            onRefresh = { if (accountIdentity.mid != null) loadPage(refresh = true) },
             indicatorTopInset = innerPadding.calculateTopPadding(),
             modifier = Modifier.fillMaxSize(),
         ) {
         when {
+            accountIdentity.mid == null -> Box(Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.Center) {
+                AppButton(onClick = onLogin) { AppText(stringResource(R.string.w12_go_login)) }
+            }
             isLoading -> ContentVideoGridSkeletonFixedColumns(
                 columns = gridColumns,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
             )
-            error != null && items.isEmpty() && !hasMore -> Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
+            error != null -> Box(
+                modifier = Modifier.fillMaxSize().padding(innerPadding),
                 contentAlignment = Alignment.Center,
             ) {
-                AppText(text = error ?: "", color = colorScheme.onSurfaceVariant)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    AppText(error.orEmpty(), color = colorScheme.onSurfaceVariant)
+                    AppButton(onClick = { loadPage(refresh = true) }) { AppText(stringResource(R.string.w12_reload)) }
+                }
             }
             items.isEmpty() && !hasMore -> Box(Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    AppText("关注的主播暂时都未开播", color = colorScheme.onSurfaceVariant)
-                    AppButton(onClick = { loadPage(refresh = true) }) { AppText("重新加载") }
+                    AppText(stringResource(R.string.w12_live_following_empty), color = colorScheme.onSurfaceVariant)
+                    AppButton(onClick = { loadPage(refresh = true) }) { AppText(stringResource(R.string.w12_reload)) }
                 }
             }
             else -> {
@@ -227,27 +235,26 @@ fun LiveFollowingScreen(
                     horizontalArrangement = Arrangement.spacedBy(metrics.cardSpaceDp.dp),
                     verticalArrangement = Arrangement.spacedBy(metrics.cardSpaceDp.dp),
                 ) {
-                    if (error != null) {
-                        item { AppText(error.orEmpty(), color = colorScheme.onSurfaceVariant) }
-                    }
-                    items(items, key = { it.roomid }) { item ->
-                        LiveRoomCard(
-                            model = LiveRoomCardUiModel(
+                    items(items, key = { it.roomid }, contentType = { "live_room" }) { item ->
+                        val card = remember(item) {
+                            LiveRoomCardUiModel(
                                 roomId = item.roomid,
                                 title = item.title,
-                                coverUrl = listOf(item.cover, item.userCover, item.keyframe, item.face)
-                                    .firstOrNull { it.isNotBlank() }.orEmpty(),
+                                coverUrl = item.displayCover(),
                                 hostName = item.uname,
                                 viewerCount = item.viewerCount(),
                                 viewerText = item.watchedShow?.textLarge.orEmpty(),
                                 areaName = item.areaName,
-                            ),
+                            )
+                        }
+                        LiveRoomCard(
+                            model = card,
                             enableSharedCoverTransition = true,
                             onClick = { onLiveClick(item.roomid, item.title, item.uname) },
-                            onLongPress = { coverToSave = LiveRoomCardUiModel(item.roomid, item.title, item.displayCover(), item.uname, item.online, item.areaName) },
+                            onLongPress = { _ -> coverToSave = card },
                         )
                     }
-                    item(key = "following_load_more", span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = LIVE_GRID_LOAD_MORE_KEY, contentType = "live_grid_footer", span = { GridItemSpan(maxLineSpan) }) {
                         LiveHomeLoadMoreFooter(
                             isLoadingMore = isLoadingMore,
                             contentCount = items.size,

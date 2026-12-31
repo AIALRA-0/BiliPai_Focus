@@ -1,5 +1,6 @@
 package com.android.purebilibili.core.ui.transition
 
+import androidx.compose.ui.geometry.Rect
 import com.android.purebilibili.core.ui.adaptive.AdaptiveFoldPosture
 import com.android.purebilibili.core.util.WindowWidthSizeClass
 import kotlin.test.Test
@@ -104,5 +105,87 @@ class VideoSharedTransitionPolicyTabletTest {
             ),
             largeMotion.durationMillis
         )
+    }
+
+    @Test
+    fun morphSpringResponseScaleAdaptsToLargeScreenAndFoldPosture() {
+        val compact = resolveVideoCardMorphResponseScale(
+            adaptiveInfo = VideoTransitionAdaptiveInfo(widthSizeClass = WindowWidthSizeClass.Compact),
+        )
+        val expanded = resolveVideoCardMorphResponseScale(
+            adaptiveInfo = VideoTransitionAdaptiveInfo(widthSizeClass = WindowWidthSizeClass.Expanded),
+        )
+        val extraLarge = resolveVideoCardMorphResponseScale(
+            adaptiveInfo = VideoTransitionAdaptiveInfo(widthSizeClass = WindowWidthSizeClass.ExtraLarge),
+        )
+        val tabletop = resolveVideoCardMorphResponseScale(
+            adaptiveInfo = VideoTransitionAdaptiveInfo(
+                widthSizeClass = WindowWidthSizeClass.Expanded,
+                foldPosture = AdaptiveFoldPosture.Tabletop,
+            ),
+        )
+        val longTravel = resolveVideoCardMorphResponseScale(
+            adaptiveInfo = VideoTransitionAdaptiveInfo(widthSizeClass = WindowWidthSizeClass.Expanded),
+            sourceBounds = Rect(0f, 0f, 220f, 180f),
+            targetBounds = Rect(0f, 0f, 1280f, 800f),
+            density = 1f,
+        )
+
+        assertEquals(1f, compact)
+        assertTrue(expanded > compact)
+        assertTrue(extraLarge > expanded)
+        assertTrue(longTravel > expanded)
+        assertTrue(longTravel <= 1.20f)
+        assertTrue(tabletop < compact)
+    }
+
+    @Test
+    fun geometryRatioDifferentiatesLargeScreenCrossWindowTravel() {
+        val phoneRatio = resolveVideoSharedTransitionGeometryRatio(
+            sourceBounds = Rect(0f, 0f, 180f, 160f),
+            targetBounds = Rect(0f, 0f, 390f, 844f),
+            density = 1f,
+        )
+        val tabletRatio = resolveVideoSharedTransitionGeometryRatio(
+            sourceBounds = Rect(0f, 0f, 220f, 180f),
+            targetBounds = Rect(0f, 0f, 1280f, 800f),
+            density = 1f,
+        )
+
+        assertTrue(tabletRatio > phoneRatio)
+        assertEquals(VideoHeroMotionTokens.GEOMETRY_MAX_RATIO, tabletRatio, 0.001f)
+    }
+
+    @Test
+    fun heroMotionSpecPropagatesSpeedSettingsWithoutDoubleScalingAdaptiveDevices() {
+        val compactInfo = VideoTransitionAdaptiveInfo(widthSizeClass = WindowWidthSizeClass.Compact)
+        val expandedInfo = VideoTransitionAdaptiveInfo(widthSizeClass = WindowWidthSizeClass.Expanded)
+        val fastDuration = resolveVideoSharedTransitionDurationMillis(
+            VideoSharedTransitionSpeedSettings(VideoSharedTransitionSpeed.FAST),
+            compactInfo,
+        )
+        val standardDuration = resolveVideoSharedTransitionDurationMillis(
+            VideoSharedTransitionSpeedSettings(VideoSharedTransitionSpeed.STANDARD),
+            compactInfo,
+        )
+        val slowDuration = resolveVideoSharedTransitionDurationMillis(
+            VideoSharedTransitionSpeedSettings(VideoSharedTransitionSpeed.SLOW),
+            compactInfo,
+        )
+        val fastSpec = resolveVideoHeroMotionSpec(fastDuration, adaptiveInfo = compactInfo)
+        val standardSpec = resolveVideoHeroMotionSpec(standardDuration, adaptiveInfo = compactInfo)
+        val slowSpec = resolveVideoHeroMotionSpec(slowDuration, adaptiveInfo = compactInfo)
+        assertEquals(1f, standardSpec.springResponseScale, 0.001f)
+        assertTrue(fastSpec.springResponseScale < standardSpec.springResponseScale)
+        assertTrue(slowSpec.springResponseScale > standardSpec.springResponseScale)
+
+        // 大屏标准档时长已含 widthFactor，换算 springResponseScale 时不得重复放大。
+        val expandedStandardDuration = resolveVideoSharedTransitionDurationMillis(
+            VideoSharedTransitionSpeedSettings(VideoSharedTransitionSpeed.STANDARD),
+            expandedInfo,
+        )
+        val expandedSpec = resolveVideoHeroMotionSpec(expandedStandardDuration, adaptiveInfo = expandedInfo)
+        val expectedDeviceScale = resolveVideoCardMorphResponseScale(adaptiveInfo = expandedInfo)
+        assertEquals(expectedDeviceScale, expandedSpec.springResponseScale, 0.001f)
     }
 }

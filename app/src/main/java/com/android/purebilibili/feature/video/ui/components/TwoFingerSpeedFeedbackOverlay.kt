@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.video.ui.components
 
+import com.android.purebilibili.core.ui.liquidglass.primitives.withGlassCorners
 import com.android.purebilibili.core.ui.AppContentColors
 
 import androidx.compose.animation.AnimatedVisibility
@@ -40,21 +41,23 @@ import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.SwapVert
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 @Composable
 fun BoxScope.TwoFingerSpeedFeedbackOverlay(
     visible: Boolean,
     speed: Float,
     mode: TwoFingerSpeedGestureMode,
-    hazeState: HazeState,
+    hazeState: HazeState? = null,
     modifier: Modifier = Modifier
 ) {
     if (mode == TwoFingerSpeedGestureMode.Off) return
 
-    val shape = AppShapes.container(ContainerLevel.Floating)
+    val shape = AppShapes.container(ContainerLevel.Floating).withGlassCorners(playerFeedbackGlassEnabled())
     val cueText = when (mode) {
-        TwoFingerSpeedGestureMode.Vertical -> "双指上下调速"
-        TwoFingerSpeedGestureMode.Horizontal -> "双指左右调速"
+        TwoFingerSpeedGestureMode.Vertical -> stringResource(R.string.w10v_two_finger_v_speed)
+        TwoFingerSpeedGestureMode.Horizontal -> stringResource(R.string.w10v_two_finger_h_speed)
         TwoFingerSpeedGestureMode.Off -> ""
     }
     val cueIcon = when (mode) {
@@ -76,15 +79,26 @@ fun BoxScope.TwoFingerSpeedFeedbackOverlay(
             .align(Alignment.TopCenter)
             .padding(top = 18.dp)
     ) {
+        // 没有背景采样的播放器也需要在亮画面上保持文字对比度。
+        val glass = playerFeedbackGlassEnabled()
+        val blurModifier = when {
+            glass -> Modifier.playerFeedbackSurface(shape, Color.Black.copy(alpha = 0.72f))
+            hazeState != null -> Modifier.unifiedBlur(hazeState)
+            else -> Modifier
+        }
         AppSurface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.06f),
+            color = if (glass) Color.Transparent else if (hazeState != null) {
+                MaterialTheme.colorScheme.surface.copy(alpha = 0.06f)
+            } else {
+                Color.Black.copy(alpha = 0.72f)
+            },
             contentColor = Color.White,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
             shape = shape,
             modifier = Modifier
                 .clip(shape)
-                .unifiedBlur(hazeState = hazeState)
+                .then(blurModifier)
                 .border(
                     width = 1.dp,
                     color = Color.White.copy(alpha = 0.18f),
@@ -94,7 +108,7 @@ fun BoxScope.TwoFingerSpeedFeedbackOverlay(
         ) {
             Box(
                 modifier = Modifier
-                    .background(Brush.horizontalGradient(gradientColors))
+                    .then(if (glass) Modifier else Modifier.background(Brush.horizontalGradient(gradientColors)))
                     .padding(horizontal = 18.dp, vertical = 12.dp)
             ) {
                 Column(
@@ -119,7 +133,9 @@ fun BoxScope.TwoFingerSpeedFeedbackOverlay(
                             fontWeight = FontWeight.Medium
                         )
                     }
-                    AppText(
+                    if (glass) {
+                        GlassSpeedNumber(speed, MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold))
+                    } else AppText(
                         text = PlaybackSpeed.formatSpeedFull(speed),
                         color = Color.White.copy(alpha = 0.98f),
                         style = MaterialTheme.typography.titleLarge,

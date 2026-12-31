@@ -27,7 +27,14 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
@@ -50,7 +57,7 @@ import kotlin.math.roundToLong
 internal fun AppleMusicLyricsView(
     lyrics: List<HalcyonLyricLine>,
     currentIndex: Int,
-    currentPositionMs: Long,
+    positionProvider: () -> Long,
     isPlaying: Boolean,
     playbackSpeed: Float = 1f,
     isPaused: Boolean = !isPlaying,
@@ -73,6 +80,8 @@ internal fun AppleMusicLyricsView(
     onLineLongClick: (HalcyonLyricLine) -> Unit,
     topContentPadding: Dp = 72.dp,
     bottomContentPadding: Dp = 132.dp,
+    startContentPadding: Dp = 0.dp,
+    endContentPadding: Dp = 0.dp,
     lineSpacing: Dp = 25.dp,
     focusOffsetRatio: Float = 0.24f,
     focusOffsetNudgeDp: Dp = 0.dp,
@@ -84,6 +93,9 @@ internal fun AppleMusicLyricsView(
     singleLine: Boolean = false,
     followWordFocus: Boolean = false,
     showBackgroundText: Boolean = true,
+    arcPerspectiveEnabled: Boolean = false,
+    arcViewportProfile: ArcLyricViewportProfile? = null,
+    reduceMotion: Boolean = false,
     linePresentation: ((Int, HalcyonLyricLine) -> MiniLyricLinePresentation?)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -165,7 +177,10 @@ internal fun AppleMusicLyricsView(
 
     val interludes = remember(lyrics) { lyrics.interludes() }
     val initialActiveIndex = currentIndex.coerceIn(0, lyrics.lastIndex)
-    val initialActiveInterlude = interludes.firstOrNull { it.isActiveAt(currentPositionMs) }
+    val initialPosition = remember(lyrics) { positionProvider() }
+    val initialActiveInterlude = remember(interludes, initialPosition) {
+        interludes.firstOrNull { it.isActiveAt(initialPosition) }
+    }
     fun hasVisibleBackground(index: Int): Boolean {
         val line = lyrics.getOrNull(index) ?: return false
         val presentation = linePresentation?.invoke(index, line)
@@ -205,7 +220,8 @@ internal fun AppleMusicLyricsView(
             deferAutoScroll = false
         }
     }
-    val renderIsPlaying = isPlaying && pageVisible
+    val visualWorkActive = pageVisible && com.android.purebilibili.core.ui.rememberVisualWorkActive()
+    val renderIsPlaying = isPlaying && visualWorkActive
     var keepLinesSharp by remember { mutableStateOf(!isPlaying) }
     LaunchedEffect(userDragging, isPlaying) {
         when {
@@ -217,56 +233,56 @@ internal fun AppleMusicLyricsView(
             }
         }
     }
-    var smoothPositionMs by remember { mutableLongStateOf(currentPositionMs) }
-    val latestCurrentPositionMs by rememberUpdatedState(currentPositionMs)
+    val smoothPositionState = remember(lyrics) { mutableLongStateOf(initialPosition) }
+    val latestPosition by rememberUpdatedState(positionProvider)
     val latestPlaying by rememberUpdatedState(renderIsPlaying)
     val latestPlaybackSpeed by rememberUpdatedState(playbackSpeed)
 
-    LaunchedEffect(currentPositionMs, pageVisible, renderIsPlaying) {
-        if (!pageVisible || !renderIsPlaying) {
-            smoothPositionMs = currentPositionMs
+    LaunchedEffect(lyrics, visualWorkActive, renderIsPlaying, reduceMotion) {
+        if (visualWorkActive && (!renderIsPlaying || reduceMotion)) {
+            snapshotFlow { latestPosition() }.collect { smoothPositionState.longValue = it }
         }
     }
 
-    LaunchedEffect(currentIndex) {
+    LaunchedEffect(lyrics, currentIndex) {
         val line = lyrics.getOrNull(currentIndex) ?: return@LaunchedEffect
         val startMs = line.timeMs
         val endMs = line.endMs
             ?: line.words.maxOfOrNull { it.endMs }
             ?: line.backgroundEndMs
             ?: (startMs + 4_000L)
-        val sampled = latestCurrentPositionMs
-        smoothPositionMs = when {
+        val sampled = latestPosition()
+        smoothPositionState.longValue = when {
             sampled in startMs until endMs.coerceAtLeast(startMs + 1L) -> sampled
-            smoothPositionMs < startMs -> startMs
-            else -> smoothPositionMs
+            smoothPositionState.longValue < startMs -> startMs
+            else -> smoothPositionState.longValue
         }
     }
     // Keep one frame-clock loop for the lifetime of this lyric list. Keying it on the 10 Hz
     // player sample (or word-lift) cancelled interpolation every tick and made the karaoke
     // fill jump like a slideshow.
-    LaunchedEffect(lyrics, pageVisible, renderIsPlaying) {
+    LaunchedEffect(lyrics, pageVisible, renderIsPlaying, reduceMotion) {
         // A retained/paused lyrics page must not keep a frame-clock coroutine alive. Snap to the
         // latest sample so reopening starts from the correct line, then let the active playing
         // page resume the smooth karaoke clock below.
-        if (!pageVisible || !renderIsPlaying) {
-            smoothPositionMs = latestCurrentPositionMs
+        if (!pageVisible || !renderIsPlaying || reduceMotion) {
+            smoothPositionState.longValue = latestPosition()
             return@LaunchedEffect
         }
         var lastFrameNs = 0L
         while (true) {
             val frameNs = withFrameNanos { it }
-            val sampled = latestCurrentPositionMs
+            val sampled = latestPosition()
             val playing = latestPlaying
             if (lastFrameNs == 0L) {
                 lastFrameNs = frameNs
-                smoothPositionMs = sampled
+                smoothPositionState.longValue = sampled
                 continue
             }
             val dtMs = (frameNs - lastFrameNs) / 1_000_000L
             lastFrameNs = frameNs
-            smoothPositionMs = nextSmoothLyricPositionMs(
-                displayMs = smoothPositionMs,
+            smoothPositionState.longValue = nextSmoothLyricPositionMs(
+                displayMs = smoothPositionState.longValue,
                 sampledMs = sampled,
                 frameDeltaMs = dtMs,
                 playing = playing,
@@ -278,8 +294,8 @@ internal fun AppleMusicLyricsView(
     // and rebuilt the LazyColumn's interval content for every line of the song -- on every one
     // of the 120 ticks a second. Derive the interlude instead: it changes a handful of times per
     // song, and the per-frame reads below now sit inside the item bodies that actually need them.
-    val activeInterlude by remember(interludes) {
-        derivedStateOf { interludes.firstOrNull { it.isActiveAt(smoothPositionMs) } }
+    val activeInterlude by remember(interludes, smoothPositionState) {
+        derivedStateOf { interludes.firstOrNull { it.isActiveAt(smoothPositionState.longValue) } }
     }
     val activeIndex = currentIndex.coerceIn(0, lyrics.lastIndex)
     val backgroundFocusIndex = resolveAppleMusicLyricsBackgroundFocusIndex(
@@ -418,17 +434,64 @@ internal fun AppleMusicLyricsView(
         }
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(top = leadingFocusPadding, bottom = trailingFocusPadding),
+            contentPadding = PaddingValues(
+                start = startContentPadding,
+                top = leadingFocusPadding,
+                end = endContentPadding,
+                bottom = trailingFocusPadding,
+            ),
             verticalArrangement = Arrangement.spacedBy(lineSpacing),
             userScrollEnabled = userScrollEnabled,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (arcPerspectiveEnabled) {
+                        Modifier
+                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                            .drawWithCache {
+                                val topFadePx = minOf(84.dp.toPx(), size.height * 0.24f)
+                                val bottomFadePx = minOf(72.dp.toPx(), size.height * 0.20f)
+                                val bottomFadeStart = size.height - bottomFadePx
+                                val topBrush = Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color.Black),
+                                    startY = 0f,
+                                    endY = topFadePx,
+                                )
+                                val bottomBrush = Brush.verticalGradient(
+                                    colors = listOf(Color.Black, Color.Transparent),
+                                    startY = bottomFadeStart,
+                                    endY = size.height,
+                                )
+                                onDrawWithContent {
+                                    drawContent()
+                                    if (topFadePx > 0f) {
+                                        drawRect(
+                                            brush = topBrush,
+                                            size = Size(size.width, topFadePx),
+                                            blendMode = BlendMode.DstIn,
+                                        )
+                                    }
+                                    if (bottomFadePx > 0f) {
+                                        drawRect(
+                                            brush = bottomBrush,
+                                            topLeft = Offset(0f, bottomFadeStart),
+                                            size = Size(size.width, bottomFadePx),
+                                            blendMode = BlendMode.DstIn,
+                                        )
+                                    }
+                                }
+                            }
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
             lyrics.forEachIndexed { index, line ->
                 interludes.firstOrNull { it.nextLineIndex == index }?.let { interlude ->
-                    item(key = "interlude-${interlude.startMs}-${interlude.endMs}") {
+                    item(key = "interlude-${interlude.startMs}-${interlude.endMs}", contentType = "interlude") {
                         AppleMusicInterlude(
                             interlude = interlude,
-                            positionMs = smoothPositionMs,
+                            positionMsProvider = { smoothPositionState.longValue },
                             contentColor = contentColor,
                             textAlign = line.duetTextAlign(defaultTextAlign),
                             touchFeedbackEnabled = touchFeedbackEnabled,
@@ -438,10 +501,34 @@ internal fun AppleMusicLyricsView(
                         )
                     }
                 }
-                item(key = "${line.timeMs}-$index") {
-                    val duetActive = line.isDuetLine() && line.isActiveAt(smoothPositionMs)
+                val itemKey = "${line.timeMs}-$index"
+                item(key = itemKey, contentType = "lyric_line") {
+                    val duetActive by remember(line, smoothPositionState) {
+                        derivedStateOf { line.isDuetLine() && line.isActiveAt(smoothPositionState.longValue) }
+                    }
                     val lineIsActive = activeInterlude == null && (index == activeIndex || duetActive)
                     val presentation = linePresentation?.invoke(index, line)
+                    val rowModifier = Modifier
+                        .then(
+                            if (arcPerspectiveEnabled) {
+                                Modifier.arcLyricRowTransform(
+                                    listState = listState,
+                                    itemKey = itemKey,
+                                    focusOffsetRatio = focusOffsetRatio,
+                                    reduceMotion = reduceMotion,
+                                    viewportProfile = arcViewportProfile,
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .then(
+                            if (index == lyrics.lastIndex) {
+                                Modifier.onSizeChanged { trailingLineHeightPx = it.height }
+                            } else {
+                                Modifier
+                            }
+                        )
                     AppleMusicLyricLine(
                         line = line,
                         active = lineIsActive,
@@ -451,8 +538,9 @@ internal fun AppleMusicLyricsView(
                         nonCurrentLineBlurEnabled = nonCurrentLineBlurEnabled && isPlaying,
                         nonCurrentLineBlurPercent = nonCurrentLineBlurPercent,
                         // Do not invalidate every retained LazyColumn row for every playback tick.
-                        // Only the active (or simultaneous duet) line needs a changing karaoke position.
-                        currentPositionMs = if (lineIsActive) smoothPositionMs else Long.MIN_VALUE,
+                        // Only pass the live State to the active (or simultaneous duet) line so words
+                        // read it in draw/layer phase without recomposing the row at 60–120 Hz.
+                        currentPositionMsState = if (lineIsActive) smoothPositionState else null,
                         showTranslation = presentation?.showTranslation ?: showTranslation,
                         showPronunciation = presentation?.showPronunciation ?: showPronunciation,
                         pronunciationBelow = pronunciationBelow,
@@ -480,11 +568,7 @@ internal fun AppleMusicLyricsView(
                         } else null,
                         onTapFraction = line.openingSeekHandler(onLineClick),
                         touchFeedbackEnabled = touchFeedbackEnabled,
-                        modifier = if (index == lyrics.lastIndex) {
-                            Modifier.onSizeChanged { trailingLineHeightPx = it.height }
-                        } else {
-                            Modifier
-                        }
+                        modifier = rowModifier
                     )
                 }
             }

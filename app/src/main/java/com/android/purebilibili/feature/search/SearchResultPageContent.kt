@@ -1,9 +1,12 @@
 package com.android.purebilibili.feature.search
 
+import com.android.purebilibili.core.util.animateScrollToTop
+
 import com.android.purebilibili.feature.home.resolveIsVerticalForNavigation
 import com.android.purebilibili.feature.home.effectiveGridColumnCountForWindow
 import com.android.purebilibili.feature.home.effectiveGridColumnCountCompact
 import com.android.purebilibili.feature.home.gridColumnPinchEnabled
+import com.android.purebilibili.core.ui.AppSpacingTokens
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.components.videoListItemModifier
 import com.android.purebilibili.core.ui.components.AnimatedVideoListItem
@@ -15,9 +18,11 @@ import com.android.purebilibili.feature.home.homeFeedPinchZoom
 import com.android.purebilibili.feature.home.resolveHomeFeedPinchColumnBounds
 import com.android.purebilibili.feature.home.GridPinchColumnHudPill
 import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.foundation.horizontalScroll
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.draw.clip
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
@@ -34,6 +39,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.Job
 import com.android.purebilibili.R
 import com.android.purebilibili.core.ui.AppShapes
@@ -47,6 +53,7 @@ import com.android.purebilibili.core.ui.skeleton.ContentVideoGridSkeletonFixedCo
 import com.android.purebilibili.feature.home.resolveHomeCoverRequestSpec
 import com.android.purebilibili.feature.home.components.cards.ElegantVideoCard  //  使用首页卡片
 import com.android.purebilibili.feature.home.resolveHomeFeedCardLayout
+import com.android.purebilibili.feature.home.useHorizontalSingleColumnCard
 import com.android.purebilibili.core.store.HomeDurationStyle
 import com.android.purebilibili.core.store.HomeFeedCardStyle
 import com.android.purebilibili.core.store.HomeSettings
@@ -78,6 +85,19 @@ internal data class SearchResultPageAppearance(
     val isQuickReturningFromVideoDetail: Boolean,
 )
 
+/** The scaffold updates its top inset during measurement as the result toolbar folds. */
+private data class SearchResultPadding(
+    val chrome: PaddingValues,
+    val bottom: Dp = 0.dp,
+    val horizontal: Dp = 0.dp,
+    val extraTop: Dp = 0.dp,
+) : PaddingValues {
+    override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp = horizontal
+    override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp = horizontal
+    override fun calculateTopPadding(): Dp = chrome.calculateTopPadding() + extraTop
+    override fun calculateBottomPadding(): Dp = bottom
+}
+
 /** 单个结果页只渲染自身数据；筛选、输入和导航由页面入口协调。 */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalSharedTransitionApi::class)
 @Composable
@@ -86,17 +106,19 @@ internal fun SearchResultPageContent(
     targetSearchType: SearchType,
     activeSearchType: SearchType,
     searchSessionId: Long,
-    isPageVisible: () -> Boolean,
     resultGridState: androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState,
     resultListState: LazyListState,
     scrollToTopSearchType: SearchType?,
     scrollToTopRequestId: Int,
     appearance: SearchResultPageAppearance,
     hazeState: dev.chrisbanes.haze.HazeState,
-    resultTopPadding: androidx.compose.ui.unit.Dp,
+    resultChromePadding: PaddingValues,
     resultBottomPadding: androidx.compose.ui.unit.Dp,
     onLoadMore: () -> Unit,
     onRetrySearch: (String) -> Unit,
+    hasActiveVideoFilters: Boolean = false,
+    onResetVideoFilters: (() -> Unit)? = null,
+    onSwitchSearchType: ((SearchType) -> Unit)? = null,
     onWatchLater: (String, Long) -> Unit,
     onNavigateSearchTarget: (BilibiliNavigationTarget) -> Boolean,
     onVideoClick: (String, Long, String, Boolean) -> Unit,
@@ -109,10 +131,13 @@ internal fun SearchResultPageContent(
     onArticleClick: (Long, String) -> Unit,
     onUpResultClick: ((Long, String) -> Unit)?,
     onBangumiResultClick: ((Long, String) -> Unit)?,
+    onSearchKeyword: (String) -> Unit = {},
+    onSearchOriginalQuery: (String) -> Unit = {},
 ) {
     val windowSizeClass = LocalWindowSizeClass.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val nativeMiuixGrid = com.android.purebilibili.core.ui.isMiuixNonGlassEnabled()
     val singleColumn = appearance.singleColumn
     val searchLayoutPolicy = appearance.searchLayoutPolicy
     val cardAnimationEnabled = appearance.cardAnimationEnabled
@@ -200,30 +225,33 @@ internal fun SearchResultPageContent(
         LaunchedEffect(activePageGridState, searchSessionId) {
             snapshotFlow {
                 val current = latestVideoPage
-                val itemCount = activePageGridState.layoutInfo.totalItemsCount
-                current.currentPage to shouldLoadMoreSearchVideos(
-                    itemCount = itemCount,
-                    lastVisibleItemIndex = activePageGridState.layoutInfo
-                        .visibleItemsInfo.maxOfOrNull { it.index } ?: -1,
+                val hasError = current.error != null || current.loadMoreError != null
+                if (!current.hasMoreResults || current.isSearching || current.isLoadingMore || hasError) {
+                    return@snapshotFlow null
+                }
+                val layoutInfo = activePageGridState.layoutInfo
+                val shouldLoad = shouldLoadMoreSearchVideos(
+                    itemCount = layoutInfo.totalItemsCount,
+                    lastVisibleItemIndex = layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: -1,
                     hasMoreResults = current.hasMoreResults,
                     isSearching = current.isSearching,
                     isLoadingMore = current.isLoadingMore,
-                    hasError = current.error != null || current.loadMoreError != null,
+                    hasError = hasError,
                 )
-            }.collect { (_, shouldLoad) ->
-                if (shouldLoad) onLoadMore()
+                current.currentPage.takeIf { shouldLoad }
+            }.collect { page ->
+                if (page != null) onLoadMore()
             }
         }
     }
-    LaunchedEffect(scrollToTopRequestId, scrollToTopSearchType, targetSearchType) {
-        if (scrollToTopSearchType == targetSearchType && scrollToTopRequestId > 0) {
-            if (targetSearchType == SearchType.VIDEO || targetSearchType == SearchType.ALL) {
-                activePageGridState.animateScrollToItem(0)
-            } else {
-                activePageListState.animateScrollToItem(0)
-            }
-        }
-    }
+    SearchResultScrollToTopEffect(
+        scrollToTopRequestId,
+        scrollToTopSearchType,
+        targetSearchType,
+        activePageGridState,
+        activePageListState,
+    )
+    val resultPadding = SearchResultPadding(resultChromePadding, bottom = resultBottomPadding)
     if (pagePresentation.body == SearchResultBodyMode.LOADING) {
         // 结果形态已知：用骨架占位，不用主题 Loading 动画。
         when (targetSearchType) {
@@ -239,33 +267,27 @@ internal fun SearchResultPageContent(
                     .fillMaxSize()
                 ContentVideoGridSkeletonFixedColumns(
                     columns = videoGridColumns,
-                    coverAspectRatio = cardLayout.coverAspectRatio,
-                    contentPadding = PaddingValues(
-                        top = resultTopPadding,
-                        bottom = resultBottomPadding,
-                        start = cardLayout.outerPaddingDp.dp,
-                        end = cardLayout.outerPaddingDp.dp,
+                    horizontalCards = useHorizontalSingleColumnCard(
+                        videoGridColumns,
+                        homeSettings.singleColumnCardStyle,
                     ),
+                    coverAspectRatio = cardLayout.coverAspectRatio,
+                    contentPadding = resultPadding.copy(horizontal = cardLayout.outerPaddingDp.dp),
                     spacing = cardLayout.itemSpacingDp.dp,
+                    infoHorizontalPadding = if (nativeMiuixGrid) AppSpacingTokens.Small else 0.dp,
                     modifier = skeletonModifier,
                 )
             }
             SearchType.UP, SearchType.LIVE_USER -> ContentMediaListSkeleton(
                 useUserRow = true,
-                contentPadding = PaddingValues(
-                    top = resultTopPadding,
-                    bottom = resultBottomPadding,
-                ),
+                contentPadding = resultPadding,
                 modifier = Modifier
                     .responsiveContentWidth(maxWidth = resolveSearchSingleColumnResultMaxWidth())
                     .fillMaxSize(),
             )
             else -> ContentMediaListSkeleton(
                 useUserRow = false,
-                contentPadding = PaddingValues(
-                    top = resultTopPadding,
-                    bottom = resultBottomPadding,
-                ),
+                contentPadding = resultPadding,
                 modifier = Modifier
                     .responsiveContentWidth(maxWidth = resolveSearchSingleColumnResultMaxWidth())
                     .fillMaxSize(),
@@ -285,28 +307,81 @@ internal fun SearchResultPageContent(
             },
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = resultTopPadding, bottom = resultBottomPadding),
-            animation = com.android.purebilibili.core.ui.MaidAnimation.RETRY,
-            isVisible = isPageVisible()
+                .padding(resultPadding),
+            primaryAction = true
         )
     } else if (pagePresentation.body == SearchResultBodyMode.EMPTY) {
         val copy = pageEmptyStateCopy
         if (copy != null) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .padding(top = resultTopPadding, bottom = resultBottomPadding),
-                contentAlignment = Alignment.Center
-            ) {
-                com.android.purebilibili.core.ui.EmptyState(
-                    message = copy.title,
-                    subtitle = copy.subtitle,
-                    animation = com.android.purebilibili.core.ui.MaidAnimation.SEARCH_EMPTY,
-                    actionText = stringResource(R.string.search_again),
-                    onAction = { onRetrySearch(pageResultState.query) },
-                    enableEasterEgg = false,
-                    isVisible = isPageVisible()
-                )
+            com.android.purebilibili.core.ui.ContentStateViewport(Modifier.fillMaxSize().padding(resultPadding)) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    val emptyPrimaryAction = resolveSearchEmptyPrimaryAction(
+                        reason = pageResultState.emptyStateReason,
+                        searchType = targetSearchType,
+                        hasActiveVideoFilters = hasActiveVideoFilters,
+                    )
+                    val useResetFilters = emptyPrimaryAction == SearchEmptyPrimaryAction.RESET_FILTERS &&
+                        onResetVideoFilters != null
+                    com.android.purebilibili.core.ui.EmptyState(
+                        message = copy.title,
+                        subtitle = copy.subtitle,
+                        actionText = if (useResetFilters) "清除筛选条件" else stringResource(R.string.search_again),
+                        onAction = if (useResetFilters) {
+                            onResetVideoFilters
+                        } else {
+                            { onRetrySearch(pageResultState.query) }
+                        },
+                    )
+                    ExternalVideoSearch(pageResultState.emptyStateReason, targetSearchType, pageResultState.query)
+                    if (onSwitchSearchType != null) {
+                        val alternativeTypes = remember(targetSearchType) {
+                            listOf(
+                                SearchType.ALL to R.string.w8h_search_type_all,
+                                SearchType.UP to R.string.w8h_search_type_up,
+                                SearchType.BANGUMI to R.string.w8h_search_type_bangumi,
+                                SearchType.LIVE to R.string.w8h_search_type_live,
+                            ).filterNot { (type, _) ->
+                                type == targetSearchType ||
+                                    (targetSearchType == SearchType.VIDEO && type == SearchType.ALL)
+                            }
+                        }
+                        if (alternativeTypes.isNotEmpty()) {
+                            val chipShape = com.android.purebilibili.core.ui.AppShapes.container(
+                                com.android.purebilibili.core.ui.ContainerLevel.Tag
+                            )
+                            AppText(
+                                text = stringResource(R.string.w8h_search_try_section),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AppContentColors.secondaryText(),
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                alternativeTypes.forEach { (type, labelRes) ->
+                                    val label = stringResource(labelRes)
+                                    com.android.purebilibili.core.ui.components.AppSurface(
+                                        shape = chipShape,
+                                        color = com.android.purebilibili.core.ui.AppSurfaceTokens.cardContainer(),
+                                        modifier = Modifier
+                                            .clip(chipShape)
+                                            .clickable { onSwitchSearchType(type) },
+                                    ) {
+                                        AppText(
+                                            text = label,
+                                            style = com.android.purebilibili.core.ui.appCompactChipBaseTextStyle(),
+                                            color = AppContentColors.primaryText(),
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     } else {
@@ -354,6 +429,7 @@ internal fun SearchResultPageContent(
                 }
                 val searchGridCardLayout = remember(
                     homeFeedCardStyle,
+                    nativeMiuixGrid,
                     effectiveSearchGridColumns,
                     windowSizeClass.widthSizeClass,
                 ) {
@@ -361,25 +437,117 @@ internal fun SearchResultPageContent(
                         style = homeFeedCardStyle,
                         gridColumns = effectiveSearchGridColumns,
                         widthSizeClass = windowSizeClass.widthSizeClass,
+                        nativeMiuix = nativeMiuixGrid,
                     )
                 }
                 val searchGridHorizontalArrangement =
                     Arrangement.spacedBy(searchGridCardLayout.itemSpacingDp.dp)
+                val searchCardWidthDp = resolveSearchGridCardWidthDp(
+                    availableWidthDp = maxWidth.value,
+                    minItemWidthDp = searchLayoutPolicy.resultGridMinItemWidthDp.toFloat(),
+                    horizontalPaddingDp = searchGridCardLayout.outerPaddingDp.toFloat(),
+                    spacingDp = searchGridCardLayout.itemSpacingDp.toFloat(),
+                    fixedColumnCount = effectiveSearchGridColumns,
+                )
                 val searchCoverRequestSpec = remember(
-                    maxWidth, density.density, searchGridCardLayout, searchLayoutPolicy, effectiveSearchGridColumns
+                    searchCardWidthDp, density.density, searchGridCardLayout.coverAspectRatio,
                 ) {
                     resolveHomeCoverRequestSpec(
-                        cardWidthDp = resolveSearchGridCardWidthDp(
-                            availableWidthDp = maxWidth.value,
-                            minItemWidthDp = searchLayoutPolicy.resultGridMinItemWidthDp.toFloat(),
-                            horizontalPaddingDp = searchGridCardLayout.outerPaddingDp.toFloat(),
-                            spacingDp = searchGridCardLayout.itemSpacingDp.toFloat(),
-                            fixedColumnCount = effectiveSearchGridColumns,
-                        ),
+                        cardWidthDp = searchCardWidthDp,
                         density = density.density,
                         useLowQualityCover = false,
+                        coverAspectRatio = searchGridCardLayout.coverAspectRatio,
                     )
                 }
+                // UP 主关联视频横滑卡片固定使用完整封面显示（16:9 + Fit + 不裁切），不受首页比例设置影响。
+                val creatorRelatedCoverAspectRatio = com.android.purebilibili.feature.home.HOME_FEED_FULL_COVER_ASPECT_RATIO
+                val creatorRelatedCoverRequestSpec = remember(density.density) {
+                    resolveHomeCoverRequestSpec(160f, density.density, false, creatorRelatedCoverAspectRatio)
+                }
+                val creatorRelatedCardStyleConfig = remember(
+                    nativeMiuixGrid,
+                    cardMotionTier,
+                    effectiveCardTransitionEnabled,
+                    isReturningFromVideoDetail,
+                    isQuickReturningFromVideoDetail,
+                    videoCardAppearance,
+                    homeDurationStyle,
+                    creatorRelatedCoverAspectRatio,
+                    creatorRelatedCoverRequestSpec,
+                ) {
+                    com.android.purebilibili.feature.home.components.cards.VideoCardStyleConfig(
+                        animationEnabled = false,
+                        motionTier = cardMotionTier,
+                        transitionEnabled = effectiveCardTransitionEnabled,
+                        isReturningFromVideoDetail = isReturningFromVideoDetail,
+                        isQuickReturningFromVideoDetail = isQuickReturningFromVideoDetail,
+                        showPublishTime = true,
+                        glassEnabled = videoCardAppearance.glassEnabled,
+                        blurEnabled = videoCardAppearance.blurEnabled,
+                        showCoverGlassBadges = videoCardAppearance.showCoverGlassBadges,
+                        showInfoGlassBadges = videoCardAppearance.showInfoGlassBadges,
+                        homeDurationStyle = homeDurationStyle,
+                        coverRequestSpec = creatorRelatedCoverRequestSpec,
+                        coverAspectRatio = creatorRelatedCoverAspectRatio,
+                        cardWidthDp = 160f.takeIf { nativeMiuixGrid },
+                    )
+                }
+                val showFullCardContent = com.android.purebilibili.core.ui.LocalFullVideoCardContentVisible.current
+                val searchVideoCardStyleConfig = remember(
+                    effectiveSearchGridColumns,
+                    showFullCardContent,
+                    cardMotionTier,
+                    effectiveCardTransitionEnabled,
+                    isReturningFromVideoDetail,
+                    isQuickReturningFromVideoDetail,
+                    searchCoverRequestSpec,
+                    searchCardWidthDp,
+                    nativeMiuixGrid,
+                    videoCardAppearance,
+                    searchGridCardLayout,
+                    compactVideoStatsOnCover,
+                    homeDurationStyle,
+                    showOnlineCount,
+                    homeSettings.singleColumnCardStyle,
+                ) {
+                    com.android.purebilibili.feature.home.components.cards.VideoCardStyleConfig(
+                        animationEnabled = false, // The stable item wrapper owns column-switch motion.
+                        motionTier = cardMotionTier,
+                        transitionEnabled = effectiveCardTransitionEnabled,
+                        isReturningFromVideoDetail = isReturningFromVideoDetail,
+                        isQuickReturningFromVideoDetail = isQuickReturningFromVideoDetail,
+                        showPublishTime = true,
+                        coverRequestSpec = searchCoverRequestSpec,
+                        glassEnabled = videoCardAppearance.glassEnabled,
+                        blurEnabled = videoCardAppearance.blurEnabled,
+                        compactStatsOnCover = compactVideoStatsOnCover,
+                        showCoverGlassBadges = videoCardAppearance.showCoverGlassBadges,
+                        showInfoGlassBadges = videoCardAppearance.showInfoGlassBadges,
+                        homeDurationStyle = homeDurationStyle,
+                        coverAspectRatio = searchGridCardLayout.coverAspectRatio,
+                        compactMetadata = searchGridCardLayout.compactMetadata,
+                        titleMinLines = if (!showFullCardContent && effectiveSearchGridColumns > 1) {
+                            searchGridCardLayout.titleMaxLines
+                        } else {
+                            1
+                        },
+                        compactCornerFooter = true,
+                        bottomAlignedMetadata = false,
+                        showOnlineCount = showOnlineCount,
+                        singleColumn = useHorizontalSingleColumnCard(
+                            effectiveSearchGridColumns,
+                            homeSettings.singleColumnCardStyle,
+                        ),
+                        cardWidthDp = searchCardWidthDp,
+                        cardCornerRadiusDp = searchGridCardLayout.cardCornerOverrideDp,
+                    )
+                }
+                val pinchHudBackdropSource = com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource(
+                    isolateContentDrawing = true,
+                    recordingEnabled = isPinchPillVisible &&
+                        com.android.purebilibili.feature.home.components.refreshOverlayGlassEnabled() &&
+                        com.android.purebilibili.core.ui.blur.LocalChromeBackdropRecordingAllowed.current,
+                )
                 val videoGridModifier = Modifier
                     .then(
                         if (effectiveSearchGridColumns == 1) {
@@ -389,6 +557,7 @@ internal fun SearchResultPageContent(
                         }
                     )
                     .fillMaxSize()
+                    .then(pinchHudBackdropSource.modifier)
                     .homeFeedPinchZoom(
                         enabled = !singleColumn && homeSettings.gridColumnPinchEnabled,
                         currentColumns = effectiveSearchGridColumns,
@@ -409,23 +578,48 @@ internal fun SearchResultPageContent(
                         }
                     )
                     .then(if (searchHazeEnabled) Modifier.hazeSourceCompat(state = hazeState) else Modifier)
-            val showFullCardContent = com.android.purebilibili.core.ui.LocalFullVideoCardContentVisible.current
+            val searchVideoKeys = remember(pageResultState.searchResults, targetSearchType) {
+                pageResultState.searchResults.mapIndexed { index, video ->
+                    resolveSearchResultLazyItemKey(targetSearchType, index, video.bvid, video.id)
+                }
+            }
+            val alignedSearchRows = remember(searchVideoKeys, showFullCardContent, effectiveSearchGridColumns) {
+                if (showFullCardContent || effectiveSearchGridColumns == 1) emptyList() else {
+                    com.android.purebilibili.feature.home.resolveHomeFeedAlignedRows(
+                        searchVideoKeys.size, effectiveSearchGridColumns,
+                    ).map { row ->
+                        val rowKey = row.joinToString(prefix = "search_video_row_", separator = "_") { searchVideoKeys[it] }
+                        rowKey to row
+                    }
+                }
+            }
             LazyVerticalStaggeredGrid(
                 columns = StaggeredGridCells.Fixed(effectiveSearchGridColumns),
                 state = activePageGridState,
-                contentPadding = PaddingValues(
-                    top = resultTopPadding,
-                    bottom = resultBottomPadding,
-                    start = searchGridCardLayout.outerPaddingDp.dp,
-                    end = searchGridCardLayout.outerPaddingDp.dp
-                ),
+                contentPadding = resultPadding.copy(horizontal = searchGridCardLayout.outerPaddingDp.dp),
                 horizontalArrangement = searchGridHorizontalArrangement,
-                verticalItemSpacing = searchGridCardLayout.itemSpacingDp.dp,
+                verticalItemSpacing = searchGridCardLayout.verticalItemSpacingDp.dp,
                 modifier = videoGridModifier
-    ) {
+            ) {
             if (targetSearchType == SearchType.ALL) {
+                pageResultState.correctionTip?.let { tip ->
+                    item(key = "all_correction_tip", contentType = "search_correction", span = StaggeredGridItemSpan.FullLine) {
+                        SearchCorrectionTipBanner(
+                            tip = tip,
+                            onSearchOriginalQuery = onSearchOriginalQuery,
+                        )
+                    }
+                }
+                if (pageResultState.extraWords.isNotEmpty()) {
+                    item(key = "all_extra_words", contentType = "search_extra_words", span = StaggeredGridItemSpan.FullLine) {
+                        SearchExtraWordsRow(
+                            words = pageResultState.extraWords,
+                            onWordClick = onSearchKeyword,
+                        )
+                    }
+                }
                 pageResultState.matchResults.firstOrNull()?.let { featuredMatch ->
-                    item(key = "all_match_${featuredMatch.id}", span = StaggeredGridItemSpan.FullLine) {
+                    item(key = "all_match_${featuredMatch.id}", contentType = "search_match", span = StaggeredGridItemSpan.FullLine) {
                         MatchSearchResultCard(
                             item = featuredMatch,
                             appearance = genericResultCardAppearance,
@@ -437,9 +631,32 @@ internal fun SearchResultPageContent(
                         )
                     }
                 }
+                if (pageResultState.activityResults.isNotEmpty()) {
+                    itemsIndexed(
+                        items = pageResultState.activityResults,
+                        key = { index, activity -> "all_activity_${activity.id}_${index}" },
+                        contentType = { _, _ -> "search_activity" },
+                        span = { _, _ -> StaggeredGridItemSpan.FullLine },
+                    ) { _, activity ->
+                        SearchActivityResultCard(
+                            item = activity,
+                            appearance = genericResultCardAppearance,
+                            onClick = {
+                                if (activity.url.isNotBlank()) {
+                                    onWebClick(activity.url, activity.title)
+                                }
+                            },
+                        )
+                    }
+                }
                 if (pageResultState.upResults.isNotEmpty()) {
-                    itemsIndexed(pageResultState.upResults, key = { _, up -> "all_up_${up.mid}" }, span = { _, _ -> StaggeredGridItemSpan.FullLine }) { _, up ->
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    itemsIndexed(
+                        items = pageResultState.upResults,
+                        key = { _, up -> "all_up_${up.mid}" },
+                        contentType = { _, _ -> "search_creator" },
+                        span = { _, _ -> StaggeredGridItemSpan.FullLine },
+                    ) { _, up ->
+                        Column(verticalArrangement = Arrangement.spacedBy(searchGridCardLayout.verticalItemSpacingDp.dp)) {
                             UpSearchResultCard(
                                 upItem = up,
                                 appearance = genericResultCardAppearance,
@@ -449,62 +666,24 @@ internal fun SearchResultPageContent(
                                     { key -> openResult(up.mid, key) }
                                 },
                             )
-                            val relatedVideos = up.res.orEmpty().take(6).map { it.toVideoItem() }
-                            if (relatedVideos.isNotEmpty()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    relatedVideos.forEachIndexed { relatedIndex, video ->
-                                        ElegantVideoCard(
-                                            video = video,
-                                            index = relatedIndex,
-                                            modifier = Modifier.width(160.dp),
-                                            animationEnabled = false,
-                                            motionTier = cardMotionTier,
-                                            transitionEnabled = effectiveCardTransitionEnabled,
-                                            isReturningFromVideoDetail = isReturningFromVideoDetail,
-                                            isQuickReturningFromVideoDetail = isQuickReturningFromVideoDetail,
-                                            showPublishTime = true,
-                                            glassEnabled = videoCardAppearance.glassEnabled,
-                                            blurEnabled = videoCardAppearance.blurEnabled,
-                                            showCoverGlassBadges = videoCardAppearance.showCoverGlassBadges,
-                                            showInfoGlassBadges = videoCardAppearance.showInfoGlassBadges,
-                                            homeDurationStyle = homeDurationStyle,
-                                            coverAspectRatio = com.android.purebilibili.core.ui.videoCardCoverAspectRatio(),
-                                            highlightedTitle = rememberSearchHighlightedTitle(video),
-                                        ) { _, _ ->
-                                            when (
-                                                val target = resolveVideoSearchNavigationTarget(
-                                                    bvid = video.bvid,
-                                                    contentType = video.contentType,
-                                                    navigationUrl = video.navigationUrl,
-                                                    title = video.title,
-                                                )
-                                            ) {
-                                                is SearchResultNavigationTarget.Video -> {
-                                                    com.android.purebilibili.core.util.AnalyticsHelper.logSearchResultClick(
-                                                        position = relatedIndex,
-                                                        resultSection = "creator_related"
-                                                    )
-                                                    onVideoClick(target.bvid, 0L, video.pic, video.resolveIsVerticalForNavigation())
-                                                }
-                                                is SearchResultNavigationTarget.Course -> onCheeseClick?.invoke(target.seasonId, target.epId)
-                                                    ?: onBangumiClick(target.seasonId)
-                                                is SearchResultNavigationTarget.Web -> onWebClick(target.url, target.title)
-                                                else -> Unit
-                                            }
-                                        }
-                                    }
-                                }
+                            val relatedVideos = remember(up.res) {
+                                up.res.orEmpty().take(6).map { it.toVideoItem() }
                             }
+                            CreatorVideoRail(
+                                up.mid, relatedVideos, creatorRelatedCardStyleConfig,
+                                if (nativeMiuixGrid) searchGridCardLayout.itemSpacingDp.dp else 10.dp,
+                                onVideoClick, onCheeseClick, onBangumiClick, onWebClick,
+                            )
                         }
                     }
                 }
-                if (pageResultState.matchResults.isNotEmpty()) {
-                    itemsIndexed(pageResultState.matchResults.drop(1), key = { _, item -> "all_match_${item.id}" }, span = { _, _ -> StaggeredGridItemSpan.FullLine }) { _, item ->
+                if (pageResultState.matchResults.size > 1) {
+                    itemsIndexed(
+                        items = pageResultState.matchResults.subList(1, pageResultState.matchResults.size),
+                        key = { _, item -> "all_match_${item.id}" },
+                        contentType = { _, _ -> "search_match" },
+                        span = { _, _ -> StaggeredGridItemSpan.FullLine },
+                    ) { _, item ->
                         MatchSearchResultCard(
                             item = item,
                             appearance = genericResultCardAppearance,
@@ -517,12 +696,17 @@ internal fun SearchResultPageContent(
                     }
                 }
                 if (pageResultState.bangumiResults.isNotEmpty()) {
-                    itemsIndexed(pageResultState.bangumiResults, key = { _, item -> "all_bangumi_${item.seasonId}" }, span = { _, _ -> StaggeredGridItemSpan.FullLine }) { _, item ->
+                    itemsIndexed(
+                        items = pageResultState.bangumiResults,
+                        key = { _, item -> "all_bangumi_${item.seasonId}" },
+                        contentType = { _, _ -> "search_bangumi" },
+                        span = { _, _ -> StaggeredGridItemSpan.FullLine },
+                    ) { _, item ->
                         BangumiSearchResultCard(
                             item = item,
                             appearance = genericResultCardAppearance,
                             onClick = { onBangumiClick(item.seasonId) },
-                            categoryLabel = item.seasonTypeName.ifBlank { "番剧 / 影视" },
+                            categoryLabel = item.seasonTypeName.ifBlank { stringResource(R.string.w8h_search_type_bangumi_ft) },
                             onTransitionClick = onBangumiResultClick?.let { openResult ->
                                 { key ->
                                     if (item.seasonId > 0L) openResult(item.seasonId, key)
@@ -531,9 +715,6 @@ internal fun SearchResultPageContent(
                         )
                     }
                 }
-            }
-            val searchVideoKeys = pageResultState.searchResults.mapIndexed { index, video ->
-                resolveSearchResultLazyItemKey(targetSearchType, index, video.bvid, video.id)
             }
             val renderSearchVideo: @Composable (Int, Modifier) -> Unit = { index, cardModifier ->
                     val video = pageResultState.searchResults[index]
@@ -568,29 +749,9 @@ internal fun SearchResultPageContent(
                         val highlightedTitle = rememberSearchHighlightedTitle(video)
                         ElegantVideoCard(
                             video = video,
-                            modifier = (if (!showFullCardContent && effectiveSearchGridColumns > 1) Modifier.fillMaxHeight() else Modifier)
-                                .then(liveContainerTransition?.modifier ?: Modifier),
-                            singleColumn = effectiveSearchGridColumns == 1,
-                            bottomAlignedMetadata = !showFullCardContent && effectiveSearchGridColumns > 1,
                             index = index,
-                            animationEnabled = false, // The stable item wrapper owns column-switch motion.
-                            motionTier = cardMotionTier,
-                            transitionEnabled = effectiveCardTransitionEnabled,
-                            isReturningFromVideoDetail = isReturningFromVideoDetail,
-                            isQuickReturningFromVideoDetail = isQuickReturningFromVideoDetail,
-                            showPublishTime = true,
-                            coverRequestSpec = searchCoverRequestSpec,
-                            glassEnabled = videoCardAppearance.glassEnabled,
-                            blurEnabled = videoCardAppearance.blurEnabled,
-                            showCoverGlassBadges = videoCardAppearance.showCoverGlassBadges,
-                            showInfoGlassBadges = videoCardAppearance.showInfoGlassBadges,
-                            coverAspectRatio = searchGridCardLayout.coverAspectRatio,
-                            compactMetadata = searchGridCardLayout.compactMetadata,
-                            compactStatsOnCover = compactVideoStatsOnCover,
-                            titleMinLines = 1,
-                            homeDurationStyle = homeDurationStyle,
+                            styleConfig = searchVideoCardStyleConfig,
                             highlightedTitle = highlightedTitle,
-                            showOnlineCount = showOnlineCount,
                             //  [交互优化] 传递 onWatchLater 用于显示菜单选项
                             onWatchLater = if (video.bvid.isNotBlank()) {
                                 { onWatchLater(video.bvid, video.id) }
@@ -598,6 +759,8 @@ internal fun SearchResultPageContent(
                                 null
                             },
                             onUpClick = onUpClick,
+                            modifier = (if (!showFullCardContent && effectiveSearchGridColumns > 1) Modifier.fillMaxHeight() else Modifier)
+                                .then(liveContainerTransition?.modifier ?: Modifier),
                             onClick = { _, _ ->
                                 // 直播项走转场包装的点击（内部会调传入的导航），
                                 // 其余沿用原来的目标解析。
@@ -645,49 +808,53 @@ internal fun SearchResultPageContent(
                     renderSearchVideo(index, videoListItemModifier(enabled = cardAnimationEnabled))
                 }
             } else {
-                com.android.purebilibili.feature.home.resolveHomeFeedAlignedRows(
-                    pageResultState.searchResults.size, effectiveSearchGridColumns,
-                ).forEach { row ->
-                    item(
-                        key = row.joinToString(prefix = "search_video_row_", separator = "_") { searchVideoKeys[it] },
-                        contentType = "search_video_row",
-                        span = StaggeredGridItemSpan.FullLine,
-                    ) {
-                        com.android.purebilibili.feature.home.HomeAlignedVideoRow(
-                            indices = row,
-                            itemKeys = searchVideoKeys,
-                            columns = effectiveSearchGridColumns,
-                            horizontalArrangement = searchGridHorizontalArrangement,
-                            modifier = videoListItemModifier(enabled = cardAnimationEnabled).fillMaxWidth(),
-                            content = renderSearchVideo,
-                        )
-                    }
+                items(
+                    count = alignedSearchRows.size,
+                    key = { alignedSearchRows[it].first },
+                    contentType = { "search_video_row" },
+                    span = { StaggeredGridItemSpan.FullLine },
+                ) { rowIndex ->
+                    val (_, row) = alignedSearchRows[rowIndex]
+                    com.android.purebilibili.feature.home.HomeAlignedVideoRow(
+                        indices = row,
+                        itemKeys = searchVideoKeys,
+                        columns = effectiveSearchGridColumns,
+                        horizontalArrangement = searchGridHorizontalArrangement,
+                        equalizeHeights = false,
+                        modifier = videoListItemModifier(enabled = cardAnimationEnabled).fillMaxWidth(),
+                        content = renderSearchVideo,
+                    )
                 }
             }
 
+                if (targetSearchType == SearchType.ALL && pageResultState.relatedQueries.isNotEmpty()) {
+                    item(key = "all_related_queries", contentType = "search_related", span = StaggeredGridItemSpan.FullLine) {
+                        SearchRelatedQueriesSection(
+                            queries = pageResultState.relatedQueries,
+                            onQueryClick = onSearchKeyword,
+                        )
+                    }
+                }
+
                 // [新增] 空状态提示 (提示可能被屏蔽)
                 if (!pageResultState.isSearching && pageResultState.totalCount == 0 && pageResultState.error == null && pageEmptyStateCopy != null) {
-                    item(span = StaggeredGridItemSpan.FullLine) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 64.dp),
-                            contentAlignment = Alignment.Center
+                    item(key = "search_empty", contentType = "search_empty", span = StaggeredGridItemSpan.FullLine) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             com.android.purebilibili.core.ui.EmptyState(
                                 message = pageEmptyStateCopy.title,
                                 subtitle = pageEmptyStateCopy.subtitle,
-                                animation = com.android.purebilibili.core.ui.MaidAnimation.SEARCH_EMPTY,
-                                enableEasterEgg = false,
-                                isVisible = isPageVisible()
                             )
+                            ExternalVideoSearch(pageResultState.emptyStateReason, targetSearchType, pageResultState.query)
                         }
                     }
                 }
 
                 //  [新增] 加载更多指示器
                 if (pagePresentation.footer == SearchResultFooterMode.LOADING || pagePresentation.footer == SearchResultFooterMode.ERROR) {
-                    item(span = StaggeredGridItemSpan.FullLine) {
+                    item(key = "search_more", contentType = "search_more", span = StaggeredGridItemSpan.FullLine) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -708,7 +875,7 @@ internal fun SearchResultPageContent(
 
                 //  [新增] 已加载全部提示
                 if (pagePresentation.footer == SearchResultFooterMode.END) {
-                    item(span = StaggeredGridItemSpan.FullLine) {
+                    item(key = "search_end", contentType = "search_end", span = StaggeredGridItemSpan.FullLine) {
                         AppText(
                             text = stringResource(R.string.search_all_loaded_count, pageResultState.totalCount),
                             modifier = Modifier
@@ -726,16 +893,17 @@ internal fun SearchResultPageContent(
                 GridPinchColumnHudPill(
                     visible = isPinchPillVisible,
                     columns = effectiveSearchGridColumns,
+                    backdrop = pinchHudBackdropSource.takeIf { it.isReady }?.backdrop,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = resultTopPadding + 16.dp)
+                        .padding(SearchResultPadding(resultChromePadding, extraTop = 16.dp))
                 )
             }
         }
         com.android.purebilibili.data.model.response.SearchType.UP -> {
             //  UP主搜索结果
             LazyColumn(
-                contentPadding = PaddingValues(top = resultTopPadding, bottom = resultBottomPadding, start = 16.dp, end = 16.dp),
+                contentPadding = resultPadding.copy(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 state = activePageListState,
                 modifier = Modifier
@@ -780,9 +948,6 @@ internal fun SearchResultPageContent(
                             com.android.purebilibili.core.ui.EmptyState(
                                 message = pageEmptyStateCopy.title,
                                 subtitle = pageEmptyStateCopy.subtitle,
-                                animation = com.android.purebilibili.core.ui.MaidAnimation.SEARCH_EMPTY,
-                                enableEasterEgg = false,
-                                isVisible = isPageVisible()
                             )
                         }
                     }
@@ -813,7 +978,7 @@ internal fun SearchResultPageContent(
         com.android.purebilibili.data.model.response.SearchType.MEDIA_FT -> {
             //  番剧/影视搜索结果
             LazyColumn(
-                contentPadding = PaddingValues(top = resultTopPadding, bottom = resultBottomPadding, start = 16.dp, end = 16.dp),
+                contentPadding = resultPadding.copy(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 state = activePageListState,
                 modifier = Modifier
@@ -886,9 +1051,6 @@ internal fun SearchResultPageContent(
                             com.android.purebilibili.core.ui.EmptyState(
                                 message = pageEmptyStateCopy.title,
                                 subtitle = pageEmptyStateCopy.subtitle,
-                                animation = com.android.purebilibili.core.ui.MaidAnimation.SEARCH_EMPTY,
-                                enableEasterEgg = false,
-                                isVisible = isPageVisible()
                             )
                         }
                     }
@@ -898,7 +1060,7 @@ internal fun SearchResultPageContent(
         com.android.purebilibili.data.model.response.SearchType.LIVE -> {
             //  直播搜索结果
             LazyColumn(
-                contentPadding = PaddingValues(top = resultTopPadding, bottom = resultBottomPadding, start = 16.dp, end = 16.dp),
+                contentPadding = resultPadding.copy(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 state = activePageListState,
                 modifier = Modifier
@@ -940,9 +1102,6 @@ internal fun SearchResultPageContent(
                             com.android.purebilibili.core.ui.EmptyState(
                                 message = pageEmptyStateCopy.title,
                                 subtitle = pageEmptyStateCopy.subtitle,
-                                animation = com.android.purebilibili.core.ui.MaidAnimation.SEARCH_EMPTY,
-                                enableEasterEgg = false,
-                                isVisible = isPageVisible()
                             )
                         }
                     }
@@ -971,7 +1130,7 @@ internal fun SearchResultPageContent(
         }
         com.android.purebilibili.data.model.response.SearchType.LIVE_USER -> {
             LazyColumn(
-                contentPadding = PaddingValues(top = resultTopPadding, bottom = resultBottomPadding, start = 16.dp, end = 16.dp),
+                contentPadding = resultPadding.copy(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 state = activePageListState,
                 modifier = Modifier
@@ -991,17 +1150,19 @@ internal fun SearchResultPageContent(
                     },
                     contentType = { _, _ -> "search_live_user_card" }
                 ) { index, item ->
+                    val target = resolveLiveUserSearchNavigationTarget(
+                        roomId = item.roomid,
+                        uid = item.uid,
+                        isLive = item.isLive || item.liveStatus == 1,
+                        title = item.uname,
+                        uname = item.uname,
+                    )
                     LiveUserSearchResultCard(
                         item = item,
                         appearance = genericResultCardAppearance,
+                        target = target,
                         onClick = {
-                            when (val target = resolveLiveUserSearchNavigationTarget(
-                                roomId = item.roomid,
-                                uid = item.uid,
-                                isLive = item.isLive || item.liveStatus == 1,
-                                title = item.uname,
-                                uname = item.uname
-                            )) {
+                            when (target) {
                                 is SearchResultNavigationTarget.LiveRoom -> onLiveClick(target.roomId, target.title, target.uname)
                                 is SearchResultNavigationTarget.Space -> onUpClick(target.mid)
                                 else -> Unit
@@ -1027,7 +1188,7 @@ internal fun SearchResultPageContent(
         }
         com.android.purebilibili.data.model.response.SearchType.ARTICLE -> {
             LazyColumn(
-                contentPadding = PaddingValues(top = resultTopPadding, bottom = resultBottomPadding, start = 16.dp, end = 16.dp),
+                contentPadding = resultPadding.copy(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 state = activePageListState,
                 modifier = Modifier
@@ -1067,9 +1228,6 @@ internal fun SearchResultPageContent(
                             com.android.purebilibili.core.ui.EmptyState(
                                 message = pageEmptyStateCopy.title,
                                 subtitle = pageEmptyStateCopy.subtitle,
-                                animation = com.android.purebilibili.core.ui.MaidAnimation.SEARCH_EMPTY,
-                                enableEasterEgg = false,
-                                isVisible = isPageVisible()
                             )
                         }
                     }
@@ -1098,7 +1256,7 @@ internal fun SearchResultPageContent(
         }
         com.android.purebilibili.data.model.response.SearchType.TOPIC -> {
             LazyColumn(
-                contentPadding = PaddingValues(top = resultTopPadding, bottom = resultBottomPadding, start = 16.dp, end = 16.dp),
+                contentPadding = resultPadding.copy(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 state = activePageListState,
                 modifier = Modifier
@@ -1143,7 +1301,7 @@ internal fun SearchResultPageContent(
         }
         com.android.purebilibili.data.model.response.SearchType.PHOTO -> {
             LazyColumn(
-                contentPadding = PaddingValues(top = resultTopPadding, bottom = resultBottomPadding, start = 16.dp, end = 16.dp),
+                contentPadding = resultPadding.copy(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 state = activePageListState,
                 modifier = Modifier
@@ -1186,4 +1344,229 @@ internal fun SearchResultPageContent(
         }
     }
 }
+}
+
+@Composable
+private fun SearchResultScrollToTopEffect(
+    scrollToTopRequestId: Int,
+    scrollToTopSearchType: SearchType?,
+    targetSearchType: SearchType,
+    activePageGridState: androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState,
+    activePageListState: LazyListState,
+) {
+    LaunchedEffect(scrollToTopRequestId, scrollToTopSearchType, targetSearchType) {
+        if (scrollToTopSearchType == targetSearchType && scrollToTopRequestId > 0) {
+            if (targetSearchType == SearchType.VIDEO || targetSearchType == SearchType.ALL) {
+                activePageGridState.animateScrollToTop()
+            } else {
+                activePageListState.animateScrollToTop()
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchCorrectionTipBanner(
+    tip: com.android.purebilibili.data.model.response.SearchCorrectionTip,
+    onSearchOriginalQuery: (String) -> Unit,
+) {
+    val summary = buildString {
+        append(tip.prefix)
+        append(tip.content)
+        append(tip.suffix)
+    }.trim()
+    if (summary.isEmpty()) return
+    com.android.purebilibili.core.ui.components.AppSurface(
+        shape = AppShapes.container(ContainerLevel.Card),
+        color = AppSurfaceTokens.cardContainer(),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AppText(
+                text = summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = AppContentColors.secondaryText(),
+                modifier = Modifier.weight(1f),
+            )
+            if (tip.originalQuery.isNotBlank()) {
+                AppText(
+                    text = "仍要搜索「${tip.originalQuery}」",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(AppShapes.container(ContainerLevel.Tag))
+                        .clickable { onSearchOriginalQuery(tip.originalQuery) }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchExtraWordsRow(
+    words: List<String>,
+    onWordClick: (String) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        words.take(10).forEach { word ->
+            val shape = AppShapes.container(ContainerLevel.Tag)
+            com.android.purebilibili.core.ui.components.AppSurface(
+                shape = shape,
+                color = AppSurfaceTokens.cardContainer(),
+                modifier = Modifier
+                    .clip(shape)
+                    .clickable { onWordClick(word) },
+            ) {
+                AppText(
+                    text = word,
+                    style = com.android.purebilibili.core.ui.appCompactChipBaseTextStyle(),
+                    color = AppContentColors.primaryText(),
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchRelatedQueriesSection(
+    queries: List<com.android.purebilibili.data.model.response.SearchRelatedQuery>,
+    onQueryClick: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp, bottom = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        AppText(
+            text = "相关搜索",
+            style = MaterialTheme.typography.titleSmall,
+            color = AppContentColors.secondaryText(),
+        )
+        queries.take(10).chunked(2).forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                rowItems.forEach { item ->
+                    val shape = AppShapes.container(ContainerLevel.Tag)
+                    com.android.purebilibili.core.ui.components.AppSurface(
+                        shape = shape,
+                        color = AppSurfaceTokens.cardContainer(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(shape)
+                            .clickable { onQueryClick(item.query) },
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            AppText(
+                                text = item.query,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AppContentColors.primaryText(),
+                                maxLines = 1,
+                            )
+                            if (item.recommendReason.isNotBlank()) {
+                                AppText(
+                                    text = item.recommendReason,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AppContentColors.secondaryText(),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (rowItems.size == 1) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExternalVideoSearch(reason: SearchEmptyStateReason, type: SearchType, query: String) {
+    val url = remember(reason, type, query) { externalVideoSearchUrl(reason, type, query) } ?: return
+    val context = androidx.compose.ui.platform.LocalContext.current
+    com.android.purebilibili.core.ui.components.AppTextButton(onClick = {
+        try {
+            context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+        } catch (e: android.content.ActivityNotFoundException) {
+            android.widget.Toast.makeText(context, "未找到可用浏览器", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }) { AppText("用必应搜索 B 站视频（将发送搜索词）") }
+}
+
+@Composable
+private fun CreatorVideoRail(
+    ownerMid: Long,
+    relatedVideos: List<com.android.purebilibili.data.model.response.VideoItem>,
+    creatorRelatedCardStyleConfig: com.android.purebilibili.feature.home.components.cards.VideoCardStyleConfig,
+    spacing: androidx.compose.ui.unit.Dp,
+    onVideoClick: (String, Long, String, Boolean) -> Unit,
+    onCheeseClick: ((Long, Long) -> Unit)?,
+    onBangumiClick: (Long) -> Unit,
+    onWebClick: (String, String) -> Unit,
+) {
+    if (relatedVideos.isNotEmpty()) {
+        com.android.purebilibili.core.ui.components.AppLazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(
+                spacing,
+            ),
+        ) {
+            itemsIndexed(
+                items = relatedVideos,
+                key = { index, video -> "${ownerMid}_${video.bvid}_$index" },
+                contentType = { _, _ -> "creator_related_video" },
+            ) { relatedIndex, video ->
+                ElegantVideoCard(
+                    video = video,
+                    index = relatedIndex,
+                    styleConfig = creatorRelatedCardStyleConfig,
+                    highlightedTitle = rememberSearchHighlightedTitle(video),
+                    modifier = Modifier.width(160.dp),
+                ) { _, _ ->
+                    when (
+                        val target = resolveVideoSearchNavigationTarget(
+                            bvid = video.bvid,
+                            contentType = video.contentType,
+                            navigationUrl = video.navigationUrl,
+                            title = video.title,
+                        )
+                    ) {
+                        is SearchResultNavigationTarget.Video -> {
+                            com.android.purebilibili.core.util.AnalyticsHelper.logSearchResultClick(
+                                position = relatedIndex,
+                                resultSection = "creator_related"
+                            )
+                            onVideoClick(target.bvid, 0L, video.pic, video.resolveIsVerticalForNavigation())
+                        }
+                        is SearchResultNavigationTarget.Course -> onCheeseClick?.invoke(target.seasonId, target.epId)
+                            ?: onBangumiClick(target.seasonId)
+                        is SearchResultNavigationTarget.Web -> onWebClick(target.url, target.title)
+                        else -> Unit
+                    }
+                }
+            }
+        }
+    }
 }

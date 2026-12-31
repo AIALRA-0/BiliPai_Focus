@@ -19,6 +19,8 @@ import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.theme.LocalAppUiStyle
 import com.android.purebilibili.core.ui.AppThemeConfig
 import com.android.purebilibili.core.ui.LocalAppThemeConfig
+import com.android.purebilibili.feature.video.ui.overlay.BindTabletopDetailControls
+import com.android.purebilibili.feature.video.ui.overlay.TabletopDetailControls
 import com.android.purebilibili.feature.video.ui.overlay.BottomControlBar
 import com.android.purebilibili.feature.video.ui.overlay.PlayerProgress
 import com.android.purebilibili.feature.video.screen.ContinuousPlayerOrientationRequest
@@ -35,6 +37,39 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @RunWith(AndroidJUnit4::class)
 class BottomControlBarUiRegressionTest {
     @get:Rule val rule = createComposeRule()
+
+    @Test
+    fun tabletopControlsFollowTheCurrentEpisodeAndDetachWhenLeavingThePane() {
+        val host = TabletopDetailControls()
+        val episode = mutableStateOf(1)
+        val attached = mutableStateOf(true)
+        val clicks = mutableListOf<Int>()
+        rule.setContent {
+            MaterialTheme { MiuixTheme {
+                if (attached.value) {
+                    val current = episode.value
+                    BindTabletopDetailControls(host) {
+                        BottomControlBar(
+                            isFullscreen = false,
+                            showPlayPauseButton = true,
+                            onPlayPauseClick = { clicks.add(current) },
+                            onSeek = {},
+                            onToggleFullscreen = {},
+                        )
+                    }
+                }
+                host.Render()
+            } }
+        }
+        rule.onNodeWithTag("player_play_pause").assertIsDisplayed().performClick()
+        rule.runOnIdle { episode.value = 2 }
+        rule.onNodeWithTag("player_play_pause").assertIsDisplayed().performClick()
+        rule.runOnIdle {
+            assertEquals(listOf(1, 2), clicks)
+            attached.value = false
+        }
+        rule.onNodeWithTag("player_play_pause").assertDoesNotExist()
+    }
 
     @Test
     fun replacementPlaybackButtonTogglesAndDisappearsWhenCenterControlIsRestored() {
@@ -81,6 +116,46 @@ class BottomControlBarUiRegressionTest {
                     rule.runOnIdle { assertTrue(!playing.value); showReplacement.value = false }
                     rule.onNodeWithTag("player_play_pause").assertDoesNotExist()
                 }
+            }
+        }
+    }
+
+    @Test
+    fun portraitFullscreenExitStaysAtTheEndOfANarrowControlBar() {
+        val style = mutableStateOf(AppUiStyle.MATERIAL3)
+        val glass = mutableStateOf(false)
+        var exits = 0
+        rule.setContent {
+            CompositionLocalProvider(
+                LocalAppUiStyle provides style.value,
+                LocalAppThemeConfig provides AppThemeConfig(liquidGlassEnabled = glass.value),
+            ) {
+                MaterialTheme { MiuixTheme {
+                    BottomControlBar(
+                        modifier = Modifier.width(320.dp),
+                        progress = PlayerProgress(500, 3000),
+                        isFullscreen = true,
+                        viewportIsLandscape = false,
+                        simplifiedPortrait = true,
+                        currentQualityLabel = "720P",
+                        onSeek = {},
+                        onToggleFullscreen = { exits++ },
+                    )
+                } }
+            }
+        }
+        for (uiStyle in AppUiStyle.entries) {
+            for (useGlass in listOf(false, true)) {
+                rule.runOnIdle {
+                    style.value = uiStyle
+                    glass.value = useGlass
+                    exits = 0
+                }
+                val exit = rule.onNodeWithTag("player_fullscreen_toggle").assertIsDisplayed()
+                val rowBounds = rule.onNodeWithTag("player_control_row").fetchSemanticsNode().boundsInRoot
+                assertEquals(rowBounds.right, exit.fetchSemanticsNode().boundsInRoot.right, 1f)
+                exit.performClick()
+                rule.runOnIdle { assertEquals(1, exits) }
             }
         }
     }

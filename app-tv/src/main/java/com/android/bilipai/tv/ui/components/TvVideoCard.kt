@@ -1,5 +1,9 @@
 package com.android.bilipai.tv.ui.components
 
+import androidx.compose.ui.res.stringResource
+import com.android.bilipai.tv.R
+import com.android.bilipai.tv.ui.tvFormatProgress
+import com.android.bilipai.tv.ui.tvFormatStat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -71,7 +75,12 @@ internal fun TvVideoCard(
     val titleStyle = FeedContentTextRoles.titleCompact(MaterialTheme.typography.bodyMedium)
     val authorStyle = FeedContentTextRoles.author(MaterialTheme.typography.labelSmall)
     val statisticStyle = FeedContentTextRoles.statistic(MaterialTheme.typography.labelSmall)
-    val stats = resolveVideoCardStatsTexts(video)
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val stats = resolveVideoCardStatsTexts(
+        video = video,
+        formatCount = { count -> tvFormatStat(context, count) },
+        formatProgress = { progress, duration -> tvFormatProgress(context, progress, duration) },
+    )
     val progressState: VideoProgressDisplayState? = if (showCoverProgress) {
         resolveVideoDisplayProgressState(
             serverProgressSec = video.progress,
@@ -145,7 +154,7 @@ internal fun TvVideoCard(
                 )
             }
             Text(
-                text = video.owner.name.ifBlank { "未知 UP 主" },
+                text = video.owner.name.ifBlank { stringResource(R.string.tv_unknown_creator) },
                 style = authorStyle,
                 color = colors.onSurfaceVariant,
                 maxLines = 1,
@@ -190,7 +199,9 @@ private fun TvVideoStatRow(
         horizontalArrangement = Arrangement.spacedBy(STAT_ROW_SPACING),
         verticalArrangement = Arrangement.spacedBy(STAT_WRAP_SPACING),
     ) {
-        TvVideoStatItem(Icons.Outlined.PlayCircleOutline, primaryStatText, contentColor, textStyle)
+        if (primaryStatText.isNotBlank()) {
+            TvVideoStatItem(Icons.Outlined.PlayCircleOutline, primaryStatText, contentColor, textStyle)
+        }
         if (!secondaryStatText.isNullOrBlank()) {
             TvVideoStatItem(Icons.Outlined.Subtitles, secondaryStatText, contentColor, textStyle)
         }

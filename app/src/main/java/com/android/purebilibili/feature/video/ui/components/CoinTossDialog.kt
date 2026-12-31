@@ -12,7 +12,7 @@ import com.android.purebilibili.core.ui.components.AppHorizontalPager as Horizon
 import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
@@ -31,7 +31,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+import com.android.purebilibili.core.ui.AppPredictiveDialog as Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -48,10 +48,11 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import androidx.compose.ui.res.stringResource
 
 private val coinWithLikePreference = booleanPreferencesKey("coin_with_like")
 
-/** 非女仆投币弹层；单次动作受对话框可见性、窗口焦点、前台状态与系统动效设置控制。 */
+/** 投币弹层；单次动作受对话框可见性、窗口焦点、前台状态与系统动效设置控制。 */
 @Composable
 internal fun CoinTossDialog(
     currentCoinCount: Int,
@@ -168,7 +169,7 @@ internal fun CoinTossDialog(
             if (!paying && !closing && page in 0 until pager.pageCount) {
                 scope.launch {
                     if (latestActive) pager.animateScrollToPage(
-                        page, animationSpec = tween(200, easing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)),
+                        page, animationSpec = tween(200, easing = com.android.purebilibili.core.ui.motion.AppMotionEasing.StandardEase),
                     ) else pager.scrollToPage(page)
                 }
             }
@@ -225,12 +226,12 @@ internal fun CoinTossDialog(
                         if (!paying && !closing) {
                             CoinTossArrow(
                                 if (pager.currentPage == 0) R.drawable.coin_toss_left_disable else R.drawable.coin_toss_left,
-                                "选择一枚硬币", pager.currentPage != 0,
+                                stringResource(R.string.w10v_coin_select_1), pager.currentPage != 0,
                                 Modifier.align(Alignment.CenterStart),
                             ) { select(0) }
                             CoinTossArrow(
                                 if (pager.currentPage == 1) R.drawable.coin_toss_right_disable else R.drawable.coin_toss_right,
-                                "选择两枚硬币", pager.currentPage != 1,
+                                stringResource(R.string.w10v_coin_select_2), pager.currentPage != 1,
                                 Modifier.align(Alignment.CenterEnd),
                             ) { select(1) }
                         }
@@ -246,7 +247,7 @@ internal fun CoinTossDialog(
                         pager.currentPage == 0 -> R.drawable.coin_toss_22_mario
                         else -> R.drawable.coin_toss_22_gun_sister
                     }),
-                    contentDescription = if (canPay) "点击或向上滑动投${pager.currentPage + 1}枚硬币" else "当前数量不可投币",
+                    contentDescription = if (canPay) stringResource(R.string.w10v_coin_tap_swipe_fmt, pager.currentPage + 1) else stringResource(R.string.w10v_coin_amount_unavail),
                     modifier = Modifier.size(110.dp, 155.dp)
                         .graphicsLayer {
                             scaleX = pulse.value
@@ -281,8 +282,8 @@ internal fun CoinTossDialog(
                     Spacer(Modifier.height(10.dp))
                     AppText(
                         listOfNotNull(
-                            userBalance?.let { if (it < 0) "硬币余额暂不可用" else "硬币余额：${String.format(java.util.Locale.ROOT, "%.1f", it)}" },
-                            "已投${currentCoinCount}枚硬币".takeIf { currentCoinCount > 0 },
+                            userBalance?.let { if (it < 0) stringResource(R.string.w10v_coin_balance_unavail) else stringResource(R.string.w10v_coin_balance_fmt, String.format(java.util.Locale.ROOT, "%.1f", it)) },
+                            stringResource(R.string.w10v_coin_already_given_fmt, currentCoinCount).takeIf { currentCoinCount > 0 },
                         ).joinToString("，"),
                         color = Color.White, fontSize = 13.sp,
                     )
@@ -300,12 +301,12 @@ internal fun CoinTossDialog(
                     ) {
                         AppIcon(
                             if (effectiveLike) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
-                            contentDescription = "同时点赞", tint = Color.White, modifier = Modifier.size(20.dp),
+                            contentDescription = stringResource(R.string.w10v_also_like), tint = Color.White, modifier = Modifier.size(20.dp),
                         )
-                        AppText(" 同时点赞", color = Color.White, fontSize = 14.sp)
+                        AppText(stringResource(R.string.w10v_also_like_spaced), color = Color.White, fontSize = 14.sp)
                     }
                     Image(
-                        painterResource(R.drawable.coin_toss_panel_close), "关闭投币面板",
+                        painterResource(R.drawable.coin_toss_panel_close), stringResource(R.string.w10v_close_coin_panel),
                         Modifier.size(30.dp).clickable(role = Role.Button, onClick = dismiss),
                     )
                 }
@@ -343,7 +344,7 @@ private fun CoinTossBox(
         )
         Image(
             painterResource(if (count == 1) R.drawable.coin_toss_coins_one else R.drawable.coin_toss_coins_two),
-            "$count 枚硬币",
+            stringResource(R.string.w10v_coin_count_fmt, count),
             Modifier.size(50.dp).graphicsLayer {
                 val scale = 0.7f + factorProvider() * 0.3f
                 scaleX = scale

@@ -10,12 +10,14 @@ class FocusSettingsMappingPolicyTest {
 
     @Test
     fun emptyPreferences_useExpectedFocusDefaults() {
-        val result = FocusSettingsStore.mapFromPreferences(mutablePreferencesOf())
+        val prefs = mutablePreferencesOf()
+        val result = FocusSettingsStore.mapFromPreferences(prefs)
 
         assertTrue(result.enableFollowGroupFiltering)
-        assertFalse(result.showVideoRelatedVideosSection)
+        assertFalse(SettingsManager.resolveDetailRelatedVideosPreference(prefs))
         assertTrue(result.showHistoryClearAllAction)
-        assertFalse(result.showSearchHistorySection)
+        migrateFocusSearchLandingSections(prefs)
+        assertFalse(prefs[KEY_SEARCH_HISTORY_CONTROL_VISIBLE]!!)
     }
 
     @Test
@@ -30,9 +32,21 @@ class FocusSettingsMappingPolicyTest {
         val result = FocusSettingsStore.mapFromPreferences(prefs)
 
         assertFalse(result.enableFollowGroupFiltering)
-        assertTrue(result.showVideoRelatedVideosSection)
+        assertTrue(SettingsManager.resolveDetailRelatedVideosPreference(prefs))
         assertFalse(result.showHistoryClearAllAction)
-        assertTrue(result.showSearchHistorySection)
+        migrateFocusSearchLandingSections(prefs)
+        assertTrue(prefs[KEY_SEARCH_HISTORY_CONTROL_VISIBLE]!!)
+    }
+
+    @Test
+    fun explicitUpstreamPreferenceOverridesOlderFocusValueInBothDirections() {
+        for (enabled in listOf(true, false)) {
+            val prefs = mutablePreferencesOf(
+                booleanPreferencesKey("focus_video_related_videos_section_visible") to !enabled,
+                booleanPreferencesKey("show_detail_related_videos") to enabled,
+            )
+            kotlin.test.assertEquals(enabled, SettingsManager.resolveDetailRelatedVideosPreference(prefs))
+        }
     }
 
     @Test

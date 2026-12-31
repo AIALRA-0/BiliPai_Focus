@@ -28,6 +28,8 @@ import com.android.purebilibili.data.model.response.ArchiveStatInfo
 import com.android.purebilibili.data.model.response.SpaceArticleItem
 import com.android.purebilibili.data.model.response.VideoItem
 import com.android.purebilibili.data.model.response.VideoSortOrder
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 enum class SpaceSearchScope {
     NONE,
@@ -51,8 +53,8 @@ internal fun resolveSpaceSearchScope(
 
 internal fun resolveSpaceSearchPlaceholder(scope: SpaceSearchScope): String {
     return when (scope) {
-        SpaceSearchScope.DYNAMIC -> "搜索 TA 的动态"
-        SpaceSearchScope.VIDEO -> "搜索 TA 的视频"
+        SpaceSearchScope.DYNAMIC -> localizedString(R.string.w14_search_his_dynamic, "搜索 TA 的动态")
+        SpaceSearchScope.VIDEO -> localizedString(R.string.w14_search_his_video, "搜索 TA 的视频")
         SpaceSearchScope.NONE -> ""
     }
 }
@@ -75,8 +77,8 @@ internal fun resolveSpaceSearchBarGridItemIndex(
  */
 internal fun resolveSpaceSearchEntryLabel(scope: SpaceSearchScope): String {
     return when (scope) {
-        SpaceSearchScope.DYNAMIC -> "搜索 TA 的动态"
-        SpaceSearchScope.VIDEO -> "搜索 TA 的视频"
+        SpaceSearchScope.DYNAMIC -> localizedString(R.string.w14_search_his_dynamic, "搜索 TA 的动态")
+        SpaceSearchScope.VIDEO -> localizedString(R.string.w14_search_his_video, "搜索 TA 的视频")
         SpaceSearchScope.NONE -> ""
     }
 }
@@ -142,14 +144,9 @@ internal fun applySpaceSupplementalData(
         )
     )
 
-    val hasCollectionsLoaded = seasons.isNotEmpty() ||
-        series.isNotEmpty() ||
-        createdFavoriteFolders.isNotEmpty() ||
-        collectedFavoriteFolders.isNotEmpty()
-
     return nextState.copy(
         tabShellState = nextState.tabShellState.withUpdatedTab(SpaceMainTab.COLLECTIONS) {
-            it.copy(hasLoaded = hasCollectionsLoaded)
+            it.copy(hasLoaded = true, isLoading = false, error = null)
         }
     )
 }
@@ -158,16 +155,15 @@ private fun <T> mergeArchiveMapsByLargestList(
     existing: Map<Long, List<T>>,
     incoming: Map<Long, List<T>>
 ): Map<Long, List<T>> {
-    return (existing.keys + incoming.keys).mapNotNull { id ->
+    return (existing.keys + incoming.keys).associateWith { id ->
         val existingItems = existing[id].orEmpty()
         val incomingItems = incoming[id].orEmpty()
-        val selectedItems = if (incomingItems.size >= existingItems.size) {
+        if (incomingItems.size >= existingItems.size) {
             incomingItems
         } else {
             existingItems
         }
-        if (selectedItems.isNotEmpty()) id to selectedItems else null
-    }.toMap()
+    }
 }
 
 internal fun resolveEmbeddedSeasonArchives(
@@ -350,6 +346,37 @@ internal data class SpaceUserCardVisuals(
     val smallPhoto: String = "",
     val ipLocation: String? = null,
 )
+
+/** 次要请求等当前标签的首批内容结束后再启动；失败也会结束加载阶段。 */
+internal fun isSpacePrimaryContentReady(state: SpaceUiState.Success): Boolean {
+    val tab = state.tabShellState.selectedTab
+    return when (tab) {
+        SpaceMainTab.HOME -> state.tabShellState.tabStates[tab]?.hasLoaded == true && !state.isLoadingMore
+        SpaceMainTab.CONTRIBUTION -> !state.isLoadingMore && !state.isLoadingArticles &&
+            !state.isLoadingAudios && !state.isLoadingOpus && !state.isLoadingComics
+        SpaceMainTab.DYNAMIC -> state.hasLoadedDynamicsOnce && !state.isLoadingDynamics
+        SpaceMainTab.BANGUMI -> state.hasLoadedBangumiOnce && !state.isLoadingBangumi
+        SpaceMainTab.CHEESE -> state.hasLoadedCheeseOnce && !state.isLoadingCheese
+        SpaceMainTab.FAVORITE, SpaceMainTab.COLLECTIONS ->
+            state.tabShellState.tabStates[SpaceMainTab.COLLECTIONS]?.hasLoaded == true
+        SpaceMainTab.SHOP -> true
+    }
+}
+
+/** 背景图与属地晚到时只补缺失资料，保留聚合数据和用户操作后的状态。 */
+internal fun mergeSpaceUserCardVisuals(
+    userInfo: SpaceUserInfo,
+    visuals: SpaceUserCardVisuals,
+): SpaceUserInfo {
+    val topPhoto = resolveSpaceTopPhoto(userInfo.topPhoto, visuals.largePhoto, visuals.smallPhoto)
+    val ipLocation = userInfo.ipLocation?.takeIf { it.isNotBlank() }
+        ?: visuals.ipLocation?.takeIf { it.isNotBlank() }
+    val tags = if (userInfo.spaceTags.none { it.type == "location" || it.title.contains("IP") } && !ipLocation.isNullOrBlank()) {
+        val title = if (ipLocation.startsWith("IP属地")) ipLocation else localizedString(R.string.w14_ip_location_fmt, "IP属地：$ipLocation", ipLocation.removePrefix("IP属地：").removePrefix("IP 属地：").trim())
+        userInfo.spaceTags + SpaceTagItem(type = "location", title = title)
+    } else userInfo.spaceTags
+    return userInfo.copy(topPhoto = topPhoto, ipLocation = ipLocation, spaceTags = tags)
+}
 
 /**
  * Flat unfolded foldables and tablets deliberately share the same width-class policy.
@@ -594,7 +621,8 @@ internal fun resolveSpaceInitialSeedFromAggregate(
     val mainTabs = resolveSpaceMainTabs(data.tab2)
     val contributionTabs = ensureSpaceContributionTabsForAvailableContent(
         tabs = resolveSpaceContributionTabs(data.tab2),
-        hasArticles = (data.article?.count ?: 0) > 0 || data.article?.item.orEmpty().isNotEmpty()
+        hasArticles = (data.article?.count ?: 0) > 0 || data.article?.item.orEmpty().isNotEmpty(),
+        hasVideos = (data.archive?.count ?: 0) > 0 || data.archive?.item.orEmpty().isNotEmpty(),
     )
     val defaultSelection = resolveSpaceAggregateDefaultSelection(
         defaultTab = data.defaultTab,
@@ -606,7 +634,7 @@ internal fun resolveSpaceInitialSeedFromAggregate(
         ?: cardIpLocation?.takeIf { it.isNotBlank() }
     val filteredTags = card.spaceTag.filter { it.type in setOf("location", "real_name") }
     val resolvedSpaceTags = if (filteredTags.none { it.type == "location" } && !resolvedIpLocation.isNullOrBlank()) {
-        val locationTitle = if (resolvedIpLocation.startsWith("IP属地")) resolvedIpLocation else "IP属地：$resolvedIpLocation"
+        val locationTitle = if (resolvedIpLocation.startsWith("IP属地")) resolvedIpLocation else localizedString(R.string.w14_ip_location_fmt, "IP属地：$resolvedIpLocation", resolvedIpLocation.removePrefix("IP属地：").removePrefix("IP 属地：").trim())
         filteredTags + SpaceTagItem(type = "location", title = locationTitle)
     } else {
         filteredTags
@@ -686,7 +714,7 @@ internal fun buildInitialSpaceSuccessState(
     )
     val seededContributionLoaded = seed.totalVideos > 0 || seed.totalAudios > 0 || seed.totalArticles > 0
     var tabShellState = buildInitialTabShellState(selectedTab = selectedMainTab)
-        .withUpdatedTab(selectedMainTab) { it.copy(hasLoaded = true) }
+        .withUpdatedTab(selectedMainTab) { it.copy(hasLoaded = selectedMainTab == SpaceMainTab.CONTRIBUTION && seededContributionLoaded) }
     if (seededContributionLoaded) {
         tabShellState = tabShellState.withUpdatedTab(SpaceMainTab.CONTRIBUTION) { it.copy(hasLoaded = true) }
     }
@@ -716,7 +744,8 @@ internal fun buildInitialSpaceSuccessState(
         homeBangumiCount = seed.homeBangumiCount,
         homeComicItems = seed.homeComicItems,
         homeComicCount = seed.homeComicCount,
-        isLoadingMore = selectedSubTab != SpaceSubTab.CHARGING_VIDEO && shouldShowInitialVideoLoading,
+        isLoadingMore = selectedMainTab == SpaceMainTab.CONTRIBUTION &&
+            selectedSubTab != SpaceSubTab.CHARGING_VIDEO && shouldShowInitialVideoLoading,
         hasMoreVideos = seed.totalVideos > seed.videos.size,
         hasMoreAudios = seed.totalAudios > seed.audios.size,
         hasMoreArticles = seed.totalArticles > seed.articles.size,
@@ -810,14 +839,18 @@ internal fun shouldApplySpaceVideoResult(
         requestKeyword == activeKeyword
 }
 
+internal const val SPACE_VIDEO_MAX_ITEMS = 500
+
 internal fun mergeSpaceVideoPages(
     existing: List<SpaceVideoItem>,
-    incoming: List<SpaceVideoItem>
+    incoming: List<SpaceVideoItem>,
+    maxItems: Int = SPACE_VIDEO_MAX_ITEMS,
 ): List<SpaceVideoItem> {
     val seen = LinkedHashSet<String>()
-    val merged = ArrayList<SpaceVideoItem>(existing.size + incoming.size)
+    val merged = ArrayList<SpaceVideoItem>(minOf(existing.size + incoming.size, maxItems.coerceAtLeast(0)))
     fun addAll(source: List<SpaceVideoItem>) {
         for (item in source) {
+            if (maxItems > 0 && merged.size >= maxItems) return
             val key = item.bvid.ifBlank { item.aid.toString() }
             if (seen.add(key)) {
                 merged += item
@@ -835,11 +868,22 @@ internal fun shouldContinueSpaceBangumiPagination(
     incomingItemCount: Int,
     responsePage: Int,
     pageSize: Int,
-    total: Int,
+    total: Int?,
 ): Boolean {
     if (incomingItemCount <= 0 || mergedItemCount <= previousItemCount) return false
-    if (mergedItemCount >= total.coerceAtLeast(0)) return false
+    if (total == null) return incomingItemCount >= pageSize
+    if (mergedItemCount >= total) return false
     return responsePage.coerceAtLeast(1) * pageSize.coerceAtLeast(1) < total
+}
+
+internal fun resolveSpaceAggregateVideoLength(item: SpaceAggregateArchiveItem): String {
+    val normalizedLength = item.length.trim()
+    if (normalizedLength.isNotBlank()) return normalizedLength
+    return if (item.duration > 0) {
+        com.android.purebilibili.core.util.FormatUtils.formatDuration(item.duration)
+    } else {
+        ""
+    }
 }
 
 private fun mapSpaceAggregateVideoItem(item: SpaceAggregateArchiveItem): SpaceVideoItem {
@@ -855,7 +899,8 @@ private fun mapSpaceAggregateVideoItem(item: SpaceAggregateArchiveItem): SpaceVi
         pic = item.cover,
         play = item.play,
         comment = item.reply,
-        length = item.length,
+        danmaku = item.danmaku,
+        length = resolveSpaceAggregateVideoLength(item),
         created = item.ctime,
         author = item.author,
         typename = item.tname

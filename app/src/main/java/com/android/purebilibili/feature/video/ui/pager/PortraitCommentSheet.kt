@@ -16,12 +16,15 @@ fun PortraitCommentSheet(
     commentViewModel: VideoCommentViewModel,
     aid: Long,
     upMid: Long = 0,
-    expectedReplyCount: Int = 0,
+    expectedReplyCount: Int? = null,
     emoteMap: Map<String, String> = emptyMap(),
     maxTimestampMs: Long? = null,
-    onRootCommentClick: () -> Unit = {},
-    onReplyClick: (ReplyItem) -> Unit = {},
-    onUserClick: (Long) -> Unit
+    onRootCommentClick: (() -> Unit)? = null,
+    onReplyClick: ((ReplyItem) -> Unit)? = null,
+    onUserClick: (Long) -> Unit,
+    onOpenBilibiliLink: ((String) -> Unit)? = null,
+    preferEndSideSheet: Boolean = false,
+    bpxVideoContextProvider: (() -> com.android.purebilibili.core.plugin.bpx.BpxComposerVideoContext?)? = null,
 ) {
     if (!active) return
 
@@ -48,6 +51,10 @@ fun PortraitCommentSheet(
         maxTimestampMs = maxTimestampMs,
         onRootCommentClick = onRootCommentClick,
         onReplyClick = onReplyClick,
-        onUserClick = onUserClick
+        onUserClick = onUserClick,
+        onOpenBilibiliLink = onOpenBilibiliLink,
+        pullToRefreshFromTopOnly = true,
+        preferEndSideSheet = preferEndSideSheet,
+        bpxVideoContextProvider = bpxVideoContextProvider,
     )
 }

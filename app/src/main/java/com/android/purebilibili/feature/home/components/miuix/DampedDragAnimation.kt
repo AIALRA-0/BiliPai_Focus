@@ -1,5 +1,3 @@
-// Used exclusively by FloatingBottomBar so home dock interactions match that component, not the
-// design-system DampedDragAnimationState used by top tabs / segmented controls.
 package com.android.purebilibili.feature.home.components.miuix
 
 import com.android.purebilibili.core.ui.animation.LiquidIndicatorMotion
@@ -7,11 +5,13 @@ import com.android.purebilibili.core.ui.animation.LiquidIndicatorVelocity
 
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.MutatorMutex
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -21,12 +21,12 @@ import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
-import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 enum class DampedDragTrackingMode {
     SPRING,
@@ -37,6 +37,31 @@ internal fun normalizeFloatingDockDragVelocity(
     slotVelocity: Float,
     valueRange: ClosedRange<Float>,
 ): Float = slotVelocity / (valueRange.endInclusive - valueRange.start).coerceAtLeast(1f)
+
+internal enum class DockDragStartDecision {
+    WAIT,
+    START,
+    CANCEL,
+}
+
+internal fun resolveDockDragStartDecision(
+    totalDelta: Offset,
+    touchSlop: Float,
+    verticalAxisOnly: Boolean,
+    cancelOnCrossAxis: Boolean = true,
+): DockDragStartDecision {
+    val safeSlop = touchSlop.coerceAtLeast(0f)
+    val primaryDistance = if (verticalAxisOnly) abs(totalDelta.y) else abs(totalDelta.x)
+    val crossDistance = if (verticalAxisOnly) abs(totalDelta.x) else abs(totalDelta.y)
+    if (maxOf(primaryDistance, crossDistance) <= safeSlop) {
+        return DockDragStartDecision.WAIT
+    }
+    return if (cancelOnCrossAxis && crossDistance > primaryDistance) {
+        DockDragStartDecision.CANCEL
+    } else {
+        DockDragStartDecision.START
+    }
+}
 
 /**
  * Floating dock damped-drag kernel: spring-followed value, press/scale springs, velocity
@@ -57,6 +82,11 @@ class DampedDragAnimation(
     val onDragStarted: DampedDragAnimation.(position: Offset) -> Unit,
     val onDragStopped: DampedDragAnimation.() -> Unit,
     val onDrag: DampedDragAnimation.(size: IntSize, dragAmount: Offset) -> Unit,
+    val onDragCancelled: DampedDragAnimation.() -> Unit = onDragStopped,
+    private val animateGestureFeedback: Boolean = true,
+    private val dampDragReleaseScale: Boolean = false,
+    // 液态玻璃横向指示器支持按住后纵向/斜向拉出橡皮筋弹性放大；竖向侧栏始终允许横滑取消以避让返回/翻页。
+    private val cancelOnCrossAxis: Boolean = true,
 ) {
 
     private val valueAnimationSpec =
@@ -68,11 +98,11 @@ class DampedDragAnimation(
         LiquidIndicatorMotion.scaleXSpec()
     private val scaleYAnimationSpec =
         LiquidIndicatorMotion.scaleYSpec()
+    private val dragReleaseScaleSpec = spring(1f, scaleXAnimationSpec.stiffness, scaleXAnimationSpec.visibilityThreshold)
 
     private val valueAnimation =
         Animatable(initialValue, visibilityThreshold)
     private val velocityAnimation = LiquidIndicatorVelocity(animationScope)
-    private val miuixVelocityAnimation = Animatable(0f, 5f)
     private val pressProgressAnimation =
         Animatable(0f, 0.001f)
     private val scaleXAnimation =
@@ -96,7 +126,7 @@ class DampedDragAnimation(
     val pressProgress: Float get() = pressProgressAnimation.value
     val scaleX: Float get() = scaleXAnimation.value
     val scaleY: Float get() = scaleYAnimation.value
-    val velocity: Float get() = if (useMiuixIndicatorMotion) miuixVelocityAnimation.value else velocityAnimation.value
+    val velocity: Float get() = velocityAnimation.value
 
     /** Glass-only landing feedback overlaps shrink instead of waiting for all springs to stop. */
     val isReadyForRecoil: Boolean get() =
@@ -114,49 +144,91 @@ class DampedDragAnimation(
 
     var pressedScale: Float = pressedScale
 
-    val modifier: Modifier = Modifier.pointerInput(Unit) {
+    private fun createDragModifier(verticalAxisOnly: Boolean): Modifier = Modifier.pointerInput(Unit) {
         var gestureAccepted = false
-        inspectDragGestures(
-            onDragStart = { down ->
-                // Decide ownership from the initial down and keep it for the whole gesture.
-                // A predictive-back swipe may enter the dock after starting in the system edge
-                // band; it must never be adopted halfway through by the liquid indicator.
-                gestureAccepted = canDrag(down.position)
-                if (gestureAccepted) {
-                    isDragging = true
-                    onDragStarted(down.position)
-                    press()
+        var dragStarted = false
+        var downPosition = Offset.Zero
+        var activePointerId: androidx.compose.ui.input.pointer.PointerId? = null
+        try {
+            inspectDragGestures(
+                onDragStart = { down ->
+                    // Decide ownership from the initial down and keep it for the whole gesture.
+                    // A predictive-back swipe may enter the dock after starting in the system edge
+                    // band; it must never be adopted halfway through by the liquid indicator.
+                    downPosition = down.position
+                    activePointerId = down.id
+                    dragStarted = false
+                    gestureAccepted = canDrag(down.position)
+                    if (gestureAccepted) {
+                        beginDrag(down.position)
+                    }
+                },
+                onDragEnd = {
+                    if (gestureAccepted && isDragging) {
+                        finishDrag()
+                    }
+                    gestureAccepted = false
+                    dragStarted = false
+                    activePointerId = null
+                },
+                onDragCancel = {
+                    if (gestureAccepted && isDragging) {
+                        finishDrag(cancelled = true)
+                    }
+                    gestureAccepted = false
+                    dragStarted = false
+                    activePointerId = null
+                },
+            ) { change, dragAmount ->
+                if (!gestureAccepted || !isDragging) return@inspectDragGestures
+                // Require primary-axis movement past system touchSlop before consuming pointer
+                // deltas so slight tap jitter or perpendicular scroll does not cancel sibling clickable.
+                if (!dragStarted) {
+                    if (activePointerId != null && change.id != activePointerId) {
+                        // 首指未起拖前抬起并交接给第二指时，以新指针当前位置作为起算点，避免跨指跳变。
+                        activePointerId = change.id
+                        downPosition = change.position
+                        return@inspectDragGestures
+                    }
+                    val totalDelta = change.position - downPosition
+                    when (
+                        resolveDockDragStartDecision(
+                            totalDelta = totalDelta,
+                            touchSlop = viewConfiguration.touchSlop,
+                            verticalAxisOnly = verticalAxisOnly,
+                            cancelOnCrossAxis = verticalAxisOnly || cancelOnCrossAxis,
+                        )
+                    ) {
+                        DockDragStartDecision.WAIT -> return@inspectDragGestures
+                        DockDragStartDecision.CANCEL -> {
+                            finishDrag(cancelled = true)
+                            gestureAccepted = false
+                            return@inspectDragGestures
+                        }
+                        DockDragStartDecision.START -> {
+                            dragStarted = true
+                            change.consume()
+                            onDrag(size, totalDelta)
+                            return@inspectDragGestures
+                        }
+                    }
                 }
-            },
-            onDragEnd = {
-                if (gestureAccepted) {
-                    // Settle first so pager-follow observers cannot snap to the stale page
-                    // between isDragging flipping false and the drag target being recorded.
-                    onDragStopped()
-                    isDragging = false
-                    release()
+                // Once the indicator owns this pointer, keep following it even if the moving
+                // hit box translates out from under the finger. Dropping deltas here is what
+                // made a second drag lose real-time tracking after search resized the dock.
+                if (dragAmount != Offset.Zero) {
+                    change.consume()
                 }
-                gestureAccepted = false
-            },
-            onDragCancel = {
-                if (gestureAccepted) {
-                    onDragStopped()
-                    isDragging = false
-                    release()
-                }
-                gestureAccepted = false
+                onDrag(size, dragAmount)
             }
-        ) { change, dragAmount ->
-            if (!gestureAccepted) return@inspectDragGestures
-            // Once the indicator owns this pointer, keep following it even if the moving
-            // hit box translates out from under the finger. Dropping deltas here is what
-            // made a second drag lose real-time tracking after search resized the dock.
-            if (dragAmount != Offset.Zero) {
-                change.consume()
-            }
-            onDrag(size, dragAmount)
+        } finally {
+            if (isDragging) finishDrag(cancelled = true)
         }
     }
+
+    val modifier: Modifier = createDragModifier(verticalAxisOnly = false)
+
+    val verticalModifier: Modifier = createDragModifier(verticalAxisOnly = true)
 
     val longPressModifier: Modifier = Modifier.pointerInput(Unit) {
         var gestureAccepted = false
@@ -164,33 +236,58 @@ class DampedDragAnimation(
             onDragStart = { position ->
                 gestureAccepted = canDrag(position)
                 if (gestureAccepted) {
-                    isDragging = true
-                    onDragStarted(position)
-                    press()
+                    beginDrag(position)
                 }
             },
             onDragEnd = {
-                if (gestureAccepted) {
-                    onDragStopped()
-                    isDragging = false
-                    release()
+                if (gestureAccepted && isDragging) {
+                    finishDrag()
                 }
                 gestureAccepted = false
             },
             onDragCancel = {
-                if (gestureAccepted) {
-                    onDragStopped()
-                    isDragging = false
-                    release()
+                if (gestureAccepted && isDragging) {
+                    finishDrag(cancelled = true)
                 }
                 gestureAccepted = false
             },
             onDrag = { change, dragAmount ->
-                if (!gestureAccepted) return@detectDragGesturesAfterLongPress
+                if (!gestureAccepted || !isDragging) return@detectDragGesturesAfterLongPress
                 if (dragAmount != Offset.Zero) change.consume()
                 onDrag(size, dragAmount)
             },
         )
+    }
+
+    internal fun beginDrag(position: Offset) {
+        isDragging = true
+        // 重新抓取从眼前位置接手，停止旧目标的位移；普通拖动与长按拖动共用。
+        snapTo(value)
+        onDragStarted(position)
+        if (animateGestureFeedback) press()
+    }
+
+    private fun finishDrag(cancelled: Boolean = false) {
+        // Publish the landing slot before pager-follow can resume.
+        if (cancelled) onDragCancelled() else onDragStopped()
+        isDragging = false
+        if (animateGestureFeedback) release(fromDrag = true)
+    }
+
+    /** 隐藏或失活时终止手势，不提交选中回调，也不等待离屏弹簧收尾。 */
+    suspend fun cancelDrag(resetIdleFeedback: Boolean = false) {
+        val wasDragging = isDragging
+        if (!wasDragging && !resetIdleFeedback) return
+        isDragging = false
+        if (wasDragging) valueTrackingJob?.cancel()
+        pressJob?.cancel()
+        releaseJob?.cancel()
+        if (wasDragging) valueAnimation.snapTo(requestedValue)
+        pressProgressAnimation.snapTo(0f)
+        scaleXAnimation.snapTo(initialScale)
+        scaleYAnimation.snapTo(initialScale)
+        velocityAnimation.snapTo(0f)
+        velocityTracker.resetTracking()
     }
 
     fun press() {
@@ -204,22 +301,33 @@ class DampedDragAnimation(
         }
     }
 
-    fun release(waitForBloom: Boolean = true) {
+    fun release(waitForBloom: Boolean = true, fromDrag: Boolean = false) {
         releaseJob?.cancel()
         releaseJob = animationScope.launch {
             if (useMiuixIndicatorMotion) {
+                // Upstream waits one frame, then for position to enter 2.5% of the range.
+                // It does not wait for full bloom or force the position after a timeout.
                 withFrameNanos { }
                 if (value != targetValue) {
                     val threshold = ((valueRange.endInclusive - valueRange.start) * 0.025f)
-                        .coerceAtLeast(visibilityThreshold.coerceAtLeast(0.001f))
-                    withTimeoutOrNull(LiquidIndicatorMotion.SettleWaitMillis) {
-                        snapshotFlow { abs(valueAnimation.value - targetValue) }.first { it < threshold }
-                    }
+                        .coerceAtLeast(visibilityThreshold)
+                    snapshotFlow { abs(valueAnimation.value - targetValue) }.first { it < threshold }
                 }
                 launch { pressProgressAnimation.animateTo(0f, pressProgressAnimationSpec) }
-                launch { scaleXAnimation.animateTo(initialScale, scaleXAnimationSpec) }
-                launch { scaleYAnimation.animateTo(initialScale, scaleYAnimationSpec) }
+                if (fromDrag && dampDragReleaseScale) {
+                    // 回缩只负责恢复尺寸，越界形变交给落位甩尾。
+                    launch { scaleXAnimation.animateTo(initialScale, dragReleaseScaleSpec, initialVelocity = 0f) }
+                    launch { scaleYAnimation.animateTo(initialScale, dragReleaseScaleSpec, initialVelocity = 0f) }
+                } else {
+                    launch { scaleXAnimation.animateTo(initialScale, scaleXAnimationSpec) }
+                    launch { scaleYAnimation.animateTo(initialScale, scaleYAnimationSpec) }
+                }
                 return@launch
+            }
+            if (waitForBloom && (pressJob?.isActive == true || pressProgressAnimation.value > 0f)) {
+                withTimeoutOrNull(LiquidIndicatorMotion.BloomWaitMillis) {
+                    snapshotFlow { minOf(scaleX, scaleY) }.first { it >= pressedScale }
+                }
             }
             val settled = withTimeoutOrNull(LiquidIndicatorMotion.SettleWaitMillis) {
                 withFrameNanos { }
@@ -233,22 +341,12 @@ class DampedDragAnimation(
                 true
             }
             if (settled == null) {
+                // A cancelled tracking mutation must not keep the pressed pill stuck.
                 valueTrackingJob?.cancel()
                 valueAnimation.snapTo(targetValue)
             }
-            if (waitForBloom && (pressJob?.isActive == true || pressProgressAnimation.value > 0f)) {
-                val pressScaleDelta = pressedScale - initialScale
-                if (abs(pressScaleDelta) > 0.001f) {
-                    val visiblePressScale = initialScale + pressScaleDelta * 0.3f
-                    withTimeoutOrNull(LiquidIndicatorMotion.BloomWaitMillis) {
-                        snapshotFlow { scaleXAnimation.value }.first { scale ->
-                            if (pressScaleDelta > 0f) scale >= visiblePressScale else scale <= visiblePressScale
-                        }
-                    }
-                }
-            }
             pressJob?.cancel()
-            pressJob = null
+            // Start shrink only after bloom and position settle; new input cancels this job.
             launch { pressProgressAnimation.animateTo(0f, pressProgressAnimationSpec) }
             launch { scaleXAnimation.animateTo(initialScale, scaleXAnimationSpec) }
             launch { scaleYAnimation.animateTo(initialScale, scaleYAnimationSpec) }
@@ -268,21 +366,20 @@ class DampedDragAnimation(
         }
     }
 
-    /** Follow the pager's position and bloom on the same timeline, without a second spring. */
-    fun followPagerPosition(value: Float) {
+    /** Pager 跟随由调用方协程直接同步，不为每次采样创建位置任务。 */
+    suspend fun followPagerPosition(value: Float) {
         val next = value.coerceIn(valueRange)
         requestedValue = next
         pressJob?.cancel()
         releaseJob?.cancel()
         val progress = LiquidIndicatorMotion.pagerPressProgress(next)
         val scale = initialScale + (pressedScale - initialScale) * progress
-        launchValueTracking {
-            valueAnimation.snapTo(next)
-            updateVelocity()
-            pressProgressAnimation.snapTo(progress)
-            scaleXAnimation.snapTo(scale)
-            scaleYAnimation.snapTo(scale)
-        }
+        valueTrackingJob?.cancel()
+        valueAnimation.snapTo(next)
+        updateVelocity()
+        pressProgressAnimation.snapTo(progress)
+        scaleXAnimation.snapTo(scale)
+        scaleYAnimation.snapTo(scale)
     }
 
     fun updateValue(value: Float) {
@@ -310,11 +407,37 @@ class DampedDragAnimation(
         }
     }
 
+    internal fun dragBySlotExtent(deltaPx: Float, slotExtentPx: Float): Float {
+        val next = (targetValue + deltaPx / slotExtentPx).coerceIn(valueRange)
+        // Direct pointer tracking also applies to glass. The Miuix spring still owns settling.
+        if (trackingMode == DampedDragTrackingMode.DIRECT) snapTo(next, trackVelocity = true)
+        else updateValue(next)
+        return next
+    }
+
+    internal fun settleSelection(): Int {
+        val slot = targetValue.coerceIn(valueRange).roundToInt()
+        when {
+            !animateGestureFeedback -> snapTo(slot.toFloat())
+            useMiuixIndicatorMotion -> updateValue(slot.toFloat())
+            else -> animateToValue(slot.toFloat(), animatePress = false)
+        }
+        return slot
+    }
+
     fun animateToValue(
         value: Float,
         animatePress: Boolean = true,
     ) {
         val targetValue = value.coerceIn(valueRange)
+        if (!animateGestureFeedback) {
+            requestedValue = targetValue
+            launchValueTracking {
+                valueAnimation.snapTo(targetValue)
+                if (velocity != 0f) velocityAnimation.snapTo(0f)
+            }
+            return
+        }
         val initialVelocity = if (useMiuixIndicatorMotion) valueAnimation.velocity else 0f
         requestedValue = targetValue
         launchValueTracking {
@@ -334,11 +457,7 @@ class DampedDragAnimation(
                     }
                 }
                 if (velocity != 0f) {
-                    if (useMiuixIndicatorMotion) {
-                        launch { miuixVelocityAnimation.animateTo(0f, LiquidIndicatorMotion.velocitySpec()) }
-                    } else {
-                        velocityAnimation.updateTarget(0f)
-                    }
+                    velocityAnimation.updateTarget(0f)
                 }
                 if (animatePress) release()
             }
@@ -365,9 +484,7 @@ class DampedDragAnimation(
             // its positions again with millisecond pointer timestamps adds start/stop
             // spikes, especially when several retargets arrive within one frame.
             val normalized = normalizeFloatingDockDragVelocity(springVelocity, valueRange)
-            animationScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                miuixVelocityAnimation.snapTo(normalized)
-            }
+            velocityAnimation.snapTo(normalized)
             return
         }
         velocityTracker.addPosition(
@@ -379,10 +496,8 @@ class DampedDragAnimation(
             valueRange = valueRange,
         )
         if (useMiuixIndicatorMotion) {
-            // Upstream snaps the measured, range-normalized velocity without smoothing.
-            animationScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                miuixVelocityAnimation.snapTo(targetVelocity)
-            }
+            // 玻璃跟手直接发布采样速度；原生路径保留平滑弹簧。
+            velocityAnimation.snapTo(targetVelocity)
         } else {
             velocityAnimation.updateTarget(targetVelocity)
         }

@@ -8,6 +8,7 @@ import com.android.purebilibili.core.ui.components.AppSegmentOption
 import com.android.purebilibili.core.ui.AppSpacingTokens
 
 import com.android.purebilibili.core.ui.AppSurfaceTokens
+import com.android.purebilibili.core.ui.LocalGlobalWallpaperBackdropVisible
 import com.android.purebilibili.core.ui.globalWallpaperAwareChromeColor
 
 import androidx.compose.animation.AnimatedVisibility
@@ -25,6 +26,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FilterList
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Tune
@@ -61,6 +64,8 @@ import com.android.purebilibili.core.ui.blur.BlurSurfaceType
 import com.android.purebilibili.core.ui.blur.unifiedBlur
 import com.android.purebilibili.core.ui.blur.recoverableBlurEnabled
 import dev.chrisbanes.haze.HazeState
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 //  动态页面布局模式
 enum class DynamicDisplayMode {
@@ -82,13 +87,19 @@ internal fun DynamicDisplayMode.isRightAligned(): Boolean =
 internal fun DynamicDisplayMode.isDrawer(): Boolean =
     this == DynamicDisplayMode.DRAWER_LEFT || this == DynamicDisplayMode.DRAWER_RIGHT
 
-internal fun resolveDynamicDisplayModeLabel(mode: DynamicDisplayMode): String = when (mode) {
-    DynamicDisplayMode.SIDEBAR -> "左侧竖条"
-    DynamicDisplayMode.SIDEBAR_RIGHT -> "右侧竖条"
-    DynamicDisplayMode.HORIZONTAL -> "顶部横条"
-    DynamicDisplayMode.DRAWER_LEFT -> "左侧抽屉"
-    DynamicDisplayMode.DRAWER_RIGHT -> "右侧抽屉"
+internal fun resolveDynamicDisplayModeLabel(
+    mode: DynamicDisplayMode,
+    context: android.content.Context? = com.android.purebilibili.core.network.NetworkModule.appContext,
+): String = when (mode) {
+    DynamicDisplayMode.SIDEBAR -> context?.getString(R.string.w11_mode_sidebar_left) ?: "左侧竖条"
+    DynamicDisplayMode.SIDEBAR_RIGHT -> context?.getString(R.string.w11_mode_sidebar_right) ?: "右侧竖条"
+    DynamicDisplayMode.HORIZONTAL -> context?.getString(R.string.w11_mode_horizontal) ?: "顶部横条"
+    DynamicDisplayMode.DRAWER_LEFT -> context?.getString(R.string.w11_mode_drawer_left) ?: "左侧抽屉"
+    DynamicDisplayMode.DRAWER_RIGHT -> context?.getString(R.string.w11_mode_drawer_right) ?: "右侧抽屉"
 }
+
+@Composable
+internal fun DynamicDisplayMode.localizedLabel(): String = resolveDynamicDisplayModeLabel(this, androidx.compose.ui.platform.LocalContext.current)
 
 /**
  *  带Tab的顶栏
@@ -114,9 +125,14 @@ fun DynamicTopBarWithTabs(
     shouldShowHorizontalUserList: Boolean = false,
     onAuthorSearchClick: (() -> Unit)? = null,
     authorSearchSource: com.android.purebilibili.core.ui.components.AppGlassMenuSource? = null,
+    onFilterClick: (() -> Unit)? = null,
+    isFilterActive: Boolean = false,
+    onUpdateWindowClick: (() -> Unit)? = null,
 ) {
     val density = LocalDensity.current
-    val statusBarHeight = WindowInsets.statusBars.getTop(density).let { with(density) { it.toDp() } }
+    val statusBarHeight = WindowInsets.statusBars
+        .union(WindowInsets.displayCutout.only(WindowInsetsSides.Top))
+        .getTop(density).let { with(density) { it.toDp() } }
     val tabHeight = resolveDynamicTopBarTabHeightDp(density.fontScale).dp
     val appThemeConfig = com.android.purebilibili.core.ui.LocalAppThemeConfig.current
     val liquidGlassEnabled = appThemeConfig.liquidGlassEnabled
@@ -126,24 +142,21 @@ fun DynamicTopBarWithTabs(
     val isProgressiveFadeActive = appThemeConfig.progressiveTopFadeEnabled && !headerBlurEnabled
     val collapseArrowRotation = animateFloatAsState(
         targetValue = if (actionDockCollapsed) 0f else 180f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium,
-        ),
+        animationSpec = com.android.purebilibili.core.ui.motion.softLandingSpring(),
         label = "dynamicActionsChevronRotation",
     )
 
     // Shared layout request: both materials put the toggle beside the tabs and expand
     // actions downward. Glass controls decoration only, not the header structure.
 
+    val headerBlurActive = headerBlurEnabled && hazeState?.let { recoverableBlurEnabled(it) } == true
     BiliPaiImmersiveTopBar(
         backdrop = dockBackdrop,
         enabled = isProgressiveBlurActive,
-        headerBlurActive = headerBlurEnabled &&
-            hazeState?.let { recoverableBlurEnabled(it) } == true &&
-            !isProgressiveBlurActive,
+        headerBlurActive = headerBlurActive,
+        wallpaperBackgroundFallback = LocalGlobalWallpaperBackdropVisible.current,
         fadeEnabled = isProgressiveFadeActive,
-        iconSurfaceColor = if (!isProgressiveBlurActive && headerBlurEnabled && hazeState != null) {
+        iconSurfaceColor = if (headerBlurActive && hazeState != null) {
             AppSurfaceTokens.cardContainer().copy(alpha = AppSurfaceTokens.FrostedScrimAlpha)
         } else Color.Transparent,
         surfaceColor = globalWallpaperAwareChromeColor(MaterialTheme.colorScheme.background),
@@ -151,7 +164,7 @@ fun DynamicTopBarWithTabs(
         // 顶栏自身渐进模糊效果保持不变，仅收敛其向下延伸。
         extendBelowBounds = false,
         modifier = modifier.then(
-            if (!isProgressiveBlurActive && headerBlurEnabled && hazeState != null) {
+            if (headerBlurActive && hazeState != null) {
                 Modifier
                     .unifiedBlur(hazeState = hazeState, surfaceType = BlurSurfaceType.HEADER)
                     .background(AppSurfaceTokens.cardContainer().copy(alpha = AppSurfaceTokens.FrostedScrimAlpha))
@@ -173,11 +186,14 @@ fun DynamicTopBarWithTabs(
             horizontalArrangement = Arrangement.spacedBy(AppSpacingTokens.Small),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val tabOptions = remember(tabs) {
+                tabs.mapIndexed { index, label -> AppSegmentOption(index, label) }
+            }
             AppThemeAdaptiveTabRow(
                 // Glass indicator fills the measured slot; native geometry keeps its defaults.
                 liquidGlassAdaptIndicatorToLabel = !com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled,
                 role = com.android.purebilibili.core.ui.components.AppTabRowRole.PRIMARY,
-                options = tabs.mapIndexed { index, label -> AppSegmentOption(index, label) },
+                options = tabOptions,
                 selectedValue = selectedTab,
                 onSelectionChange = onTabSelected,
                 modifier = Modifier.weight(1f).height(tabHeight),
@@ -189,7 +205,7 @@ fun DynamicTopBarWithTabs(
                 compactMiuixWhenTwoOptions = false,
                 height = tabHeight,
                 indicatorHeight = tabHeight - 8.dp,
-                labelFontSize = com.android.purebilibili.core.ui.appTabLabelFontSize(),
+                labelFontSize = com.android.purebilibili.core.ui.appPrimaryTabLabelFontSize(),
                 indicatorPositionProvider = indicatorPositionProvider,
                 isScrollInProgressProvider = isScrollInProgressProvider,
                 dragSelectionEnabled = tabs.size > 1,
@@ -209,7 +225,7 @@ fun DynamicTopBarWithTabs(
                         modifier = Modifier.graphicsLayer {
                             rotationZ = collapseArrowRotation.value
                         },
-                        contentDescription = if (actionDockCollapsed) "展开动态操作" else "收起动态操作",
+                        contentDescription = stringResource(if (actionDockCollapsed) R.string.w11_expand_dyn_actions else R.string.w11_collapse_dyn_actions),
                     )
                 }
             }
@@ -219,16 +235,13 @@ fun DynamicTopBarWithTabs(
             visible = !actionDockCollapsed,
             enter = expandVertically(
                 expandFrom = Alignment.Top,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessMedium,
-                ),
+                animationSpec = com.android.purebilibili.core.ui.motion.softLandingSpring(),
             ) + fadeIn(),
             exit = shrinkVertically(
                 shrinkTowards = Alignment.Top,
                 animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessMedium,
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
                 ),
             ) + fadeOut(),
         ) {
@@ -249,6 +262,25 @@ fun DynamicTopBarWithTabs(
                                 AppIcon(
                                     imageVector = Icons.Outlined.Tune,
                                     contentDescription = "关注分组管理",
+                                    tint = AppContentColors.primaryText(),
+                                )
+                            }
+                        }
+                        if (onUpdateWindowClick != null) {
+                            AppIconButton(onClick = onUpdateWindowClick) {
+                                AppIcon(
+                                    imageVector = Icons.Outlined.Schedule,
+                                    contentDescription = "UP主更新段",
+                                    tint = AppContentColors.primaryText(),
+                                )
+                            }
+                        }
+                        if (onFilterClick != null) {
+                            AppIconButton(onClick = onFilterClick) {
+                                AppIcon(
+                                    imageVector = Icons.Outlined.FilterList,
+                                    contentDescription = stringResource(R.string.w11_dynamic_filter),
+                                    tint = if (isFilterActive) AppContentColors.accent() else AppContentColors.primaryText(),
                                 )
                             }
                         }
@@ -261,7 +293,7 @@ fun DynamicTopBarWithTabs(
                             ) {
                                 AppIcon(
                                     imageVector = Icons.Outlined.Search,
-                                    contentDescription = "搜索 UP 主动态",
+                                    contentDescription = stringResource(R.string.w11_search_up_dynamics),
                                 )
                             }
                         }
@@ -278,7 +310,7 @@ fun DynamicTopBarWithTabs(
                                 if (publishIconPaths != null) {
                                     PageAwareAsyncImage(
                                         model = File(publishIconPaths.pathFor(publishPressed)),
-                                        contentDescription = "发布动态",
+                                        contentDescription = stringResource(R.string.w11_publish_dynamic),
                                         contentScale = ContentScale.Fit,
                                         modifier = Modifier.size(AppSpacingTokens.DoubleExtraLarge),
                                     )
@@ -305,7 +337,7 @@ fun DynamicTopBarWithTabs(
                                     ) {
                                         AppIcon(
                                             imageVector = Icons.Outlined.Edit,
-                                            contentDescription = "发布动态",
+                                            contentDescription = stringResource(R.string.w11_publish_dynamic),
                                             tint = publishSkinDecoration?.iconTint
                                                 ?.takeUnless { it == Color.Unspecified }
                                                 ?: AppContentColors.primaryText(),
@@ -319,7 +351,7 @@ fun DynamicTopBarWithTabs(
                         // 关闭玻璃时保留原生菜单原有的分级结构。
                         val positionActions = DynamicDisplayMode.entries.map { mode ->
                             AppWindowAction(
-                                label = resolveDynamicDisplayModeLabel(mode),
+                                label = mode.localizedLabel(),
                                 selected = displayMode == mode,
                                 onClick = { onDisplayModeChange(mode) },
                             )
@@ -328,12 +360,12 @@ fun DynamicTopBarWithTabs(
                             com.android.purebilibili.core.ui.components.appGlassMenuAvailable()
                         AppWindowActionMenu(
                             groups = if (useGlassPositionMenu) listOf(positionActions) else listOf(
-                                listOf(AppWindowAction(label = "关注列表位置", children = positionActions)),
+                                listOf(AppWindowAction(label = stringResource(R.string.w11_follow_list_pos), children = positionActions)),
                             ),
                         ) {
                             AppIcon(
                                 imageVector = Icons.Outlined.MoreHoriz,
-                                contentDescription = "更多动态操作",
+                                contentDescription = stringResource(R.string.w11_more_dyn_actions),
                             )
                         }
                     }

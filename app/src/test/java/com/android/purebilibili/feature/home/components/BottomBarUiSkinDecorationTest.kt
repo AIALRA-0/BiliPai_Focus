@@ -18,19 +18,6 @@ import kotlin.test.assertTrue
 class BottomBarUiSkinDecorationTest {
 
     @Test
-    fun illustratedSkinKeepsTheConfiguredFloatingDock() {
-        val source = File("src/main/java/com/android/purebilibili/feature/home/components/BottomBar.kt")
-            .readText()
-        val host = source.substringAfter("fun FrostedBottomBar(")
-            .substringBefore("private fun MaterialBottomBar(")
-        val floatingChrome = source.substringAfter("private fun BiliPaiFloatingBottomBarChrome(")
-            .substringBefore("// BiliPai 对齐：材质/动效由 FloatingBottomBar 三层结构承担")
-
-        assertEquals(2, "isFloating = isFloating,".toRegex().findAll(host).count())
-        assertTrue(!floatingChrome.contains("IllustratedSkinBottomBar("))
-    }
-
-    @Test
     fun illustratedNavigationRequiresArtworkAndKeepsTabletNavigation() {
         assertTrue(shouldUseIllustratedSkinBottomBar(true, true, false))
         assertTrue(!shouldUseIllustratedSkinBottomBar(false, true, false))
@@ -43,25 +30,6 @@ class BottomBarUiSkinDecorationTest {
         assertEquals(52.dp, resolveIllustratedSkinIconSize(80.dp))
         assertEquals(40.dp, resolveIllustratedSkinIconSize(48.dp))
         assertEquals(24.dp, resolveIllustratedSkinIconSize(24.dp))
-    }
-
-    @Test
-    fun bottomSkinDecorativeTrimSupportsOptionalShapeClipForFloatingShell() {
-        val source = File("src/main/java/com/android/purebilibili/feature/home/components/BottomBarUiSkin.kt")
-            .readText()
-        val trimSource = source
-            .substringAfter("internal fun BottomBarSkinDecorativeTrim(")
-            .substringBefore("private fun parseUiSkinColor(")
-
-        assertTrue(trimSource.contains("clipShape: androidx.compose.ui.graphics.Shape? = null"))
-        assertTrue(trimSource.contains("clipShape?.let { Modifier.clip(it) } ?: Modifier"))
-        assertTrue(trimSource.contains(".clearAndSetSemantics {}"))
-        assertTrue(trimSource.contains(".drawBehind {"))
-        assertTrue(trimSource.contains("drawRect(decoration.bottomTrimTint)"))
-        // Fit 保留完整皮肤图，基础底色填补未覆盖区域。
-        assertTrue(trimSource.contains("ContentScale.Fit"))
-        assertTrue(trimSource.contains("Alignment.BottomCenter"))
-        assertTrue(!trimSource.contains(".alpha(0.82f)"))
     }
 
     @Test
@@ -220,30 +188,31 @@ class BottomBarUiSkinDecorationTest {
         )
 
         assertEquals("/tmp/tail_icon_main.png", decoration?.iconPathFor(BottomNavItem.HOME))
-        assertEquals("/tmp/tail_icon_main.png", decoration?.iconPathFor(BottomNavItem.HOME, selected = true))
+        assertEquals("/tmp/tail_icon_selected_main.png", decoration?.iconPathFor(BottomNavItem.HOME, selected = true))
         assertEquals("/tmp/tail_icon_dynamic.png", decoration?.iconPathFor(BottomNavItem.DYNAMIC))
         assertEquals(
-            "/tmp/tail_icon_dynamic.png",
+            "/tmp/tail_icon_selected_dynamic.png",
             decoration?.iconPathFor(BottomNavItem.DYNAMIC, selected = true)
         )
         assertEquals("/tmp/tail_icon_shop.png", decoration?.iconPathFor(BottomNavItem.HISTORY))
         assertEquals(
-            "/tmp/tail_icon_shop.png",
+            "/tmp/tail_icon_selected_shop.png",
             decoration?.iconPathFor(BottomNavItem.HISTORY, selected = true)
         )
         assertEquals("/tmp/tail_icon_channel.png", decoration?.iconPathFor(BottomNavItem.LISTEN_VIDEO))
         assertEquals(
-            "/tmp/tail_icon_channel.png",
+            "/tmp/tail_icon_selected_channel.png",
             decoration?.iconPathFor(BottomNavItem.LISTEN_VIDEO, selected = true)
         )
         assertEquals("/tmp/tail_icon_myself.png", decoration?.iconPathFor(BottomNavItem.PROFILE))
-        assertEquals("/tmp/tail_icon_myself.png", decoration?.iconPathFor(BottomNavItem.SETTINGS))
-        assertEquals("/tmp/tail_icon_shop.png", decoration?.iconPathFor(BottomNavItem.STORY))
-        assertEquals("/tmp/tail_icon_channel.png", decoration?.iconPathFor(BottomNavItem.LIVE))
+        // Non-canonical destinations stay on native icons rather than hijacking unrelated character art
+        assertNull(decoration?.iconPathFor(BottomNavItem.SETTINGS))
+        assertNull(decoration?.iconPathFor(BottomNavItem.STORY))
+        assertNull(decoration?.iconPathFor(BottomNavItem.LIVE))
     }
 
     @Test
-    fun customBottomDestinationsAlwaysUseAnAvailableSkinIcon() {
+    fun customBottomDestinationsWithoutSkinMappingFallBackToNativeIcons() {
         val installed = InstalledUiSkinPackage(
             manifest = UiSkinManifest(
                 formatVersion = 1,
@@ -278,9 +247,18 @@ class BottomBarUiSkinDecorationTest {
             UiSkinState(enabled = true, activeSkin = installed)
         )
 
-        assertEquals("/tmp/tail_icon_myself.png", decoration?.iconPathFor(BottomNavItem.SETTINGS))
-        assertEquals("/tmp/tail_icon_main.png", decoration?.iconPathFor(BottomNavItem.LISTEN_VIDEO))
-        assertTrue(BottomNavItem.entries.all { decoration?.iconPathFor(it) != null })
+        assertNull(decoration?.iconPathFor(BottomNavItem.SETTINGS))
+        assertNull(decoration?.iconPathFor(BottomNavItem.LISTEN_VIDEO))
+        assertEquals("/tmp/tail_icon_main.png", decoration?.iconPathFor(BottomNavItem.HOME))
+        assertEquals("/tmp/tail_icon_myself.png", decoration?.iconPathFor(BottomNavItem.PROFILE))
+
+        // 整栏一致性：包含无图自定义项（如 SETTINGS）时，整排均回退到统一着色矢量图标
+        val mixedVisible = listOf(BottomNavItem.HOME, BottomNavItem.DYNAMIC, BottomNavItem.SETTINGS)
+        assertTrue(mixedVisible.all { decoration?.iconPathFor(it, visibleItems = mixedVisible) == null })
+
+        // 当全部可见项都有皮肤插画时，整排启用插画图标
+        val supportedVisible = listOf(BottomNavItem.HOME, BottomNavItem.DYNAMIC, BottomNavItem.PROFILE)
+        assertTrue(supportedVisible.all { decoration?.iconPathFor(it, visibleItems = supportedVisible) != null })
     }
 
     @Test
@@ -313,7 +291,7 @@ class BottomBarUiSkinDecorationTest {
 
         assertEquals("/tmp/tail_icon_channel.png", decoration?.iconPathFor(BottomNavItem.LISTEN_VIDEO))
         assertEquals(
-            "/tmp/tail_icon_channel.png",
+            "/tmp/tail_icon_selected_channel.png",
             decoration?.iconPathFor(BottomNavItem.LISTEN_VIDEO, selected = true)
         )
     }
@@ -445,20 +423,21 @@ class BottomBarUiSkinDecorationTest {
         assertEquals("/tmp/head_bg.jpg", decoration?.topAtmosphereImagePath)
         assertEquals("/tmp/head_tab_bg.jpg", decoration?.topTabBackgroundImagePath)
         assertEquals("/tmp/search_bg.png", decoration?.searchCapsuleImagePath)
-        assertEquals("/tmp/side_bg.jpg", decoration?.sideBackgroundImagePath)
-        assertEquals("/tmp/side_bg_bottom.png", decoration?.sideBottomTrimImagePath)
+        // HOME_DRAWER surface is retired
+        assertNull(decoration?.sideBackgroundImagePath)
+        assertNull(decoration?.sideBottomTrimImagePath)
         assertEquals("/tmp/head_myself_bg.jpg", decoration?.profileBackgroundImagePath)
         assertEquals("/tmp/head_myself_squared_bg.jpg", decoration?.profileSquaredBackgroundImagePath)
         assertEquals("/tmp/head_myself_mp4_bg.mp4", decoration?.profileVideoBackgroundPath)
         assertEquals("once", decoration?.profileVideoPlayMode)
         assertEquals("light", decoration?.colorMode)
-        assertEquals(androidx.compose.ui.graphics.Color(0xFF336699), decoration?.sideBackgroundTint)
+        assertNull(decoration?.sideBackgroundTint)
         assertTrue(decoration?.topTabSkinIconPaths?.isEmpty() == true)
         assertNull(decoration?.topTabPartitionIconPath())
     }
 
     @Test
-    fun activeSkinMapsSelectedTintPublishAssetsAndIconMotion() {
+    fun activeSkinMapsSelectedTintAndIconMotionWhileRetiringDynamicPublish() {
         val installed = InstalledUiSkinPackage(
             manifest = UiSkinManifest(
                 formatVersion = 1,
@@ -501,24 +480,15 @@ class BottomBarUiSkinDecorationTest {
         val state = UiSkinState(enabled = true, activeSkin = installed)
         val decoration = resolveBottomBarUiSkinDecoration(state)
         val darkDecoration = resolveBottomBarUiSkinDecoration(state, isDark = true)
-        val publishDecoration = resolveDynamicPublishSkinDecoration(
-            state
-        )
+        val publishDecoration = resolveDynamicPublishSkinDecoration(state)
 
         assertEquals(androidx.compose.ui.graphics.Color(0xFF112233), decoration?.bottomUnselectedTint)
         assertEquals(androidx.compose.ui.graphics.Color(0xFF123456), decoration?.bottomSelectedTint)
         assertEquals(androidx.compose.ui.graphics.Color(0xFFAABBCC), darkDecoration?.bottomUnselectedTint)
         assertEquals(androidx.compose.ui.graphics.Color(0xFFFEDCBA), darkDecoration?.bottomSelectedTint)
-        assertEquals("/tmp/tail_icon_pub_btn_bg.png", publishDecoration?.iconPaths?.pathFor(false))
-        assertEquals(
-            "/tmp/tail_icon_selected_pub_btn_bg.png",
-            publishDecoration?.iconPaths?.pathFor(true)
-        )
+        assertNull(publishDecoration)
         assertEquals(true, decoration?.iconMotion?.enabled)
         assertEquals("once", decoration?.iconMotion?.mode)
-        assertEquals(androidx.compose.ui.graphics.Color.White, publishDecoration?.iconTint)
-        assertEquals(androidx.compose.ui.graphics.Color(0xFF446688), publishDecoration?.shadeTop)
-        assertEquals(androidx.compose.ui.graphics.Color(0xFF224466), publishDecoration?.shadeBottom)
     }
 
     @Test

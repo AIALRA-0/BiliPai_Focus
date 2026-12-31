@@ -54,6 +54,9 @@ private const val VIDEO_CARD_TRANSITION_PARTITION_SCALE_REDUCTION =
 // 保持遮罩克制，让页面后退与 shared 卡片放大承担主要层级对比。
 private const val VIDEO_CARD_TRANSITION_MAX_SCRIM_ALPHA_DARK = 0.14f
 private const val VIDEO_CARD_TRANSITION_MAX_SCRIM_ALPHA_LIGHT = 0.08f
+// 关闭实时模糊（或 API < 31 无模糊）时适度增强压暗，补偿缺少散焦的纵深分离感。
+private const val VIDEO_CARD_TRANSITION_NO_BLUR_MAX_SCRIM_ALPHA_DARK = 0.22f
+private const val VIDEO_CARD_TRANSITION_NO_BLUR_MAX_SCRIM_ALPHA_LIGHT = 0.13f
 private const val VIDEO_CARD_TRANSITION_REDUCED_SCRIM_ALPHA = 0.08f
 /** 景深缩放露出的边缘：至少压到这个 tint 强度，避免浅色主题读成「白条」。 */
 private const val VIDEO_CARD_TRANSITION_SCALE_GAP_MIN_TINT_LIGHT = 0.36f
@@ -175,6 +178,7 @@ internal data class VideoCardTransitionBackgroundFrame(
 
 internal data class VideoCardTransitionBackgroundState(
     val progressProvider: () -> Float = { 0f },
+    val blurProgressProvider: () -> Float = progressProvider,
     /** 背景遮罩独立深度（引擎 maskAlpha 通道）；null 时跟随 [progressProvider]。 */
     val maskProgressProvider: (() -> Float)? = null,
     val sourceRouteProvider: () -> String? = { null },
@@ -220,11 +224,16 @@ internal fun resolveVideoCardTransitionScrimAlpha(
     progress: Float,
     isLightBackground: Boolean,
     motionTier: MotionTier,
+    realtimeBlurEnabled: Boolean = true,
 ): Float {
     val clamped = progress.coerceIn(0f, 1f)
     val maxAlpha = when {
         motionTier == MotionTier.Reduced ->
             VIDEO_CARD_TRANSITION_REDUCED_SCRIM_ALPHA
+        !realtimeBlurEnabled && isLightBackground ->
+            VIDEO_CARD_TRANSITION_NO_BLUR_MAX_SCRIM_ALPHA_LIGHT
+        !realtimeBlurEnabled ->
+            VIDEO_CARD_TRANSITION_NO_BLUR_MAX_SCRIM_ALPHA_DARK
         isLightBackground ->
             VIDEO_CARD_TRANSITION_MAX_SCRIM_ALPHA_LIGHT
         else ->
@@ -239,6 +248,7 @@ internal fun resolveVideoCardTransitionBackgroundScrimAlpha(
     phase: VideoCardTransitionBackgroundPhase,
     motionTier: MotionTier,
     isLightBackground: Boolean,
+    realtimeBlurEnabled: Boolean = true,
 ): Float = if (phase == VideoCardTransitionBackgroundPhase.IDLE) {
     0f
 } else {
@@ -246,6 +256,7 @@ internal fun resolveVideoCardTransitionBackgroundScrimAlpha(
         progress = depthProgress,
         isLightBackground = isLightBackground,
         motionTier = motionTier,
+        realtimeBlurEnabled = realtimeBlurEnabled,
     )
 }
 
@@ -314,6 +325,7 @@ internal fun Modifier.videoCardTransitionChromeReveal(
         }
     }
 
+@Composable
 internal fun Modifier.videoCardTransitionOverlayDepthEffect(
     progressProvider: () -> Float,
     phaseProvider: () -> VideoCardTransitionBackgroundPhase,
@@ -321,12 +333,15 @@ internal fun Modifier.videoCardTransitionOverlayDepthEffect(
     sourceBoundsProvider: () -> Rect?,
     scaleReductionProvider: () -> Float = { VIDEO_CARD_TRANSITION_BACKGROUND_SCALE_REDUCTION },
     densityProvider: () -> Float,
+    blurProgressProvider: () -> Float = progressProvider,
+    realtimeBlurEnabledProvider: () -> Boolean = { true },
 ): Modifier {
+    val radiusScale = LocalVideoSharedTransitionSpeedSettings.current.motionConfig.blurRhythm.blurRadiusScale
     // Reuse the effect while quantization keeps the radius unchanged. Keep this cache local
     // to the modifier, outside snapshot state, so layer updates do not trigger composition.
     var cachedBlurRadiusPx = Float.NaN
     var cachedBlurEffect: BlurEffect? = null
-    val blurEffects = VideoCardTransitionBlurEffectCache()
+    val blurEffects = remember { VideoCardTransitionBlurEffectCache() }
     return this.graphicsLayer {
         val progress = progressProvider()
         val phase = phaseProvider()
@@ -336,6 +351,7 @@ internal fun Modifier.videoCardTransitionOverlayDepthEffect(
         // shared edge reads as a sharp blur step during predictive back.
         val frame = resolveVideoCardTransitionBackgroundFrame(
             progress = progress,
+            blurProgress = blurProgressProvider(),
             phase = phase,
             motionTier = motionTier,
             isGestureRestoreInProgress = false,
@@ -356,9 +372,10 @@ internal fun Modifier.videoCardTransitionOverlayDepthEffect(
         scaleX = frame.contentScale
         scaleY = frame.contentScale
         transformOrigin = TransformOrigin(pivot.x, pivot.y)
-        if (frame.blurRadiusPx != cachedBlurRadiusPx) {
-            cachedBlurRadiusPx = frame.blurRadiusPx
-            cachedBlurEffect = blurEffects.resolve(frame.blurRadiusPx)
+        val radius = if (realtimeBlurEnabledProvider()) frame.blurRadiusPx * radiusScale else 0f
+        if (radius != cachedBlurRadiusPx) {
+            cachedBlurRadiusPx = radius
+            cachedBlurEffect = blurEffects.resolve(radius)
         }
         renderEffect = cachedBlurEffect
     }
@@ -393,6 +410,7 @@ internal fun resolveVideoCardTransitionBackgroundFrame(
     scaleReduction: Float = VIDEO_CARD_TRANSITION_BACKGROUND_SCALE_REDUCTION,
     /** 背景遮罩独立深度（引擎 maskAlpha 通道）；缺省跟随 progress。 */
     maskProgress: Float = progress,
+    blurProgress: Float = progress,
 ): VideoCardTransitionBackgroundFrame {
     val clamped = progress.coerceIn(0f, 1f)
     val depthProgress = resolveVideoCardTransitionDepthProgress(
@@ -403,7 +421,7 @@ internal fun resolveVideoCardTransitionBackgroundFrame(
         progress = maskProgress.coerceIn(0f, 1f),
         phase = phase,
     )
-    val blurStrength = resolveVideoCardTransitionBlurStrength(depthProgress)
+    val blurStrength = resolveVideoCardTransitionDepthProgress(blurProgress, phase)
     val maxBlurRadiusPx = resolveVideoCardTransitionMaxBlurRadiusPx(motionTier, density)
     // 仅系统减弱动画(Reduced) / API<31 跳过 GPU 模糊；不按机型降级峰值。
     val rawBlurRadiusPx = if (
@@ -679,7 +697,11 @@ internal fun Modifier.videoCardTransitionLiveBackgroundEffect(
     realtimeBlurEnabledProvider: () -> Boolean = { false },
     scaleReductionProvider: () -> Float = { VIDEO_CARD_TRANSITION_RELATED_SCALE_REDUCTION },
     sourceBoundsProvider: () -> Rect? = { null },
+    wallpaperBackdropVisibleProvider: () -> Boolean = { false },
+    blurProgressProvider: () -> Float = progressProvider,
+    maskProgressProvider: (() -> Float)? = null,
 ): Modifier {
+    val radiusScale = LocalVideoSharedTransitionSpeedSettings.current.motionConfig.blurRhythm.blurRadiusScale
     val view = LocalView.current
     val screenDensity = LocalDensity.current.density
     var deviceCornerRadiusPx by remember { mutableFloatStateOf(0f) }
@@ -688,6 +710,8 @@ internal fun Modifier.videoCardTransitionLiveBackgroundEffect(
     }
     val frameState = remember(
         progressProvider,
+        blurProgressProvider,
+        maskProgressProvider,
         phaseProvider,
         exposureProvider,
         isGestureRestoreInProgressProvider,
@@ -709,8 +733,11 @@ internal fun Modifier.videoCardTransitionLiveBackgroundEffect(
             } else {
                 VideoCardTransitionBackgroundPhase.IDLE
             }
+            val depth = if (retainHeldDepth) 1f else progressProvider()
             resolveVideoCardTransitionBackgroundFrame(
-                progress = if (retainHeldDepth) 1f else progressProvider(),
+                progress = depth,
+                blurProgress = if (retainHeldDepth) 1f else blurProgressProvider(),
+                maskProgress = if (retainHeldDepth) 1f else maskProgressProvider?.invoke() ?: depth,
                 phase = activePhase,
                 motionTier = motionTierProvider(),
                 isLightBackground = isLightBackgroundProvider(),
@@ -736,7 +763,11 @@ internal fun Modifier.videoCardTransitionLiveBackgroundEffect(
     return this
         .drawWithContent {
             val frame = frameState.value
-            if (shouldDrawVideoCardTransitionScaleGapFill(frame.contentScale)) {
+            if (shouldDrawVideoCardTransitionScaleGapFill(
+                    frame.contentScale,
+                    wallpaperBackdropVisibleProvider(),
+                )
+            ) {
                 drawRect(
                     resolveVideoCardTransitionScaleGapFillColor(
                         isLightBackground = frame.useLightScrimTint,
@@ -780,7 +811,7 @@ internal fun Modifier.videoCardTransitionLiveBackgroundEffect(
                 shadowElevation = 0f
             }
             val liveBlurRadiusPx = if (realtimeBlurEnabledProvider()) {
-                frame.blurRadiusPx
+                frame.blurRadiusPx * radiusScale
             } else {
                 0f
             }
@@ -852,9 +883,14 @@ internal fun resolveVideoCardTransitionNavBackdropColor(
 /**
  * 景深 scale<1 时，缩放层四周会露出父级/窗口底色。
  * 用与 blur scrim 同向的不透明填充盖住空隙，避免预测性返回读成右侧白条。
+ * 全局壁纸开启时不画：不透明白/黑填充会压住壁纸底色，缩放边缘露出与壁纸
+ * 不一致的一圈实色；跳过后空隙露出主题 backing 色，与来源页壁纸观感连贯。
  */
-internal fun shouldDrawVideoCardTransitionScaleGapFill(contentScale: Float): Boolean {
-    return contentScale < 0.999f
+internal fun shouldDrawVideoCardTransitionScaleGapFill(
+    contentScale: Float,
+    wallpaperBackdropVisible: Boolean = false,
+): Boolean {
+    return contentScale < 0.999f && !wallpaperBackdropVisible
 }
 
 internal fun resolveVideoCardTransitionScaleGapFillColor(
@@ -936,7 +972,10 @@ internal fun Modifier.videoCardTransitionBackgroundEffect(
     sourceBoundsProvider: () -> Rect? = { null },
     snapshotHandle: VideoCardTransitionSnapshotHandle? = null,
     reuseJustRecordedSourceForHandoff: Boolean = false,
+    wallpaperBackdropVisibleProvider: () -> Boolean = { false },
+    blurProgressProvider: () -> Float = progressProvider,
 ): Modifier {
+    val radiusScale = LocalVideoSharedTransitionSpeedSettings.current.motionConfig.blurRhythm.blurRadiusScale
     val isHostOwnedSnapshot = snapshotHandle != null
     // A host-owned handle already supplies both resources; allocate the fallback only when
     // this source actually owns its snapshot (including after a handle ownership change).
@@ -1099,7 +1138,9 @@ internal fun Modifier.videoCardTransitionBackgroundEffect(
                         scaleReduction = scaleReductionProvider(),
                     )
                     val heldFrame = if (realtimeBlurEnabledProvider()) {
-                        resolvedHeldFrame
+                        resolvedHeldFrame.copy(
+                            blurRadiusPx = resolveVideoCardSnapshotBlurRadiusPx(motionTierProvider(), density, radiusScale),
+                        )
                     } else {
                         resolvedHeldFrame.copy(blurRadiusPx = 0f)
                     }
@@ -1134,10 +1175,11 @@ internal fun Modifier.videoCardTransitionBackgroundEffect(
             drawContent()
             val isLightBackground = isLightBackgroundProvider()
             val scrimAlpha = resolveVideoCardTransitionBackgroundScrimAlpha(
-                depthProgress = resolveVideoCardTransitionDepthProgress(activeProgress, activePhase),
+                depthProgress = resolveVideoCardTransitionDepthProgress(activeMaskProgress, activePhase),
                 phase = activePhase,
                 motionTier = activeMotionTier,
                 isLightBackground = isLightBackground,
+                realtimeBlurEnabled = false,
             )
             if (scrimAlpha > 0.001f) {
                 val scrimColor = if (isLightBackground) {
@@ -1150,7 +1192,7 @@ internal fun Modifier.videoCardTransitionBackgroundEffect(
             return@drawWithContent
         }
 
-        val frozenLayerAlpha = resolveVideoCardTransitionFrozenLayerAlpha(
+        val frozenLayerAlpha = snapshotState.frozenAlpha(
             exposure = activeExposure,
             depthProgress = activeProgress,
         )
@@ -1182,6 +1224,7 @@ internal fun Modifier.videoCardTransitionBackgroundEffect(
             deviceCornerRadiusPx = deviceCornerRadiusPx,
             scaleReduction = scaleReductionProvider(),
             maskProgress = activeMaskProgress,
+            blurProgress = blurProgressProvider(),
         )
 
         // OPENING 首录；预测/返回 DL stale 时重录。
@@ -1244,7 +1287,8 @@ internal fun Modifier.videoCardTransitionBackgroundEffect(
             exposure = activeExposure,
             depthProgress = activeProgress,
         )
-        if (shouldPrimeHazeSources || liveHandoffActive) {
+        val liveUnderlayDrawn = shouldPrimeHazeSources || liveHandoffActive
+        if (liveUnderlayDrawn) {
             if (needsRecord && reuseJustRecordedSourceForHandoff) {
                 // 刚刚录制时来源及采样节点已执行过 draw。当前帧复用同一份清晰
                 // 像素作交接底图，避免重录快照后再遍历一次实时页面；下一帧恢复 live。
@@ -1254,28 +1298,24 @@ internal fun Modifier.videoCardTransitionBackgroundEffect(
             }
         }
 
-        // 恒定半径 + 合成混合，与 Host 层同语义：模糊只光栅化一次，
-        // 锐利原层垫底按混合强度叠合，不依赖 live 内容垫底。
-        val fixedBlurRadiusPx = if (frame.blurRadiusPx > 0.01f) {
-            resolveVideoCardTransitionMaxBlurRadiusPx(activeMotionTier, density)
+        // 随进度改变模糊半径（量化步长由 frame.blurRadiusPx 决定），
+        // 保持满不透明度绘制模糊层，避免中段透出下层清晰文字。
+        val safeRadiusScale = if (radiusScale.isFinite()) radiusScale.coerceIn(0.35f, 1.25f) else 1f
+        val effectiveBlurRadiusPx = if (frame.blurRadiusPx > 0.01f) {
+            frame.blurRadiusPx * safeRadiusScale
         } else {
             0f
         }
+        val sourceBounds = sourceBoundsProvider()
         val blendPivot = resolveVideoCardTransitionBackgroundScalePivotOffset(
-            sourceBounds = sourceBoundsProvider(),
+            sourceBounds = sourceBounds,
             canvasSize = size,
         )
-        applyVideoCardTransitionSnapshotFrame(
-            contentLayer = contentLayer,
-            snapshotState = snapshotState,
-            frame = frame,
-            canvasSize = size,
-            sourceBounds = sourceBoundsProvider(),
-            layerAlpha = frozenLayerAlpha,
-            rasterScale = effectiveSnapshotHandle.prepareEffectLayer(this, fixedBlurRadiusPx),
-            blurRadiusPxOverride = fixedBlurRadiusPx,
-        )
-        if (!liveHandoffActive && shouldDrawVideoCardTransitionScaleGapFill(frame.contentScale)) {
+        if (!liveHandoffActive && shouldDrawVideoCardTransitionScaleGapFill(
+                frame.contentScale,
+                wallpaperBackdropVisibleProvider(),
+            )
+        ) {
             drawRect(
                 resolveVideoCardTransitionScaleGapFillColor(
                     isLightBackground = frame.useLightScrimTint,
@@ -1283,13 +1323,27 @@ internal fun Modifier.videoCardTransitionBackgroundEffect(
                 )
             )
         }
-        effectiveSnapshotHandle.drawSharpSourceAligned(
-            scope = this,
-            contentScale = frame.contentScale,
-            pivot = blendPivot,
-            alpha = resolveVideoCardSharpSnapshotAlpha(frozenLayerAlpha, frame.blurAlpha),
-        )
-        drawLayer(contentLayer)
+        if (effectiveBlurRadiusPx > 0.01f) {
+            applyVideoCardTransitionSnapshotFrame(
+                contentLayer = contentLayer,
+                snapshotState = snapshotState,
+                frame = frame,
+                canvasSize = size,
+                sourceBounds = sourceBounds,
+                layerAlpha = frozenLayerAlpha,
+                rasterScale = effectiveSnapshotHandle.prepareEffectLayer(this, effectiveBlurRadiusPx),
+                blurRadiusPxOverride = effectiveBlurRadiusPx,
+                contentAlphaOverride = frozenLayerAlpha,
+            )
+            drawLayer(contentLayer)
+        } else if (!liveUnderlayDrawn) {
+            effectiveSnapshotHandle.drawSharpSourceAligned(
+                scope = this,
+                contentScale = frame.contentScale,
+                pivot = blendPivot,
+                alpha = frozenLayerAlpha,
+            )
+        }
         VideoCardTransitionDiagnostics.onSourceLayerDrawn()
 
         if (frame.scrimAlpha > 0.001f) {
@@ -1367,10 +1421,13 @@ internal fun resolveVideoCardTransitionDepthProgress(
     return resolveVisualProgress(progress, phase, VideoSharedTransitionDirection.ENTER)
 }
 
-private fun resolveVideoCardTransitionBlurStrength(progress: Float): Float {
-    // 与景深进度同源：模糊与背景下沉同步建立/消退，避免“先糊后沉”的分层错位。
-    return progress.coerceIn(0f, 1f)
-}
+/** 宿主预热、来源页接管和取消恢复共享同一固定半径，强度由两档图层权重控制。 */
+internal fun resolveVideoCardSnapshotBlurRadiusPx(
+    motionTier: MotionTier,
+    density: Float,
+    radiusScale: Float,
+): Float = resolveVideoCardTransitionMaxBlurRadiusPx(motionTier, density) *
+    (if (radiusScale.isFinite()) radiusScale.coerceIn(0.35f, 1.25f) else 1f)
 
 /**
  * 开合景深峰值模糊半径（px）。

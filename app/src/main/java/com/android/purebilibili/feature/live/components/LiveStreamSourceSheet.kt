@@ -1,5 +1,7 @@
 package com.android.purebilibili.feature.live.components
 
+import com.android.purebilibili.app.rememberStatusBarLazyListState
+
 import com.android.purebilibili.core.ui.AppContentColors
 
 import androidx.compose.foundation.layout.Arrangement
@@ -28,12 +30,20 @@ import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.AppSpacingTokens
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.ContainerLevel
+import com.android.purebilibili.core.ui.components.AppButton
 import com.android.purebilibili.core.ui.components.AppTextButton
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppSingleChoiceRow
 import com.android.purebilibili.core.ui.components.AppSurface
 import com.android.purebilibili.core.ui.components.AppText
+import com.android.purebilibili.feature.live.LiveCdnHealthStore
+import com.android.purebilibili.feature.live.LiveHostProbeResult
 import com.android.purebilibili.feature.live.LivePlaybackCandidate
+import com.android.purebilibili.feature.live.extractLiveHost
+import com.android.purebilibili.feature.live.resolveFastestProbedLiveTarget
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
 
 /**
  * 手动线路选择弹层
@@ -47,6 +57,10 @@ internal fun LiveStreamSourceSheet(
     candidates: List<LivePlaybackCandidate>,
     activeCandidateIndex: Int,
     activeUrlIndex: Int,
+    probeResults: Map<String, LiveHostProbeResult> = emptyMap(),
+    isProbing: Boolean = false,
+    onProbeSources: (() -> Unit)? = null,
+    onApplyFastest: (() -> Unit)? = null,
     onSelect: (candidateIndex: Int, urlIndex: Int) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -75,20 +89,62 @@ internal fun LiveStreamSourceSheet(
             verticalArrangement = Arrangement.spacedBy(AppSpacingTokens.Large)
         ) {
             AppText(
-                text = "直播线路",
+                text = stringResource(R.string.w12_live_stream_sources_title),
                 color = AppContentColors.primaryText(),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
+            if (candidates.isNotEmpty() && onProbeSources != null) {
+                val fastestTarget = resolveFastestProbedLiveTarget(
+                    candidates = candidates,
+                    activeCandidateIndex = activeCandidateIndex,
+                    probes = probeResults,
+                )
+                val isAlreadyFastest = fastestTarget != null &&
+                    fastestTarget.candidateIndex == activeCandidateIndex &&
+                    fastestTarget.urlIndex == activeUrlIndex
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AppButton(
+                        onClick = onProbeSources,
+                        enabled = !isProbing,
+                    ) {
+                        AppText(if (isProbing) stringResource(R.string.live_probing) else stringResource(R.string.live_probe))
+                    }
+                    if (!isProbing && fastestTarget != null && onApplyFastest != null) {
+                        if (isAlreadyFastest) {
+                            AppText(
+                                text = stringResource(R.string.live_fastest, fastestTarget.latencyMs),
+                                color = AppContentColors.secondaryText(),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        } else {
+                            AppTextButton(onClick = onApplyFastest) {
+                                AppText(stringResource(R.string.live_switch_fastest, fastestTarget.latencyMs))
+                            }
+                        }
+                    } else if (!isProbing && probeResults.isNotEmpty() && fastestTarget == null) {
+                        AppText(
+                            text = stringResource(R.string.live_no_route),
+                            color = AppContentColors.secondaryText(),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+            }
             if (candidates.isEmpty()) {
                 AppText(
-                    text = "暂无可用线路，请稍后重试",
+                    text = stringResource(R.string.w12_live_no_stream_sources),
                     color = AppContentColors.secondaryText(),
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(vertical = AppSpacingTokens.Large)
                 )
             } else {
                 LazyColumn(
+                    state = rememberStatusBarLazyListState(overlay = true),
                     verticalArrangement = Arrangement.spacedBy(AppSpacingTokens.Small),
                     modifier = Modifier.heightIn(max = listHeight)
                 ) {
@@ -111,11 +167,21 @@ internal fun LiveStreamSourceSheet(
                                                     AppText("${candidate.codecName.uppercase()} · $quality", fontWeight = if (indexed.index == activeCandidateIndex) FontWeight.Bold else FontWeight.Normal)
                                                 }
                                                 if (expanded[candidateKey] == true) candidate.urls.forEachIndexed { urlIndex, url ->
+                                                    val host = extractLiveHost(url)
+                                                    val probe = probeResults[host]
+                                                    val cooling = LiveCdnHealthStore.isHostCooling(null, host)
+                                                    val statusLabel = when {
+                                                        probe != null && probe.reachable && probe.latencyMs != null -> "${probe.latencyMs}ms"
+                                                        probe != null && !probe.reachable -> stringResource(R.string.live_connect_failed)
+                                                        cooling -> stringResource(R.string.live_cooling)
+                                                        else -> null
+                                                    }
                                                     LiveSourceRow(
                                                         candidate = candidate,
                                                         urlIndex = urlIndex,
                                                         totalUrls = candidate.urls.size,
-                                                        host = android.net.Uri.parse(url).host.orEmpty(),
+                                                        host = host,
+                                                        statusLabel = statusLabel,
                                                         isActive = indexed.index == activeCandidateIndex && urlIndex == activeUrlIndex,
                                                         onClick = { onSelect(indexed.index, urlIndex) },
                                                     )
@@ -139,6 +205,7 @@ private fun LiveSourceRow(
     urlIndex: Int,
     totalUrls: Int,
     host: String,
+    statusLabel: String? = null,
     isActive: Boolean,
     onClick: () -> Unit
 ) {
@@ -171,7 +238,13 @@ private fun LiveSourceRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 AppText(
-                    text = "线路 ${urlIndex + 1}/$totalUrls · $host",
+                    text = buildString {
+                        append(stringResource(R.string.w12_live_stream_source_item_fmt, urlIndex + 1, totalUrls, host))
+                        if (!statusLabel.isNullOrBlank()) {
+                            append(" · ")
+                            append(statusLabel)
+                        }
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     color = AppSurfaceTokens.onSurfaceVariantSummary(),
@@ -185,6 +258,6 @@ internal fun resolveLiveStreamProtocolLabel(protocolName: String): String {
     return when (protocolName) {
         "http_hls" -> "HLS"
         "http_stream" -> "FLV"
-        else -> protocolName.ifBlank { "未知" }
+        else -> protocolName.ifBlank { localizedString(R.string.w12_unknown, "未知") }
     }
 }

@@ -4,7 +4,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -13,13 +13,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.AppTextButton
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 /** 固定标题与完成操作，只有设置内容滚动；玻璃与原生材质共用同一几何。 */
 @Composable
 internal fun DanmakuSettingsPanelBody(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    title: String = "弹幕设置",
+    title: String = stringResource(R.string.w9v_danmaku_settings_title),
     scrollState: ScrollState = rememberScrollState(),
     navigation: (@Composable () -> Unit)? = null,
     onBack: (() -> Unit)? = null,
@@ -31,13 +33,13 @@ internal fun DanmakuSettingsPanelBody(
                 com.android.purebilibili.core.ui.components.AppIconButton(onClick = onBack) {
                     com.android.purebilibili.core.ui.components.AppIcon(
                         androidx.compose.material.icons.Icons.AutoMirrored.Outlined.ArrowBack,
-                        contentDescription = "返回常用设置",
+                        contentDescription = stringResource(R.string.w9v_back_to_common_settings),
                         modifier = Modifier.size(20.dp),
                     )
                 }
             }
             AppText(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-            AppTextButton(onClick = onDismiss) { AppText("完成") }
+            AppTextButton(onClick = onDismiss) { AppText(stringResource(R.string.w9v_done)) }
         }
         navigation?.invoke()
         Column(
@@ -74,7 +76,7 @@ internal fun DanmakuSettingsSectionTitle(title: String, modifier: Modifier = Mod
         AppText(
             title,
             modifier = Modifier.padding(top = 12.dp),
-            style = MaterialTheme.typography.labelLarge,
+            style = com.android.purebilibili.core.ui.appSectionLabelTextStyle(),
         )
     }
 }

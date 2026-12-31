@@ -2,11 +2,13 @@
 
 package com.android.purebilibili.core.ui.common
 
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 import com.android.purebilibili.core.ui.components.AppSurface
-
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -52,6 +54,7 @@ import androidx.compose.ui.window.PopupProperties
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.AppTextButton
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 /**
  * 文本选择请求数据
@@ -70,6 +73,8 @@ data class AppSelectionToolbarState(
     val onCopy: (() -> Unit)? = null,
     val onSelectAll: (() -> Unit)? = null,
 )
+
+data class AppSelectedTextAction(val label: String, val onClick: (String) -> Unit)
 
 /**
  * 原地悬浮选择栏位置计算器，保证在选区正上方展示，顶边不够则翻转至正下方，水平自动留出边距居中
@@ -113,7 +118,8 @@ internal fun AppFloatingSelectionToolbar(
     onCopy: (() -> Unit)?,
     onSelectAll: (() -> Unit)?,
     onOpenSheet: (() -> Unit)?,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    additionalActions: List<AppSelectedTextAction> = emptyList(),
 ) {
     val context = LocalContext.current
     val haptic = com.android.purebilibili.core.ui.rememberAppHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.TEXT)
@@ -141,7 +147,8 @@ internal fun AppFloatingSelectionToolbar(
             )
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                modifier = (if (additionalActions.isEmpty()) Modifier else Modifier.horizontalScroll(rememberScrollState()))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
@@ -170,22 +177,21 @@ internal fun AppFloatingSelectionToolbar(
                             val copiedLength = selectedText.length
                             onCopy.invoke()
                             onDismiss()
-                            Toast.makeText(
+                            AppStatusPillBus.showOrToast(
                                 context,
                                 TextSelectionPolicy.formatInPlaceCopyFeedback(copiedLength),
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            )
                         }
                     ) {
                         AppIcon(
                             imageVector = Icons.Outlined.ContentCopy,
-                            contentDescription = "复制",
+                            contentDescription = stringResource(R.string.w8s_action_copy),
                             modifier = Modifier.size(16.dp),
                             tint = MaterialTheme.colorScheme.primary
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         AppText(
-                            text = "复制",
+                            text = stringResource(R.string.w8s_action_copy),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -193,7 +199,7 @@ internal fun AppFloatingSelectionToolbar(
                 }
 
                 // 2. 弹窗选择（作为额外 / 高级功能保留）
-                if (onOpenSheet != null) {
+                if (onOpenSheet != null && additionalActions.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .width(1.dp)
@@ -208,7 +214,7 @@ internal fun AppFloatingSelectionToolbar(
                         }
                     ) {
                         AppText(
-                            text = "弹窗选择",
+                            text = stringResource(R.string.w8s_selection_popup),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -231,16 +237,25 @@ internal fun AppFloatingSelectionToolbar(
                     ) {
                         AppIcon(
                             imageVector = Icons.Filled.SelectAll,
-                            contentDescription = "全选",
+                            contentDescription = stringResource(R.string.w8s_selection_select_all),
                             modifier = Modifier.size(16.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(modifier = Modifier.width(2.dp))
                         AppText(
-                            text = "全选",
+                            text = stringResource(R.string.w8s_selection_select_all),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+
+                additionalActions.forEach { action ->
+                    AppTextButton(onClick = {
+                        onDismiss()
+                        action.onClick(selectedText)
+                    }) {
+                        AppText(action.label, style = MaterialTheme.typography.labelMedium)
                     }
                 }
 
@@ -258,7 +273,7 @@ internal fun AppFloatingSelectionToolbar(
                         onDismiss()
                         if (textToShare.isNotEmpty()) {
                             try {
-                                val shareIntent = TextSelectionPolicy.createShareIntent(textToShare, "分享所选内容")
+                                val shareIntent = TextSelectionPolicy.createShareIntent(textToShare, context.getString(R.string.w8s_selection_share))
                                 context.startActivity(shareIntent)
                             } catch (_: Exception) {
                             }
@@ -267,7 +282,7 @@ internal fun AppFloatingSelectionToolbar(
                 ) {
                     AppIcon(
                         imageVector = Icons.Outlined.Share,
-                        contentDescription = "分享",
+                        contentDescription = stringResource(R.string.w8s_action_share),
                         modifier = Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -308,11 +323,20 @@ internal class DefaultTextSelectionController : TextSelectionController {
  */
 val LocalTextSelectionController = staticCompositionLocalOf<TextSelectionController?> { null }
 
+/** 保留原生选择工具栏，只将文字选择触感绑定到文字场景。 */
+@Composable
+fun AppNativeSelectionContainer(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    com.android.purebilibili.core.ui.ProvideAppHapticScene(com.android.purebilibili.core.ui.AppHapticScene.TEXT) {
+        SelectionContainer(modifier = modifier, content = content)
+    }
+}
+
 /** 只为静态文本定制工具栏；输入框继续使用系统的剪切、粘贴和自动填充菜单。 */
 @Composable
 fun AppSelectionContainer(
     modifier: Modifier = Modifier,
     state: SelectionState = rememberSelectionState(),
+    additionalActions: (String) -> List<AppSelectedTextAction> = { emptyList() },
     content: @Composable () -> Unit,
 ) {
     val selection = state
@@ -343,21 +367,24 @@ fun AppSelectionContainer(
             }
         }
     }
-    CompositionLocalProvider(LocalTextToolbar provides customToolbar) {
+    val textHaptic = com.android.purebilibili.core.ui.rememberAppHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.TEXT)
+    CompositionLocalProvider(LocalTextToolbar provides customToolbar, LocalHapticFeedback provides textHaptic) {
         SelectionContainer(state = selection, modifier = modifier, content = content)
     }
     // 与官方复制行为相同，跨 Text 节点时用换行连接；始终读取当前容器的选区。
     val selectedText = selection.selectedTexts.joinToString("\n") { it.text }
     if (toolbarState.visible && selectedText.isNotEmpty()) {
+        val selectedLabel = stringResource(R.string.w8s_selection_selected_label)
         AppFloatingSelectionToolbar(
             rect = toolbarState.rect,
             selectedText = selectedText,
             onCopy = toolbarState.onCopy,
             onSelectAll = toolbarState.onSelectAll,
             onOpenSheet = controller?.let { host ->
-                { host.show(selectedText, "所选内容") }
+                { host.show(selectedText, selectedLabel) }
             },
             onDismiss = customToolbar::hide,
+            additionalActions = additionalActions(selectedText),
         )
     }
 }

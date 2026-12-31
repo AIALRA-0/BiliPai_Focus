@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -80,7 +81,8 @@ internal fun appleMusicKaraokeLiftPx(
 internal fun TimedLyricText(
     text: String,
     words: List<LyricWord>,
-    positionMs: Long,
+    positionMs: Long = Long.MIN_VALUE,
+    positionMsState: State<Long>? = null,
     active: Boolean,
     style: TextStyle,
     contentColor: Color,
@@ -127,10 +129,14 @@ internal fun TimedLyricText(
             pronunciation = pronunciation
         )
     }
+    val marqueeActive = singleLine &&
+        statusBarMarquee &&
+        !com.android.purebilibili.core.ui.LocalSystemReduceMotion.current &&
+        com.android.purebilibili.core.ui.rememberVisualWorkActive()
     if (timedWords.isEmpty()) {
         val textModifier = Modifier
             .fillMaxWidth()
-            .then(if (singleLine && statusBarMarquee) Modifier.basicMarquee() else Modifier)
+            .then(if (marqueeActive) Modifier.basicMarquee() else Modifier)
         val textGlow = if (glowColor != null && glowRadius > 0f) {
             Shadow(
                 color = glowColor.copy(alpha = glowColor.alpha * lyricStyle.color.alpha),
@@ -164,7 +170,7 @@ internal fun TimedLyricText(
                 maxLines = if (singleLine) 1 else Int.MAX_VALUE,
                 softWrap = !singleLine,
                 overflow = TextOverflow.Clip,
-                modifier = modifier.then(if (singleLine && statusBarMarquee) Modifier.basicMarquee() else Modifier)
+                modifier = modifier.then(if (marqueeActive) Modifier.basicMarquee() else Modifier)
             )
         }
         return
@@ -183,12 +189,12 @@ internal fun TimedLyricText(
     val rainbowEnabled = HalcyonLyricSettings.lyricRainbowEnabled
     val fullTrailBreath = HalcyonLyricSettings.appleMusicLyricsFullTrailBreath
     val hdrHighlightEnabled = HalcyonLyricSettings.lyricHdrHighlightEnabled
-    val positionState = rememberUpdatedState(positionMs)
+    val resolvedPositionState = positionMsState ?: rememberUpdatedState(positionMs)
     val content: @Composable () -> Unit = {
         timedWords.forEachIndexed { index, renderWord ->
             AppleMusicKaraokeWord(
                 renderWord = renderWord,
-                positionMs = positionState,
+                positionMs = resolvedPositionState,
                 active = active,
                 baseStyle = lyricStyle,
                 contentColor = contentColor,
@@ -214,7 +220,7 @@ internal fun TimedLyricText(
         if (followWordFocus) {
             AppleMusicFocusedTimedRow(
                 timedWords = timedWords,
-                positionMs = positionMs,
+                positionMsState = resolvedPositionState,
                 active = active,
                 horizontalArrangement = horizontalArrangement,
                 rubyBelow = rubyBelow,
@@ -223,7 +229,7 @@ internal fun TimedLyricText(
             )
         } else {
             Row(
-                modifier = modifier.then(if (statusBarMarquee) Modifier.basicMarquee() else Modifier),
+                modifier = modifier.then(if (marqueeActive) Modifier.basicMarquee() else Modifier),
                 horizontalArrangement = horizontalArrangement,
                 verticalAlignment = if (rubyBelow) Alignment.Top else Alignment.Bottom
             ) {
@@ -254,7 +260,7 @@ internal fun TimedLyricText(
 @Composable
 private fun AppleMusicFocusedTimedRow(
     timedWords: List<AppleMusicRenderWord>,
-    positionMs: Long,
+    positionMsState: State<Long>,
     active: Boolean,
     horizontalArrangement: Arrangement.Horizontal,
     rubyBelow: Boolean = false,
@@ -264,11 +270,16 @@ private fun AppleMusicFocusedTimedRow(
     BoxWithConstraints(modifier = modifier.clipToBounds()) {
         val viewportWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
         var contentWidthPx by remember(timedWords) { mutableIntStateOf(0) }
-        val focusIndex = if (!active || timedWords.isEmpty()) {
-            0
-        } else {
-            timedWords.indexOfLast { positionMs >= it.word.startMs }
-                .coerceIn(0, timedWords.lastIndex)
+        val focusIndex by remember(timedWords, active, positionMsState) {
+            derivedStateOf {
+                if (!active || timedWords.isEmpty()) {
+                    0
+                } else {
+                    val pos = positionMsState.value
+                    timedWords.indexOfLast { pos >= it.word.startMs }
+                        .coerceIn(0, timedWords.lastIndex)
+                }
+            }
         }
         val focusFraction = if (timedWords.size <= 1) {
             0f
@@ -1248,7 +1259,22 @@ private fun List<LyricWord>.toAppleMusicRenderWords(
     forEachIndexed { index, word ->
         if (word.text.isBlank() || word.endMs <= word.startMs) return@forEachIndexed
         val start = lineText.indexOf(word.text, cursor)
-        if (start < 0) return emptyList()
+        if (start < 0) {
+            // 词级时间戳已存在，但文本空白/标点与 lineText 存在细微差异时，保留原词轴继续渲染逐词高亮。
+            return mapNotNull { fallbackWord ->
+                if (fallbackWord.text.isBlank() || fallbackWord.endMs <= fallbackWord.startMs) {
+                    null
+                } else {
+                    val fallbackDuration = fallbackWord.endMs - fallbackWord.startMs
+                    AppleMusicRenderWord(
+                        word = fallbackWord,
+                        sustainEndMs = fallbackWord.endMs.takeIf {
+                            fallbackDuration >= sustainThresholdMs.coerceAtLeast(0)
+                        }
+                    )
+                }
+            }
+        }
         val end = start + word.text.length
         val nextStart = getOrNull(index + 1)?.text?.let { next -> lineText.indexOf(next, end) } ?: -1
         val suffix = when {

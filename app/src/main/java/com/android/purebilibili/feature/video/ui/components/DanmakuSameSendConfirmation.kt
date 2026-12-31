@@ -1,9 +1,16 @@
 package com.android.purebilibili.feature.video.ui.components
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.dp
 import com.android.purebilibili.core.ui.AppAlertDialog
+import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.AppTextButton
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+import com.android.purebilibili.core.ui.AppDialogAction
 
 @Composable
 internal fun DanmakuSameSendConfirmation(
@@ -11,16 +18,22 @@ internal fun DanmakuSameSendConfirmation(
     isSending: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
+    errorMessage: String? = null,
 ) {
     AppAlertDialog(
-        onDismissRequest = onDismiss,
-        title = { AppText("发送同款弹幕？") },
-        text = { AppText("将在当前播放位置发送：\n$text") },
-        confirmButton = {
-            AppTextButton(onClick = onConfirm, enabled = !isSending && text.isNotBlank()) {
-                AppText(if (isSending) "发送中…" else "发送")
+        onDismissRequest = { if (!isSending) onDismiss() },
+        title = { AppText(stringResource(R.string.w9v_same_send_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppText(stringResource(R.string.w9v_same_send_body_fmt, text))
+                errorMessage?.let { AppText(it, color = AppContentColors.error()) }
             }
         },
-        dismissButton = { AppTextButton(onClick = onDismiss) { AppText("取消") } },
+        confirmButton = {
+            AppDialogAction(onClick = onConfirm, enabled = !isSending && text.isNotBlank()) {
+                AppText(stringResource(if (isSending) R.string.w9v_sending_dots else R.string.w9v_send))
+            }
+        },
+        dismissButton = { AppDialogAction(onClick = onDismiss, enabled = !isSending) { AppText(stringResource(R.string.w9v_cancel)) } },
     )
 }

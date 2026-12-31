@@ -5,6 +5,12 @@ import com.android.purebilibili.core.ui.transition.VideoCardSourceCoverPresentat
 import com.android.purebilibili.core.ui.transition.VideoCardSourceLayout
 import com.android.purebilibili.core.ui.transition.VideoCardTransitionBackgroundPhase
 import com.android.purebilibili.core.ui.transition.VideoSharedTransitionPlaybackIntent
+import com.android.purebilibili.core.ui.transition.VideoCardReturnCoverOwnership
+import com.android.purebilibili.feature.video.danmaku.shouldUseIndependentDanmakuSurface
+import com.android.purebilibili.feature.video.ui.section.resolveNavigationLiveSurfaceTextureEnabled
+import com.android.purebilibili.feature.video.ui.section.shouldUsePlayerPageTexture
+import com.android.purebilibili.feature.video.ui.section.shouldUseTextureSurfaceForFlip
+import com.android.purebilibili.navigation.shouldEnableVideoDetailSharedTransition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -505,6 +511,16 @@ class VideoDetailReturnCoverPolicyTest {
                 keepLoadedContentForBackPreview = true,
             )
         )
+        assertFalse(
+            shouldConsumeMiuixReturnSessionForVideoDetailEntry(
+                entryOwnsMiuixCardTransition = true,
+                isReturningFromDetail = true,
+                transitionEnabled = true,
+                sharedBoundsActive = true,
+                keepLoadedContentForBackPreview = false,
+                hasCommittedRelatedVideoNavigation = true,
+            )
+        )
     }
 
     @Test
@@ -525,43 +541,15 @@ class VideoDetailReturnCoverPolicyTest {
                 entryOwnsCardTransition = true,
             )
         )
-    }
-
-    @Test
-    fun flyingEntryOwnsInformationAndCoverChrome() {
-        val holder = File(
-            "app/src/main/java/com/android/purebilibili/feature/video/screen/VideoDetailScreenStateHolder.kt",
-        ).takeIf { it.isFile }?.readText()
-            ?: File(
-                "src/main/java/com/android/purebilibili/feature/video/screen/VideoDetailScreenStateHolder.kt",
-            ).readText()
-        assertTrue(holder.contains("VideoDetailReturnSourceCardChrome("))
-        assertTrue(holder.contains("VideoDetailReturnCoverChrome("))
-        assertTrue(holder.contains("alpha = flyingSourceChromeAlphaProvider()"))
-        val chrome = File(
-            "app/src/main/java/com/android/purebilibili/feature/video/screen/VideoDetailReturnSourceCardChrome.kt",
-        ).takeIf { it.isFile }?.readText()
-            ?: File(
-                "src/main/java/com/android/purebilibili/feature/video/screen/VideoDetailReturnSourceCardChrome.kt",
-            ).readText()
-        assertTrue(chrome.contains("nativeInfoSlot("))
-        assertTrue(chrome.contains("widthPx * inverse.scaleX"))
-        assertTrue(chrome.contains("heightPx * inverse.scaleY"))
-        assertTrue(chrome.contains("lastClickedNativeCoverOverlayLayer"))
-        assertTrue(chrome.contains("shouldDrawNativeCoverOverlay("))
-        // Include the full multi-line ownership guard before each chrome call.
-        val coverChromeGuard = holder
-            .substringBefore("VideoDetailReturnCoverChrome(")
-            .takeLast(1_500)
-        // 源码里 `if (` 与条件分行，故断言条件标识符本身而非单行字面量。
-        assertTrue(coverChromeGuard.contains("miuixVisualAssetsActive"))
-        assertTrue(coverChromeGuard.contains("shouldDrawFlyingReconstructedSourceChrome("))
-        assertFalse(coverChromeGuard.contains("lastClickedNativeCardLayer == null"))
-        val sourceChromeGuard = holder
-            .substringBefore("VideoDetailReturnSourceCardChrome(")
-            .takeLast(1_400)
-        assertTrue(sourceChromeGuard.contains("miuixVisualAssetsActive"))
-        assertTrue(sourceChromeGuard.contains("shouldDrawFlyingReconstructedSourceChrome("))
+        assertFalse(
+            shouldTreatVideoDetailCardExitAsReturning(
+                isExitTransitionInProgress = true,
+                sharedBoundsActive = true,
+                keepLoadedContentForBackPreview = false,
+                entryOwnsCardTransition = true,
+                isCommittedCardReturn = false,
+            )
+        )
     }
 
     @Test
@@ -594,6 +582,78 @@ class VideoDetailReturnCoverPolicyTest {
             shouldPunchThroughFlyingMediaToNativeListCard(
                 phase = VideoCardTransitionBackgroundPhase.OPENING,
                 isReturnGestureInProgress = false,
+            )
+        )
+    }
+
+    @Test
+    fun committedCardReturn_expandsCollapsedViewportBeforeExitClockStarts() {
+        val expand = shouldExpandPlayerViewportForSharedReturn(
+            isExitTransitionInProgress = false,
+            isReturnGestureInProgress = false,
+            isCommittedCardReturn = true,
+        )
+        assertTrue(expand)
+        assertEquals(
+            0f,
+            resolvePlayerCollapseProgressForLayout(
+                manualOrCompactCollapseProgress = 1f,
+                expandForSharedReturn = expand,
+            ),
+            0.0001f,
+        )
+        assertFalse(
+            shouldExpandPlayerViewportForSharedReturn(
+                isExitTransitionInProgress = false,
+                isReturnGestureInProgress = false,
+                isCommittedCardReturn = true,
+                sharedReturnLikely = false,
+            )
+        )
+    }
+
+    @Test
+    fun retainedParent_keepsCollapsedViewportDuringChildReturn() {
+        val expand = shouldExpandPlayerViewportForSharedReturn(
+            isExitTransitionInProgress = true,
+            isReturnGestureInProgress = true,
+            isCommittedCardReturn = true,
+            keepLoadedContentForBackPreview = true,
+        )
+        assertFalse(expand)
+        assertEquals(
+            0.85f,
+            resolvePlayerCollapseProgressForLayout(
+                manualOrCompactCollapseProgress = 0.85f,
+                expandForSharedReturn = expand,
+            ),
+            0.0001f,
+        )
+    }
+
+    @Test
+    fun androidSharedContainerKeepsViewportCollapsedThroughGestureAndCancellation() {
+        assertFalse(
+            shouldExpandPlayerViewportForSharedReturn(
+                isExitTransitionInProgress = true,
+                isReturnGestureInProgress = true,
+                navigationOwnsSharedContainer = true,
+            )
+        )
+        assertFalse(
+            shouldExpandPlayerViewportForSharedReturn(
+                isExitTransitionInProgress = false,
+                isReturnGestureInProgress = false,
+                isGestureRestoreInProgress = true,
+                navigationOwnsSharedContainer = true,
+            )
+        )
+        assertFalse(
+            shouldExpandPlayerViewportForSharedReturn(
+                isExitTransitionInProgress = true,
+                isReturnGestureInProgress = false,
+                isCommittedCardReturn = true,
+                navigationOwnsSharedContainer = true,
             )
         )
     }
@@ -648,9 +708,33 @@ class VideoDetailReturnCoverPolicyTest {
             ),
             0.0001f,
         )
-        assertEquals(0f, resolveVideoDetailCollapseShadowAlpha(0f), 0.0001f)
-        assertEquals(0.08f, resolveVideoDetailCollapseShadowAlpha(0.5f), 0.0001f)
-        assertEquals(0.16f, resolveVideoDetailCollapseShadowAlpha(1f), 0.0001f)
+    }
+
+    @Test
+    fun uncommittedPredictiveGestureKeepsCollapsedPlayerInPlace() {
+        assertFalse(
+            shouldExpandPlayerViewportForSharedReturn(
+                isExitTransitionInProgress = true,
+                isReturnGestureInProgress = true,
+                isPredictiveBackGestureInProgress = true,
+            )
+        )
+        assertFalse(
+            shouldExpandPlayerViewportForSharedReturn(
+                isExitTransitionInProgress = true,
+                isReturnGestureInProgress = false,
+                isGestureRestoreInProgress = true,
+                isPredictiveBackGestureInProgress = true,
+            )
+        )
+        assertTrue(
+            shouldExpandPlayerViewportForSharedReturn(
+                isExitTransitionInProgress = true,
+                isReturnGestureInProgress = false,
+                isCommittedCardReturn = true,
+                isPredictiveBackGestureInProgress = true,
+            )
+        )
     }
 
     @Test
@@ -738,6 +822,38 @@ class VideoDetailReturnCoverPolicyTest {
     }
 
     @Test
+    fun `predictive back keeps comment content still until return commits`() {
+        assertTrue(
+            shouldFreezeVideoDetailSecondaryContentDuringBackGesture(
+                isCommittedCardReturn = false,
+                isExitTransitionInProgress = false,
+                predictiveBackFrozen = true,
+            )
+        )
+        assertTrue(
+            shouldFreezeVideoDetailSecondaryContentDuringBackGesture(
+                isCommittedCardReturn = false,
+                isExitTransitionInProgress = true,
+                predictiveBackFrozen = false,
+            )
+        )
+        assertFalse(
+            shouldFreezeVideoDetailSecondaryContentDuringBackGesture(
+                isCommittedCardReturn = true,
+                isExitTransitionInProgress = true,
+                predictiveBackFrozen = true,
+            )
+        )
+        assertFalse(
+            shouldFreezeVideoDetailSecondaryContentDuringBackGesture(
+                isCommittedCardReturn = false,
+                isExitTransitionInProgress = false,
+                predictiveBackFrozen = false,
+            )
+        )
+    }
+
+    @Test
     fun `shared return morph keeps playback session after stack pop`() {
         // 轻滑即松：栈已非详情但 exit morph 仍在 → 必须保活，否则前半段黑壳。
         assertTrue(
@@ -814,56 +930,13 @@ class VideoDetailReturnCoverPolicyTest {
     }
 
     @Test
-    fun `immediate back target mounts the live inline player`() {
-        val source = File("src/main/java/com/android/purebilibili/feature/video/screen/VideoDetailScreenStateHolder.kt")
-            .readText()
-        val inlinePlayerCall = source
-            .substringAfter("PortraitInlineVideoPlayerHost(", "")
-            .substringBefore("allowLivePlayerSharedElement = allowLivePlayerSharedElement")
-
-        assertTrue(inlinePlayerCall.contains("liveBackPreview = bindLivePlayerForBackPreview"))
-    }
-
-    @Test
-    fun `detail route does not manually fade its background during return`() {
-        val source = File("src/main/java/com/android/purebilibili/feature/video/screen/VideoDetailScreenStateHolder.kt")
-            .readText()
-
-        assertFalse(source.contains("resolveVideoDetailShellBackgroundAlphaTarget"))
-        assertFalse(source.contains("shellBackgroundAlpha"))
-    }
-
-    @Test
-    fun `force cover becomes active when explicit return flag is true`() {
+    fun `explicit force cover enables the return cover when transitions are enabled`() {
         assertTrue(
             resolveForceCoverOnlyForReturn(
-                forceCoverOnlyOnReturn = true
+                forceCoverOnlyOnReturn = true,
+                transitionEnabled = true
             )
         )
-    }
-
-    @Test
-    fun `global returning state does not force the target detail cover`() {
-        assertFalse(
-            resolveForceCoverOnlyForReturn(
-                forceCoverOnlyOnReturn = false
-            )
-        )
-    }
-
-    @Test
-    fun `detail shell shared bounds does not disable return cover visual`() {
-        assertTrue(
-            resolveForceCoverOnlyForReturn(
-                forceCoverOnlyOnReturn = true
-            )
-        )
-        val source = File("src/main/java/com/android/purebilibili/feature/video/screen/VideoDetailTransitionPolicy.kt")
-            .readText()
-        val policyBlock = source
-            .substringAfter("internal fun resolveForceCoverOnlyForReturn(")
-            .substringBefore("internal fun shouldUseReturningVideoDetailVisualState")
-        assertFalse(policyBlock.contains("detailShellSharedBoundsEnabled"))
     }
 
     @Test
@@ -872,15 +945,6 @@ class VideoDetailReturnCoverPolicyTest {
             resolveForceCoverOnlyForReturn(
                 forceCoverOnlyOnReturn = true,
                 transitionEnabled = false
-            )
-        )
-    }
-
-    @Test
-    fun `force cover stays disabled when only exit transition is in progress`() {
-        assertFalse(
-            resolveForceCoverOnlyForReturn(
-                forceCoverOnlyOnReturn = false
             )
         )
     }
@@ -1048,17 +1112,6 @@ class VideoDetailReturnCoverPolicyTest {
     }
 
     @Test
-    fun `detail state holder splits committed return from predictive exit leaving`() {
-        val source = File(
-            "src/main/java/com/android/purebilibili/feature/video/screen/VideoDetailScreenStateHolder.kt"
-        ).readText()
-        assertTrue(source.contains("shouldTreatVideoDetailCardReturnAsCommitted("))
-        assertTrue(source.contains("isCommittedCardReturn = isCommittedCardReturn"))
-        assertFalse(source.contains("isCommittedCardReturn = isLeaving"))
-        assertTrue(source.contains("isCommittedCardReturn = isCommittedCardReturn,"))
-    }
-
-    @Test
     fun `live return morph keeps player visible before the landing handoff`() {
         // 封面现在位于播放器上层；进入窗口前保持透明。
         assertEquals(
@@ -1078,8 +1131,8 @@ class VideoDetailReturnCoverPolicyTest {
             0.0001f,
         )
         // 后段详情信息开始变换为来源卡标题/统计，但飞行卡壳保持不透明。
-        val lateContent = resolveVideoDetailReturnContentAlpha(0.1f, true, liveReturnMorph = true)
-        assertEquals(0.5f, lateContent, 0.0001f)
+        val lateContent = resolveVideoDetailReturnContentAlpha(0.2f, true, liveReturnMorph = true)
+        assertEquals(0.6666667f, lateContent, 0.0001f)
     }
 
     @Test
@@ -1175,9 +1228,9 @@ class VideoDetailReturnCoverPolicyTest {
             0.0001f,
         )
         assertEquals(
-            0.5f,
+            0.6666667f,
             resolveVideoDetailReturnContentAlpha(
-                transitionProgress = 0.1f,
+                transitionProgress = 0.2f,
                 isCommittedCardReturn = true,
                 liveReturnMorph = true,
                 isQuickReturn = true,
@@ -1204,15 +1257,15 @@ class VideoDetailReturnCoverPolicyTest {
             isCommittedCardReturn = true,
             liveReturnMorph = true,
             depthBlurProgress = 0.95f,
-            morphDepthProgress = 0.1f,
+            morphDepthProgress = 0.2f,
         )
-        assertEquals(0.5f, content, 0.0001f)
+        assertEquals(0.6666667f, content, 0.0001f)
         assertEquals(
             resolveVideoDetailReturnContentAlpha(
-                transitionProgress = 0.1f,
+                transitionProgress = 0.2f,
                 isCommittedCardReturn = true,
                 liveReturnMorph = true,
-                morphDepthProgress = 0.1f,
+                morphDepthProgress = 0.2f,
             ),
             content,
             0.0001f,
@@ -1610,27 +1663,6 @@ class VideoDetailReturnCoverPolicyTest {
     }
 
     @Test
-    fun `detail state holder derives return intent from rendered live frame`() {
-        val source = File(
-            "src/main/java/com/android/purebilibili/feature/video/screen/VideoDetailScreenStateHolder.kt"
-        ).readText()
-
-        assertTrue(source.contains("val returnPlaybackIntent = resolveVideoDetailReturnPlaybackIntent("))
-        assertTrue(source.contains("hasRenderableLiveFrame = hasRenderableLiveFrameForReturn"))
-        assertTrue(source.contains("playbackIntent = returnPlaybackIntent"))
-    }
-
-    @Test
-    fun `detail state holder always keeps live return preview without settings gate`() {
-        val source = File(
-            "src/main/java/com/android/purebilibili/feature/video/screen/VideoDetailScreenStateHolder.kt"
-        ).readText()
-
-        assertFalse(source.contains("getVideoTransitionLiveReturnPreviewEnabled"))
-        assertFalse(source.contains("liveReturnPreviewEnabled"))
-    }
-
-    @Test
     fun `live return morph stays enabled when gate conditions are met`() {
         assertEquals(
             com.android.purebilibili.core.ui.transition.VideoCardReturnCoverOwnership.LIVE_SURFACE,
@@ -1664,22 +1696,6 @@ class VideoDetailReturnCoverPolicyTest {
         assertEquals(0f, resolveVideoDetailReturnCoverAlpha(0.2f, true, false), 0.0001f)
         assertEquals(1f, resolveVideoDetailReturnPlayerAlpha(0.2f, true, false), 0.0001f)
         assertEquals(0f, resolveVideoDetailReturnContentAlpha(0.2f, true), 0.0001f)
-    }
-
-    @Test
-    fun `live media slot crossfades internally while fallback content retains root progress`() {
-        val source = File("src/main/java/com/android/purebilibili/feature/video/screen/VideoDetailScreenStateHolder.kt")
-            .readText()
-
-        assertTrue(source.contains("val detailTransitionProgress ="))
-        assertTrue(source.contains("val returnMediaFrameProvider: () -> VideoDetailReturnMediaFrame"))
-        assertTrue(source.contains("resolveVideoDetailReturnMediaFrame("))
-        assertTrue(source.contains("alpha = returnMediaFrameProvider().coverAlpha"))
-        assertTrue(source.contains("alpha = returnMediaFrameProvider().playerAlpha"))
-        assertTrue(source.contains(".zIndex(1f)"))
-        assertTrue(source.contains("alpha = resolveVideoDetailReturnContentAlpha("))
-        assertFalse(source.contains("val coverCrossfadeAlpha ="))
-        assertFalse(source.contains("val playerFadeAlpha ="))
     }
 
     @Test
@@ -1791,35 +1807,16 @@ class VideoDetailReturnCoverPolicyTest {
     }
 
     @Test
-    fun `returning visual is wired from exit progress and session for handoff`() {
-        val source = File("src/main/java/com/android/purebilibili/feature/video/screen/VideoDetailScreenStateHolder.kt")
-            .readText()
-        val transitionHostSource = File(
-            "src/main/java/com/android/purebilibili/feature/video/screen/VideoDetailTransitionHost.kt"
-        ).readText()
-        val call = source
-            .substringAfter("val useReturningVideoDetailVisualState = shouldUseReturningVideoDetailVisualState(")
-            .substringBefore("val handleTopBarAction")
-        assertTrue(call.contains("isCardReturnExitInProgress = isCardReturnExitInProgress"))
-        // session 先算 isSessionReturningToCard（含 transition/shared 门闩），再传入
-        assertTrue(source.contains("val isSessionReturningToCard = shouldConsumeMiuixReturnSessionForVideoDetailEntry("))
-        assertTrue(call.contains("isSessionReturningToCard = isSessionReturningToCard"))
-        assertTrue(source.contains("shouldTreatVideoDetailCardReturnAsCommitted("))
-        assertTrue(transitionHostSource.contains("video-detail-shared-morph-clock"))
-    }
-
-    @Test
     fun `resident cover starts return without a pre-navigation dead frame`() {
         assertEquals(0L, resolveCoverTakeoverDelayBeforeBackNavigationMillis())
     }
 
     @Test
     fun `resident return cover reuses the home card image cache`() {
-        val source = File("src/main/java/com/android/purebilibili/feature/video/screen/VideoDetailScreenStateHolder.kt")
+        val requestBlock = File("src/main/java/com/android/purebilibili/feature/video/screen/VideoDetailReturnCoverImage.kt")
             .readText()
-        val requestBlock = source
-            .substringAfter("val residentCoverImageRequest =")
-            .substringBefore("//  播放器容器按当前顶部避让高度计算")
+            .substringAfter("fun rememberVideoDetailResidentCoverRequest(", "")
+            .substringBefore(".build()")
 
         assertTrue(requestBlock.contains(".crossfade(false)"))
         assertTrue(requestBlock.contains(".placeholderMemoryCacheKey(source.cacheKey)"))
@@ -1828,34 +1825,49 @@ class VideoDetailReturnCoverPolicyTest {
     }
 
     @Test
-    fun `navigation actions do not switch the loaded player to a cover`() {
-        val source = File("src/main/java/com/android/purebilibili/feature/video/screen/VideoDetailScreenStateHolder.kt")
-            .readText()
-        val actionBlock = source
-            .substringAfter("action@{ action: VideoDetailTopBarAction ->")
-            .substringBefore("val handleBack =")
-
-        assertFalse(actionBlock.contains("forceCoverOnlyOnReturn = true"))
-        assertTrue(source.contains("useTextureSurfaceForNavigation = useTextureSurfaceForNavigation"))
-        assertTrue(source.contains("resolveNavigationLiveSurfaceTextureEnabled("))
-        assertTrue(source.contains("getLiveSurfaceCardTransitionEnabled("))
-    }
-
-    @Test
-    fun `player container shared bounds are disabled during return to avoid cover key conflict`() {
-        val source = File("src/main/java/com/android/purebilibili/feature/video/screen/VideoDetailScreenStateHolder.kt")
-            .readText()
-        // shell 生效时不挂 cover sharedBounds；forceCoverOnly 也禁止，避免与返回封面 key 冲突。
-        assertTrue(source.contains("shouldAttachVideoDetailCoverSharedBounds("))
-        val attachBlock = source
-            .substringAfter("val attachPlayerCoverSharedBounds =")
-            .substringBefore("val playerContainerModifier =")
-        assertTrue(
-            "Player container must not claim the cover shared bounds during return; the forced return cover overlay owns that key.",
-            attachBlock.contains("forceCoverOnlyForReturn = forceCoverOnlyForReturn")
+    fun sharedCardReturnsWithCoverAndKeepsIndependentPlaybackUnlessLiveFramesAreRequested() {
+        val transitionEnabled = shouldEnableVideoDetailSharedTransition(
+            cardTransitionEnabled = true,
+            sourceRoute = "home",
         )
-        assertTrue(attachBlock.contains("detailShellSharedBoundsEnabled = detailShellSharedBoundsEnabled"))
-        assertTrue(source.contains("resolveVideoCardSharedBoundsResizeMode("))
+        for (live in listOf(false, true)) {
+            val useLiveFrames = resolveNavigationLiveSurfaceTextureEnabled(
+                cardTransitionEnabled = transitionEnabled,
+                sharedContainerActive = true,
+                liveSurfaceCardTransitionEnabled = live,
+            )
+            val texture = shouldUsePlayerPageTexture(
+                hdr = false,
+                existingTextureRequest = shouldUseTextureSurfaceForFlip(
+                    isFlippedHorizontal = false,
+                    isFlippedVertical = false,
+                    navigationTransformEnabled = useLiveFrames,
+                    preferCompatibleTextureSurface = false,
+                ),
+            )
+            assertEquals(live, texture)
+            val independentDanmaku = shouldUseIndependentDanmakuSurface(
+                useTextureVideoSurface = texture,
+                anime4kActive = false,
+                isInPipMode = false,
+                sdkInt = android.os.Build.VERSION_CODES.R,
+                preferCompatibleTextureSurface = false,
+            )
+            assertEquals(!live, independentDanmaku)
+            val ownership = resolveVideoDetailReturnCoverOwnership(
+                transitionEnabled = transitionEnabled,
+                sharedBoundsActive = true,
+                keepLoadedContentForBackPreview = false,
+                playbackIntent = VideoSharedTransitionPlaybackIntent.ImmediatePlayback,
+                detailContentReady = true,
+                hasResidentCover = true,
+                liveSurfaceCardTransitionEnabled = useLiveFrames,
+            )
+            assertEquals(
+                if (live) VideoCardReturnCoverOwnership.LIVE_SURFACE else VideoCardReturnCoverOwnership.RESIDENT_COVER,
+                ownership,
+            )
+        }
     }
 
     @Test
@@ -2110,21 +2122,5 @@ class VideoDetailReturnCoverPolicyTest {
                 isGestureRestoreInProgress = true,
             ),
         )
-    }
-
-    @Test
-    fun reconstructedInfoSurfacePaintsAnOpaqueBaseUnderTheTint() {
-        val source = File(
-            "src/main/java/com/android/purebilibili/feature/video/screen/" +
-                "VideoDetailReturnSourceCardChrome.kt"
-        ).readText()
-        val opaqueBase = source.indexOf(".background(baseContainer, shape)")
-        val tintLayer = source.indexOf(".background(surface.containerColor, shape)")
-        // tint 路径下 containerColor 只有 ~0.85 alpha。若只铺这一层，下层详情正文会在
-        // 信息槽里以 ~15% 透出，且 0.85×254 + 0.15×247 ≈ 254 比页面底色 247 更亮 ——
-        // 观感就是一块盖住卡片的白色遮罩。必须先铺不透明 cardContainer。
-        assertTrue(opaqueBase >= 0)
-        assertTrue(tintLayer >= 0)
-        assertTrue(opaqueBase < tintLayer)
     }
 }

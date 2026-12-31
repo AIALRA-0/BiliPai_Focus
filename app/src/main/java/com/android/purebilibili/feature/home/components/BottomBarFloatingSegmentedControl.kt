@@ -2,8 +2,6 @@ package com.android.purebilibili.feature.home.components
 
 import com.android.purebilibili.core.ui.motion.AppMotionEasing
 import com.android.purebilibili.core.ui.AppContentColors
-import com.android.purebilibili.core.ui.AppChromeSizeTokens
-import com.android.purebilibili.core.ui.AppSpacingTokens
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 
@@ -16,7 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.horizontalScroll
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
 import androidx.compose.foundation.ScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -89,6 +87,7 @@ internal fun BottomBarFloatingSegmentedControl(
     geometryMode: FloatingBottomBarGeometryMode = FloatingBottomBarGeometryMode.Segmented,
     adaptIndicatorToLabel: Boolean = true,
     liquidGlassAlignShellStart: Boolean = false,
+    liquidGlassAllowHorizontalOverflow: Boolean = true,
     liquidGlassLabelHorizontalPadding: Dp? = null,
     liquidGlassMeasurementLabels: List<String>? = null,
     liquidGlassAnimateLabelWidthChanges: Boolean = false,
@@ -146,11 +145,12 @@ internal fun BottomBarFloatingSegmentedControl(
     // with a local source can make MIUI's native background-blur graph sample itself when
     // nested pages mount another backdrop (for example Bangumi/Film), overflowing RenderThread.
     // Keep the local source strictly as a fallback so visual blur remains real in both paths.
-    val localBackdrop = if (liquidGlassEnabled && suppliedBackdrop == null) {
-        rememberLayerBackdrop()
+    val localBackdropSource = if (liquidGlassEnabled && suppliedBackdrop == null) {
+        com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource(drawContentToScreen = false)
     } else {
         null
     }
+    val localBackdrop = localBackdropSource?.backdrop
     val effectiveBackdrop = if (liquidGlassEnabled) {
         (suppliedBackdrop ?: localBackdrop)?.let {
             com.android.purebilibili.feature.home.components.liquid.rememberStableBackdrop(it)
@@ -163,8 +163,8 @@ internal fun BottomBarFloatingSegmentedControl(
     } else {
         FloatingBottomBarMode.None
     }
-    val effectiveHeight = height.coerceAtLeast(AppSpacingTokens.None)
-    // Glass reuses the bottom dock inset and contour; opaque renderers keep their caller geometry.
+    val effectiveHeight = height.coerceAtLeast(0.dp)
+    // Glass reuses the bottom dock's inset and contour; disabled renderers retain caller geometry.
     val effectiveGeometryMode = if (liquidGlassEnabled && geometryMode == FloatingBottomBarGeometryMode.Segmented) {
         FloatingBottomBarGeometryMode.CompactDock
     } else {
@@ -175,10 +175,9 @@ internal fun BottomBarFloatingSegmentedControl(
     } else {
         indicatorHeight
     }
-    val effectiveItemWidth = itemWidth?.coerceAtLeast(AppChromeSizeTokens.MinimumTouchTarget)
-    val dynamicLengthEnabled = com.android.purebilibili.core.ui.animation.LocalLiquidIndicatorDynamicLengthEnabled.current
-    val contentAdaptiveIndicatorEnabled = liquidGlassEnabled && dynamicLengthEnabled &&
-        (itemContent == null || adaptIndicatorToLabel)
+    val effectiveItemWidth = itemWidth?.coerceAtLeast(0.dp)
+    // 动态长度功能已取消：液态玻璃与原生路径统一覆盖完整槽位，保持稳定一致的几何。
+    val contentAdaptiveIndicatorEnabled = false
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
     val resolvedLabelFontSize = if (itemContent == null) {
@@ -190,12 +189,14 @@ internal fun BottomBarFloatingSegmentedControl(
     )
     val labelHorizontalPadding = liquidGlassLabelHorizontalPadding
         ?: com.android.purebilibili.core.ui.components.resolveLiquidGlassTabSlotHorizontalPadding(itemCount)
+    // Badge reservations apply only to glass geometry; actual labels and native sizing stay intact.
     val measurementLabels = liquidGlassMeasurementLabels?.takeIf { it.size == items.size } ?: items
     val measuredIndicatorContentWidths = remember(measurementLabels, labelStyle, density, textMeasurer, contentAdaptiveIndicatorEnabled, effectiveIndicatorHeight, labelHorizontalPadding) {
         if (!contentAdaptiveIndicatorEnabled) null else measurementLabels.map { label ->
             with(density) {
                 (textMeasurer.measure(AnnotatedString(label), labelStyle, maxLines = 1,
-                    softWrap = false).size.width.toDp() + labelHorizontalPadding * 2)
+                    softWrap = false).size.width.toDp() +
+                    labelHorizontalPadding * 2)
                     .coerceAtLeast(effectiveIndicatorHeight * FLOATING_DOCK_MIN_INDICATOR_ASPECT)
             }
         }
@@ -212,11 +213,12 @@ internal fun BottomBarFloatingSegmentedControl(
             ).value
         }
     } else measuredIndicatorContentWidths
+    // Only glass tightens shell ends; native sizing and authored narrow insets stay intact.
     val horizontalPadding = com.android.purebilibili.core.ui.resolveLiquidGlassIndicatorHorizontalInsetDp(
         requestedInsetDp = containerHorizontalPadding.value,
         liquidGlassEnabled = liquidGlassEnabled,
-    ).dp.coerceAtLeast(AppSpacingTokens.None)
-    val verticalPadding = containerVerticalPadding.coerceIn(AppSpacingTokens.None, effectiveHeight / 2)
+    ).dp.coerceAtLeast(0.dp)
+    val verticalPadding = containerVerticalPadding.coerceIn(0.dp, effectiveHeight / 2)
     val contentWidth = effectiveItemWidth?.let { it * itemCount + horizontalPadding * 2 }
     // A scroll state enables overflow; it must not stretch a short glass shell to
     // the whole available viewport. width() still respects the parent's maximum.
@@ -284,7 +286,7 @@ internal fun BottomBarFloatingSegmentedControl(
             indicatorWidthDp = fittedSegmentedIndicatorWidth.value,
             geometryMode = effectiveGeometryMode,
         )
-        if (effectiveBackdrop != null && suppliedBackdrop == null && localBackdrop != null) {
+        if (effectiveBackdrop != null && suppliedBackdrop == null && localBackdropSource != null) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -292,16 +294,33 @@ internal fun BottomBarFloatingSegmentedControl(
                         horizontalInset = captureInsets.horizontalDp.dp,
                         verticalInset = captureInsets.verticalDp.dp,
                     )
-                    .alpha(0f)
-                    .then(
-                        if (com.android.purebilibili.core.ui.blur.LocalChromeBackdropRecordingAllowed.current) {
-                            Modifier.layerBackdrop(localBackdrop)
-                        } else Modifier
-                    )
+                    .then(localBackdropSource.modifier)
                     .background(AppSurfaceTokens.background())
             )
         }
         val dockTranslationProvider = remember { mutableStateOf<() -> Float>({ 0f }) }
+        val shellLeadingInsetPx: () -> Float = {
+            if (!contentAdaptiveIndicatorEnabled) 0f else {
+                indicatorContentWidths?.firstOrNull()?.let { width ->
+                    resolveFloatingDockScrollableShellInsetPx(
+                        slotWidthPx = with(density) { fittedSegmentedIndicatorWidth.toPx() },
+                        capsuleWidthPx = with(density) { width.toPx() },
+                        distanceFromContentEdgePx = scrollState?.value?.toFloat() ?: 0f,
+                    ).roundToInt().toFloat()
+                } ?: 0f
+            }
+        }
+        val shellTrailingInsetPx: () -> Float = {
+            if (!contentAdaptiveIndicatorEnabled) 0f else {
+                indicatorContentWidths?.lastOrNull()?.let { width ->
+                    resolveFloatingDockScrollableShellInsetPx(
+                        slotWidthPx = with(density) { fittedSegmentedIndicatorWidth.toPx() },
+                        capsuleWidthPx = with(density) { width.toPx() },
+                        distanceFromContentEdgePx = scrollState?.let { (it.maxValue - it.value).toFloat() } ?: 0f,
+                    ).roundToInt().toFloat()
+                } ?: 0f
+            }
+        }
         if (scrollState != null) {
             BottomBarMatchedLiquidDock(
                 backdrop = effectiveBackdrop,
@@ -317,13 +336,8 @@ internal fun BottomBarFloatingSegmentedControl(
                     .height(effectiveHeight)
                     .layout { measurable, constraints ->
                         // 可滚动外壳与内容自适应胶囊共用首尾边界，原生路径不裁减槽位。
-                        val slotWidthPx = with(density) { fittedSegmentedIndicatorWidth.toPx() }
-                        fun inset(width: Dp?, distancePx: Int): Int = if (!contentAdaptiveIndicatorEnabled || width == null) 0 else
-                            resolveFloatingDockScrollableShellInsetPx(
-                                slotWidthPx, with(density) { width.toPx() }, distancePx.toFloat(),
-                            ).roundToInt()
-                        val leading = inset(indicatorContentWidths?.firstOrNull(), scrollState.value)
-                        val trailing = inset(indicatorContentWidths?.lastOrNull(), scrollState.maxValue - scrollState.value)
+                        val leading = shellLeadingInsetPx().roundToInt()
+                        val trailing = shellTrailingInsetPx().roundToInt()
                         val shellWidth = (constraints.maxWidth - leading - trailing).coerceAtLeast(0)
                         val placeable = measurable.measure(constraints.copy(minWidth = shellWidth, maxWidth = shellWidth))
                         layout(constraints.maxWidth, placeable.height) {
@@ -337,29 +351,29 @@ internal fun BottomBarFloatingSegmentedControl(
                 isScrollInProgressProvider = isScrollInProgressProvider,
             ) {}
         }
+        val scrollHorizontalBloomPx = if (scrollState != null && liquidGlassAllowHorizontalOverflow) {
+            with(density) { captureInsets.horizontalDp.dp.toPx() }
+        } else 0f
         val floatingModifier = if (scrollState != null && contentWidth != null) {
             Modifier
                 .then(
                     if (liquidGlassEnabled) Modifier.clipLiquidDockScrollContent(
-                        leadingInsetPx = {
-                            if (!contentAdaptiveIndicatorEnabled) 0f else indicatorContentWidths?.firstOrNull()?.let {
-                                resolveFloatingDockScrollableShellInsetPx(
-                                    with(density) { fittedSegmentedIndicatorWidth.toPx() },
-                                    with(density) { it.toPx() }, scrollState.value.toFloat(),
-                                ).roundToInt().toFloat()
-                            } ?: 0f
-                        },
-                        trailingInsetPx = {
-                            if (!contentAdaptiveIndicatorEnabled) 0f else indicatorContentWidths?.lastOrNull()?.let {
-                                resolveFloatingDockScrollableShellInsetPx(
-                                    with(density) { fittedSegmentedIndicatorWidth.toPx() },
-                                    with(density) { it.toPx() },
-                                    (scrollState.maxValue - scrollState.value).toFloat(),
-                                ).roundToInt().toFloat()
-                            } ?: 0f
-                        },
+                        leadingInsetPx = shellLeadingInsetPx,
+                        trailingInsetPx = shellTrailingInsetPx,
                         translationYPx = { dockTranslationProvider.value() },
                         verticalOverflowPx = with(density) { captureInsets.verticalDp.dp.toPx() },
+                        leadingBloomOverflowPx = {
+                            resolveFloatingDockScrollEndBloomOverflowPx(
+                                distanceFromContentEdgePx = scrollState.value.toFloat(),
+                                maxBloomOverflowPx = scrollHorizontalBloomPx,
+                            )
+                        },
+                        trailingBloomOverflowPx = {
+                            resolveFloatingDockScrollEndBloomOverflowPx(
+                                distanceFromContentEdgePx = (scrollState.maxValue - scrollState.value).toFloat(),
+                                maxBloomOverflowPx = scrollHorizontalBloomPx,
+                            )
+                        },
                     ) else Modifier
                 )
                 // 左右按外壳收口，上下与采样层共享形变余量，避免放大指示器被静态行高截断。
@@ -379,6 +393,16 @@ internal fun BottomBarFloatingSegmentedControl(
             Modifier
                 .fillMaxWidth()
                 .height(effectiveHeight)
+                .then(
+                    if (liquidGlassEnabled && !liquidGlassAllowHorizontalOverflow) {
+                        Modifier.clipLiquidDockScrollContent(
+                            leadingInsetPx = shellLeadingInsetPx,
+                            trailingInsetPx = shellTrailingInsetPx,
+                            translationYPx = { dockTranslationProvider.value() },
+                            verticalOverflowPx = with(density) { captureInsets.verticalDp.dp.toPx() },
+                        )
+                    } else Modifier,
+                )
         }
         FloatingBottomBar(
             enabled = enabled,
@@ -399,6 +423,13 @@ internal fun BottomBarFloatingSegmentedControl(
             tabsCount = itemCount,
             modifier = floatingModifier,
             mode = floatingMode,
+            // 滚动行按内容宽度布局，非滚动行填满已约束的外壳。
+            initialRowWidthPx = when {
+                floatingMode != FloatingBottomBarMode.LiquidGlass -> 0
+                scrollState != null && contentWidth != null -> with(density) { contentWidth.roundToPx() }
+                constraints.hasBoundedWidth -> constraints.maxWidth
+                else -> 0
+            },
             colors = FloatingBottomBarColors(
                 containerColor = shellColor,
                 indicatorColor = selectedTextColor,
@@ -430,11 +461,16 @@ internal fun BottomBarFloatingSegmentedControl(
             isPagerNavigatingProvider = isPagerNavigatingProvider,
             liquidGlassTuning = liquidGlassTuning,
             drawShell = scrollState == null,
-            onDockTranslationProviderChanged = if (scrollState != null) {
+            onDockTranslationProviderChanged = if (
+                scrollState != null || (liquidGlassEnabled && !liquidGlassAllowHorizontalOverflow)
+            ) {
                 { dockTranslationProvider.value = it }
             } else null,
             dragScrollState = scrollState,
             dragScrollViewportWidthPx = { constraints.maxWidth.toFloat() },
+            dragScrollShellLeadingInsetPx = shellLeadingInsetPx,
+            dragScrollShellTrailingInsetPx = shellTrailingInsetPx,
+            dragScrollHorizontalBloomPx = scrollHorizontalBloomPx,
         ) {
             items.forEachIndexed { index, label ->
                 val selected = index == safeSelectedIndex

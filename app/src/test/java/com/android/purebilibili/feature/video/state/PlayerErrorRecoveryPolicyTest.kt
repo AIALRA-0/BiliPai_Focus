@@ -9,17 +9,9 @@ import kotlin.test.assertTrue
 class PlayerErrorRecoveryPolicyTest {
 
     @Test
-    fun delayedCdnRecoveryRunsOnlyWhileTheReportedErrorIsStillActive() {
-        val error = PlaybackException("network error", null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
-
-        assertTrue(shouldRunDelayedPlayerErrorRecovery(error, error))
-        assertFalse(shouldRunDelayedPlayerErrorRecovery(error, null))
-        assertFalse(
-            shouldRunDelayedPlayerErrorRecovery(
-                error,
-                PlaybackException("network error", null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
-            )
-        )
+    fun delayedRecoveryResultAppliesOnlyToItsOriginalPlaybackGeneration() {
+        assertTrue(shouldApplyPlaybackRecoveryResult(capturedGeneration = 4L, currentGeneration = 4L))
+        assertFalse(shouldApplyPlaybackRecoveryResult(capturedGeneration = 4L, currentGeneration = 5L))
     }
 
     @Test
@@ -151,5 +143,72 @@ class PlayerErrorRecoveryPolicyTest {
 
         assertEquals(true, fromMessage)
         assertEquals(true, fromCause)
+    }
+
+    @Test
+    fun detectsPlayerTimeoutFailureWithoutConfusingNetworkTimeout() {
+        assertEquals(
+            true,
+            isPlayerTimeoutFailure(
+                errorMessage = "Unexpected runtime error",
+                causeClassName = null,
+                causeMessage = null,
+                errorCode = PlaybackException.ERROR_CODE_TIMEOUT,
+            )
+        )
+        assertEquals(
+            true,
+            isPlayerTimeoutFailure(
+                errorMessage = "Unexpected runtime error",
+                causeClassName = "androidx.media3.exoplayer.ExoTimeoutException",
+                causeMessage = "Detaching surface timed out.",
+                errorCode = PlaybackException.ERROR_CODE_UNSPECIFIED,
+            )
+        )
+        assertEquals(
+            true,
+            isPlayerTimeoutFailure(
+                errorMessage = "Detaching surface timed out.",
+                causeClassName = null,
+                causeMessage = null,
+                errorCode = PlaybackException.ERROR_CODE_UNSPECIFIED,
+            )
+        )
+        assertEquals(
+            false,
+            isPlayerTimeoutFailure(
+                errorMessage = "Read timed out",
+                causeClassName = "java.net.SocketTimeoutException",
+                causeMessage = "timeout",
+                errorCode = PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            )
+        )
+    }
+
+    @Test
+    fun playerTimeoutNeverSwitchesCdnAndRetriesAtMostOnce() {
+        val firstAttempt = decidePlayerErrorRecovery(
+            errorCode = PlaybackException.ERROR_CODE_TIMEOUT,
+            hasCdnAlternatives = true,
+            retryCount = 0,
+            maxRetries = 3,
+            cdnSwitchCount = 0,
+            maxCdnSwitches = 2,
+            isDecoderLikeFailure = false,
+            isPlayerTimeoutFailure = true,
+        )
+        val exhausted = decidePlayerErrorRecovery(
+            errorCode = PlaybackException.ERROR_CODE_TIMEOUT,
+            hasCdnAlternatives = true,
+            retryCount = 1,
+            maxRetries = 3,
+            cdnSwitchCount = 0,
+            maxCdnSwitches = 2,
+            isDecoderLikeFailure = false,
+            isPlayerTimeoutFailure = true,
+        )
+
+        assertEquals(PlayerErrorRecoveryAction.RETRY_PLAYER_TIMEOUT, firstAttempt)
+        assertEquals(PlayerErrorRecoveryAction.GIVE_UP, exhausted)
     }
 }

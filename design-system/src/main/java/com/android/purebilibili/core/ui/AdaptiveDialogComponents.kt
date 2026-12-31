@@ -23,13 +23,14 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.surfaceColorAtElevation
-import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberUpdatedState
@@ -92,10 +93,19 @@ internal fun AdaptiveAlertDialog(
     tonalElevation: Dp? = null,
     properties: DialogProperties = DialogProperties(),
     contentLayout: AppContentDialogLayoutPolicy = resolveAppCompactContentDialogLayoutPolicy(),
+    keepCenteredInMiuix: Boolean = false,
 ) {
     val sceneConfig = LocalAppThemeConfig.current
+    val dialogOuterCornerDp = AppShapes.resolveContainerCornerDp(
+        level = ContainerLevel.Dialog,
+        uiStyle = LocalAppUiStyle.current,
+        liquidGlassEnabled = sceneConfig.popupGlassEnabled,
+    )
     androidx.compose.runtime.CompositionLocalProvider(
         LocalAppThemeConfig provides sceneConfig.copy(liquidGlassEnabled = sceneConfig.popupGlassEnabled),
+        LocalProgressiveTopChromeActive provides false,
+        LocalImmersiveTopChromeActive provides false,
+        LocalContainerOuterCornerDp provides dialogOuterCornerDp,
     ) popupScene@ {
         val uiStyle = LocalAppUiStyle.current
         val themeConfig = LocalAppThemeConfig.current
@@ -154,16 +164,23 @@ internal fun AdaptiveAlertDialog(
                                                 .heightIn(max = maxHeight)
                                                 .fillMaxWidth()
                                                 .pointerInput(Unit) { detectTapGestures { } },
-                                            shape = shape ?: if (renderer == AppAlertDialogRenderer.LOCAL_DIALOG) {
-                                                AppShapes.resolveContainerShape(ContainerLevel.Dialog, uiStyle, liquidGlassEnabled = false)
-                                            } else MaterialTheme.shapes.extraLarge,
+                                            shape = shape ?: com.android.purebilibili.core.ui.renderer.glass.AppGlassTokens.containerShape(
+                                                ContainerLevel.Dialog
+                                            ),
                                             containerColor = baseActionBackground,
-                                            tonalElevation = tonalElevation ?: if (renderer == AppAlertDialogRenderer.LOCAL_DIALOG) {
-                                                0.dp
-                                            } else AlertDialogDefaults.TonalElevation,
+                                            tonalElevation = tonalElevation ?: 0.dp,
                                         ) {
-                                            MiuixAlertDialogBody(icon, title, text, confirmButton, dismissButton,
-                                                confirmContentColor, dismissContentColor, constrainText = true)
+                                            // 液态玻璃渲染线：使用独立的 iOS Liquid Glass 居中对话框与胶囊操作按钮。
+                                            com.android.purebilibili.core.ui.renderer.glass.AppGlassAlertDialogBody(
+                                                icon = icon,
+                                                title = title,
+                                                text = text,
+                                                confirmButton = confirmButton,
+                                                dismissButton = dismissButton,
+                                                confirmContentColor = confirmContentColor,
+                                                dismissContentColor = dismissContentColor,
+                                                constrainText = true,
+                                            )
                                         }
                                     }
                                 }
@@ -182,6 +199,7 @@ internal fun AdaptiveAlertDialog(
                                         contentAlignment = Alignment.Center,
                                     ) { surface() }
                                 }
+                                AppStatusPillHost(enabled = !exit.isClosing)
                             }
                         }
                     }
@@ -217,6 +235,7 @@ internal fun AdaptiveAlertDialog(
             ) {
                 nativeBackHandler()
                 ModalWindowBlurBehindEffect(progress = { 1f - nativeBack.progress })
+                AppPopupStatusPillHost()
                 HingeSafeOverlayHost(
                     regionProvider = hingeSafeRegions,
                     modifier = Modifier.fillMaxSize().imePadding(),
@@ -255,12 +274,16 @@ internal fun AdaptiveAlertDialog(
                     WindowDialog(
                         show = true,
                         modifier = nativeBackModifier,
-                        onDismissRequest = onDismissRequest,
+                        // 返回由内容内的处理器消费；窗口回调只按外部点击策略关闭。
+                        onDismissRequest = if (properties.dismissOnClickOutside) onDismissRequest else null,
                         maxWidth = contentLayout.maxWidthDp.dp,
+                        // 居中设置弹窗显式选择 Miuix 的居中布局，普通弹窗继续由窗口尺寸决定。
+                        largeScreen = true.takeIf { keepCenteredInMiuix },
                         backgroundColor = containerColor ?: top.yukonga.miuix.kmp.layout.DialogDefaults.backgroundColor(),
                     ) {
                         nativeBackHandler()
                         ModalWindowBlurBehindEffect(progress = { 1f - nativeBack.progress })
+                        AppPopupStatusPillHost()
                         NativeMiuixAlertDialogBody(icon, title, text, confirmButton, dismissButton)
                     }
                     return@popupScene
@@ -287,8 +310,9 @@ internal fun AdaptiveAlertDialog(
                 }
                 WindowDialog(
                     show = true,
-                    onDismissRequest = onDismissRequest,
+                    onDismissRequest = if (properties.dismissOnClickOutside) onDismissRequest else null,
                     maxWidth = contentLayout.maxWidthDp.dp,
+                    largeScreen = true.takeIf { keepCenteredInMiuix },
                     // WindowDialog 自带背景、圆角和 24dp 内边距。这里只用其窗口/动画，
                     // 外观由 AppPopupSurface 负责，避免内外两张圆角卡片叠加。
                     backgroundColor = Color.Transparent,
@@ -297,6 +321,7 @@ internal fun AdaptiveAlertDialog(
                 ) {
                     nativeBackHandler()
                     ModalWindowBlurBehindEffect(progress = { 1f - nativeBack.progress })
+                    AppPopupStatusPillHost()
                     BoxWithConstraints {
                         AppPopupSurface(
                             type = AppPopupSurfaceType.DIALOG,
@@ -324,6 +349,7 @@ internal fun AdaptiveAlertDialog(
                     confirmButton = {
                         nativeBackHandler()
                         ModalWindowBlurBehindEffect(progress = { 1f - nativeBack.progress })
+                        AppPopupStatusPillHost()
                         ProvideAppActionContentColor(confirmContentColor) {
                             confirmButton?.invoke() ?: Spacer(modifier = Modifier)
                         }
@@ -374,8 +400,8 @@ private fun MiuixAlertDialogBody(
                 ),
                 contentAlignment = Alignment.Center
             ) {
-                ProvideTextStyle(
-                    value = MaterialTheme.typography.titleMedium.copy(
+                ProvideAppTextStyle(
+                    style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Bold
                     )
                 ) {
@@ -395,8 +421,8 @@ private fun MiuixAlertDialogBody(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                ProvideTextStyle(
-                    value = MaterialTheme.typography.bodyMedium.copy(
+                ProvideAppTextStyle(
+                    style = MaterialTheme.typography.bodyMedium.copy(
                         color = AppContentColors.secondaryText()
                     )
                 ) {
@@ -404,20 +430,46 @@ private fun MiuixAlertDialogBody(
                 }
             }
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.End
-        ) {
-            if (dismissButton != null) {
-                Box(modifier = Modifier.padding(horizontal = 4.dp)) {
-                    ProvideAppActionContentColor(dismissContentColor, dismissButton)
+        if (confirmButton != null || dismissButton != null) {
+            if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
+                androidx.compose.runtime.CompositionLocalProvider(LocalNativeMiuixDialogActionRow provides true) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        dismissButton?.let { action ->
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                ProvideAppActionContentColor(dismissContentColor, action)
+                            }
+                        }
+                        confirmButton?.let { action ->
+                            androidx.compose.runtime.CompositionLocalProvider(LocalNativeMiuixConfirmAction provides true) {
+                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                    ProvideAppActionContentColor(confirmContentColor, action)
+                                }
+                            }
+                        }
+                    }
                 }
-            }
-            if (confirmButton != null) {
-                Box(modifier = Modifier.padding(horizontal = 4.dp)) {
-                    ProvideAppActionContentColor(confirmContentColor, confirmButton)
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    if (dismissButton != null) {
+                        Box(modifier = Modifier.padding(horizontal = 4.dp)) {
+                            ProvideAppActionContentColor(dismissContentColor, dismissButton)
+                        }
+                    }
+                    if (confirmButton != null) {
+                        Box(modifier = Modifier.padding(horizontal = 4.dp)) {
+                            ProvideAppActionContentColor(confirmContentColor, confirmButton)
+                        }
+                    }
                 }
             }
         }
@@ -452,6 +504,8 @@ private fun NativeMiuixAlertDialogBody(
             NativeMiuixDialogTextSlot(
                 style = typography.body1,
                 color = top.yukonga.miuix.kmp.layout.DialogDefaults.summaryColor(),
+                // 正文先收缩，保留标题与操作区；内容槽自行管理列表/文本滚动。
+                modifier = Modifier.weight(1f, fill = false),
                 content = it,
             )
         }
@@ -476,12 +530,18 @@ private fun NativeMiuixAlertDialogBody(
 private fun NativeMiuixDialogTextSlot(
     style: androidx.compose.ui.text.TextStyle,
     color: Color,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     val centeredStyle = style.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-    Box(Modifier.fillMaxWidth().padding(bottom = 12.dp), contentAlignment = Alignment.Center) {
-        androidx.compose.runtime.CompositionLocalProvider(LocalAppTextStyleOverride provides centeredStyle) {
-            ProvideTextStyle(centeredStyle) { ProvideAppActionContentColor(color, content) }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        ProvideAppTextStyle(centeredStyle) {
+            ProvideAppActionContentColor(color, content)
         }
     }
 }
@@ -492,28 +552,87 @@ private fun NativeMiuixDialogTextSlot(
  * But actually providing TextStyle above might be enough for simple Text() children.
  * If user passes TextButton, we might need to conform it.
  */
+enum class AppDialogActionVisualRole {
+    NEUTRAL,
+    PRIMARY,
+    DESTRUCTIVE,
+}
+
+internal fun resolveAppDialogActionVisualRole(
+    isConfirm: Boolean,
+    tone: AppDialogActionTone,
+): AppDialogActionVisualRole = when {
+    tone == AppDialogActionTone.DESTRUCTIVE -> AppDialogActionVisualRole.DESTRUCTIVE
+    isConfirm -> AppDialogActionVisualRole.PRIMARY
+    else -> AppDialogActionVisualRole.NEUTRAL
+}
+
 @Composable
 internal fun AdaptiveDialogAction(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    tone: AppDialogActionTone = AppDialogActionTone.DEFAULT,
     content: @Composable () -> Unit
 ) {
-    if (isMiuixNonGlassEnabled()) {
-        val colors = if (LocalNativeMiuixConfirmAction.current) {
-            top.yukonga.miuix.kmp.basic.ButtonDefaults.buttonColorsPrimary()
-        } else {
-            top.yukonga.miuix.kmp.basic.ButtonDefaults.buttonColors()
+    if (com.android.purebilibili.core.ui.renderer.glass.LocalGlassDialogActionRow.current) {
+        com.android.purebilibili.core.ui.renderer.glass.AppGlassDialogPillAction(
+            onClick = onClick,
+            isConfirm = com.android.purebilibili.core.ui.renderer.glass.LocalGlassDialogConfirmAction.current,
+            modifier = modifier,
+            enabled = enabled,
+            tone = tone,
+            content = content,
+        )
+        return
+    }
+    if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
+        val visualRole = resolveAppDialogActionVisualRole(
+            isConfirm = LocalNativeMiuixConfirmAction.current,
+            tone = tone,
+        )
+        val colors = when (visualRole) {
+            AppDialogActionVisualRole.DESTRUCTIVE -> {
+                val errorColor = MaterialTheme.colorScheme.error
+                val onErrorColor = resolveButtonContentColor(
+                    containerColor = errorColor,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                    colorScheme = MaterialTheme.colorScheme,
+                )
+                top.yukonga.miuix.kmp.basic.ButtonColors(
+                    color = errorColor,
+                    disabledColor = errorColor.copy(alpha = 0.38f),
+                    contentColor = onErrorColor,
+                    disabledContentColor = onErrorColor.copy(alpha = 0.55f),
+                )
+            }
+            AppDialogActionVisualRole.PRIMARY -> top.yukonga.miuix.kmp.basic.ButtonDefaults.buttonColorsPrimary()
+            AppDialogActionVisualRole.NEUTRAL -> top.yukonga.miuix.kmp.basic.ButtonDefaults.buttonColors()
         }
         top.yukonga.miuix.kmp.basic.Button(
             onClick = onClick,
+            enabled = enabled,
             modifier = if (LocalNativeMiuixDialogActionRow.current) modifier.fillMaxWidth() else modifier,
             colors = colors,
         ) {
-            ProvideAppActionContentColor(top.yukonga.miuix.kmp.theme.LocalContentColor.current, content)
+            ProvideAppActionContentColor(top.yukonga.miuix.kmp.theme.LocalContentColor.current) {
+                ProvideAppButtonSlotPalette(
+                    containerColor = if (enabled) colors.color else colors.disabledColor,
+                    enabled = enabled,
+                    content = content,
+                )
+            }
         }
         return
     }
     val layoutPolicy = resolveDialogActionLayoutPolicy()
+    val visualRole = resolveAppDialogActionVisualRole(isConfirm = false, tone = tone)
+    val baseContentColor = if (visualRole == AppDialogActionVisualRole.DESTRUCTIVE) {
+        MaterialTheme.colorScheme.error
+    } else {
+        androidx.compose.material3.LocalContentColor.current
+    }
+    val resolvedContentColor = if (enabled) baseContentColor else baseContentColor.copy(alpha = 0.38f)
     Box(
         modifier = modifier
             .then(
@@ -523,9 +642,11 @@ internal fun AdaptiveDialogAction(
                     Modifier.defaultMinSize(minWidth = 64.dp, minHeight = 48.dp)
                 }
             )
-            .clickable(onClick = onClick),
+            .clip(MaterialTheme.shapes.small)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center
     ) {
-        content()
+        ProvideAppActionContentColor(resolvedContentColor, content)
     }
 }

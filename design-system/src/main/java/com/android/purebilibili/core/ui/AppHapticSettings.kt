@@ -1,11 +1,14 @@
 package com.android.purebilibili.core.ui
 
+import android.view.View
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 
 /** 持久化位固定分配，新增场景不得重排既有位。未保存的场景默认开启。 */
 enum class AppHapticScene(val bit: Int, val title: String, val description: String) {
@@ -18,8 +21,8 @@ enum class AppHapticScene(val bit: Int, val title: String, val description: Stri
     PLAYER_GESTURES(64, "播放器手势", "亮度、音量、长按倍速与锁屏操作"),
     PLAYER_SEEK(128, "播放进度与章节", "拖动播放进度、章节与继续观看操作"),
     VIDEO_ACTIONS(256, "视频互动操作", "点赞、投币、收藏、分享、长按三连与合集订阅"),
-    REFRESH(512, "刷新与列表操作", "刷新、列表批量选择与下载操作"),
-    RESULTS(1024, "图片保存结果", "图片保存开始、成功或失败反馈");
+    REFRESH(512, "刷新与列表操作", "刷新、横向或纵向滑到边缘、批量选择与下载操作"),
+    RESULTS(1024, "图片保存与分享结果", "图片保存开始、保存与分享的成功或失败反馈");
 
     val settingId: String get() = "animation.haptic_scene.${name.lowercase()}"
 }
@@ -34,13 +37,26 @@ internal class AppPolicyHapticFeedback(
     val delegate: HapticFeedback,
     private val configProvider: () -> AppThemeConfig,
     private val scene: AppHapticScene = AppHapticScene.CONTROLS,
+    private val viewProvider: (() -> View?)? = null,
 ) : HapticFeedback {
-    fun forScene(scene: AppHapticScene): HapticFeedback = AppPolicyHapticFeedback(delegate, configProvider, scene)
+    fun forScene(scene: AppHapticScene): HapticFeedback =
+        AppPolicyHapticFeedback(delegate, configProvider, scene, viewProvider)
 
     override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
         val config = configProvider()
         if (config.hapticFeedbackEnabled && config.hapticSettings.isEnabled(scene)) {
-            AppActionHaptics.dispatch { delegate.performHapticFeedback(hapticFeedbackType) }
+            AppActionHaptics.dispatch {
+                val view = viewProvider?.invoke()
+                if (view != null) {
+                    RichHapticEngine.perform(
+                        view = view,
+                        pattern = resolveSceneRichHapticPattern(scene, hapticFeedbackType),
+                        texture = config.hapticTexture,
+                    )
+                } else {
+                    delegate.performHapticFeedback(hapticFeedbackType)
+                }
+            }
         } else {
             AppActionHaptics.suppressCurrentActionFeedback()
         }
@@ -51,10 +67,19 @@ internal class AppPolicyHapticFeedback(
 @Composable
 fun rememberAppHapticFeedback(scene: AppHapticScene): HapticFeedback {
     val current = LocalHapticFeedback.current
+    val view = LocalView.current
     val config = LocalAppThemeConfig.current
+    val latestView = rememberUpdatedState(view)
     val latestConfig = rememberUpdatedState(config)
     return remember(current, scene) {
         if (current is AppPolicyHapticFeedback) current.forScene(scene)
-        else AppPolicyHapticFeedback(current, { latestConfig.value }, scene)
+        else AppPolicyHapticFeedback(current, { latestConfig.value }, scene, { latestView.value })
     }
+}
+
+/** 原生控件的隐式反馈也必须归属其功能场景。 */
+@Composable
+fun ProvideAppHapticScene(scene: AppHapticScene, content: @Composable () -> Unit) {
+    val haptic = rememberAppHapticFeedback(scene)
+    CompositionLocalProvider(LocalHapticFeedback provides haptic, content = content)
 }

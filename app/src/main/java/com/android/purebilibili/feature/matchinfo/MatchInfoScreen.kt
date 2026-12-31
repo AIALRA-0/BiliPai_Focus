@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.matchinfo
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -28,12 +30,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil3.compose.AsyncImage
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.AdaptivePullToRefreshBox
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.AppTopBar
 import com.android.purebilibili.core.ui.ImmersiveAppScaffold
+import com.android.purebilibili.core.util.responsiveContentWidth
 import com.android.purebilibili.core.ui.components.AppButton
 import com.android.purebilibili.core.ui.components.AppCard
 import com.android.purebilibili.core.ui.components.AppCircularProgressIndicator
@@ -48,10 +50,13 @@ import com.android.purebilibili.data.model.response.MATCH_CONTEST_STATUS_LIVING
 import com.android.purebilibili.data.model.response.MATCH_CONTEST_STATUS_NOT_STARTED
 import com.android.purebilibili.data.model.response.resolveMatchContestLogoUrl
 import com.android.purebilibili.feature.video.ui.components.VideoCommentSheetHost
+import com.android.purebilibili.feature.video.ui.components.commentThreadNavigationBlur
 import com.android.purebilibili.feature.video.viewmodel.VideoCommentViewModel
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 private const val MATCH_COMMENT_TYPE = 27
 
@@ -71,32 +76,47 @@ fun MatchInfoScreen(
 
     val commentViewModel: VideoCommentViewModel = viewModel()
     var showComments by rememberSaveable { mutableStateOf(false) }
+    var commentSheetBlurProgress by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     LaunchedEffect(cid, showComments) {
         if (showComments && cid > 0L) {
             commentViewModel.init(aid = cid, commentType = MATCH_COMMENT_TYPE)
         }
     }
     if (showComments) {
-        VideoCommentSheetHost(
-            mainSheetVisible = true,
-            onDismiss = { showComments = false },
-            commentViewModel = commentViewModel,
-            aid = cid,
-            onUserClick = onUserClick,
-            onOpenBilibiliLink = onOpenLink,
-            handleFraudEvents = false,
-        )
+        androidx.compose.runtime.CompositionLocalProvider(
+            com.android.purebilibili.feature.share.LocalReplyShareContext provides
+                com.android.purebilibili.feature.share.matchReplyShareContext(
+                    cid = cid,
+                    title = state.contest?.season?.title?.ifBlank { null } ?: stringResource(R.string.w15_match_detail_title),
+                ),
+        ) {
+            VideoCommentSheetHost(
+                mainSheetVisible = true,
+                onDismiss = {
+                    commentSheetBlurProgress = 0f
+                    showComments = false
+                },
+                onMainSheetVisibilityProgressChange = { commentSheetBlurProgress = it },
+                commentViewModel = commentViewModel,
+                aid = cid,
+                commentType = MATCH_COMMENT_TYPE,
+                onUserClick = onUserClick,
+                onOpenBilibiliLink = onOpenLink,
+            )
+        }
     }
 
     ImmersiveAppScaffold(
-        modifier = modifier,
+        modifier = modifier.commentThreadNavigationBlur {
+            if (showComments) commentSheetBlurProgress else 0f
+        },
         blurContentReady = !state.loading,
         topBar = {
             AppTopBar(
-                title = "比赛详情",
+                title = stringResource(R.string.w15_match_detail_title),
                 navigationIcon = {
                     AppIconButton(onClick = onBack) {
-                        AppIcon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
+                        AppIcon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = stringResource(R.string.w15_back))
                     }
                 },
             )
@@ -119,9 +139,9 @@ fun MatchInfoScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                 ) {
-                    AppText(state.error ?: "暂无比赛信息", color = AppContentColors.secondaryText())
+                    AppText(state.error ?: stringResource(R.string.w15_match_empty), color = AppContentColors.secondaryText())
                     AppButton(onClick = viewModel::refresh, enabled = !state.refreshing) {
-                        AppText(if (state.refreshing) "刷新中…" else "重试")
+                        AppText(stringResource(if (state.refreshing) R.string.w15_refreshing else R.string.w15_retry))
                     }
                 }
                 else -> AdaptivePullToRefreshBox(
@@ -132,7 +152,7 @@ fun MatchInfoScreen(
                     MatchContestCard(
                         contest = contest,
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .responsiveContentWidth()
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         onLiveClick = onLiveClick,
                         onPlaybackClick = { playback ->
@@ -164,7 +184,7 @@ private fun MatchContestCard(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 AppText(
-                    contest.season?.title?.ifBlank { null } ?: "游戏赛事",
+                    contest.season?.title?.ifBlank { null } ?: stringResource(R.string.w15_match_esports),
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -177,12 +197,12 @@ private fun MatchContestCard(
                         }
                         append(
                             when (contest.contestStatus) {
-                                MATCH_CONTEST_STATUS_LIVING -> "直播中"
+                                MATCH_CONTEST_STATUS_LIVING -> stringResource(R.string.w15_nb_live_now)
                                 MATCH_CONTEST_STATUS_FINISHED ->
-                                    "已结束 · " + formatMatchTime(contest.startTime, "yyyy-MM-dd")
+                                    stringResource(R.string.w15_match_ended_prefix) + formatMatchTime(contest.startTime, "yyyy-MM-dd")
                                 MATCH_CONTEST_STATUS_NOT_STARTED ->
-                                    "未开始 · " + formatMatchTime(contest.startTime, "yyyy-MM-dd HH:mm")
-                                else -> "时间待定"
+                                    stringResource(R.string.w15_match_upcoming_prefix) + formatMatchTime(contest.startTime, "yyyy-MM-dd HH:mm")
+                                else -> stringResource(R.string.w15_match_time_tbd)
                             }
                         )
                     },
@@ -226,14 +246,14 @@ private fun MatchContestCard(
                             containerColor = AppSurfaceTokens.primary(),
                             contentColor = AppContentColors.onAccent(),
                         ),
-                    ) { AppText("观看直播") }
+                    ) { AppText(stringResource(R.string.w15_watch_live)) }
                 } else if (contest.liveRoom > 0L) {
-                    AppOutlinedButton(onClick = { onLiveClick(contest.liveRoom) }) { AppText("直播间") }
+                    AppOutlinedButton(onClick = { onLiveClick(contest.liveRoom) }) { AppText(stringResource(R.string.w15_live_room)) }
                 }
                 if (contest.playback.isNotBlank()) {
-                    AppOutlinedButton(onClick = { onPlaybackClick(contest.playback) }) { AppText("回放") }
+                    AppOutlinedButton(onClick = { onPlaybackClick(contest.playback) }) { AppText(stringResource(R.string.w15_replay_short)) }
                 }
-                AppOutlinedButton(onClick = onCommentsClick) { AppText("评论") }
+                AppOutlinedButton(onClick = onCommentsClick) { AppText(stringResource(R.string.w15_comments)) }
             }
         }
     }
@@ -248,7 +268,7 @@ private fun MatchTeamContent(team: MatchContestTeam?, modifier: Modifier = Modif
     ) {
         val logo = team.resolveMatchContestLogoUrl()
         if (logo.isNotBlank()) {
-            AsyncImage(
+            PageAwareAsyncImage(
                 model = logo,
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
@@ -258,7 +278,7 @@ private fun MatchTeamContent(team: MatchContestTeam?, modifier: Modifier = Modif
             Spacer(Modifier.size(50.dp))
         }
         AppText(
-            team?.title?.ifBlank { "待定" } ?: "待定",
+            team?.title?.ifBlank { stringResource(R.string.w15_tbd) } ?: stringResource(R.string.w15_tbd),
             style = MaterialTheme.typography.bodyMedium,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,

@@ -1,5 +1,8 @@
 package com.android.purebilibili.core.ui.common
 
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.MutatePriority
@@ -11,10 +14,14 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.pager.PagerDefaults
 import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.theme.LocalAppUiStyle
+import com.android.purebilibili.core.ui.LocalAppThemeConfig
 import top.yukonga.miuix.kmp.utils.PagerNavigationSpringSpec
-import top.yukonga.miuix.kmp.utils.pagerGestureOverride
+import com.android.purebilibili.core.ui.components.ScrollBoundaryFeedback
+import com.android.purebilibili.core.ui.components.appMiuixPagerGesture
+import com.android.purebilibili.core.ui.components.rememberScrollBoundaryFeedback
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -22,12 +29,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.pageLeft
+import androidx.compose.ui.semantics.pageRight
+import androidx.compose.ui.semantics.scrollToIndex
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CoroutineStart
@@ -51,6 +63,10 @@ internal const val HOME_PAGER_HORIZONTAL_LOCK_SLOP_MULTIPLIER = 1.5f
 internal const val PAGER_RELEASE_POSITION_THRESHOLD = 0.2f
 internal const val PAGER_RELEASE_MAX_POSITION_THRESHOLD_DP = 96f
 internal const val PAGER_RELEASE_MIN_FLING_VELOCITY_DP = 300f
+private val PiliPlusPagerSettleSpringSpec = spring<Float>(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = 438.65f,
+)
 
 internal fun resolveVerticalPriorityPagerGestureDirection(
     totalX: Float,
@@ -117,15 +133,18 @@ internal fun resolvePagerReleaseTargetPage(
     )
     val crossedPositionThreshold = pageSizePx > 0f &&
         abs(scrollDeltaPx) >= positionThresholdPx
-    if (!isFastFling && !crossedPositionThreshold) return boundedStartPage
-
-    val releaseDirection = if (isFastFling) {
-        sign(scrollVelocityPxPerSecond)
-    } else {
-        sign(scrollDeltaPx)
+    val dragDirection = sign(scrollDeltaPx)
+    val velocityDirection = sign(scrollVelocityPxPerSecond)
+    if (isFastFling) {
+        // 拖动方向与抬手速度相反表示回撤/取消，回弹到起始页，不越过起始页跳到反方向页面。
+        if (dragDirection != 0f && velocityDirection != dragDirection) {
+            return boundedStartPage
+        }
+        return (boundedStartPage + if (velocityDirection > 0f) 1 else -1)
+            .coerceIn(0, pageCount - 1)
     }
-    if (releaseDirection == 0f) return boundedStartPage
-    return (boundedStartPage + if (releaseDirection > 0f) 1 else -1)
+    if (!crossedPositionThreshold || dragDirection == 0f) return boundedStartPage
+    return (boundedStartPage + if (dragDirection > 0f) 1 else -1)
         .coerceIn(0, pageCount - 1)
 }
 
@@ -139,34 +158,49 @@ internal fun resolvePagerReleaseTargetPage(
  *
  * [shouldYield] aborts this detector without consuming the pointer stream, so a nested
  * horizontal pager (such as the home hero carousel) can own the same gesture.
+ * [yieldAtPageBoundary] leaves outward swipes available to an enclosing pager.
+ * [onEdgeBackwardSwipe] accepts a swipe that started on the first page after it reaches
+ * the backward boundary. Return true once the edge action has taken over.
  */
 internal fun Modifier.verticalPriorityHorizontalPagerSwipe(
     state: PagerState,
-    enabled: Boolean,
+    enabled: Boolean = true,
     reverseLayout: Boolean = false,
     horizontalLockSlopMultiplier: Float = 1f,
-    forceVerticalPriority: Boolean = false,
+    forceVerticalPriority: Boolean = true,
     dragInteractionSource: MutableInteractionSource? = null,
     shouldYield: () -> Boolean = { false },
+    settleAnimationSpec: AnimationSpec<Float>? = null,
+    exposePageActions: Boolean = true,
+    yieldAtPageBoundary: Boolean = false,
+    onEdgeBackwardSwipe: (() -> Boolean)? = null,
 ): Modifier = composed {
-    if (!enabled) return@composed this
-    // Glass comment lists need child-first arbitration even while the list is flinging.
-    // Other callers retain Miuix's native cross-axis takeover behavior by default.
+    if (!enabled || (state.pageCount < 2 && onEdgeBackwardSwipe == null)) return@composed this
+    // Non-list surfaces can retain Miuix's cross-axis takeover behavior.
     if (!forceVerticalPriority && LocalAppUiStyle.current == AppUiStyle.MIUIX) {
-        return@composed pagerGestureOverride(
-            pagerState = state,
+        if (shouldYield()) return@composed this
+        return@composed appMiuixPagerGesture(
+            state = state,
             flingBehavior = PagerDefaults.flingBehavior(state, snapAnimationSpec = PagerNavigationSpringSpec),
-            enabled = !shouldYield(),
+            reverseLayout = reverseLayout,
         )
     }
 
+    val boundaryFeedback = rememberScrollBoundaryFeedback(state)
+    val liquidGlassEnabled = LocalAppThemeConfig.current.liquidGlassEnabled
     val latestShouldYield = rememberUpdatedState(shouldYield)
+    val latestOnEdgeBackwardSwipe = rememberUpdatedState(onEdgeBackwardSwipe)
     val latestDragInteractionSource = rememberUpdatedState(dragInteractionSource)
+    val latestSettleAnimationSpec = rememberUpdatedState(
+        settleAnimationSpec ?: if (!liquidGlassEnabled) PiliPlusPagerSettleSpringSpec else null
+    )
+    val pageActionScope = rememberCoroutineScope()
     val layoutDirection = LocalLayoutDirection.current
     val density = LocalDensity.current
     val minimumFlingVelocityPx = with(density) {
         PAGER_RELEASE_MIN_FLING_VELOCITY_DP.dp.toPx()
     }
+    val edgeBackwardTriggerDistancePx = with(density) { 16.dp.toPx() }
     val maximumPositionThresholdPx = with(density) {
         PAGER_RELEASE_MAX_POSITION_THRESHOLD_DP.dp.toPx()
     }
@@ -178,12 +212,39 @@ internal fun Modifier.verticalPriorityHorizontalPagerSwipe(
         )
     }
 
-    pointerInput(
+    val pageActions = if (exposePageActions) {
+        Modifier.semantics {
+            // The built-in pager input is disabled, so expose page navigation here.
+            pageLeft {
+                if (!state.canScrollBackward) false
+                else {
+                    pageActionScope.launch { state.animateScrollToPage(state.currentPage - 1) }
+                    true
+                }
+            }
+            pageRight {
+                if (!state.canScrollForward) false
+                else {
+                    pageActionScope.launch { state.animateScrollToPage(state.currentPage + 1) }
+                    true
+                }
+            }
+            scrollToIndex { page ->
+                require(page in 0 until state.pageCount) { "Page index out of bounds: $page" }
+                pageActionScope.launch { state.scrollToPage(page) }
+                true
+            }
+        }
+    } else Modifier
+
+    then(pageActions).pointerInput(
         state,
+        boundaryFeedback,
         reverseDirection,
         minimumFlingVelocityPx,
         maximumPositionThresholdPx,
         horizontalLockSlopMultiplier,
+        yieldAtPageBoundary,
     ) {
         val dragCoroutineScope = CoroutineScope(currentCoroutineContext())
         val velocityTracker = VelocityTracker()
@@ -193,17 +254,12 @@ internal fun Modifier.verticalPriorityHorizontalPagerSwipe(
                 pass = PointerEventPass.Initial,
             )
             if (latestShouldYield.value()) return@gesture
-            if (state.isScrollInProgress) {
-                dragCoroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    state.scroll(MutatePriority.UserInput) { }
-                }
-            }
+            // Keep the page at pointer down, even if the pager lands while this gesture is in progress.
+            val startedOnFirstPage = state.currentPage == 0
             velocityTracker.resetTracking()
-            velocityTracker.addPosition(down.uptimeMillis, down.position)
-            val gestureStartPage = state.currentPage
+            velocityTracker.addPointerInputChange(down)
 
             var totalDrag = Offset.Zero
-            var availableHorizontalDrag = 0f
             var direction = PagerGestureDirection.UNDECIDED
             var trackedPointerId = down.id
             var horizontalLockChange: PointerInputChange? = null
@@ -214,17 +270,21 @@ internal fun Modifier.verticalPriorityHorizontalPagerSwipe(
                 // creator-team row) to keep ownership instead of being hijacked by the
                 // surrounding content pager.
                 val event = awaitPointerEvent(PointerEventPass.Main)
-                if (latestShouldYield.value()) return@gesture
+                if (latestShouldYield.value() || event.changes.count { it.pressed } > 1) return@gesture
                 val change = event.changes.firstOrNull { it.id == trackedPointerId }
                     ?: event.changes.firstOrNull { it.pressed }
                     ?: return@gesture
-                trackedPointerId = change.id
+                if (change.id != trackedPointerId) {
+                    trackedPointerId = change.id
+                    velocityTracker.resetTracking()
+                }
 
-                if (change.changedToUpIgnoreConsumed() || !change.pressed) return@gesture
-                val rawPositionChange = change.positionChangeIgnoreConsumed()
-                totalDrag += rawPositionChange
-                availableHorizontalDrag += change.positionChange().x
-                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                if (!change.pressed) return@gesture
+                val delta = change.positionChangeIgnoreConsumed()
+                if (delta == Offset.Zero) continue
+                if (change.isConsumed) return@gesture
+                totalDrag += delta
+                velocityTracker.addPointerInputChange(change)
                 direction = resolveVerticalPriorityPagerGestureDirection(
                     totalX = totalDrag.x,
                     totalY = totalDrag.y,
@@ -232,49 +292,94 @@ internal fun Modifier.verticalPriorityHorizontalPagerSwipe(
                     horizontalLockSlopMultiplier = horizontalLockSlopMultiplier,
                 )
                 if (direction == PagerGestureDirection.HORIZONTAL) {
-                    // A nested horizontal scroller consumed the horizontal delta before this
-                    // parent pager. Leave the gesture with that child instead of switching tabs.
-                    if (abs(availableHorizontalDrag) <= viewConfiguration.touchSlop) {
-                        return@gesture
-                    }
                     horizontalLockChange = change
                 }
             }
 
             if (direction != PagerGestureDirection.HORIZONTAL) return@gesture
+            val scrollDirectionMultiplier = if (reverseDirection) -1f else 1f
+            val scrollDirection = totalDrag.x * scrollDirectionMultiplier
+            val backwardEdgeSwipe = if (startedOnFirstPage && scrollDirection < 0f) {
+                latestOnEdgeBackwardSwipe.value
+            } else null
+            if (yieldAtPageBoundary &&
+                (scrollDirection < 0f && !state.canScrollBackward && backwardEdgeSwipe == null ||
+                    scrollDirection > 0f && !state.canScrollForward)
+            ) return@gesture
+
             horizontalLockChange?.consume()
+            val gestureStartPage = state.currentPage
+            val initialPageOffsetPx = state.currentPageOffsetFraction * state.layoutInfo.pageSize
 
             val initialHorizontalDelta = resolvePagerInitialHorizontalDelta(
-                totalX = availableHorizontalDrag,
+                totalX = totalDrag.x,
                 touchSlop = viewConfiguration.touchSlop,
             )
-            val scrollDirectionMultiplier = if (reverseDirection) -1f else 1f
-            val dragSession = PagerDragScrollSession()
+            val initialScrollDelta = initialHorizontalDelta * scrollDirectionMultiplier
+            val dragSession = PagerDragScrollSession(
+                pager = state,
+                boundaryFeedback = boundaryFeedback,
+                initialDelta = initialScrollDelta,
+                backwardEdgeSwipe = backwardEdgeSwipe,
+                edgeTriggerDistancePx = edgeBackwardTriggerDistancePx,
+                minimumFlingVelocityPx = minimumFlingVelocityPx,
+            )
             val scrollJob = dragCoroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
                 var release: PagerDragRelease? = null
                 state.scroll(MutatePriority.UserInput) {
-                    release = with(dragSession) {
-                        awaitRelease(
-                            initialDelta = initialHorizontalDelta * scrollDirectionMultiplier,
-                        )
-                    }
+                    release = with(dragSession) { awaitRelease() }
                 }
+                if (dragSession.reachedBackwardEdge) return@launch
                 release?.let { dragRelease ->
-                    state.animateScrollToPage(
-                        resolvePagerReleaseTargetPage(
-                            startPage = gestureStartPage,
-                            pageCount = state.pageCount,
-                            pageSizePx = state.layoutInfo.pageSize.toFloat(),
-                            scrollDeltaPx = dragRelease.scrollDeltaPx,
-                            scrollVelocityPxPerSecond = dragRelease.velocityPxPerSecond,
-                            maximumPositionThresholdPx = maximumPositionThresholdPx,
-                            minimumFlingVelocityPxPerSecond = minimumFlingVelocityPx,
-                        ),
+                    val targetPage = resolvePagerReleaseTargetPage(
+                        startPage = gestureStartPage,
+                        pageCount = state.pageCount,
+                        pageSizePx = state.layoutInfo.pageSize.toFloat(),
+                        scrollDeltaPx = dragRelease.scrollDeltaPx,
+                        scrollVelocityPxPerSecond = dragRelease.velocityPxPerSecond,
+                        maximumPositionThresholdPx = maximumPositionThresholdPx,
+                        minimumFlingVelocityPxPerSecond = minimumFlingVelocityPx,
                     )
+                    val positionBeforeSettle = state.currentPage + state.currentPageOffsetFraction
+                    boundaryFeedback.beforeScroll()
+                    val animationSpec = latestSettleAnimationSpec.value
+                    if (animationSpec == null) {
+                        state.animateScrollToPage(targetPage)
+                    } else {
+                        val pageStridePx = (state.layoutInfo.pageSize + state.layoutInfo.pageSpacing).toFloat()
+                        if (pageStridePx > 0f) {
+                            state.scroll {
+                                val targetOffsetPx =
+                                    ((targetPage - state.currentPage) - state.currentPageOffsetFraction) * pageStridePx
+                                var previousValue = 0f
+                                androidx.compose.animation.core.animate(
+                                    initialValue = 0f,
+                                    targetValue = targetOffsetPx,
+                                    initialVelocity = dragRelease.velocityPxPerSecond,
+                                    animationSpec = animationSpec,
+                                ) { value, _ ->
+                                    val clampedValue = if (targetOffsetPx >= 0f) {
+                                        value.coerceAtMost(targetOffsetPx)
+                                    } else {
+                                        value.coerceAtLeast(targetOffsetPx)
+                                    }
+                                    val delta = clampedValue - previousValue
+                                    previousValue = clampedValue
+                                    if (delta != 0f) {
+                                        scrollBy(delta)
+                                    }
+                                }
+                            }
+                        } else {
+                            state.animateScrollToPage(targetPage, animationSpec = animationSpec)
+                        }
+                    }
+                    val positionAfterSettle = state.currentPage + state.currentPageOffsetFraction
+                    boundaryFeedback.afterScroll(positionAfterSettle - positionBeforeSettle, moved = true)
                 }
             }
 
-            var accumulatedScrollDelta = initialHorizontalDelta * scrollDirectionMultiplier
+            var accumulatedScrollDelta = initialPageOffsetPx + initialScrollDelta
             var releasedNormally = false
             var gestureCancelled = false
             // Custom state.scroll does not publish Pager drag interactions. Report the
@@ -288,7 +393,6 @@ internal fun Modifier.verticalPriorityHorizontalPagerSwipe(
                     val event = awaitPointerEvent(PointerEventPass.Main)
                     if (latestShouldYield.value()) {
                         gestureCancelled = true
-                        dragSession.cancel()
                         released = true
                         continue
                     }
@@ -299,13 +403,19 @@ internal fun Modifier.verticalPriorityHorizontalPagerSwipe(
                         released = true
                         continue
                     }
-                    trackedPointerId = change.id
-                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                    val pointerSwitched = change.id != trackedPointerId
+                    if (pointerSwitched) {
+                        trackedPointerId = change.id
+                        velocityTracker.resetTracking()
+                    }
+                    // addPointerInputChange 会纳入 historical 采样、忽略抬手瞬间的触控中心偏移，
+                    // 并在停顿超过 40ms 后清空陈旧速度，避免抬手抖动制造反向弹跳。
+                    velocityTracker.addPointerInputChange(change)
 
                     if (change.changedToUpIgnoreConsumed() || !change.pressed) {
                         released = true
                     } else {
-                        val horizontalDelta = change.positionChangeIgnoreConsumed().x
+                        val horizontalDelta = if (pointerSwitched) 0f else change.positionChangeIgnoreConsumed().x
                         change.consume()
                         if (horizontalDelta != 0f) {
                             val scrollDelta = horizontalDelta * scrollDirectionMultiplier
@@ -315,11 +425,19 @@ internal fun Modifier.verticalPriorityHorizontalPagerSwipe(
                     }
                 }
 
+                val maxFlingVelocity = viewConfiguration.maximumFlingVelocity
+                val releaseVelocityX = if (gestureCancelled) {
+                    0f
+                } else {
+                    velocityTracker.calculateVelocity(
+                        Velocity(maxFlingVelocity, maxFlingVelocity)
+                    ).x * scrollDirectionMultiplier
+                }
                 dragSession.release(
                     PagerDragRelease(
-                        velocityPxPerSecond = velocityTracker.calculateVelocity().x *
-                            scrollDirectionMultiplier,
-                        scrollDeltaPx = accumulatedScrollDelta,
+                        velocityPxPerSecond = releaseVelocityX,
+                        scrollDeltaPx = if (gestureCancelled) 0f else accumulatedScrollDelta,
+                        cancelled = gestureCancelled,
                     ),
                 )
                 releasedNormally = true
@@ -340,17 +458,36 @@ internal fun Modifier.verticalPriorityHorizontalPagerSwipe(
 private data class PagerDragRelease(
     val velocityPxPerSecond: Float,
     val scrollDeltaPx: Float,
+    val cancelled: Boolean,
 )
 
-private class PagerDragScrollSession {
+private class PagerDragScrollSession(
+    private val pager: PagerState,
+    private val boundaryFeedback: ScrollBoundaryFeedback,
+    initialDelta: Float,
+    private val backwardEdgeSwipe: (() -> Boolean)?,
+    private val edgeTriggerDistancePx: Float,
+    private val minimumFlingVelocityPx: Float,
+) {
     private var scrollScope: ScrollScope? = null
     private var releaseContinuation: CancellableContinuation<PagerDragRelease>? = null
+    private var pendingDelta = initialDelta
+    private var pendingRelease: PagerDragRelease? = null
+    private var backwardEdgeDistancePx = 0f
+    private var edgeActionTaken = false
+    var reachedBackwardEdge = false
+        private set
 
-    suspend fun ScrollScope.awaitRelease(initialDelta: Float): PagerDragRelease =
+    suspend fun ScrollScope.awaitRelease(): PagerDragRelease =
         suspendCancellableCoroutine { continuation ->
             scrollScope = this
             releaseContinuation = continuation
-            if (initialDelta != 0f) scrollBy(initialDelta)
+            // UserInput may be waiting for the previous settle animation to release its scroll scope.
+            val bufferedDelta = pendingDelta
+            pendingDelta = 0f
+            val bufferedRelease = pendingRelease
+            if (bufferedRelease?.cancelled != true) dragBy(bufferedDelta)
+            bufferedRelease?.let(::release)
             continuation.invokeOnCancellation {
                 scrollScope = null
                 releaseContinuation = null
@@ -358,13 +495,47 @@ private class PagerDragScrollSession {
         }
 
     fun dragBy(delta: Float) {
-        if (delta != 0f) scrollScope?.scrollBy(delta)
+        if (delta == 0f) return
+        val scope = scrollScope
+        if (scope == null) {
+            pendingDelta += delta
+            return
+        }
+        if (reachedBackwardEdge || (backwardEdgeSwipe != null && delta < 0f && !pager.canScrollBackward)) {
+            dragAtBackwardEdge(delta)
+            return
+        }
+        boundaryFeedback.beforeScroll()
+        val consumed = scope.scrollBy(delta)
+        if (backwardEdgeSwipe != null && delta < 0f && !pager.canScrollBackward) {
+            dragAtBackwardEdge(delta - consumed)
+        } else {
+            boundaryFeedback.afterScroll(delta, moved = consumed != 0f)
+        }
+    }
+
+    private fun dragAtBackwardEdge(delta: Float) {
+        reachedBackwardEdge = true
+        backwardEdgeDistancePx -= delta
+        if (!edgeActionTaken && backwardEdgeDistancePx >= edgeTriggerDistancePx) {
+            edgeActionTaken = backwardEdgeSwipe?.invoke() == true
+        }
     }
 
     fun release(release: PagerDragRelease) {
-        val continuation = releaseContinuation ?: return
+        val continuation = releaseContinuation
+        if (continuation == null) {
+            pendingRelease = release
+            return
+        }
+        pendingRelease = null
         releaseContinuation = null
         scrollScope = null
+        if (reachedBackwardEdge && !edgeActionTaken && !release.cancelled && backwardEdgeDistancePx > 0f &&
+            (backwardEdgeDistancePx >= edgeTriggerDistancePx || -release.velocityPxPerSecond >= minimumFlingVelocityPx)
+        ) {
+            backwardEdgeSwipe?.invoke()
+        }
         if (continuation.isActive) continuation.resume(release)
     }
 

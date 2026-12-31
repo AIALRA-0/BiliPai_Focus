@@ -110,39 +110,14 @@ class SearchMotionBudgetPolicyTest {
     }
 
     @Test
-    fun landingBootstrap_onlyRunsAfterStartupSettlesOnEmptyLandingState() {
-        assertFalse(
-            shouldBootstrapSearchLandingData(
-                startupSettled = false,
-                showResults = false,
-                query = ""
-            )
-        )
-        assertFalse(
-            shouldBootstrapSearchLandingData(
-                startupSettled = true,
-                showResults = true,
-                query = ""
-            )
-        )
-        assertFalse(
-            shouldBootstrapSearchLandingData(
-                startupSettled = true,
-                showResults = false,
-                query = "test"
-            )
-        )
-        assertTrue(
-            shouldBootstrapSearchLandingData(
-                startupSettled = true,
-                showResults = false,
-                query = ""
-            )
-        )
+    fun landingDataStartsForEmptyLandingWithoutWaitingForMotion() {
+        assertTrue(shouldBootstrapSearchLandingData(showResults = false, query = ""))
+        assertFalse(shouldBootstrapSearchLandingData(showResults = true, query = ""))
+        assertFalse(shouldBootstrapSearchLandingData(showResults = false, query = "test"))
     }
 
     @Test
-    fun autoFocus_isDisabledForSearchDestinationEntry() {
+    fun autoFocus_waitsForEntryAndOnlyStartsForAnEmptyDraft() {
         assertFalse(
             shouldAutoFocusSearchField(
                 startupSettled = false,
@@ -155,7 +130,7 @@ class SearchMotionBudgetPolicyTest {
                 query = "abc"
             )
         )
-        assertFalse(
+        assertTrue(
             shouldAutoFocusSearchField(
                 startupSettled = true,
                 query = ""
@@ -214,28 +189,6 @@ class SearchMotionBudgetPolicyTest {
     }
 
     @Test
-    fun clearFocus_onlyWhenEnteringResults() {
-        assertTrue(
-            shouldClearSearchFocusWhenShowingResults(
-                showResults = true,
-                previousShowResults = false
-            )
-        )
-        assertFalse(
-            shouldClearSearchFocusWhenShowingResults(
-                showResults = true,
-                previousShowResults = true
-            )
-        )
-        assertFalse(
-            shouldClearSearchFocusWhenShowingResults(
-                showResults = false,
-                previousShowResults = true
-            )
-        )
-    }
-
-    @Test
     fun queryEdit_onResultsKeepsResultsChrome() {
         assertTrue(
             SearchUiState(showResults = true).withEditedSearchQuery("129x").showResults
@@ -252,18 +205,7 @@ class SearchMotionBudgetPolicyTest {
     }
 
     @Test
-    fun focusedQueryClear_retainsImeAndIgnoresLandingKeywordUntilGuardElapses() {
-        assertEquals(300L, SEARCH_LANDING_KEYWORD_CLICK_GUARD_MS)
-        assertTrue(
-            shouldRetainSearchImeWhenQueryCleared(
-                fieldFocused = true,
-                previousQuery = "动画",
-                newQuery = ""
-            )
-        )
-        assertTrue(
-            SearchUiState(showResults = true).withEditedSearchQuery("").showResults
-        )
+    fun landingKeywordClicksResumeAfterTheClearGuardElapses() {
         val clearedAtElapsedMs = 1_000L
         assertFalse(
             shouldAcceptSearchLandingKeywordClick(
@@ -282,30 +224,6 @@ class SearchMotionBudgetPolicyTest {
                 clearedAtElapsedMs = -1L,
                 nowElapsedMs = clearedAtElapsedMs
             )
-        )
-        assertFalse(
-            shouldRetainSearchImeWhenQueryCleared(
-                fieldFocused = false,
-                previousQuery = "动画",
-                newQuery = ""
-            )
-        )
-        assertFalse(
-            shouldRetainSearchImeWhenQueryCleared(
-                fieldFocused = true,
-                previousQuery = "",
-                newQuery = ""
-            )
-        )
-        assertFalse(
-            shouldRetainSearchImeWhenQueryCleared(
-                fieldFocused = true,
-                previousQuery = "动画",
-                newQuery = "动"
-            )
-        )
-        assertTrue(
-            SearchUiState(showResults = true).withEditedSearchQuery("动").showResults
         )
     }
 
@@ -357,28 +275,6 @@ class SearchMotionBudgetPolicyTest {
                 cardTransitionEnabled = false,
                 motionBudget = SearchMotionBudget.FULL,
                 isReturningFromVideoDetail = false
-            )
-        )
-    }
-
-    @Test
-    fun newSearchSession_resetsResultScroll() {
-        assertTrue(
-            shouldResetSearchResultScroll(
-                searchSessionId = 3L,
-                showResults = true,
-                lastResetSessionId = 2L
-            )
-        )
-    }
-
-    @Test
-    fun restoredSearchScreen_doesNotResetExistingResultScroll() {
-        assertFalse(
-            shouldResetSearchResultScroll(
-                searchSessionId = 3L,
-                showResults = true,
-                lastResetSessionId = 3L
             )
         )
     }

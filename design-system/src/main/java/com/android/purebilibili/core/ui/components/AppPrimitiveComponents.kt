@@ -19,8 +19,19 @@ import com.android.purebilibili.core.ui.renderer.miuix.AppMiuixMessageSnackbar
 import com.android.purebilibili.core.ui.renderer.miuix.AppMiuixNavigationDrawerItem
 import com.android.purebilibili.core.ui.renderer.miuix.AppMiuixSnackbar
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.ui.semantics.Role
+import top.yukonga.miuix.kmp.basic.DropdownDefaults
+import com.android.purebilibili.core.ui.toCachedImageVector
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Ok as NativeMenuCheck
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.horizontalScroll
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardActions
@@ -51,7 +62,7 @@ import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import com.android.purebilibili.core.ui.LocalAppThemeConfig
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.foundation.layout.widthIn
 import top.yukonga.miuix.kmp.window.WindowListPopup
 import androidx.compose.material3.FilterChip
@@ -108,12 +119,16 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.compose.ui.window.PopupProperties
 import top.yukonga.miuix.kmp.basic.TextField as MiuixTextField
 import top.yukonga.miuix.kmp.basic.TextFieldDefaults as MiuixTextFieldDefaults
@@ -208,6 +223,7 @@ private fun AppElasticTabIndicator(
     matchContentSize: Boolean,
     primary: Boolean,
     indicatorPositionProvider: (() -> Float)? = null,
+    labelContentHeight: Dp? = null,
 ) {
     if (tabSlots.isEmpty()) return
     val animateIndicator = !com.android.purebilibili.core.ui.LocalSystemReduceMotion.current &&
@@ -241,9 +257,26 @@ private fun AppElasticTabIndicator(
     val tabLefts = remember(tabSlots) { tabSlots.map { it.left.value } }
     val tabWidths = remember(tabSlots) { tabSlots.map { it.width.value } }
     val contentWidths = remember(tabSlots) { tabSlots.map { it.contentWidth.value } }
+    val indicatorPlacement = if (labelContentHeight == null) {
+        Modifier.wrapContentSize(Alignment.BottomStart)
+    } else {
+        Modifier.layout { measurable, constraints ->
+            val indicator = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+            val rowWidth = constraints.constrainWidth(indicator.width)
+            val rowHeight = constraints.constrainHeight(indicator.height)
+            val top = resolveMd3TabUnderlineTopPx(
+                rowHeightPx = rowHeight.toFloat(),
+                contentHeightPx = labelContentHeight.toPx(),
+                indicatorHeightPx = indicator.height.toFloat(),
+            )
+            layout(rowWidth, rowHeight) {
+                indicator.placeRelative(0, top.roundToInt())
+            }
+        }
+    }
     val indicatorModifier = Modifier
         .fillMaxWidth()
-        .wrapContentSize(Alignment.BottomStart)
+        .then(indicatorPlacement)
         .tabIndicatorBounds {
             val followPosition = indicatorPositionProvider?.invoke()
             if (followPosition != null) {
@@ -316,7 +349,15 @@ fun AppSnackbarHost(
     SnackbarHost(
         hostState = hostState,
         modifier = modifier,
-    )
+    ) { data ->
+        Snackbar(
+            snackbarData = data,
+            containerColor = com.android.purebilibili.core.ui.AppSurfaceTokens.surfaceContainerHigh(),
+            contentColor = AppContentColors.primaryText(),
+            actionColor = AppContentColors.accent(),
+            dismissActionContentColor = AppContentColors.secondaryText(),
+        )
+    }
 }
 
 private val MaterialTabHorizontalTextPadding = 16.dp
@@ -604,6 +645,23 @@ fun AppButton(
         val readableMaterialColors = materialColors.copy(
             contentColor = resolveButtonContentColor(materialColors.containerColor, materialColors.contentColor, MaterialTheme.colorScheme),
         )
+        if (com.android.purebilibili.core.ui.rememberAppThemeRenderer() == com.android.purebilibili.core.ui.AppThemeRenderer.LIQUID_GLASS) {
+            com.android.purebilibili.core.ui.renderer.glass.AppGlassButton(
+                onClick = feedbackClick,
+                modifier = interactionModifier,
+                enabled = enabled,
+                shape = shape,
+                containerColor = readableMaterialColors.containerColor,
+                contentColor = readableMaterialColors.contentColor,
+                disabledContainerColor = readableMaterialColors.disabledContainerColor,
+                disabledContentColor = readableMaterialColors.disabledContentColor,
+                border = border,
+                contentPadding = contentPadding,
+                interactionSource = resolvedInteractionSource,
+                content = content,
+            )
+            return@ProvideAppElasticFeedback
+        }
         when (LocalAppUiStyle.current) {
             AppUiStyle.MIUIX -> AppMiuixButton(
                 onClick = feedbackClick,
@@ -689,6 +747,22 @@ fun AppTextButton(
             contentColor = readableColors.contentColor,
             disabledContentColor = readableColors.disabledContentColor,
         )
+        if (com.android.purebilibili.core.ui.rememberAppThemeRenderer() == com.android.purebilibili.core.ui.AppThemeRenderer.LIQUID_GLASS) {
+            com.android.purebilibili.core.ui.renderer.glass.AppGlassTextButton(
+                onClick = feedbackClick,
+                modifier = interactionModifier,
+                enabled = enabled,
+                shape = shape,
+                containerColor = readableColors.containerColor,
+                contentColor = readableColors.contentColor,
+                disabledContainerColor = readableColors.disabledContainerColor,
+                disabledContentColor = readableColors.disabledContentColor,
+                contentPadding = contentPadding,
+                interactionSource = resolvedInteractionSource,
+                content = content,
+            )
+            return@ProvideAppElasticFeedback
+        }
         when (LocalAppUiStyle.current) {
             AppUiStyle.MIUIX -> AppMiuixButton(
                 onClick = feedbackClick,
@@ -749,6 +823,35 @@ fun AppOutlinedTextField(
     miuixContainerColor: Color? = null,
     colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
 ) {
+    if (com.android.purebilibili.core.ui.rememberAppThemeRenderer() == com.android.purebilibili.core.ui.AppThemeRenderer.LIQUID_GLASS) {
+        com.android.purebilibili.core.ui.renderer.glass.AppGlassOutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = modifier,
+            enabled = enabled,
+            readOnly = readOnly,
+            textStyle = textStyle,
+            label = label ?: labelText?.let { text -> { AppText(text) } },
+            placeholder = placeholder ?: placeholderText?.let { text -> { AppText(text) } },
+            leadingIcon = leadingIcon,
+            trailingIcon = trailingIcon,
+            prefix = prefix,
+            suffix = suffix,
+            supportingText = supportingText,
+            isError = isError,
+            visualTransformation = visualTransformation,
+            keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
+            singleLine = singleLine,
+            maxLines = maxLines,
+            minLines = minLines,
+            interactionSource = interactionSource,
+            focusRequester = focusRequester,
+            shape = shape,
+            colors = colors,
+        )
+        return
+    }
     if (
         shouldUseMiuixOutlinedTextField(
             uiStyle = LocalAppUiStyle.current,
@@ -763,84 +866,88 @@ fun AppOutlinedTextField(
         ) {
             if (labelText == null) label?.invoke()
             val resolvedLabel = labelText ?: placeholderText.orEmpty()
-            MiuixTextField(
-                value = value,
-                onValueChange = onValueChange,
-                // focusRequester 需要落在真正可聚焦的输入框上；外层 Column 只承担布局
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier),
-                label = resolvedLabel,
-                useLabelAsPlaceholder = labelText == null && !placeholderText.isNullOrEmpty(),
-                enabled = enabled,
-                readOnly = readOnly,
-                textStyle = textStyle,
-                keyboardOptions = keyboardOptions,
-                keyboardActions = keyboardActions,
-                leadingIcon = if (prefix == null) leadingIcon else {
-                    {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            leadingIcon?.invoke()
-                            prefix()
+            com.android.purebilibili.core.ui.ProvideAppHapticScene(com.android.purebilibili.core.ui.AppHapticScene.TEXT) {
+                MiuixTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    // focusRequester 需要落在真正可聚焦的输入框上；外层 Column 只承担布局
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier),
+                    label = resolvedLabel,
+                    useLabelAsPlaceholder = labelText == null && !placeholderText.isNullOrEmpty(),
+                    enabled = enabled,
+                    readOnly = readOnly,
+                    textStyle = textStyle,
+                    keyboardOptions = keyboardOptions,
+                    keyboardActions = keyboardActions,
+                    leadingIcon = if (prefix == null) leadingIcon else {
+                        {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                leadingIcon?.invoke()
+                                prefix()
+                            }
                         }
-                    }
-                },
-                trailingIcon = if (suffix == null) trailingIcon else {
-                    {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            suffix()
-                            trailingIcon?.invoke()
-                        }
-                    }
-                },
-                singleLine = singleLine,
-                maxLines = maxLines,
-                minLines = minLines,
-                visualTransformation = visualTransformation,
-                interactionSource = interactionSource,
-                colors = MiuixTextFieldDefaults.textFieldColors(
-                    backgroundColor = miuixContainerColor
-                        ?: MiuixTheme.colorScheme.secondaryContainer,
-                    borderColor = if (isError) {
-                        AppContentColors.error()
-                    } else {
-                        MiuixTheme.colorScheme.primary
                     },
-                ),
-                // Miuix TextField 没有 Shape 参数，只能用圆角半径近似胶囊形
-                cornerRadius = miuixCornerRadius ?: MiuixTextFieldDefaults.CornerRadius,
-            )
+                    trailingIcon = if (suffix == null) trailingIcon else {
+                        {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                suffix()
+                                trailingIcon?.invoke()
+                            }
+                        }
+                    },
+                    singleLine = singleLine,
+                    maxLines = maxLines,
+                    minLines = minLines,
+                    visualTransformation = visualTransformation,
+                    interactionSource = interactionSource,
+                    colors = MiuixTextFieldDefaults.textFieldColors(
+                        backgroundColor = miuixContainerColor
+                            ?: MiuixTheme.colorScheme.secondaryContainer,
+                        borderColor = if (isError) {
+                            AppContentColors.error()
+                        } else {
+                            MiuixTheme.colorScheme.primary
+                        },
+                    ),
+                    // Miuix TextField 没有 Shape 参数，只能用圆角半径近似胶囊形
+                    cornerRadius = miuixCornerRadius ?: MiuixTextFieldDefaults.CornerRadius,
+                )
+            }
             supportingText?.invoke()
         }
         return
     }
     val resolvedLabel = label ?: labelText?.let { text -> { Text(text) } }
     val resolvedPlaceholder = placeholder ?: placeholderText?.let { text -> { Text(text) } }
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        modifier = modifier.then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier),
-        enabled = enabled,
-        readOnly = readOnly,
-        textStyle = textStyle,
-        label = resolvedLabel,
-        placeholder = resolvedPlaceholder,
-        leadingIcon = leadingIcon,
-        trailingIcon = trailingIcon,
-        prefix = prefix,
-        suffix = suffix,
-        supportingText = supportingText,
-        isError = isError,
-        visualTransformation = visualTransformation,
-        keyboardOptions = keyboardOptions,
-        keyboardActions = keyboardActions,
-        singleLine = singleLine,
-        maxLines = maxLines,
-        minLines = minLines,
-        interactionSource = interactionSource,
-        shape = shape,
-        colors = colors,
-    )
+    com.android.purebilibili.core.ui.ProvideAppHapticScene(com.android.purebilibili.core.ui.AppHapticScene.TEXT) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = modifier.then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier),
+            enabled = enabled,
+            readOnly = readOnly,
+            textStyle = textStyle,
+            label = resolvedLabel,
+            placeholder = resolvedPlaceholder,
+            leadingIcon = leadingIcon,
+            trailingIcon = trailingIcon,
+            prefix = prefix,
+            suffix = suffix,
+            supportingText = supportingText,
+            isError = isError,
+            visualTransformation = visualTransformation,
+            keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
+            singleLine = singleLine,
+            maxLines = maxLines,
+            minLines = minLines,
+            interactionSource = interactionSource,
+            shape = shape,
+            colors = colors,
+        )
+    }
 }
 
 @Composable
@@ -858,6 +965,8 @@ fun AppDropdownMenu(
      * 覆盖控件；长按等以按点为锚的调用保持默认 null，继续用局部小锚点。原生路径不读取。
      */
     glassAnchorBounds: androidx.compose.ui.geometry.Rect? = null,
+    canNavigateBack: () -> Boolean = { false },
+    onNavigateBack: () -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (properties.focusable && AppGlassMenu(
@@ -868,6 +977,10 @@ fun AppDropdownMenu(
             anchorBounds = glassAnchorBounds,
             scrollState = scrollState,
             source = glassSource,
+            canNavigateBack = canNavigateBack,
+            onNavigateBack = onNavigateBack,
+            // 玻璃下拉菜单先使用安全区域内的完整高度，内容确实溢出时才出现滚动提示。
+            useAvailableHeight = true,
             content = { Column(content = content) },
         )) return
     if (LocalAppUiStyle.current == AppUiStyle.MIUIX && LocalAppThemeConfig.current.nativeMiuixPopupsEnabled) {
@@ -877,7 +990,12 @@ fun AppDropdownMenu(
             onDismissRequest = onDismissRequest,
         ) {
             Column(
-                modifier = Modifier.widthIn(max = 288.dp).verticalScroll(scrollState),
+                modifier = Modifier
+                    .widthIn(max = 288.dp)
+                    .verticalScroll(scrollState)
+                    .padding(vertical = if (com.android.purebilibili.core.ui.isMiuixNonGlassEnabled()) {
+                        DropdownDefaults.FirstLastVerticalPadding - DropdownDefaults.MiddleVerticalPadding
+                    } else 0.dp),
                 content = content,
             )
         }
@@ -914,25 +1032,23 @@ fun AppDropdownMenuItem(
     val menuModifier = modifier.glassMenuItem(enabled, dismissOnClick, feedbackClick).glassMenuSelectedItem(selected == true)
     val menuClick = { if (glassScope != null) glassScope.dispatch(feedbackClick, dismissOnClick) else feedbackClick() }
     val resolvedInteractionSource = interactionSource ?: remember { MutableInteractionSource() }
-    // MD3 弹窗查询菜单项固有宽度，原生行在无限宽度测量时会产生无效约束。
-    // 原生弹窗保留原生行；其他弹窗使用下方可计算固有尺寸的布局。
-    if (glassScope == null && com.android.purebilibili.core.ui.isMiuixNonGlassEnabled() &&
-        LocalAppThemeConfig.current.nativeMiuixPopupsEnabled
-    ) {
-        top.yukonga.miuix.kmp.basic.BasicComponent(
-            modifier = menuModifier.semantics { if (!enabled) disabled() },
-            startAction = leadingIcon,
-            endActions = trailingIcon?.let { slot -> { slot() } },
-            enabled = enabled,
-            holdDownState = selected == true,
+    val nativeMiuix = glassScope == null && com.android.purebilibili.core.ui.isMiuixNonGlassEnabled()
+    // 窗口菜单与非玻璃备用菜单使用同一份默认内边距，显式传入的内边距继续生效。
+    val rowPadding = if (nativeMiuix && contentPadding == MenuDefaults.DropdownMenuItemContentPadding) {
+        PaddingValues(horizontal = DropdownDefaults.InsideHorizontalPadding, vertical = DropdownDefaults.MiddleVerticalPadding)
+    } else contentPadding
+    if (nativeMiuix && LocalAppThemeConfig.current.nativeMiuixPopupsEnabled) {
+        AppNativeDropdownMenuItem(
+            text = text,
             onClick = menuClick,
+            modifier = menuModifier,
+            leadingIcon = leadingIcon,
+            trailingIcon = trailingIcon,
+            enabled = enabled,
+            selected = selected,
+            contentPadding = rowPadding,
             interactionSource = resolvedInteractionSource,
-        ) {
-            ProvideAppActionContentColor(
-                if (enabled) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.disabledOnSurface,
-                text,
-            )
-        }
+        )
         return
     }
     if (glassScope == null && LocalAppUiStyle.current == AppUiStyle.MIUIX) {
@@ -947,7 +1063,7 @@ fun AppDropdownMenuItem(
             androidx.compose.foundation.layout.Row(
                 modifier = Modifier
                     .heightIn(min = AppChromeSizeTokens.CompactRowMinHeightDp.dp)
-                    .padding(contentPadding),
+                    .padding(rowPadding),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -969,6 +1085,81 @@ fun AppDropdownMenuItem(
         contentPadding = contentPadding,
         interactionSource = resolvedInteractionSource,
     )
+}
+
+@Composable
+internal fun AppNativeDropdownMenuItem(
+    text: @Composable () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    leadingIcon: (@Composable () -> Unit)?,
+    trailingIcon: (@Composable () -> Unit)?,
+    enabled: Boolean,
+    selected: Boolean?,
+    contentPadding: PaddingValues,
+    interactionSource: MutableInteractionSource,
+) {
+    val palette = DropdownDefaults.dropdownColors()
+    val contentColor = when {
+        !enabled -> MiuixTheme.colorScheme.disabledOnSecondaryVariant
+        selected == true -> palette.selectedContentColor
+        else -> palette.contentColor
+    }
+    val clickModifier = if (selected != null) {
+        Modifier.selectable(
+            selected = selected,
+            enabled = enabled,
+            role = Role.RadioButton,
+            interactionSource = interactionSource,
+            indication = androidx.compose.foundation.LocalIndication.current,
+            onClick = onClick,
+        )
+    } else {
+        Modifier.clickable(
+            interactionSource = interactionSource,
+            indication = androidx.compose.foundation.LocalIndication.current,
+            enabled = enabled,
+            role = Role.Button,
+            onClick = onClick,
+        )
+    }
+    ProvideAppActionContentColor(contentColor) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .background(if (selected == true) palette.selectedContainerColor else palette.containerColor)
+                .then(clickModifier)
+                .semantics { if (!enabled) disabled() }
+                .padding(contentPadding),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (leadingIcon != null) {
+                Box(
+                    Modifier
+                        .padding(end = DropdownDefaults.IconEndPadding)
+                        .defaultMinSize(minWidth = DropdownDefaults.IconMinSize, minHeight = DropdownDefaults.IconMinSize),
+                    contentAlignment = Alignment.Center,
+                ) { leadingIcon() }
+            }
+            Column(Modifier.weight(1f)) {
+                com.android.purebilibili.core.ui.ProvideAppTextStyle(
+                    MiuixTheme.textStyles.body1.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+                ) { text() }
+            }
+            if (trailingIcon != null || selected != null) {
+                Box(Modifier.padding(start = DropdownDefaults.CheckIconStartPadding)) {
+                    if (trailingIcon != null) trailingIcon() else {
+                        top.yukonga.miuix.kmp.basic.Icon(
+                            imageVector = MiuixIcons.Symbol.NativeMenuCheck.toCachedImageVector(),
+                            contentDescription = null,
+                            tint = if (selected == true) contentColor else Color.Transparent,
+                            modifier = Modifier.size(DropdownDefaults.CheckIconSize),
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -1052,6 +1243,23 @@ fun AppOutlinedButton(
         val resolvedInteractionSource = interactionSource ?: remember { MutableInteractionSource() }
         val interactionModifier = modifier.appElasticPress(enabled = elasticFeedbackEnabled, highlightShape = shape)
             .appDesktopInteractionVisuals(resolvedInteractionSource, enabled)
+        if (com.android.purebilibili.core.ui.rememberAppThemeRenderer() == com.android.purebilibili.core.ui.AppThemeRenderer.LIQUID_GLASS) {
+            com.android.purebilibili.core.ui.renderer.glass.AppGlassOutlinedButton(
+                onClick = feedbackClick,
+                modifier = interactionModifier,
+                enabled = enabled,
+                shape = shape,
+                containerColor = readableColors.containerColor,
+                contentColor = readableColors.contentColor,
+                disabledContainerColor = readableColors.disabledContainerColor,
+                disabledContentColor = readableColors.disabledContentColor,
+                border = border,
+                contentPadding = contentPadding,
+                interactionSource = resolvedInteractionSource,
+                content = content,
+            )
+            return@ProvideAppElasticFeedback
+        }
         if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
             AppMiuixButton(
                 onClick = feedbackClick,
@@ -1108,6 +1316,21 @@ fun AppAssistChip(
 ): Unit = AppExactTouchTargets {
     val feedbackClick = appActionWithFeedback(onClick)
     ProvideAppElasticFeedback(enabled = enabled) {
+        if (com.android.purebilibili.core.ui.rememberAppThemeRenderer() == com.android.purebilibili.core.ui.AppThemeRenderer.LIQUID_GLASS) {
+            com.android.purebilibili.core.ui.renderer.glass.AppGlassFilterChip(
+                selected = false,
+                onClick = feedbackClick,
+                label = label,
+                modifier = modifier,
+                enabled = enabled,
+                leadingIcon = leadingIcon,
+                trailingIcon = trailingIcon,
+                shape = shape,
+                contentPadding = contentPadding,
+                interactionSource = interactionSource,
+            )
+            return@ProvideAppElasticFeedback
+        }
         if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
             AppMiuixChip(
                 onClick = feedbackClick,
@@ -1161,6 +1384,21 @@ fun AppFilterChip(
 ): Unit = AppExactTouchTargets {
     val feedbackClick = appActionWithFeedback(com.android.purebilibili.core.ui.AppHapticScene.MENUS, onClick)
     ProvideAppElasticFeedback(enabled = enabled) {
+        if (com.android.purebilibili.core.ui.rememberAppThemeRenderer() == com.android.purebilibili.core.ui.AppThemeRenderer.LIQUID_GLASS) {
+            com.android.purebilibili.core.ui.renderer.glass.AppGlassFilterChip(
+                selected = selected,
+                onClick = feedbackClick,
+                label = label,
+                modifier = modifier,
+                enabled = enabled,
+                leadingIcon = leadingIcon,
+                trailingIcon = trailingIcon,
+                shape = shape,
+                contentPadding = contentPadding,
+                interactionSource = interactionSource,
+            )
+            return@ProvideAppElasticFeedback
+        }
         if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
             AppMiuixChip(
                 onClick = feedbackClick,
@@ -1285,6 +1523,19 @@ fun AppFloatingActionButton(
             requestedContainerColor = containerColor,
             requestedContentColor = contentColor,
         )
+        if (com.android.purebilibili.core.ui.rememberAppThemeRenderer() == com.android.purebilibili.core.ui.AppThemeRenderer.LIQUID_GLASS) {
+            com.android.purebilibili.core.ui.renderer.glass.AppGlassFloatingActionButton(
+                onClick = feedbackClick,
+                modifier = modifier,
+                shape = shape,
+                containerColor = resolvedContainerColor,
+                contentColor = resolvedContentColor,
+                small = false,
+                interactionSource = interactionSource,
+                content = content,
+            )
+            return@ProvideAppElasticFeedback
+        }
         if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
             AppMiuixFloatingActionButton(
                 onClick = feedbackClick,
@@ -1326,6 +1577,19 @@ fun AppSmallFloatingActionButton(
             requestedContainerColor = containerColor,
             requestedContentColor = contentColor,
         )
+        if (com.android.purebilibili.core.ui.rememberAppThemeRenderer() == com.android.purebilibili.core.ui.AppThemeRenderer.LIQUID_GLASS) {
+            com.android.purebilibili.core.ui.renderer.glass.AppGlassFloatingActionButton(
+                onClick = feedbackClick,
+                modifier = modifier,
+                shape = shape,
+                containerColor = resolvedContainerColor,
+                contentColor = resolvedContentColor,
+                small = true,
+                interactionSource = interactionSource,
+                content = content,
+            )
+            return@ProvideAppElasticFeedback
+        }
         if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
             AppMiuixFloatingActionButton(
                 onClick = feedbackClick,
@@ -1402,6 +1666,7 @@ fun AppPrimaryTabRow(
     contentColor: Color = TabRowDefaults.primaryContentColor,
     indicatorPositionProvider: (() -> Float)? = null,
     labelContentWidths: List<Dp>? = null,
+    labelContentHeight: Dp? = null,
     tabs: @Composable () -> Unit,
 ) {
     @Suppress("DEPRECATION")
@@ -1419,6 +1684,7 @@ fun AppPrimaryTabRow(
                 matchContentSize = true,
                 primary = true,
                 indicatorPositionProvider = indicatorPositionProvider,
+                labelContentHeight = labelContentHeight,
             )
         },
         divider = {},
@@ -1437,6 +1703,7 @@ fun AppPrimaryScrollableTabRow(
     minTabWidth: Dp = resolvePiliPlusScrollableUnderlineMinWidth(),
     indicatorPositionProvider: (() -> Float)? = null,
     labelContentWidths: List<Dp>? = null,
+    labelContentHeight: Dp? = null,
     tabs: @Composable () -> Unit,
 ) {
     AppElasticScrollableTabRow(
@@ -1454,6 +1721,7 @@ fun AppPrimaryScrollableTabRow(
                 matchContentSize = true,
                 primary = true,
                 indicatorPositionProvider = indicatorPositionProvider,
+                labelContentHeight = labelContentHeight,
             )
         },
         divider = {},
@@ -1478,6 +1746,21 @@ fun AppSuggestionChip(
 ): Unit = AppExactTouchTargets {
     val feedbackClick = appActionWithFeedback(onClick)
     ProvideAppElasticFeedback(enabled = enabled) {
+        if (com.android.purebilibili.core.ui.rememberAppThemeRenderer() == com.android.purebilibili.core.ui.AppThemeRenderer.LIQUID_GLASS) {
+            com.android.purebilibili.core.ui.renderer.glass.AppGlassFilterChip(
+                selected = false,
+                onClick = feedbackClick,
+                label = label,
+                modifier = modifier,
+                enabled = enabled,
+                leadingIcon = icon,
+                trailingIcon = null,
+                shape = shape,
+                contentPadding = contentPadding,
+                interactionSource = interactionSource,
+            )
+            return@ProvideAppElasticFeedback
+        }
         if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
             AppMiuixChip(
                 onClick = feedbackClick,

@@ -6,6 +6,7 @@ import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.components.AppHorizontalDivider
 
 import android.content.Context
+import android.net.Network
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -43,6 +44,7 @@ import com.android.purebilibili.plugin.sdk.PluginCapability
 import com.android.purebilibili.plugin.sdk.PluginCapabilityManifest
 import com.android.purebilibili.core.plugin.PluginManager
 import com.android.purebilibili.core.plugin.PluginStore
+import com.android.purebilibili.core.store.DataSaverState
 import com.android.purebilibili.core.util.Logger
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Dns
@@ -50,6 +52,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -58,9 +64,12 @@ import kotlinx.serialization.json.Json
 import okhttp3.Request
 import java.net.InetSocketAddress
 import java.net.Socket
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
 
 private const val TAG = "CdnRegionPlugin"
 private const val CDN_PROBE_SAMPLE_BYTES = 32 * 1024
+private const val MAX_SIGNED_CDN_HEALTH_HOSTS = 64
 private const val CDN_ACTIVE_PLAYBACK_SESSION_TTL_MS = 10 * 60_000L
 
 
@@ -85,12 +94,17 @@ private data class CdnActivePlaybackSession(
 )
 
 
+private data class SignedCdnHealth(
+    val network: Network?,
+    val byHost: Map<String, CdnCandidateHealth> = emptyMap(),
+)
+
 class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
     override val id: String = BuiltinPluginIds.PLAYBACK_CDN
-    override val name: String = "CDN 智能选线"
-    override val description: String = "在 B 站当前授权的签名 CDN 候选中选线，并可选预缓存未来 DASH 分片"
+    override val name: String get() = localizedString(R.string.w15_cdn_plugin_name, "CDN 智能选线")
+    override val description: String get() = localizedString(R.string.w15_cdn_plugin_desc, "在 B 站当前授权的签名 CDN 候选中选线，支持多节点并发分块加速与可选分片预缓存")
     override val version: String = "1.5.0"
-    override val author: String = "BiliPai项目组"
+    override val author: String get() = localizedString(R.string.w15_author_bilipai, "BiliPai项目组")
     override val icon: ImageVector = Icons.Outlined.Dns
     override val capabilityManifest: PluginCapabilityManifest = PluginCapabilityManifest(
         pluginId = id,
@@ -120,24 +134,32 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
     @Volatile
     private var activePlaybackSession: CdnActivePlaybackSession? = null
 
+    private val signedHealth = MutableStateFlow(SignedCdnHealth(null))
+    private val currentNetwork: Network?
+        get() = DataSaverState.get(PluginManager.getContext()).currentNetwork
+
     override suspend fun onEnable() {
-        running = true
         val context = PluginManager.getContext()
-        catalog = loadCdnRegionCatalog(context)
-        cache = CdnRegionPluginStore.read(context)
-        CdnTransferRuntime.configure(running, cache.parallelDownloadEnabled && !cache.experimentalRewriteEnabled)
-        compiledCustomRules = compileCdnCustomRules(cache.customRules)
-        AppScope.ioScope.launch {
-            delay(1_500L)
-            refreshIpLocationIfNeeded()
+        cache = withContext(Dispatchers.IO) {
+            CdnHostSpeedMemory.preloadSync(context)
+            CdnRegionPluginStore.read(context)
         }
-        Logger.d(TAG, "CDN 属地优选已启用，缓存地区=${cache.selectedRegion.ifBlank { "未命中" }}")
+        running = true
+        CdnTransferRuntime.configure(buildParallelConfig(running, cache))
+        compiledCustomRules = compileCdnCustomRules(cache.customRules)
+        if (cache.experimentalRewriteEnabled) {
+            AppScope.ioScope.launch {
+                delay(1_500L)
+                refreshIpLocationIfNeeded()
+            }
+        }
     }
 
     override suspend fun onDisable() {
         running = false
         CdnTransferRuntime.configure(false, false)
         activePlaybackSession = null
+        signedHealth.update { SignedCdnHealth(null) }
         Logger.d(TAG, "CDN 属地优选已禁用")
     }
 
@@ -146,14 +168,17 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
         audioUrls: List<String>
     ): PlaybackCdnRewriteResult {
         val snapshot = cache
-        CdnTransferRuntime.configure(running, snapshot.parallelDownloadEnabled && !snapshot.experimentalRewriteEnabled)
+        CdnTransferRuntime.configure(buildParallelConfig(running, snapshot))
         CdnTransferRuntime.register(videoUrls, audioUrls)
         val originalCandidates = buildPlaybackCdnCandidates(videoUrls, audioUrls)
         publishActivePlaybackCandidates(originalCandidates)
         if (!snapshot.experimentalRewriteEnabled) {
+            val network = currentNetwork
+            CdnTransferRuntime.networkChanged(network?.toString().orEmpty())
             val initialCandidates = sortSafeSignedPlaybackCandidates(
                 candidates = originalCandidates,
-                healthByHost = snapshot.healthByHost
+                healthByHost = currentSignedHealth(network),
+                measuredHost = CdnSpeedTest.recommendedPreference()?.host,
             )
             val rankedUrls = CdnTransferRuntime.rank(initialCandidates.map { it.videoUrl })
             val safeCandidates = rankedUrls.mapNotNull { url -> initialCandidates.firstOrNull { it.videoUrl == url } }
@@ -192,7 +217,35 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
         videoUrls: List<String>,
         sources: List<PlaybackCdnCandidateSource>
     ): List<CdnLineDiagnostic> {
-        return buildCdnLineDiagnostics(videoUrls, cache.healthByHost, sources)
+        val health = if (cache.experimentalRewriteEnabled) cache.healthByHost else currentSignedHealth(currentNetwork)
+        return buildCdnLineDiagnostics(videoUrls, health, sources)
+    }
+
+    private fun currentSignedHealth(network: Network?): Map<String, CdnCandidateHealth> {
+        val state = signedHealth.value
+        if (network == null || state.network != network) return emptyMap()
+        val now = System.currentTimeMillis()
+        return state.byHost.mapValues { decayCdnHealth(it.value, now) }
+    }
+
+    private fun updateSignedHealth(
+        network: Network?,
+        host: String,
+        transform: (CdnCandidateHealth) -> CdnCandidateHealth,
+    ) {
+        if (network == null) return
+        val now = System.currentTimeMillis()
+        signedHealth.update { state ->
+            val byHost = if (state.network == network) state.byHost else emptyMap()
+            val previous = decayCdnHealth(byHost[host] ?: CdnCandidateHealth(host = host), now)
+            val updated = byHost + (host to transform(previous))
+            val bounded = if (updated.size > MAX_SIGNED_CDN_HEALTH_HOSTS) {
+                updated - updated.minBy { it.value.lastUpdatedAtMs }.key
+            } else {
+                updated
+            }
+            SignedCdnHealth(network, bounded)
+        }
     }
 
     override suspend fun probePlaybackCdnCandidates(
@@ -213,10 +266,13 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
     ): List<CdnLineDiagnostic> {
         val context = PluginManager.getContext()
         val now = System.currentTimeMillis()
-        val current = CdnRegionPluginStore.read(context).also { cache = it }
+        val experimental = cache.experimentalRewriteEnabled
+        val network = currentNetwork
+        val current = cache
+        val health = if (experimental) current.healthByHost else currentSignedHealth(network)
         val candidates = resolveCdnProbeCandidates(
             urls = videoUrls,
-            healthByHost = current.healthByHost,
+            healthByHost = health,
             nowMs = now,
             limit = CdnProbeLimit(
                 maxCandidates = 3,
@@ -226,28 +282,37 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
         var nextHealth = current.healthByHost
         candidates.filter { it.allowed }.forEach { candidate ->
             val result = probePlaybackUrl(candidate.url)
-            val previous = nextHealth[candidate.host] ?: CdnCandidateHealth(host = candidate.host)
-            nextHealth = nextHealth + (
-                candidate.host to recordCdnProbeResult(
-                    current = previous,
-                    latencyMs = result.latencyMs,
-                    speedKbps = result.speedKbps,
-                    success = result.success,
-                    nowMs = System.currentTimeMillis()
-                )
-            )
+            val resultAt = System.currentTimeMillis()
+            val recordResult: (CdnCandidateHealth) -> CdnCandidateHealth = { previous ->
+                recordCdnProbeResult(previous, result.latencyMs, result.speedKbps, result.success, resultAt)
+            }
+            if (experimental) {
+                val previous = nextHealth[candidate.host] ?: CdnCandidateHealth(host = candidate.host)
+                nextHealth = nextHealth + (candidate.host to recordResult(previous))
+            } else if (running && currentNetwork == network && !cache.experimentalRewriteEnabled) {
+                updateSignedHealth(network, candidate.host, recordResult)
+            }
         }
-        val next = current.copy(healthByHost = nextHealth)
-        cache = next
-        CdnRegionPluginStore.write(context, next)
-        return buildCdnLineDiagnostics(videoUrls, next.healthByHost, sources)
+        if (experimental) {
+            val next = cache.copy(healthByHost = nextHealth)
+            cache = next
+            CdnRegionPluginStore.write(context, next)
+        }
+        return buildPlaybackCdnDiagnostics(videoUrls, sources)
     }
 
     override fun recordPlaybackCdnEvent(url: String, event: CdnHealthEvent) {
         val host = hostFromCdnUrl(url)
         if (host.isBlank()) return
         val now = System.currentTimeMillis()
+        if (event == CdnHealthEvent.BUFFERING || event == CdnHealthEvent.FIRST_FRAME_TIMEOUT) {
+            CdnTransferRuntime.recordPlaybackStall()
+        }
         val current = cache
+        if (!current.experimentalRewriteEnabled) {
+            updateSignedHealth(currentNetwork, host) { recordCdnHealthEvent(it, event, now) }
+            return
+        }
         val previous = decayCdnHealth(current.healthByHost[host] ?: CdnCandidateHealth(host = host), now)
         val next = current.copy(
             healthByHost = current.healthByHost + (host to recordCdnHealthEvent(previous, event, now))
@@ -261,10 +326,63 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
     override fun canUseParallelDownload(): Boolean = running && !cache.experimentalRewriteEnabled
 
     override suspend fun setParallelDownloadEnabled(enabled: Boolean) {
-        val next = cache.copy(parallelDownloadEnabled = enabled)
+        setAccelerationMode(if (enabled) CdnAccelerationMode.ALWAYS else CdnAccelerationMode.OFF)
+    }
+
+    override suspend fun setAccelerationMode(mode: CdnAccelerationMode) {
+        updateParallelCache {
+            it.copy(
+                parallelDownloadEnabled = mode != CdnAccelerationMode.OFF,
+                accelerationMode = mode.storageValue,
+            )
+        }
+    }
+
+    override fun currentParallelConfig(): CdnParallelConfig = buildParallelConfig(running, cache)
+
+    override suspend fun setParallelMirrorMode(mode: CdnParallelMirrorMode) {
+        updateParallelCache { it.copy(parallelMirrorMode = mode.storageValue) }
+    }
+
+    override suspend fun setParallelConcurrencyPreset(preset: CdnConcurrencyPreset) {
+        updateParallelCache { it.copy(parallelConcurrency = preset.storageValue) }
+    }
+
+    override suspend fun setParallelAllowCellular(allow: Boolean) {
+        updateParallelCache { it.copy(parallelAllowCellular = allow) }
+    }
+
+    private suspend fun updateParallelCache(transform: (CdnRegionPluginCache) -> CdnRegionPluginCache) {
+        val next = transform(cache)
         CdnRegionPluginStore.write(PluginManager.getContext(), next)
         cache = next
-        CdnTransferRuntime.configure(running, enabled && !next.experimentalRewriteEnabled)
+        CdnTransferRuntime.configure(buildParallelConfig(running, next))
+    }
+
+    private fun buildParallelConfig(active: Boolean, snapshot: CdnRegionPluginCache): CdnParallelConfig {
+        val rawMode = CdnAccelerationMode.fromStorageValue(
+            value = snapshot.accelerationMode.takeIf { it.isNotBlank() },
+            legacyParallelEnabled = snapshot.parallelDownloadEnabled,
+        )
+        val effectiveMode = if (snapshot.experimentalRewriteEnabled) CdnAccelerationMode.OFF else rawMode
+        val effectiveMirror = if (
+            snapshot.accelerationMode.isBlank() &&
+            !snapshot.parallelDownloadEnabled &&
+            snapshot.parallelMirrorMode == CdnParallelMirrorMode.SAFE_SIGNED.storageValue
+        ) {
+            CdnParallelMirrorMode.AUTO_ADAPTIVE
+        } else {
+            CdnParallelMirrorMode.fromStorageValue(snapshot.parallelMirrorMode)
+        }
+        return CdnParallelConfig(
+            active = active,
+            parallel = effectiveMode != CdnAccelerationMode.OFF,
+            accelerationMode = effectiveMode,
+            mirrorMode = effectiveMirror,
+            concurrencyPreset = CdnConcurrencyPreset.fromStorageValue(snapshot.parallelConcurrency),
+            allowCellular = snapshot.parallelAllowCellular,
+            customHosts = snapshot.parallelCustomHosts,
+        )
     }
 
     override fun isAdaptivePrefetchEnabled(): Boolean {
@@ -287,6 +405,10 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
             mutableStateOf(snapshot.experimentalRewriteEnabled)
         }
         var customRuleError by remember { mutableStateOf<String?>(null) }
+        var customParallelHostsInput by remember(snapshot.parallelCustomHosts) {
+            mutableStateOf(snapshot.parallelCustomHosts.joinToString("\n"))
+        }
+        var customParallelHostsError by remember { mutableStateOf<String?>(null) }
         var activeCandidates by remember { mutableStateOf<List<PlaybackCdnCandidate>>(emptyList()) }
         var liveDiagnostics by remember { mutableStateOf<List<CdnLineDiagnostic>>(emptyList()) }
 
@@ -314,7 +436,7 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
         }
         val probeTarget = resolveSettingsProbeTarget(snapshot, catalogSnapshot)
         val regionText = snapshot.selectedRegion.ifBlank {
-            probeTarget.region.ifBlank { "未命中" }
+            probeTarget.region.ifBlank { stringResource(R.string.w15_cdn_miss) }
         }
 
         Column(
@@ -323,28 +445,73 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
                 .padding(12.dp)
         ) {
             AppText(
-                text = "安全签名选线",
+                text = stringResource(R.string.w15_cdn_safe_signed),
                 style = MaterialTheme.typography.titleSmall,
                 color = AppContentColors.primaryText()
             )
             AppText(
-                text = "打开视频后会自动比较 B 站当前返回的签名主/备线路；不会改写 Host，也不会保存过期链接。",
+                text = stringResource(R.string.w15_cdn_safe_signed_desc),
                 style = MaterialTheme.typography.labelSmall,
                 color = AppContentColors.secondaryText()
             )
             Spacer(modifier = Modifier.height(10.dp))
+            val accelerationMode = CdnAccelerationMode.fromStorageValue(
+                value = snapshot.accelerationMode.takeIf { it.isNotBlank() },
+                legacyParallelEnabled = snapshot.parallelDownloadEnabled,
+            )
+            val mirrorMode = CdnParallelMirrorMode.fromStorageValue(snapshot.parallelMirrorMode)
+            val concurrencyPreset = CdnConcurrencyPreset.fromStorageValue(snapshot.parallelConcurrency)
             CdnTransferPanel(
                 state = transfers,
                 diagnostics = liveDiagnostics,
                 checking = checkingPlayback,
                 canCheck = activeCandidates.isNotEmpty(),
-                parallelEnabled = snapshot.parallelDownloadEnabled,
-                experimentalRewriteEnabled = snapshot.experimentalRewriteEnabled,
-                onParallelChange = { enabled ->
-                    val next = snapshot.copy(parallelDownloadEnabled = enabled)
+                parallelEnabled = accelerationMode != CdnAccelerationMode.OFF,
+                accelerationMode = accelerationMode,
+                onAccelerationModeChange = { mode ->
+                    val next = snapshot.copy(
+                        parallelDownloadEnabled = mode != CdnAccelerationMode.OFF,
+                        accelerationMode = mode.storageValue,
+                    )
                     snapshot = next
                     cache = next
-                    CdnTransferRuntime.configure(running, enabled && !next.experimentalRewriteEnabled)
+                    CdnTransferRuntime.configure(buildParallelConfig(running, next))
+                    scope.launch { CdnRegionPluginStore.write(context, next) }
+                },
+                experimentalRewriteEnabled = snapshot.experimentalRewriteEnabled,
+                onParallelChange = { enabled ->
+                    val mode = if (enabled) CdnAccelerationMode.ALWAYS else CdnAccelerationMode.OFF
+                    val next = snapshot.copy(
+                        parallelDownloadEnabled = enabled,
+                        accelerationMode = mode.storageValue,
+                    )
+                    snapshot = next
+                    cache = next
+                    CdnTransferRuntime.configure(buildParallelConfig(running, next))
+                    scope.launch { CdnRegionPluginStore.write(context, next) }
+                },
+                mirrorMode = mirrorMode,
+                concurrencyPreset = concurrencyPreset,
+                allowCellular = snapshot.parallelAllowCellular,
+                onMirrorModeChange = { nextMode ->
+                    val next = snapshot.copy(parallelMirrorMode = nextMode.storageValue)
+                    snapshot = next
+                    cache = next
+                    CdnTransferRuntime.configure(buildParallelConfig(running, next))
+                    scope.launch { CdnRegionPluginStore.write(context, next) }
+                },
+                onConcurrencyPresetChange = { nextPreset ->
+                    val next = snapshot.copy(parallelConcurrency = nextPreset.storageValue)
+                    snapshot = next
+                    cache = next
+                    CdnTransferRuntime.configure(buildParallelConfig(running, next))
+                    scope.launch { CdnRegionPluginStore.write(context, next) }
+                },
+                onAllowCellularChange = { allow ->
+                    val next = snapshot.copy(parallelAllowCellular = allow)
+                    snapshot = next
+                    cache = next
+                    CdnTransferRuntime.configure(buildParallelConfig(running, next))
                     scope.launch { CdnRegionPluginStore.write(context, next) }
                 },
                 onCheck = {
@@ -364,10 +531,50 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
                 onRestore = CdnTransferRuntime::restoreRoutes,
                 modifier = Modifier.fillMaxWidth()
             )
+            if (accelerationMode != CdnAccelerationMode.OFF &&
+                !snapshot.experimentalRewriteEnabled &&
+                mirrorMode == CdnParallelMirrorMode.CUSTOM_HOSTS
+            ) {
+                Spacer(modifier = Modifier.height(8.dp))
+                AppOutlinedTextField(
+                    value = customParallelHostsInput,
+                    onValueChange = {
+                        customParallelHostsInput = it
+                        customParallelHostsError = null
+                    },
+                    label = { AppText(stringResource(R.string.w15_cdn_custom_hosts_label)) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                customParallelHostsError?.let { error ->
+                    AppText(
+                        text = error,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AppContentColors.error()
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                AppButton(
+                    onClick = {
+                        val (validHosts, invalidEntries) = parseCustomCdnHosts(customParallelHostsInput)
+                        if (invalidEntries.isNotEmpty()) {
+                            customParallelHostsError = context.getString(R.string.w15_cdn_invalid_host_err_fmt, invalidEntries.first())
+                        } else {
+                            val next = snapshot.copy(parallelCustomHosts = validHosts)
+                            snapshot = next
+                            cache = next
+                            customParallelHostsInput = validHosts.joinToString("\n")
+                            CdnTransferRuntime.configure(buildParallelConfig(running, next))
+                            scope.launch { CdnRegionPluginStore.write(context, next) }
+                        }
+                    }
+                ) {
+                    AppText(stringResource(R.string.w15_cdn_save_hosts))
+                }
+            }
             Spacer(modifier = Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth()) {
                 AppText(
-                    text = "自适应预缓存",
+                    text = stringResource(R.string.w15_cdn_adaptive_prefetch),
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -383,14 +590,14 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
                 )
             }
             AppText(
-                text = "仅在 DASH 可读取分片索引且播放器已有至少 15 秒缓冲时下载未来分片；默认关闭以避免额外流量、电量和磁盘消耗。",
+                text = stringResource(R.string.w15_cdn_adaptive_prefetch_desc),
                 style = MaterialTheme.typography.labelSmall,
                 color = AppContentColors.secondaryText()
             )
             Spacer(modifier = Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth()) {
                 AppText(
-                    text = "实验性属地 / URL 改写",
+                    text = stringResource(R.string.w15_cdn_exp_rewrite),
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -399,15 +606,18 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
                     onCheckedChange = { enabled ->
                         experimentalRewriteEnabled = enabled
                         val next = snapshot.copy(experimentalRewriteEnabled = enabled)
-                        CdnTransferRuntime.configure(running, next.parallelDownloadEnabled && !enabled)
+                        CdnTransferRuntime.configure(buildParallelConfig(running, next))
                         snapshot = next
                         cache = next
-                        scope.launch { CdnRegionPluginStore.write(context, next) }
+                        scope.launch {
+                            CdnRegionPluginStore.write(context, next)
+                            if (enabled) withContext(Dispatchers.IO) { refreshIpLocationIfNeeded() }
+                        }
                     }
                 )
             }
             AppText(
-                text = "兼容旧版地域 Host 表和高级 URL 替换。它不参与安全自动选线或预缓存，可能因签名与线路策略变化而不可用。",
+                text = stringResource(R.string.w15_cdn_exp_rewrite_desc),
                 style = MaterialTheme.typography.labelSmall,
                 color = AppContentColors.secondaryText()
             )
@@ -419,12 +629,12 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
                 AppHorizontalDivider(modifier = Modifier.padding(top = 10.dp))
                 Spacer(modifier = Modifier.height(12.dp))
                 AppText(
-                    text = "实验性属地检测",
+                    text = stringResource(R.string.w15_cdn_exp_region_probe),
                     style = MaterialTheme.typography.titleSmall,
                     color = AppContentColors.primaryText()
                 )
                 AppText(
-                    text = "属地：${snapshot.location.province.ifBlank { "未知" }} / ${snapshot.location.city.ifBlank { "未知" }}；运营商：${snapshot.location.isp.ifBlank { "未知" }}；命中区域：$regionText",
+                    text = stringResource(R.string.w15_cdn_region_summary_fmt, snapshot.location.province.ifBlank { stringResource(R.string.w15_unknown) }, snapshot.location.city.ifBlank { stringResource(R.string.w15_unknown) }, snapshot.location.isp.ifBlank { stringResource(R.string.w15_unknown) }, regionText),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppContentColors.secondaryText()
                 )
@@ -447,24 +657,24 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
                         }
                     }
                 ) {
-                    AppText(if (probing) "检测中..." else "检测实验线路")
+                    AppText(stringResource(if (probing) R.string.w15_cdn_probing else R.string.w15_cdn_probe_exp))
                 }
                 AppHorizontalDivider(modifier = Modifier.padding(top = 10.dp))
                 Spacer(modifier = Modifier.height(12.dp))
                 AppText(
-                    text = "高级 URL 替换",
+                    text = stringResource(R.string.w15_cdn_adv_url_replace),
                     style = MaterialTheme.typography.titleSmall,
                     color = AppContentColors.primaryText()
                 )
                 AppText(
-                    text = "规则按顺序匹配完整播放 URL，仅应用首条命中规则。替换结果必须是 HTTPS 且指向 B 站或当前候选 CDN。",
+                    text = stringResource(R.string.w15_cdn_adv_url_replace_desc),
                     style = MaterialTheme.typography.labelSmall,
                     color = AppContentColors.secondaryText()
                 )
                 Spacer(modifier = Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth()) {
                 AppText(
-                    text = "严格使用自定义 CDN",
+                    text = stringResource(R.string.w15_cdn_strict_custom),
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -474,7 +684,7 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
                 )
             }
             AppText(
-                text = "开启后，只要有自定义规则成功生成播放地址，就不再加入属地和原始线路；没有规则命中时仍会自动回退，避免无法播放。",
+                text = stringResource(R.string.w15_cdn_strict_custom_desc),
                 style = MaterialTheme.typography.labelSmall,
                 color = AppContentColors.secondaryText()
             )
@@ -511,7 +721,7 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
                     customRules = customRules + CdnCustomRule(enabled = false)
                     customRuleError = null
                 }) {
-                    AppText("新增规则")
+                    AppText(stringResource(R.string.w15_cdn_add_rule))
                 }
                 Spacer(modifier = Modifier.padding(horizontal = 4.dp))
                 AppButton(onClick = {
@@ -531,7 +741,7 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
                         scope.launch { CdnRegionPluginStore.write(context, next) }
                     }
                 }) {
-                    AppText("保存规则")
+                    AppText(stringResource(R.string.w15_cdn_save_rules))
                 }
             }
             customRuleError?.let { error ->
@@ -565,8 +775,8 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
             diagnostic.latencyMs?.let { add("${it}ms") }
             diagnostic.speedKbps?.let { add("${it}Kbps") }
             add(diagnostic.statusLabel)
-            if (diagnostic.errorCount > 0) add("失败 ${diagnostic.errorCount}")
-            if (diagnostic.bufferingCount > 0) add("缓冲 ${diagnostic.bufferingCount}")
+            if (diagnostic.errorCount > 0) add(localizedString(R.string.w15_cdn_diag_err_fmt, "失败 ${diagnostic.errorCount}", diagnostic.errorCount))
+            if (diagnostic.bufferingCount > 0) add(localizedString(R.string.w15_cdn_diag_buf_fmt, "缓冲 ${diagnostic.bufferingCount}", diagnostic.bufferingCount))
         }.distinct().joinToString(" · ")
     }
 
@@ -584,17 +794,17 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row {
                 AppText(
-                    text = "规则 ${index + 1}",
+                    text = stringResource(R.string.w15_cdn_rule_n_fmt, index + 1),
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.bodyMedium
                 )
-                AppText("启用", style = MaterialTheme.typography.bodySmall)
+                AppText(stringResource(R.string.w15_enable), style = MaterialTheme.typography.bodySmall)
                 AppSwitch(checked = rule.enabled, onCheckedChange = { onChange(rule.copy(enabled = it)) })
             }
             AppOutlinedTextField(
                 value = rule.pattern,
                 onValueChange = { onChange(rule.copy(pattern = it)) },
-                label = { AppText("匹配正则") },
+                label = { AppText(stringResource(R.string.w15_cdn_regex_label)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -602,16 +812,16 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
             AppOutlinedTextField(
                 value = rule.replacement,
                 onValueChange = { onChange(rule.copy(replacement = it)) },
-                label = { AppText("替换内容") },
+                label = { AppText(stringResource(R.string.w15_cdn_replace_label)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
             Row {
-                AppButton(enabled = canMoveUp, onClick = onMoveUp) { AppText("上移") }
+                AppButton(enabled = canMoveUp, onClick = onMoveUp) { AppText(stringResource(R.string.w15_move_up)) }
                 Spacer(modifier = Modifier.padding(horizontal = 2.dp))
-                AppButton(enabled = canMoveDown, onClick = onMoveDown) { AppText("下移") }
+                AppButton(enabled = canMoveDown, onClick = onMoveDown) { AppText(stringResource(R.string.w15_move_down)) }
                 Spacer(modifier = Modifier.padding(horizontal = 2.dp))
-                AppButton(onClick = onRemove) { AppText("删除") }
+                AppButton(onClick = onRemove) { AppText(stringResource(R.string.w15_delete)) }
             }
         }
     }
@@ -683,18 +893,18 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
     private fun formatCdnHostDiagnostic(diagnostic: CdnHostDiagnostic): String {
         val parts = buildList {
             if (diagnostic.latencyMs != null) {
-                add("延迟 ${diagnostic.latencyMs}ms")
+                add(localizedString(R.string.w15_cdn_latency_fmt, "延迟 ${diagnostic.latencyMs}ms", diagnostic.latencyMs))
             }
             if (diagnostic.speedKbps != null) {
-                add("速度 ${diagnostic.speedKbps}Kbps")
+                add(localizedString(R.string.w15_cdn_speed_fmt, "速度 ${diagnostic.speedKbps}Kbps", diagnostic.speedKbps))
             }
             when {
-                diagnostic.lastProbeAtMs > 0L && diagnostic.latencyMs == null -> add("检测失败")
-                diagnostic.lastProbeAtMs <= 0L -> add("未检测")
+                diagnostic.lastProbeAtMs > 0L && diagnostic.latencyMs == null -> add(localizedString(R.string.w15_cdn_probe_failed, "检测失败"))
+                diagnostic.lastProbeAtMs <= 0L -> add(localizedString(R.string.w15_cdn_unprobed, "未检测"))
             }
             add(diagnostic.statusLabel)
             if (diagnostic.errorCount > 0) {
-                add("失败 ${diagnostic.errorCount} 次")
+                add(localizedString(R.string.w15_cdn_err_times_fmt, "失败 ${diagnostic.errorCount} 次", diagnostic.errorCount))
             }
         }
         return parts.distinct().joinToString(" · ")
@@ -703,7 +913,7 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
     private suspend fun probePlaybackUrl(url: String): CdnProbeMeasure {
         return try {
             val sample = readExactCdnRange(
-                NetworkModule.playbackOkHttpClient, url, CdnByteRange(0, CDN_PROBE_SAMPLE_BYTES - 1L)
+                CdnPlaybackDataSource.rangeClient, url, CdnByteRange(0, CDN_PROBE_SAMPLE_BYTES - 1L)
             )
             CdnProbeMeasure(
                 success = true,
@@ -737,12 +947,12 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
 
     private suspend fun refreshIpLocationIfNeeded() {
         val context = PluginManager.getContext()
-        val enabled = PluginStore.isEnabled(context, id)
+        if (!running || !cache.experimentalRewriteEnabled) return
         val loadedCatalog = catalog.ifEmpty {
             loadCdnRegionCatalog(context).also { catalog = it }
         }
         if (loadedCatalog.isEmpty()) return
-        val current = CdnRegionPluginStore.read(context).also { cache = it }
+        val current = cache
         val hasSelection = hasUsableCdnRegionSelection(
             region = current.selectedRegion,
             cachedHosts = current.selectedHosts,
@@ -750,7 +960,7 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
         )
 
         if (!shouldRefreshCdnIpLocation(
-                enabled = enabled,
+                enabled = true,
                 nowMs = System.currentTimeMillis(),
                 lastRefreshMs = current.refreshedAtMs,
                 hasSelection = hasSelection && !current.fallbackUsed
@@ -776,7 +986,7 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
             val response = NetworkModule.api.getIpZone()
             val data = response.data
             if (response.code != 0 || data == null) {
-                error(response.message.ifBlank { "IP 属地接口返回 code=${response.code}" })
+                error(response.message.ifBlank { localizedString(R.string.w15_cdn_ip_api_err_fmt, "IP 属地接口返回 code=${response.code}", response.code) })
             }
 
             val location = IpLocationSnapshot(
@@ -790,7 +1000,8 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
                 location = location,
                 catalog = loadedCatalog
             )
-            val next = current.copy(
+            if (!running || !cache.experimentalRewriteEnabled) return
+            val next = cache.copy(
                 location = location,
                 selectedRegion = selection.region,
                 selectedHosts = selection.hosts,
@@ -808,7 +1019,9 @@ class CdnRegionPlugin : BuiltinPlugin, PlaybackCdnPlugin, CdnTransferControls {
                     (selection.region.ifBlank { "未命中" })
             )
         } catch (e: Exception) {
-            val preserved = current.copy(lastError = e.message ?: e.javaClass.simpleName)
+            if (e is CancellationException) throw e
+            if (!running || !cache.experimentalRewriteEnabled) return
+            val preserved = cache.copy(lastError = e.message ?: e.javaClass.simpleName)
             cache = preserved
             CdnRegionPluginStore.write(context, preserved)
             Logger.w(TAG, "CDN 属地刷新失败，保留旧缓存: ${e.message}")
@@ -830,7 +1043,12 @@ internal data class CdnRegionPluginCache(
     val strictCustomCdn: Boolean = false,
     val prefetchEnabled: Boolean = false,
     val parallelDownloadEnabled: Boolean = false,
-    val experimentalRewriteEnabled: Boolean = false
+    val accelerationMode: String = "",
+    val experimentalRewriteEnabled: Boolean = false,
+    val parallelMirrorMode: String = CdnParallelMirrorMode.AUTO_ADAPTIVE.storageValue,
+    val parallelConcurrency: Int = CdnConcurrencyPreset.CONSERVATIVE.storageValue,
+    val parallelAllowCellular: Boolean = false,
+    val parallelCustomHosts: List<String> = emptyList()
 )
 
 internal object CdnRegionPluginStore {

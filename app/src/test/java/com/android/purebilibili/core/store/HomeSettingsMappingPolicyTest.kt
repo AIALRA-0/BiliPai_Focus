@@ -5,10 +5,6 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.mutablePreferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
-import com.android.purebilibili.core.ui.transition.VIDEO_SHARED_TRANSITION_CUSTOM_DEFAULT_MILLIS
-import com.android.purebilibili.core.ui.transition.VIDEO_SHARED_TRANSITION_CUSTOM_MAX_MILLIS
-import com.android.purebilibili.core.ui.transition.VIDEO_SHARED_TRANSITION_CUSTOM_MIN_MILLIS
-import com.android.purebilibili.core.ui.transition.VideoSharedTransitionSpeed
 import com.android.purebilibili.core.theme.UiPreset
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -57,7 +53,7 @@ class HomeSettingsMappingPolicyTest {
         assertEquals(HomeHeaderCollapseMode.BOTH, result.homeHeaderCollapseMode)
         assertEquals(HomeBarHideType.SYNC, result.homeBarHideType)
         assertEquals(
-            CommonListHeaderCollapseMode.SHOW_AT_TOP_ONLY,
+            CommonListHeaderCollapseMode.SHOW_ON_REVERSE_SCROLL,
             result.commonListHeaderCollapseMode
         )
         assertTrue(result.isHeaderCollapseEnabled)
@@ -86,18 +82,15 @@ class HomeSettingsMappingPolicyTest {
         assertTrue(result.pinchToChangeGridColumnsEnabled)
         assertEquals(HomeFeedCardWidthPreset.AUTO, result.homeFeedCardWidthPreset)
         assertFalse(result.cardAnimationEnabled)
-        assertFalse(result.cardTransitionEnabled)
-        assertEquals(VideoSharedTransitionSpeed.STANDARD, result.videoSharedTransitionSpeed)
-        assertEquals(
-            VIDEO_SHARED_TRANSITION_CUSTOM_DEFAULT_MILLIS,
-            result.videoSharedTransitionCustomDurationMillis
-        )
+        assertTrue(result.cardTransitionEnabled)
+        assertEquals(CardTransitionMethod.ANDROID_SHARED, result.cardTransitionMethod)
+        assertEquals(CardRemovalDissolveMode.STANDARD, result.cardRemovalDissolveMode)
         assertFalse(result.smartVisualGuardEnabled)
         assertFalse(result.compactVideoStatsOnCover)
-        assertEquals(HomeFeedCardStyle.BILIPAI, result.homeFeedCardStyle)
+        assertEquals(HomeFeedCardStyle.DEFAULT, result.homeFeedCardStyle)
         assertEquals(HomeDurationStyle.OUTSIDE_COVER, result.homeDurationStyle)
         assertEquals(HomeWallpaperEffectMode.OFF, result.homeWallpaperEffectMode)
-        assertEquals(HomeWallpaperEffectScope.HOME_ONLY, result.homeWallpaperEffectScope)
+        assertEquals(HomeWallpaperEffectScope.BROWSING, result.homeWallpaperEffectScope)
         assertFalse(result.lowQualityHomeCoverInDataSaver)
         assertFalse(result.showHomeUpBadges)
         assertFalse(result.showHomeUpAvatars)
@@ -113,6 +106,7 @@ class HomeSettingsMappingPolicyTest {
                 booleanPreferencesKey("bottom_bar_floating") to true,
                 booleanPreferencesKey("header_blur_enabled") to true,
                 booleanPreferencesKey("card_transition_enabled") to true,
+                booleanPreferencesKey("card_removal_dissolve_enabled") to false,
                 booleanPreferencesKey("android_native_liquid_glass_enabled") to true,
                 booleanPreferencesKey("home_hero_carousel_enabled") to true,
             )
@@ -121,6 +115,7 @@ class HomeSettingsMappingPolicyTest {
         assertTrue(result.isBottomBarFloating)
         assertTrue(result.isHeaderBlurEnabled)
         assertTrue(result.cardTransitionEnabled)
+        assertEquals(CardRemovalDissolveMode.OFF, result.cardRemovalDissolveMode)
         assertTrue(result.androidNativeLiquidGlassEnabled)
         assertTrue(result.homeHeroCarouselEnabled)
     }
@@ -163,8 +158,8 @@ class HomeSettingsMappingPolicyTest {
             intPreferencesKey("home_feed_card_style") to HomeFeedCardStyle.OFFICIAL.value,
             booleanPreferencesKey("card_animation_enabled") to true,
             booleanPreferencesKey("card_transition_enabled") to false,
-            intPreferencesKey("video_shared_transition_speed") to VideoSharedTransitionSpeed.CUSTOM.value,
-            intPreferencesKey("video_shared_transition_custom_duration_millis") to 620,
+            stringPreferencesKey("card_transition_method") to "auto",
+            booleanPreferencesKey("card_removal_dissolve_quick") to true,
             booleanPreferencesKey("smart_visual_guard_enabled") to false,
             booleanPreferencesKey("compact_video_stats_on_cover") to false,
             booleanPreferencesKey("home_video_duration_badges_visible") to false,
@@ -220,8 +215,8 @@ class HomeSettingsMappingPolicyTest {
         assertEquals(HomeFeedCardWidthPreset.WIDE, result.homeFeedCardWidthPreset)
         assertTrue(result.cardAnimationEnabled)
         assertFalse(result.cardTransitionEnabled)
-        assertEquals(VideoSharedTransitionSpeed.CUSTOM, result.videoSharedTransitionSpeed)
-        assertEquals(620, result.videoSharedTransitionCustomDurationMillis)
+        assertEquals(CardTransitionMethod.AUTO, result.cardTransitionMethod)
+        assertEquals(CardRemovalDissolveMode.QUICK, result.cardRemovalDissolveMode)
         assertFalse(result.smartVisualGuardEnabled)
         assertFalse(result.compactVideoStatsOnCover)
         assertEquals(HomeFeedCardStyle.OFFICIAL, result.homeFeedCardStyle)
@@ -291,36 +286,6 @@ class HomeSettingsMappingPolicyTest {
         assertEquals(1f, result.contentReadability)
         assertEquals(0f, result.chromaticAberration)
         assertEquals(0.45f, result.contentDistortion)
-    }
-
-    @Test
-    fun invalidVideoSharedTransitionSpeedFallsBackToStandard() {
-        val prefs = mutablePreferencesOf(
-            intPreferencesKey("video_shared_transition_speed") to 99
-        )
-
-        val result = mapHomeSettingsFromPreferences(prefs)
-
-        assertEquals(VideoSharedTransitionSpeed.STANDARD, result.videoSharedTransitionSpeed)
-    }
-
-    @Test
-    fun videoSharedTransitionCustomDurationIsClamped() {
-        val lowPrefs = mutablePreferencesOf(
-            intPreferencesKey("video_shared_transition_custom_duration_millis") to 120
-        )
-        val highPrefs = mutablePreferencesOf(
-            intPreferencesKey("video_shared_transition_custom_duration_millis") to 1200
-        )
-
-        assertEquals(
-            VIDEO_SHARED_TRANSITION_CUSTOM_MIN_MILLIS,
-            mapHomeSettingsFromPreferences(lowPrefs).videoSharedTransitionCustomDurationMillis
-        )
-        assertEquals(
-            VIDEO_SHARED_TRANSITION_CUSTOM_MAX_MILLIS,
-            mapHomeSettingsFromPreferences(highPrefs).videoSharedTransitionCustomDurationMillis
-        )
     }
 
     @Test
@@ -454,14 +419,14 @@ class HomeSettingsMappingPolicyTest {
     }
 
     @Test
-    fun legacyAndroidNativeTopTabLiquidGlassKey_mapsToGlobalOptIn() {
+    fun legacyAndroidNativeTopTabLiquidGlassKey_doesNotAutoEnableRetiredFlag() {
         val prefs = mutablePreferencesOf(
             booleanPreferencesKey("android_native_top_tab_liquid_glass_enabled") to true
         )
 
         val result = mapHomeSettingsFromPreferences(prefs)
 
-        assertTrue(result.androidNativeLiquidGlassEnabled)
+        assertFalse(result.androidNativeLiquidGlassEnabled)
     }
 
     @Test
@@ -520,6 +485,7 @@ class HomeSettingsMappingPolicyTest {
             resolveStoredLiquidGlassProgress(null, null, null, null),
             result.liquidGlassProgress
         )
+        assertEquals(0.5064f, result.liquidGlassProgress, 0.0001f)
     }
 
     @Test
@@ -559,7 +525,7 @@ class HomeSettingsMappingPolicyTest {
         )
 
         assertEquals(HomeDurationStyle.OVERLAY_TEXT_ONLY, explicit.homeDurationStyle)
-        assertEquals(HomeFeedCardStyle.BILIPAI, explicit.homeFeedCardStyle)
+        assertEquals(HomeFeedCardStyle.DEFAULT, explicit.homeFeedCardStyle)
     }
 
     @Test

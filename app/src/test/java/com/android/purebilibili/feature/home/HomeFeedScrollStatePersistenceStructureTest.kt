@@ -12,7 +12,7 @@ class HomeFeedScrollStatePersistenceStructureTest {
         val source = loadSource("app/src/main/java/com/android/purebilibili/feature/home/HomeScreen.kt")
         val scrollStateSource = source
             .substringAfter("// [新增] 监听全局回顶事件")
-            .substringBefore("val homeTopTabSettings")
+            .substringBefore("val windowSizeClass")
         val scrollCollectorSource = source
             .substringAfter("LaunchedEffect(scrollChannel)")
             .substringBefore("TrackJankStateFlag(")
@@ -92,7 +92,7 @@ class HomeFeedScrollStatePersistenceStructureTest {
             .substringAfter("HomeHeader(")
             .substringBefore("AnimatedVisibility(")
 
-        assertTrue(source.contains("val uiSkinState = LocalUiSkinState.current"))
+        assertTrue(source.contains("val uiSkinState by rememberUiSkinState(context)"))
         assertTrue(source.contains("val homeUiSkinDecoration = rememberHomeUiSkinDecoration(uiSkinState)"))
         assertTrue(headerCallSource.contains("uiSkinDecoration = homeUiSkinDecoration"))
         assertFalse(source.contains("import com.android.purebilibili.feature.home.components.HomeSkinAtmosphere"))
@@ -105,10 +105,10 @@ class HomeFeedScrollStatePersistenceStructureTest {
         val pageSource = loadSource("app/src/main/java/com/android/purebilibili/feature/home/HomeCategoryPage.kt")
         val pageCallSource = screenSource
             .substringAfter("HomeCategoryPageContent(")
-            .substringBefore("firstGridItemModifier = Modifier")
+            .substringBefore("firstGridItemModifier =")
         val pageFunctionSource = pageSource
             .substringAfter("internal fun HomeCategoryPageContent(")
-            .substringBefore("@Composable\nprivate fun PopularSubCategorySegmentedControl")
+            .substringBefore("@Composable\ninternal fun PopularSubCategorySegmentedControl")
         assertFalse(pageCallSource.contains("uiSkinDecoration = homeUiSkinDecoration"))
         assertFalse(pageFunctionSource.contains("uiSkinDecoration: HomeUiSkinDecoration? = null"))
         assertFalse(pageSource.contains("resolveHomeFeedSkinAtmosphereImagePath"))
@@ -135,10 +135,11 @@ class HomeFeedScrollStatePersistenceStructureTest {
     fun `home feed samples scroll state without observing every scroll transition`() {
         val source = loadSource("app/src/main/java/com/android/purebilibili/feature/home/HomeScreen.kt")
         val scrollSamplingSource = source
-            .substringAfter("val isFeedScrollInProgress by remember(activeGridState)")
+            .substringAfter("val isFeedScrollInProgress by remember(")
             .substringBefore("val homeInteractionMotionBudget")
 
-        assertTrue(scrollSamplingSource.contains("derivedStateOf { activeGridState?.isScrollInProgress == true }"))
+        assertTrue(scrollSamplingSource.contains("derivedStateOf {"))
+        assertTrue(scrollSamplingSource.contains("activeGridState?.isScrollInProgress == true"))
         assertTrue(scrollSamplingSource.contains("globalFeedScrollInProgress.value = isFeedScrollInProgress"))
         assertFalse(scrollSamplingSource.contains("snapshotFlow"))
     }
@@ -161,16 +162,17 @@ class HomeFeedScrollStatePersistenceStructureTest {
     @Test
     fun `category initial load uses coordinated request ownership`() {
         val source = loadSource("app/src/main/java/com/android/purebilibili/feature/home/HomeViewModel.kt")
-        val initialLoadSource = source
+        val startCategoryLoadSource = source
             .substringAfter("private fun startCategoryLoad(")
-            .substringBefore("private suspend fun fetchDataWithStartupRecovery")
+            .substringBefore("private fun launchFeedRequest(")
         val requestSource = source
             .substringAfter("private fun launchFeedRequest(")
-            .substringBefore("fun refresh(")
+            .substringBefore("internal fun clearPendingForegroundAutoRefresh(")
 
         assertTrue(source.contains("private val feedRequests = HomeFeedRequestCoordinator()"))
-        assertTrue(initialLoadSource.contains("HomeFeedRequestKind.INITIAL"))
-        assertTrue(initialLoadSource.contains("startupRecovery"))
+        assertTrue(startCategoryLoadSource.contains("HomeFeedRequestKind.INITIAL"))
+        assertTrue(startCategoryLoadSource.contains("fetchData("))
+        assertTrue(requestSource.contains("feedRequests.start("))
         assertTrue(requestSource.contains("catch (error: CancellationException)"))
         assertTrue(requestSource.contains("copy(isLoading = false)"))
         assertTrue(requestSource.contains("throw error"))
@@ -181,7 +183,7 @@ class HomeFeedScrollStatePersistenceStructureTest {
         val source = loadSource("app/src/main/java/com/android/purebilibili/feature/home/HomeViewModel.kt")
         val followFeedSource = source
             .substringAfter("private suspend fun fetchFollowFeed")
-            .substringBefore("private fun videoItemKey")
+            .substringBefore("private suspend fun fetchUserInfo")
 
         assertTrue(followFeedSource.contains("followFeedSource.load("))
         assertFalse(followFeedSource.contains("resetPagination"))
@@ -192,7 +194,7 @@ class HomeFeedScrollStatePersistenceStructureTest {
         val source = loadSource("app/src/main/java/com/android/purebilibili/feature/home/HomeViewModel.kt")
         val followFeedSource = source
             .substringAfter("private suspend fun fetchFollowFeed")
-            .substringBefore("private fun videoItemKey")
+            .substringBefore("private suspend fun fetchUserInfo")
 
         assertTrue(followFeedSource.contains("val followType = \"video\""))
         assertTrue(followFeedSource.contains("type = followType"))
@@ -206,7 +208,7 @@ class HomeFeedScrollStatePersistenceStructureTest {
             .substringBefore("val currentCategoryState")
         val followFeedSource = source
             .substringAfter("private suspend fun fetchFollowFeed")
-            .substringBefore("private fun videoItemKey")
+            .substringBefore("private suspend fun fetchUserInfo")
         val baselineSource = loadSource("app/src/main/java/com/android/purebilibili/feature/home/HomeFollowFeedSource.kt")
 
         assertTrue(fetchDataSource.contains("val result = fetchFollowFeed("))

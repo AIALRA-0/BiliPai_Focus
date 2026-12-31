@@ -23,7 +23,8 @@ internal class LoudnessNormalizationAudioProcessor(
     private val targetRms: Float = 0.10f,
     /** 增益上下限，避免对极小声片段过度放大或对高响度内容过度衰减。 */
     private val minGain: Float = 0.4f,
-    private val maxGain: Float = 2.4f
+    private val maxGain: Float = 2.4f,
+    private val enabled: () -> Boolean = { true },
 ) : AudioProcessor {
 
     private var inputAudioFormat: AudioFormat =
@@ -54,6 +55,12 @@ internal class LoudnessNormalizationAudioProcessor(
         if (!inputBuffer.hasRemaining()) return
         val remaining = inputBuffer.remaining()
         ensureBufferCapacity(remaining)
+        if (!enabled()) {
+            gain = 1f
+            buffer.put(inputBuffer)
+            buffer.flip()
+            return
+        }
         val rms = estimateRms(inputBuffer)
         if (rms > 1e-4f) {
             val desired = (targetRms / rms).coerceIn(minGain, maxGain)
@@ -80,7 +87,11 @@ internal class LoudnessNormalizationAudioProcessor(
     override fun reset() {
         flush()
         configured = false
-        gain = 1f
+        // 同一播放器开关视频轨（如听视频返回横屏）触发重配时保留当前收敛增益，
+        // 避免高响度内容瞬间跳回 1.0 倍增益引起声音突增；关闭功能时归 1。
+        if (!enabled()) {
+            gain = 1f
+        }
     }
 
     private fun ensureBufferCapacity(size: Int) {
@@ -115,11 +126,12 @@ internal class LoudnessNormalizationAudioProcessor(
     }
 
     private fun applyGain(source: ByteBuffer, size: Int) {
+        val position = source.position()
         when (inputAudioFormat.encoding) {
             C.ENCODING_PCM_FLOAT -> {
                 val count = size / 4
                 repeat(count) { index ->
-                    val sample = source.getFloat(index * 4)
+                    val sample = source.getFloat(position + index * 4)
                     val scaled = applyLimiter(sample * gain)
                     buffer.putFloat(scaled)
                 }
@@ -127,7 +139,7 @@ internal class LoudnessNormalizationAudioProcessor(
             else -> {
                 val count = size / 2
                 repeat(count) { index ->
-                    val sample = source.getShort(index * 2).toInt()
+                    val sample = source.getShort(position + index * 2).toInt()
                     val scaled = (sample * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                     buffer.putShort(scaled.toShort())
                 }

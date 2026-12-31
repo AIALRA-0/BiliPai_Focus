@@ -2,7 +2,8 @@ package com.android.purebilibili.danmaku.engine
 
 import android.os.Trace
 import com.bytedance.danmaku.render.engine.render.sortOnlyIfOutOfOrder
-import com.bytedance.danmaku.render.engine.DanmakuView
+import com.bytedance.danmaku.render.engine.DanmakuRenderHost
+import com.bytedance.danmaku.render.engine.control.DanmakuConfig
 import com.bytedance.danmaku.render.engine.data.DanmakuData
 import com.bytedance.danmaku.render.engine.render.draw.bitmap.BitmapData
 import com.bytedance.danmaku.render.engine.render.draw.mask.MaskData
@@ -14,9 +15,9 @@ import com.bytedance.danmaku.render.engine.utils.LAYER_TYPE_TOP_CENTER
 import java.util.function.LongSupplier
 
 internal class ByteDanceDanmakuEngine(
-    private val view: DanmakuView
+    private val host: DanmakuRenderHost
 ) : DanmakuEngine {
-    private val controller = view.controller
+    private val controller = host.controller
     private val visibility = DanmakuVisibility()
     @Volatile
     private var closed = false
@@ -45,6 +46,9 @@ internal class ByteDanceDanmakuEngine(
             residentItemCount = currentItems.size
         )
 
+    override val activeRenderItemCount: Int
+        get() = if (closed) 0 else controller.activeRenderItemCount
+
     init {
         controller.addRenderLayer(ReverseScrollLayer())
     }
@@ -55,7 +59,8 @@ internal class ByteDanceDanmakuEngine(
         if (closed) return
         if (configApplied && currentConfig == config) return
         val remeasureText = !configApplied || currentConfig.textSizePx != config.textSizePx ||
-            currentConfig.typeface != config.typeface
+            currentConfig.typeface != config.typeface ||
+            currentConfig.textColorOverride != config.textColorOverride
         configApplied = true
         currentConfig = config
         val pinnedLineCount = if (config.lineCount <= 4) 0 else (config.lineCount / 2).coerceAtLeast(1)
@@ -66,6 +71,9 @@ internal class ByteDanceDanmakuEngine(
             if (text.typeface != config.typeface) text.typeface = config.typeface
             if (text.strokeWidth != config.strokeWidthPx) text.strokeWidth = config.strokeWidthPx
             if (text.strokeColor != config.strokeColor) text.strokeColor = config.strokeColor
+            if (text.adaptiveStrokeColor != config.adaptiveStrokeColor) {
+                text.adaptiveStrokeColor = config.adaptiveStrokeColor
+            }
             if (scroll.moveTime != config.scrollDurationMs) scroll.moveTime = config.scrollDurationMs
             if (scroll.lineHeight != config.lineHeightPx) scroll.lineHeight = config.lineHeightPx
             if (scroll.lineMargin != config.lineMarginPx) scroll.lineMargin = config.lineMarginPx
@@ -90,20 +98,43 @@ internal class ByteDanceDanmakuEngine(
             if (bottom.showTimeMin != config.pinnedDurationMs) bottom.showTimeMin = config.pinnedDurationMs
             if (bottom.showTimeMax != config.pinnedDurationMs) bottom.showTimeMax = config.pinnedDurationMs
             if (mask.enable != config.maskEnabled) mask.enable = config.maskEnabled
+            val mappedMaskScaleMode = when (config.maskScaleMode) {
+                DanmakuMaskScaleMode.FIT_CENTER -> DanmakuConfig.MaskScaleMode.FIT_CENTER
+                DanmakuMaskScaleMode.CENTER_CROP -> DanmakuConfig.MaskScaleMode.CENTER_CROP
+                DanmakuMaskScaleMode.FILL -> DanmakuConfig.MaskScaleMode.FILL
+            }
+            if (mask.scaleMode != mappedMaskScaleMode) mask.scaleMode = mappedMaskScaleMode
         }
         if (remeasureText) controller.remeasureData { data ->
             when (data) {
                 is EngineTextData -> {
                     val item = data.sourceItem
-                    data.textSize = item.textSize ?: (config.textSizePx * item.textSizeScale)
+                    val overrideColor = config.textColorOverride
+                    data.textSize = item.textSize ?: item.textSizeScale
+                        .takeUnless { it == 1f }
+                        ?.let { scale -> config.textSizePx * scale }
+                    data.textColor = if (overrideColor != 0) overrideColor else item.textColor
+                    data.isVipGradualColor = overrideColor == 0 && item.isVipGradualColor
+                    data.vipGradualColors = if (overrideColor == 0) item.vipGradualColors else null
                     data.textStrokeWidth = item.textStrokeWidth
                 }
                 is EngineBitmapData -> {
+                    data.bitmap = data.sourceItem.bitmap
                     data.width = data.sourceItem.bitmapWidth
                     data.height = data.sourceItem.bitmapHeight
                 }
             }
         }
+    }
+
+    override fun setBrightnessFactor(factor: Float) {
+        if (closed) return
+        controller.config.common.brightnessFactor = factor
+    }
+
+    override fun setTargetFrameRateHz(fps: Float) {
+        if (closed) return
+        host.setTargetFrameRateHz(fps)
     }
 
     override fun setHiddenDanmaku(ids: Set<Long>, texts: Set<String>) {
@@ -126,6 +157,15 @@ internal class ByteDanceDanmakuEngine(
         currentSegmentIndices = window.segmentIndices
         replaceWindowCount++
         traceDanmakuEngineSection(TRACE_SET_DATA) {
+            // DataManager.setData replaces the source timeline, but the render layers also
+            // retain active/pre-draw DrawItems and their measured text caches. Clear those
+            // objects first, otherwise every six-minute window leaves the previous window
+            // reachable until its old timestamps expire. Long videos then grow resident
+            // memory and make synchronous touch hit testing increasingly expensive.
+            controller.clear()
+            // A full window replacement is infrequent and can release the pooled DrawItems
+            // from a very dense previous window instead of retaining that peak forever.
+            controller.trimCachePool()
             controller.setData(buildEngineTimeline(), this.currentPositionMs)
         }
     }
@@ -249,6 +289,9 @@ internal class ByteDanceDanmakuEngine(
         clearClickSelection()
         if (closed) return
         controller.stop()
+        currentItems.clear()
+        currentSegmentIndices = emptyList()
+        currentMaskFrames.clear()
         currentWindowItems = null
         playbackState = DanmakuPlaybackState.STOPPED
         currentPositionMs = 0L
@@ -262,6 +305,21 @@ internal class ByteDanceDanmakuEngine(
 
     override fun invalidate() {
         if (!closed) controller.invalidateView()
+    }
+
+    override fun updateBitmapItems(replacements: Map<DanmakuItem, DanmakuItem>) {
+        if (closed || replacements.isEmpty()) return
+        controller.remeasureData { data ->
+            if (data is EngineBitmapData) {
+                val updated = replacements[data.sourceItem] ?: return@remeasureData
+                data.sourceItem.bitmap = updated.bitmap
+                data.sourceItem.bitmapWidth = updated.bitmapWidth
+                data.sourceItem.bitmapHeight = updated.bitmapHeight
+                data.bitmap = updated.bitmap
+                data.width = updated.bitmapWidth
+                data.height = updated.bitmapHeight
+            }
+        }
     }
 
     private var clickSelection: DanmakuClickCapture? = null
@@ -322,12 +380,14 @@ internal class ByteDanceDanmakuEngine(
             }
         } else {
             EngineTextData(item, visibility).apply {
+                val overrideColor = currentConfig.textColorOverride
                 text = item.text
                 textSize = item.textSize ?: item.textSizeScale
                     .takeUnless { it == 1f }
                     ?.let { scale -> currentConfig.textSizePx * scale }
-                textColor = item.textColor
-                isVipGradualColor = item.isVipGradualColor
+                textColor = if (overrideColor != 0) overrideColor else item.textColor
+                isVipGradualColor = overrideColor == 0 && item.isVipGradualColor
+                vipGradualColors = if (overrideColor == 0) item.vipGradualColors else null
                 isUpOwner = upOwnerUserHash != null && item.userHash == upOwnerUserHash
                 typeface = item.typeface
                 textStrokeWidth = item.textStrokeWidth
@@ -354,6 +414,7 @@ internal class ByteDanceDanmakuEngine(
         start = frame.startTimeMs
         end = frame.endTimeMs
         path = frame.path
+        visibilityPicture = frame.visibilityPicture
         pathWidth = frame.sourceWidth
         pathHeight = frame.sourceHeight
     }

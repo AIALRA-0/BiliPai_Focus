@@ -1,13 +1,13 @@
 package com.android.purebilibili.feature.video.ui.overlay
 
-import com.android.purebilibili.core.util.rememberHapticFeedback
-import com.android.purebilibili.core.util.HapticType
+import com.android.purebilibili.core.util.toUserFriendlyMessage
 
-import android.widget.Toast
+import com.android.purebilibili.core.util.HapticType
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.purebilibili.core.store.SettingsManager
+import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.core.store.player.PiliPlayerMenuStore
 import com.android.purebilibili.data.model.response.UgcSeason
 import com.android.purebilibili.data.repository.ActionRepository
@@ -17,6 +17,8 @@ import com.android.purebilibili.feature.video.ui.components.resolveCollectionSub
 import com.android.purebilibili.feature.video.ui.components.resolveCurrentUgcEpisodeAid
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import com.android.purebilibili.R
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 data class PiliCollectionMenuSession(
     val isSubscribed: Boolean?,
@@ -32,16 +34,22 @@ fun rememberPiliCollectionMenuSession(
 ): PiliCollectionMenuSession {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val subscriptionHaptic = rememberHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.VIDEO_ACTIONS)
+    val subscriptionHaptic = com.android.purebilibili.core.util.rememberVisibleHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.VIDEO_ACTIONS)
     val seasonId = remember(ugcSeason) { ugcSeason?.let(::resolveCollectionSubscriptionId) ?: 0L }
     val orderSeasonId = if (isParts) 0L else seasonId
-    val aid = remember(ugcSeason, bvid, cid) {
-        resolveCurrentUgcEpisodeAid(ugcSeason?.sections?.flatMap { it.episodes }.orEmpty(), bvid, cid)
-    }
-    val cachedSubscribed by remember(context, seasonId) { SettingsManager.isCollectionSubscribed(context, seasonId) }
-        .collectAsStateWithLifecycle(initialValue = false)
-    var remoteSubscribed by remember(seasonId, bvid, cid) { mutableStateOf<Boolean?>(null) }
-    var updating by remember(seasonId) { mutableStateOf(false) }
+    val canLoadSubscription = loadSubscription && seasonId > 0 && bvid.isNotBlank()
+    val aid = if (canLoadSubscription) {
+        remember(ugcSeason, bvid, cid) {
+            resolveCurrentUgcEpisodeAid(ugcSeason?.sections?.flatMap { it.episodes }.orEmpty(), bvid, cid)
+        }
+    } else 0L
+    val accountIdentity by TokenManager.accountIdentity.collectAsStateWithLifecycle()
+    val cachedSubscribed = if (canLoadSubscription) {
+        remember(context, seasonId, accountIdentity) { SettingsManager.isCollectionSubscribed(context, seasonId) }
+            .collectAsStateWithLifecycle(initialValue = false).value
+    } else false
+    var remoteSubscribed by remember(seasonId, bvid, cid, accountIdentity) { mutableStateOf<Boolean?>(null) }
+    var updating by remember(seasonId, accountIdentity) { mutableStateOf(false) }
     val storedReversed by remember(context, orderSeasonId, bvid) {
         if (orderSeasonId > 0) SettingsManager.getCollectionSortMode(context, orderSeasonId).map { it == CollectionSortMode.DESCENDING }
         else PiliPlayerMenuStore.reversedPages(context, bvid)
@@ -50,28 +58,40 @@ fun rememberPiliCollectionMenuSession(
     val reversed = localReversed ?: storedReversed
     SideEffect { PiliPlaybackOrder.setReversed(orderSeasonId, bvid, reversed) }
     LaunchedEffect(storedReversed) { localReversed = null }
-    LaunchedEffect(seasonId, bvid, aid, loadSubscription) {
-        if (loadSubscription && seasonId > 0 && bvid.isNotBlank()) {
+    LaunchedEffect(seasonId, bvid, aid, canLoadSubscription, accountIdentity) {
+        if (canLoadSubscription) {
+            val identity = TokenManager.accountIdentity.value
             ActionRepository.checkCollectionSubscriptionStatus(bvid = bvid, aid = aid).onSuccess {
-                remoteSubscribed = it
-                SettingsManager.setCollectionSubscription(context, seasonId, it)
+                if (identity == TokenManager.accountIdentity.value) {
+                    remoteSubscribed = it
+                    SettingsManager.setCollectionSubscription(context, seasonId, it)
+                }
             }
         }
     }
     return PiliCollectionMenuSession(
         isSubscribed = if (seasonId > 0) remoteSubscribed ?: cachedSubscribed.takeIf { it } else null,
-        onSubscriptionChange = if (loadSubscription && seasonId > 0 && !updating) ({ target ->
+        onSubscriptionChange = if (canLoadSubscription && !updating) ({ target ->
+            val identity = TokenManager.accountIdentity.value
             scope.launch {
                 updating = true
                 try {
                     ActionRepository.setCollectionSubscription(seasonId = seasonId, subscribe = target)
                         .onSuccess {
+                            if (identity != TokenManager.accountIdentity.value) return@onSuccess
                             if (it != (remoteSubscribed ?: cachedSubscribed)) subscriptionHaptic(HapticType.LIGHT)
                             remoteSubscribed = it
                             SettingsManager.setCollectionSubscription(context, seasonId, it)
-                            Toast.makeText(context, if (it) "已订阅合集" else "已取消订阅合集", Toast.LENGTH_SHORT).show()
-                        }.onFailure { Toast.makeText(context, it.message ?: "合集订阅操作失败", Toast.LENGTH_LONG).show() }
-                } finally { updating = false }
+                            AppStatusPillBus.showOrToast(context, context.getString(if (it) R.string.w9v_collection_subscribed else R.string.w9v_collection_unsubscribed))
+                        }.onFailure {
+                            if (identity != TokenManager.accountIdentity.value) return@onFailure
+                            AppStatusPillBus.showOrToast(context, it.toUserFriendlyMessage(context.getString(R.string.w9v_collection_sub_failed)))
+                        }
+                } finally {
+                    if (identity == TokenManager.accountIdentity.value) {
+                        updating = false
+                    }
+                }
             }
         }) else null,
         isReversed = reversed,

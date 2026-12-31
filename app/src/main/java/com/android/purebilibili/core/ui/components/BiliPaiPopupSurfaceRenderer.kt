@@ -1,5 +1,6 @@
 package com.android.purebilibili.core.ui.components
 
+import com.android.purebilibili.core.ui.liquidglass.primitives.withGlassCorners
 import com.android.purebilibili.core.ui.components.AppSurface
 import androidx.compose.runtime.Composable
 import androidx.compose.foundation.border
@@ -48,21 +49,34 @@ object BiliPaiPopupSurfaceRenderer : AppPopupSurfaceRenderer {
                     dark, androidx.compose.material3.MaterialTheme.colorScheme)
             else -> glassBase.copy(alpha = if (lowBudget) 0.96f else if (dark) 0.63f else 0.70f)
         }
+        val contour = shape.withGlassCorners(glass)
         val glassModifier = if (glass) feedback.border(0.7.dp,
-            (if (dark) Color.White else Color.Black).copy(alpha = if (dark) 0.14f else 0.1f), shape) else Modifier
+            (if (dark) Color.White else Color.Black).copy(alpha = if (dark) 0.14f else 0.1f), contour) else Modifier
         // 玻璃底色叠任意背景时次要文字按最差背景校正对比，仅玻璃路径生效。
         val contentSlot: @Composable () -> Unit = if (glass) {
             { com.android.purebilibili.core.ui.ProvideAppGlassPopupContentColors(surfaceColor) { content() } }
         } else {
             content
         }
+        // 面板内嵌的菜单宿主采样不到本表面及其窗口模糊，以表面色的不透明版本作为采样底。
+        val backdropBase = if (type != AppPopupSurfaceType.MENU &&
+            surfaceColor != Color.Unspecified && surfaceColor.alpha > 0f
+        ) {
+            surfaceColor.copy(alpha = 1f)
+        } else {
+            com.android.purebilibili.core.ui.LocalAppPopupBackdropBase.current
+        }
         AppSurface(
             modifier = modifier.then(glassModifier),
-            shape = shape,
+            shape = contour,
             color = surfaceColor,
             contentColor = contentColor,
             tonalElevation = tonalElevation,
-            content = contentSlot,
-        )
+        ) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.android.purebilibili.core.ui.LocalAppPopupBackdropBase provides backdropBase,
+                content = contentSlot,
+            )
+        }
     }
 }

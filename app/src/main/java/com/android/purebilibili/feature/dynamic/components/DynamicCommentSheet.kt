@@ -1,9 +1,15 @@
 // 文件路径: feature/dynamic/components/DynamicCommentSheet.kt
 package com.android.purebilibili.feature.dynamic.components
 
+import com.android.purebilibili.feature.comment.rememberDynamicCommentLikeAction
+import com.android.purebilibili.app.StatusBarScrollableContent
+import com.android.purebilibili.feature.video.ui.components.commentThreadNavigationBlur
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppText
+import com.android.purebilibili.core.ui.components.AsyncListMotionPhase
+import com.android.purebilibili.core.ui.components.asyncListItemMotion
+import com.android.purebilibili.core.ui.components.rememberAsyncListMotionPhase
 import com.android.purebilibili.core.ui.components.AppHorizontalDivider
 
 import com.android.purebilibili.core.ui.AppSpacingTokens
@@ -16,18 +22,15 @@ import com.android.purebilibili.core.ui.AdaptivePullToRefreshBox
 import com.android.purebilibili.core.ui.skeleton.CommentListItemSkeleton
 
 import android.content.Context
-import android.os.Build
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import com.android.purebilibili.core.ui.transition.resolvePredictiveBackBlurFrame
-import com.android.purebilibili.core.ui.transition.BlurRenderEffectCache
 import com.android.purebilibili.feature.video.ui.components.resolveCommentThreadCoveredBlurProgress
 import com.android.purebilibili.feature.video.ui.components.resolveCommentThreadPredictiveBackOffsetY
 import com.android.purebilibili.feature.video.ui.components.rememberCommentThreadDrag
 import androidx.compose.foundation.background
 import com.android.purebilibili.core.ui.components.appActionClickable
 import androidx.compose.foundation.layout.*
+import com.android.purebilibili.core.ui.appScrollDrivenBottomHairline
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
@@ -48,7 +51,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalInspectionMode
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.android.purebilibili.data.model.response.DynamicItem
@@ -64,8 +66,12 @@ import com.android.purebilibili.feature.dynamic.resolveDynamicCommentSkeletonSlo
 import com.android.purebilibili.feature.dynamic.DYNAMIC_COMMENT_SKELETON_MIN_SLOTS
 import com.android.purebilibili.feature.dynamic.DynamicCommentSheetHostContent
 import com.android.purebilibili.feature.video.ui.components.rememberCommentAvatarPushEnabled
+import com.android.purebilibili.feature.video.ui.components.CommentFraudFeedbackHost
 import com.android.purebilibili.feature.video.ui.components.ReplyItemView
+import com.android.purebilibili.feature.video.ui.components.ReplyMenuCallbacks
 import com.android.purebilibili.feature.video.ui.components.SubReplyDetailContent
+import com.android.purebilibili.feature.video.ui.components.replyMenuCallbacks
+import com.android.purebilibili.feature.video.ui.components.resolveReplyMenuBindings
 import com.android.purebilibili.feature.video.ui.components.resolveVideoCommentPredictiveBackProgress
 import com.android.purebilibili.feature.video.ui.components.resolveVideoCommentPredictiveBackTarget
 import com.android.purebilibili.feature.video.ui.components.VideoCommentPredictiveBackTarget
@@ -77,18 +83,26 @@ import androidx.navigationevent.NavigationEventTransitionState
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import com.android.purebilibili.core.ui.AdaptiveLoadingIndicator
 import com.android.purebilibili.core.ui.rememberAppClearIcon
 import com.android.purebilibili.core.ui.rememberAppCommentIcon
 import com.android.purebilibili.core.store.TokenManager
-import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.ui.AppModalBottomSheet
 import top.yukonga.miuix.kmp.blur.Backdrop as MiuixBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import com.android.purebilibili.core.ui.CommentWindowNavigation
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+import com.android.purebilibili.core.ui.AppStatusPillBus
+
+internal fun shouldShowDynamicCommentOverlayWindow(
+    selectedDynamicId: String?,
+    navEntryContentVisible: Boolean,
+): Boolean = !selectedDynamicId.isNullOrBlank() && navEntryContentVisible
 
 @Composable
 fun DynamicCommentOverlayHost(
@@ -97,8 +111,26 @@ fun DynamicCommentOverlayHost(
     secondaryItems: List<DynamicItem> = emptyList(),
     toastContext: Context,
     onUserClick: (Long) -> Unit,
+    onUrlClick: (String) -> Unit,
+    onCoveredBlurProgressChange: ((Float) -> Unit)? = null,
 ) {
+    val likeComment = rememberDynamicCommentLikeAction(viewModel::likeComment)
     val selectedDynamicId by viewModel.selectedDynamicId.collectAsStateWithLifecycle()
+    val navEntryContentVisible = top.yukonga.miuix.kmp.nav.core.LocalNavEntryContentVisible.current
+    val overlayVisible = shouldShowDynamicCommentOverlayWindow(selectedDynamicId, navEntryContentVisible)
+    val coveredBlurProgress by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (overlayVisible) 1f else 0f,
+        animationSpec = tween(200),
+        label = "dynamic_comment_overlay_blur",
+    )
+    SideEffect {
+        onCoveredBlurProgressChange?.invoke(coveredBlurProgress)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            onCoveredBlurProgressChange?.invoke(0f)
+        }
+    }
     // 评论区一次性读取单一状态，避免 5 个独立 flow 分别发射造成中间帧。
     val commentUiState by viewModel.commentUiState.collectAsStateWithLifecycle()
     val comments = commentUiState.comments
@@ -114,11 +146,11 @@ fun DynamicCommentOverlayHost(
     LaunchedEffect(commentsRefreshError, inspectionMode) {
         commentsRefreshError?.let { message ->
             if (!inspectionMode) {
-                android.widget.Toast.makeText(toastContext, message, android.widget.Toast.LENGTH_SHORT).show()
+                AppStatusPillBus.showOrToast(toastContext, message)
             }
         }
     }
-    if (!selectedDynamicId.isNullOrBlank()) {
+    if (overlayVisible) {
         val dynamicId = requireNotNull(selectedDynamicId)
         val dynamicItem = remember(dynamicId, primaryItems, secondaryItems) {
             primaryItems.find { it.id_str == dynamicId }
@@ -131,6 +163,26 @@ fun DynamicCommentOverlayHost(
                 fallbackCount = fallbackCount
             )
         }
+        val notifyToast: (String) -> Unit = remember(toastContext, inspectionMode) {
+            { message ->
+                if (!inspectionMode) {
+                    AppStatusPillBus.showOrToast(toastContext, message)
+                }
+            }
+        }
+        CommentFraudFeedbackHost(
+            fraudEvents = viewModel.commentFraudEvent,
+            onDeleteShadowBanned = { rpid ->
+                viewModel.deleteDynamicComment(rpid) { _, message -> notifyToast(message) }
+            },
+        )
+        CompositionLocalProvider(
+            com.android.purebilibili.feature.share.LocalReplyShareContext provides
+                com.android.purebilibili.feature.share.dynamicReplyShareContext(
+                    dynamicId = dynamicId,
+                    item = dynamicItem,
+                ),
+        ) {
         DynamicCommentSheet(
             comments = comments,
             totalCount = totalCount,
@@ -141,70 +193,77 @@ fun DynamicCommentOverlayHost(
             isLoadingMore = commentsLoadingMore,
             hasMore = commentUiState.hasMore,
             nextPage = commentUiState.nextPage,
+            pinnedReplyIds = commentUiState.pinnedReplyIds,
+            menuCallbacks = viewModel.replyMenuCallbacks(notifyToast),
             onDismiss = { viewModel.closeCommentSheet() },
             onRefresh = viewModel::refreshComments,
             onSortModeChange = { viewModel.setDynamicCommentSortMode(it) },
             onOpenComposer = viewModel::openCommentComposer,
             onViewReplies = viewModel::openSubReply,
             onReply = { reply -> viewModel.startCommentReply(reply) },
-            onLike = { reply -> viewModel.likeComment(reply.rpid) },
+            onLike = { reply -> likeComment(reply.rpid) },
             onHate = { reply ->
                 viewModel.hateComment(reply.rpid) { _, message ->
-                    if (!inspectionMode) android.widget.Toast.makeText(toastContext, message, android.widget.Toast.LENGTH_SHORT).show()
+                    if (!inspectionMode) AppStatusPillBus.showOrToast(toastContext, message)
                 }
             },
             dynamicAuthorMid = dynamicItem?.modules?.module_author?.mid ?: 0L,
             currentUserMid = TokenManager.midCache,
             onDelete = { reply ->
                 viewModel.deleteDynamicComment(reply.rpid) { _, message ->
-                    if (!inspectionMode) android.widget.Toast.makeText(toastContext, message, android.widget.Toast.LENGTH_SHORT).show()
+                    if (!inspectionMode) AppStatusPillBus.showOrToast(toastContext, message)
                 }
             },
             onToggleTop = { reply ->
                 viewModel.toggleDynamicCommentTop(reply) { _, message ->
-                    if (!inspectionMode) android.widget.Toast.makeText(toastContext, message, android.widget.Toast.LENGTH_SHORT).show()
+                    if (!inspectionMode) AppStatusPillBus.showOrToast(toastContext, message)
                 }
             },
             onReport = { reply, reason ->
                 viewModel.reportDynamicComment(reply.rpid, reason) { _, message ->
-                    if (!inspectionMode) android.widget.Toast.makeText(toastContext, message, android.widget.Toast.LENGTH_SHORT).show()
+                    if (!inspectionMode) AppStatusPillBus.showOrToast(toastContext, message)
                 }
             },
             onLoadMore = { viewModel.loadMoreComments() },
-            onUserClick = onUserClick,
+            onUserClick = { mid ->
+                viewModel.closeCommentSheet()
+                onUserClick(mid)
+            },
+            onUrlClick = onUrlClick,
             subReplyState = subReplyState,
             onCloseSubReply = { viewModel.closeSubReply() },
             onLoadMoreSubReplies = { viewModel.loadMoreSubReplies() },
             onRefreshSubReplies = { viewModel.refreshSubReplies() },
             onSubReplySortModeChange = { viewModel.setSubReplySortMode(it) },
-            onThreadCommentLike = { rpid -> viewModel.likeComment(rpid) },
+            onThreadCommentLike = likeComment,
             onThreadCommentHate = { rpid ->
                 viewModel.hateComment(rpid) { _, message ->
-                    if (!inspectionMode) android.widget.Toast.makeText(toastContext, message, android.widget.Toast.LENGTH_SHORT).show()
+                    if (!inspectionMode) AppStatusPillBus.showOrToast(toastContext, message)
                 }
             },
             onThreadCommentDelete = { rpid ->
                 viewModel.deleteDynamicComment(rpid) { _, message ->
                     if (!inspectionMode) {
-                        android.widget.Toast.makeText(toastContext, message, android.widget.Toast.LENGTH_SHORT).show()
+                        AppStatusPillBus.showOrToast(toastContext, message)
                     }
                 }
             },
             onThreadCommentReport = { rpid, reason ->
                 viewModel.reportDynamicComment(rpid, reason) { _, message ->
                     if (!inspectionMode) {
-                        android.widget.Toast.makeText(toastContext, message, android.widget.Toast.LENGTH_SHORT).show()
+                        AppStatusPillBus.showOrToast(toastContext, message)
                     }
                 }
             },
         )
+        }
         DynamicCommentInputHost(
             draftKeyPrefix = "dynamic-sheet:$dynamicId",
             viewModel = viewModel,
         ) { message, images, onResult ->
             viewModel.postComment(dynamicId, message, images) { success, msg ->
                 if (!inspectionMode) {
-                    android.widget.Toast.makeText(toastContext, msg, android.widget.Toast.LENGTH_SHORT).show()
+                    AppStatusPillBus.showOrToast(toastContext, msg)
                 }
                 onResult(success)
             }
@@ -240,6 +299,7 @@ fun DynamicCommentSheet(
     onReport: (ReplyItem, Int) -> Unit = { _, _ -> },
     onLoadMore: () -> Unit = {},
     onUserClick: (Long) -> Unit,
+    onUrlClick: (String) -> Unit,
     subReplyState: SubReplyUiState = SubReplyUiState(),
     onCloseSubReply: () -> Unit = {},
     onLoadMoreSubReplies: () -> Unit = {},
@@ -251,14 +311,9 @@ fun DynamicCommentSheet(
     onThreadCommentReport: (Long, Int) -> Unit = { _, _ -> },
     hasMore: Boolean = false,
     nextPage: Int = 1,
+    pinnedReplyIds: Set<Long> = emptySet(),
+    menuCallbacks: ReplyMenuCallbacks? = null,
 ) {
-    val context = LocalContext.current
-    val collapsedSubReplyPreviewLimit by SettingsManager
-        .getCommentCollapsedReplyPreviewLimit(context)
-        .collectAsStateWithLifecycle(
-            initialValue = SettingsManager.DEFAULT_COMMENT_COLLAPSED_REPLY_PREVIEW_LIMIT,
-        )
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val listState = rememberLazyListState()
     val avatarPushEnabled = rememberCommentAvatarPushEnabled()
     // 骨架槽位数按可视高度估算：铺满首屏，数据到达时列表不会被撑长或缩短。
@@ -275,6 +330,7 @@ fun DynamicCommentSheet(
     var previewInitialIndex by remember { mutableIntStateOf(0) }
     var previewSourceRect by remember { mutableStateOf<ImagePreviewSourceAnchor?>(null) }
     var previewTextContent by remember { mutableStateOf<ImagePreviewTextContent?>(null) }
+    val previewPageMotion = remember { ImagePreviewPageMotion() }
     val sortModes = remember { listOf(CommentSortMode.HOT, CommentSortMode.NEWEST) }
     val sortModeLabels = remember(sortModes) { sortModes.map { it.label } }
 
@@ -284,6 +340,8 @@ fun DynamicCommentSheet(
             initialIndex = previewInitialIndex,
             sourceRect = previewSourceRect?.rect,
             sourceRects = previewSourceRect?.galleryRects.orEmpty(),
+            sourceKey = previewSourceRect?.sourceKey,
+            sourcePageMotion = previewPageMotion,
             sourceCornerRadiusDp = previewSourceRect?.cornerRadiusDp
                 ?: AppShapes.containerCornerDp(ContainerLevel.Field).value,
             textContent = previewTextContent,
@@ -322,37 +380,47 @@ fun DynamicCommentSheet(
 
     AppModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         dismissOnBackPress = false,
         dragHandle = null,
         // 内容自己绘制底部安全区，避免弹层默认底色在评论页下方露出一条异色带。
         // 同时覆盖 MD3/Miuix，玻璃开关不改变安全区归属。
         windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top),
-        sheetSurfaceModifier = Modifier
+        sheetSurfaceModifier = previewPageMotion.backdropModifier
             .background(AppSurfaceTokens.surfaceContainer())
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
     ) {
         CommentWindowNavigation {
+            StatusBarScrollableContent(
+                listState,
+                enabled = hostContent != DynamicCommentSheetHostContent.THREAD_DETAIL && !showImagePreview,
+                overlay = true,
+            )
             val commentBackState = rememberNavigationEventState(NavigationEventInfo.None)
             val threadSheetMotion = com.android.purebilibili.core.ui.rememberAppBottomSheetMotion()
             var threadBackCompleted by remember { mutableStateOf(false) }
-            val rawThreadBackProgress = resolveVideoCommentPredictiveBackProgress(
-                inProgress = commentBackState.transitionState is NavigationEventTransitionState.InProgress &&
-                    hostContent == DynamicCommentSheetHostContent.THREAD_DETAIL,
-                progress = (commentBackState.transitionState as? NavigationEventTransitionState.InProgress)
-                    ?.latestEvent
-                    ?.progress
-                    ?: 0f,
+            val latestPredictiveBackEnabled = rememberUpdatedState(
+                com.android.purebilibili.core.ui.LocalPredictiveBackGestureEnabled.current
             )
-            val threadBackProgress by androidx.compose.animation.core.animateFloatAsState(
-                targetValue = rawThreadBackProgress,
-                animationSpec = if (commentBackState.transitionState is NavigationEventTransitionState.InProgress) {
-                    androidx.compose.animation.core.snap()
-                } else {
-                    tween(180)
-                },
-                label = "comment_thread_predictive_back",
-            )
+            val latestHostContent = rememberUpdatedState(hostContent)
+            val threadBackProgress = remember(commentBackState) {
+                androidx.compose.animation.core.Animatable(0f)
+            }
+            LaunchedEffect(commentBackState) {
+                snapshotFlow { commentBackState.transitionState }.collectLatest { state ->
+                    val transition = state as? NavigationEventTransitionState.InProgress
+                    val target = resolveVideoCommentPredictiveBackProgress(
+                        inProgress = latestPredictiveBackEnabled.value &&
+                            transition != null &&
+                            latestHostContent.value == DynamicCommentSheetHostContent.THREAD_DETAIL,
+                        progress = transition?.latestEvent?.progress ?: 0f,
+                    )
+                    if (transition != null) {
+                        threadBackProgress.snapTo(target)
+                    } else if (threadBackProgress.value != target) {
+                        threadBackProgress.animateTo(target, tween(180))
+                    }
+                }
+            }
             LaunchedEffect(subReplyState.visible) {
                 if (subReplyState.visible) threadBackCompleted = false
             }
@@ -368,7 +436,7 @@ fun DynamicCommentSheet(
                     ) {
                         VideoCommentPredictiveBackTarget.CLOSE_CONVERSATION -> onCloseSubReply()
                         VideoCommentPredictiveBackTarget.CLOSE_THREAD -> {
-                            threadBackCompleted = rawThreadBackProgress > 0f
+                            threadBackCompleted = threadBackProgress.value > 0f
                             onCloseSubReply()
                         }
                         VideoCommentPredictiveBackTarget.DISMISS_SHEET -> onDismiss()
@@ -380,7 +448,8 @@ fun DynamicCommentSheet(
                 rootReplyId = subReplyState.threadRootId.takeIf { it > 0L },
                 onDismiss = onCloseSubReply,
             )
-            val commentChromeBackdrop = rememberLayerBackdrop()
+            val commentChromeBackdropSource = com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource()
+            val commentChromeBackdrop = commentChromeBackdropSource.backdrop
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -389,42 +458,30 @@ fun DynamicCommentSheet(
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .layerBackdrop(commentChromeBackdrop)
+                        .then(commentChromeBackdropSource.modifier)
                         .background(AppSurfaceTokens.background())
                 )
                 Column(modifier = Modifier.fillMaxSize()) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                val coveredBlurProgress = if (
-                    hostContent == DynamicCommentSheetHostContent.THREAD_DETAIL
-                ) {
-                    resolveCommentThreadCoveredBlurProgress(maxOf(threadBackProgress, threadDrag.revealProgress))
-                } else {
-                    0f
-                }
-                val coveredBlurEffectCache = remember { BlurRenderEffectCache() }
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer {
-                            renderEffect = null
-                            if (coveredBlurProgress > 0f &&
-                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-                            ) {
-                                val blurFrame = resolvePredictiveBackBlurFrame(
-                                    progress = coveredBlurProgress,
-                                )
-                                renderEffect = if (blurFrame.blurRadiusPx > 0.5f) {
-                                    coveredBlurEffectCache.resolve(blurFrame.blurRadiusPx)
-                                } else {
-                                    null
-                                }
-                            }
+                        .commentThreadNavigationBlur {
+                            if (hostContent == DynamicCommentSheetHostContent.THREAD_DETAIL) {
+                                resolveCommentThreadCoveredBlurProgress(maxOf(threadBackProgress.value, threadDrag.revealProgress))
+                            } else 0f
                         },
                 ) {
-                // 标题、数量和排序保持在同一视觉层级，关闭按钮保留 48dp 触控区。
+                // 标题、数量和排序保持在同一视觉层级，关闭按钮保留 48dp 触控区；滚动离开顶部后浮现 1px 发丝分界线。
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .appScrollDrivenBottomHairline(
+                            scrollOffsetPxProvider = {
+                                if (listState.firstVisibleItemIndex > 0) 100f
+                                else listState.firstVisibleItemScrollOffset.toFloat()
+                            },
+                        )
                         .padding(
                             start = AppSpacingTokens.Large,
                             top = AppSpacingTokens.Small,
@@ -435,7 +492,7 @@ fun DynamicCommentSheet(
                 ) {
                     Column {
                         AppText(
-                            text = "评论",
+                            text = stringResource(R.string.w11_comments),
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -460,7 +517,7 @@ fun DynamicCommentSheet(
                     ) {
                         AppIcon(
                             rememberAppClearIcon(),
-                            contentDescription = "关闭",
+                            contentDescription = stringResource(R.string.w11_close),
                             modifier = Modifier.size(AppSpacingTokens.Large + AppSpacingTokens.ExtraSmall)
                         )
                     }
@@ -477,6 +534,11 @@ fun DynamicCommentSheet(
                         onRefresh = onRefresh,
                         modifier = Modifier.fillMaxSize(),
                     ) {
+                        val listMotionPhase = rememberAsyncListMotionPhase(
+                            scopeKey = Unit,
+                            showSkeleton = isLoading && comments.isEmpty(),
+                            contentAvailable = comments.isNotEmpty(),
+                        )
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
@@ -490,6 +552,7 @@ fun DynamicCommentSheet(
                                 isLoading && comments.isEmpty() -> dynamicCommentSkeletonItems(
                                     slotCount = commentSkeletonSlotCount,
                                     keyPrefix = "dynamic_comment_skeleton_",
+                                    motionPhase = listMotionPhase,
                                 )
 
                                 comments.isEmpty() -> item(
@@ -526,7 +589,7 @@ fun DynamicCommentSheet(
                                             )
                                             Spacer(modifier = Modifier.height(AppSpacingTokens.ExtraSmall))
                                             AppText(
-                                                text = "来聊聊你对这条动态的看法",
+                                                text = stringResource(R.string.w11_dynamic_comment_empty_prompt),
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 color = AppSurfaceTokens.onSurfaceVariantActions(),
                                             )
@@ -543,12 +606,22 @@ fun DynamicCommentSheet(
                                         val actionCapabilities = resolveDynamicCommentActionCapabilities(
                                             reply, dynamicAuthorMid, currentUserMid,
                                         )
+                                        val resolvedBindings = menuCallbacks?.let { callbacks ->
+                                            resolveReplyMenuBindings(
+                                                item = reply,
+                                                currentMid = currentUserMid ?: 0L,
+                                                upMid = dynamicAuthorMid,
+                                                pinnedReplyIds = pinnedReplyIds,
+                                                callbacks = callbacks,
+                                            )
+                                        }
                                         ReplyItemView(
-                                            collapsedSubReplyPreviewLimit = collapsedSubReplyPreviewLimit,
-                                            modifier = dynamicCommentItemModifier(),
+                                            modifier = dynamicCommentItemModifier(listMotionPhase),
                                             avatarListState = listState.takeIf { avatarPushEnabled },
                                             item = reply,
+                                            animateSupplementedSubReplies = true,
                                             upMid = dynamicAuthorMid,
+                                            isPinned = resolvedBindings?.isPinned ?: (reply.rpid in pinnedReplyIds),
                                             onClick = { onViewReplies(reply, 0L) },
                                             onSubClick = onViewReplies,
                                             onReplyClick = { onReply(reply) },
@@ -557,9 +630,11 @@ fun DynamicCommentSheet(
                                             onHateClick = { onHate(reply) },
                                             isHated = reply.action == 2,
                                             onDeleteClick = if (actionCapabilities.canDelete) ({ onDelete(reply) }) else null,
-                                            onReportClick = { reason -> onReport(reply, reason) },
-                                            canToggleTop = actionCapabilities.canToggleTop,
-                                            onToggleTopClick = { onToggleTop(reply) },
+                                            onCheckFraudClick = resolvedBindings?.onCheckFraudClick,
+                                            onReportClick = resolvedBindings?.onReportClick ?: { reason -> onReport(reply, reason) },
+                                            canToggleTop = resolvedBindings?.canToggleTop ?: actionCapabilities.canToggleTop,
+                                            onToggleTopClick = resolvedBindings?.onToggleTopClick ?: { onToggleTop(reply) },
+                                            onUrlClick = onUrlClick,
                                             onAvatarClick = { mid -> mid.toLongOrNull()?.let(onUserClick) },
                                             onImagePreview = { images, index, rect, textContent ->
                                                 previewImages = images
@@ -601,13 +676,15 @@ fun DynamicCommentSheet(
                                 .then(threadDrag.containerModifier)
                                 .graphicsLayer {
                                     translationY = threadDrag.offsetPx.value + resolveCommentThreadPredictiveBackOffsetY(
-                                        progress = threadBackProgress,
+                                        progress = threadBackProgress.value,
                                         heightPx = size.height,
                                     )
                                 }
                                 .background(AppSurfaceTokens.background()),
                         ) {
                             SubReplyDetailContent(
+                                statusBarScrollEnabled = hostContent == DynamicCommentSheetHostContent.THREAD_DETAIL &&
+                                    !showImagePreview,
                                 headerDragModifier = threadDrag.headerModifier,
                                 rootReply = rootReply,
                                 upMid = dynamicAuthorMid,
@@ -633,12 +710,16 @@ fun DynamicCommentSheet(
                                     showImagePreview = true
                                 },
                                 onReplyClick = { reply -> onReply(reply) },
+                                onUrlClick = onUrlClick,
                                 dissolvingIds = subReplyState.dissolvingIds,
                                 currentMid = currentUserMid ?: 0L,
                                 onDeleteComment = onThreadCommentDelete,
                                 onCommentLike = onThreadCommentLike,
                                 onCommentHate = onThreadCommentHate,
                                 onReportComment = onThreadCommentReport,
+                                onToggleTopComment = onToggleTop,
+                                pinnedReplyIds = pinnedReplyIds,
+                                menuCallbacks = menuCallbacks,
                                 likedComments = likedThreadComments,
                                 hatedComments = hatedThreadComments,
                                 onAvatarClick = { mid -> mid.toLongOrNull()?.let(onUserClick) },
@@ -763,7 +844,7 @@ fun DynamicInlineCommentHeader(
             )
             if (onShowReactions != null) {
                 AppText(
-                    text = "赞和转发 ›",
+                    text = stringResource(R.string.w11_likes_and_reposts_chevron),
                     style = MaterialTheme.typography.labelMedium,
                     color = AppContentColors.accent(),
                     modifier = Modifier
@@ -790,28 +871,13 @@ fun DynamicInlineCommentHeader(
 /** 真实评论项的复用类型；临时骨架使用独立类型。 */
 internal const val DYNAMIC_COMMENT_ITEM_CONTENT_TYPE = "dynamic_comment_item"
 
-private const val DYNAMIC_COMMENT_FADE_IN_MILLIS = 220
-private const val DYNAMIC_COMMENT_FADE_OUT_MILLIS = 160
-private const val DYNAMIC_COMMENT_PLACEMENT_DAMPING = 0.9f
-private const val DYNAMIC_COMMENT_PLACEMENT_STIFFNESS = 220f
-
 /**
- * 真实评论使用淡入、淡出和位移动画；临时骨架不参与离场动画。
+ * 评论沿用共享异步列表阶段：首屏直接显示，后续新增/排序才做位移。
  */
 @Composable
-internal fun LazyItemScope.dynamicCommentItemModifier(): Modifier =
-    if (LocalAppThemeConfig.current.uiEntranceAnimationEnabled) {
-        Modifier.animateItem(
-            fadeInSpec = tween(durationMillis = DYNAMIC_COMMENT_FADE_IN_MILLIS),
-            placementSpec = spring(
-                dampingRatio = DYNAMIC_COMMENT_PLACEMENT_DAMPING,
-                stiffness = DYNAMIC_COMMENT_PLACEMENT_STIFFNESS,
-            ),
-            fadeOutSpec = tween(durationMillis = DYNAMIC_COMMENT_FADE_OUT_MILLIS),
-        )
-    } else {
-        Modifier
-    }
+internal fun LazyItemScope.dynamicCommentItemModifier(
+    phase: AsyncListMotionPhase = AsyncListMotionPhase.SubsequentContent,
+): Modifier = asyncListItemMotion(phase)
 
 /**
  * 骨架「稳定槽位」：拆成多个独立 lazy item，而不是以前那种「1 个 item 里塞 N 行」。
@@ -821,6 +887,7 @@ internal fun LazyItemScope.dynamicCommentItemModifier(): Modifier =
 internal fun LazyListScope.dynamicCommentSkeletonItems(
     slotCount: Int,
     keyPrefix: String,
+    motionPhase: AsyncListMotionPhase = AsyncListMotionPhase.Skeleton,
 ) {
     val slots = List(slotCount.coerceAtLeast(1)) { it }
     items(
@@ -829,8 +896,7 @@ internal fun LazyListScope.dynamicCommentSkeletonItems(
         contentType = { "dynamic_comment_skeleton" },
     ) { slotIndex ->
         CommentListItemSkeleton(
-            // 不给临时骨架保留离场图层；真实评论仍保留原有进场和位移动画。
-            modifier = Modifier,
+            modifier = asyncListItemMotion(motionPhase),
             slotIndex = slotIndex,
         )
     }
@@ -838,7 +904,6 @@ internal fun LazyListScope.dynamicCommentSkeletonItems(
 
 fun LazyListScope.dynamicInlineCommentItems(
     comments: List<ReplyItem>,
-    collapsedSubReplyPreviewLimit: Int,
     isLoading: Boolean,
     isLoadingMore: Boolean,
     onViewReplies: (ReplyItem, Long) -> Unit,
@@ -855,6 +920,9 @@ fun LazyListScope.dynamicInlineCommentItems(
     onImagePreview: (List<String>, Int, ImagePreviewSourceAnchor?, ImagePreviewTextContent?) -> Unit,
     avatarListState: LazyListState? = null,
     skeletonSlotCount: Int = DYNAMIC_COMMENT_SKELETON_MIN_SLOTS,
+    pinnedReplyIds: Set<Long> = emptySet(),
+    menuCallbacks: ReplyMenuCallbacks? = null,
+    commentsSupported: Boolean = true,
 ) {
     when {
         isLoading && comments.isEmpty() -> dynamicCommentSkeletonItems(
@@ -870,7 +938,11 @@ fun LazyListScope.dynamicInlineCommentItems(
                 contentAlignment = Alignment.Center,
             ) {
                 AppText(
-                    resolveDynamicCommentEmptyLabel(),
+                    if (commentsSupported) {
+                        resolveDynamicCommentEmptyLabel()
+                    } else {
+                        stringResource(R.string.w11_dynamic_comments_unsupported)
+                    },
                     color = AppContentColors.secondaryText()
                 )
             }
@@ -884,12 +956,22 @@ fun LazyListScope.dynamicInlineCommentItems(
             val actionCapabilities = resolveDynamicCommentActionCapabilities(
                 reply, dynamicAuthorMid, currentUserMid,
             )
+            val resolvedBindings = menuCallbacks?.let { callbacks ->
+                resolveReplyMenuBindings(
+                    item = reply,
+                    currentMid = currentUserMid ?: 0L,
+                    upMid = dynamicAuthorMid,
+                    pinnedReplyIds = pinnedReplyIds,
+                    callbacks = callbacks,
+                )
+            }
             ReplyItemView(
-                collapsedSubReplyPreviewLimit = collapsedSubReplyPreviewLimit,
                 modifier = dynamicCommentItemModifier(),
                 avatarListState = avatarListState,
                 item = reply,
+                animateSupplementedSubReplies = true,
                 upMid = dynamicAuthorMid,
+                isPinned = resolvedBindings?.isPinned ?: (reply.rpid in pinnedReplyIds),
                 onClick = { onViewReplies(reply, 0L) },
                 onSubClick = onViewReplies,
                 onReplyClick = { onReply(reply) },
@@ -898,9 +980,10 @@ fun LazyListScope.dynamicInlineCommentItems(
                 onHateClick = { onHate(reply) },
                 isHated = reply.action == 2,
                 onDeleteClick = if (actionCapabilities.canDelete) ({ onDelete(reply) }) else null,
-                onReportClick = { reason -> onReport(reply, reason) },
-                canToggleTop = actionCapabilities.canToggleTop,
-                onToggleTopClick = { onToggleTop(reply) },
+                onCheckFraudClick = resolvedBindings?.onCheckFraudClick,
+                onReportClick = resolvedBindings?.onReportClick ?: { reason -> onReport(reply, reason) },
+                canToggleTop = resolvedBindings?.canToggleTop ?: actionCapabilities.canToggleTop,
+                onToggleTopClick = resolvedBindings?.onToggleTopClick ?: { onToggleTop(reply) },
                 onUrlClick = onUrlClick,
                 onAvatarClick = { mid -> mid.toLongOrNull()?.let(onUserClick) },
                 onImagePreview = onImagePreview,

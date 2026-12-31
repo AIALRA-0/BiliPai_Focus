@@ -1,8 +1,8 @@
 package com.android.purebilibili.feature.video.ui.components
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -18,7 +18,7 @@ import com.android.purebilibili.data.repository.SharedContentRepository
 /** 展示层只按当前条目补全状态；失败保留已有标签，不给整个合集推断权限。 */
 @Composable
 internal fun CollectionAccessBadge(episode: UgcEpisode, modifier: Modifier = Modifier, knownDetail: ViewInfo? = null) {
-    val account by TokenManager.accountIdentity.collectAsState()
+    val account by TokenManager.accountIdentity.collectAsStateWithLifecycle()
     val cached = SharedContentRepository.cachedDetailInfo(episode.bvid, episode.aid)
     val seed = resolveCollectionEpisodeAccessLabel(episode, knownDetail)
         ?: resolveCollectionEpisodeAccessLabel(episode, cached)

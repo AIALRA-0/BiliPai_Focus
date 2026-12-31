@@ -1,6 +1,14 @@
 package com.android.purebilibili.navigation
 
-import com.android.purebilibili.core.ui.transition.VideoSharedTransitionProfile
+import com.android.purebilibili.navigation3.BiliPaiNavCardSourceDirection
+import com.android.purebilibili.navigation3.BiliPaiNavKey
+import com.android.purebilibili.navigation3.BiliPaiNavMotionMode
+import com.android.purebilibili.navigation3.BiliPaiNavRouteTransition
+import com.android.purebilibili.navigation3.BiliPaiNavSourceMetadata
+import com.android.purebilibili.navigation3.isCardReturnTargetNavKey
+import com.android.purebilibili.navigation3.resolveBiliPaiBackGestureDecision
+import com.android.purebilibili.navigation3.resolveBiliPaiNavDisplayPopRouteTransition
+import com.android.purebilibili.navigation3.resolveBiliPaiNavMotionDecision
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -8,912 +16,177 @@ import kotlin.test.assertTrue
 
 class AppNavigationTransitionPolicyTest {
 
-    private fun modeFlags(mode: BackRouteMotionMode): Pair<Boolean, Boolean> {
-        val predictiveBackAnimationEnabled = mode == BackRouteMotionMode.PREDICTIVE_STABLE
-        val cardTransitionEnabled = mode != BackRouteMotionMode.CARD_DISABLED
-        return predictiveBackAnimationEnabled to cardTransitionEnabled
+    @Test
+    fun cardReturnTargetsKeepTheirNavigation3Destinations() {
+        val cardTargets = listOf(
+            BiliPaiNavKey.MainHost,
+            BiliPaiNavKey.Home,
+            BiliPaiNavKey.History,
+            BiliPaiNavKey.Favorite,
+            BiliPaiNavKey.WatchLater,
+            BiliPaiNavKey.Search(),
+            BiliPaiNavKey.Dynamic,
+            BiliPaiNavKey.DynamicDetail("dynamic-1"),
+            BiliPaiNavKey.Partition,
+            BiliPaiNavKey.Space(mid = 42L),
+            BiliPaiNavKey.SeasonSeriesDetail(type = "series", id = 1L, mid = 2L),
+            BiliPaiNavKey.Category(tid = 1),
+        )
+
+        cardTargets.forEach { target ->
+            assertTrue(isCardReturnTargetNavKey(target), "card target=$target")
+        }
+        assertFalse(isCardReturnTargetNavKey(BiliPaiNavKey.Settings))
+        assertFalse(isCardReturnTargetNavKey(BiliPaiNavKey.VideoDetail("BV1")))
     }
 
     @Test
-    fun tabletBackToHomeFromVideo_usesSeamlessTransition() {
-        assertTrue(
-            shouldUseTabletSeamlessBackTransition(
-                isTabletLayout = true,
-                cardTransitionEnabled = true,
-                fromRoute = VideoRoute.route,
-                toRoute = ScreenRoutes.Home.route
-            )
-        )
-    }
+    fun videoReturnToKnownCardSourceLeavesRouteLayerToSharedBounds() {
+        val from = BiliPaiNavKey.VideoDetail(bvid = "BV1", sourceRoute = "home?category=1")
+        val targets = listOf(BiliPaiNavKey.Home, BiliPaiNavKey.History)
 
-    @Test
-    fun tabletBackToHistoryFromVideo_usesSeamlessTransition() {
-        assertTrue(
-            shouldUseTabletSeamlessBackTransition(
-                isTabletLayout = true,
-                cardTransitionEnabled = true,
-                fromRoute = VideoRoute.route,
-                toRoute = ScreenRoutes.History.route
+        targets.forEach { target ->
+            assertEquals(
+                BiliPaiNavRouteTransition.NO_OP_SHARED_ELEMENT,
+                resolveBiliPaiNavDisplayPopRouteTransition(
+                    cardTransitionEnabled = true,
+                    sourceMetadata = BiliPaiNavSourceMetadata(),
+                    fromKey = from,
+                    toKey = target,
+                ),
+                "target=$target",
             )
-        )
-    }
-
-    @Test
-    fun phoneBackToHomeFromVideo_keepsDefaultTransition() {
-        assertFalse(
-            shouldUseTabletSeamlessBackTransition(
-                isTabletLayout = false,
-                cardTransitionEnabled = true,
-                fromRoute = VideoRoute.route,
-                toRoute = ScreenRoutes.Home.route
-            )
-        )
-    }
-
-    @Test
-    fun tabletBackToHomeWithoutCardTransition_keepsDefaultTransition() {
-        assertFalse(
-            shouldUseTabletSeamlessBackTransition(
-                isTabletLayout = true,
-                cardTransitionEnabled = false,
-                fromRoute = VideoRoute.route,
-                toRoute = ScreenRoutes.Home.route
-            )
-        )
-    }
-
-    @Test
-    fun tabletBackToHomeFromNonVideoRoute_keepsDefaultTransition() {
-        assertFalse(
-            shouldUseTabletSeamlessBackTransition(
-                isTabletLayout = true,
-                cardTransitionEnabled = true,
-                fromRoute = ScreenRoutes.Search.route,
-                toRoute = ScreenRoutes.Home.route
-            )
-        )
-    }
-
-    @Test
-    fun leavingVideoToHome_shouldStopPlaybackEagerly() {
-        assertTrue(
-            shouldStopPlaybackEagerlyOnVideoRouteExit(
-                fromRoute = VideoRoute.route,
-                toRoute = ScreenRoutes.Home.route,
-                isVideoEntryRetained = false,
-            )
-        )
-    }
-
-    @Test
-    fun leavingVideoToAudioMode_shouldNotStopPlaybackEagerly() {
-        assertFalse(
-            shouldStopPlaybackEagerlyOnVideoRouteExit(
-                fromRoute = VideoRoute.route,
-                toRoute = ScreenRoutes.AudioMode.route,
-                isVideoEntryRetained = false,
-            )
-        )
-    }
-
-    @Test
-    fun switchingBetweenVideoRoutes_shouldNotStopPlaybackEagerly() {
-        assertFalse(
-            shouldStopPlaybackEagerlyOnVideoRouteExit(
-                fromRoute = VideoRoute.route,
-                toRoute = VideoRoute.route,
-                isVideoEntryRetained = false,
-            )
-        )
-    }
-
-    @Test
-    fun leavingVideoWithUnknownTargetRoute_shouldNotStopPlaybackEagerly() {
-        assertFalse(
-            shouldStopPlaybackEagerlyOnVideoRouteExit(
-                fromRoute = VideoRoute.route,
-                toRoute = null,
-                isVideoEntryRetained = false,
-            )
-        )
-    }
-
-    @Test
-    fun retainedVideoEntry_keepsPlaybackWhenNavigatingToHome() {
-        assertFalse(
-            shouldStopPlaybackEagerlyOnVideoRouteExit(
-                fromRoute = VideoRoute.route,
-                toRoute = ScreenRoutes.Home.route,
-                isVideoEntryRetained = true,
-            )
-        )
-    }
-
-    @Test
-    fun classicBackMotion_interceptsSystemBackWhenPreviousEntryExists() {
-        assertTrue(
-            shouldInterceptSystemBackForClassicMotion(
-                predictiveBackAnimationEnabled = false,
-                hasPreviousBackStackEntry = true
-            )
-        )
-        assertFalse(
-            shouldInterceptSystemBackForClassicMotion(
-                predictiveBackAnimationEnabled = true,
-                hasPreviousBackStackEntry = true
-            )
-        )
-        assertFalse(
-            shouldInterceptSystemBackForClassicMotion(
-                predictiveBackAnimationEnabled = false,
-                hasPreviousBackStackEntry = false
-            )
-        )
-    }
-
-    @Test
-    fun nonSharedReturnToHome_leftCard_slidesRightToLeft() {
-        assertEquals(
-            VideoPopExitDirection.LEFT,
-            resolveVideoPopExitDirection(
-                targetRoute = ScreenRoutes.Home.route,
-                isSingleColumnCard = false,
-                lastClickedCardCenterX = 0.2f
-            )
-        )
-    }
-
-    @Test
-    fun nonSharedReturnToHome_rightCard_slidesLeftToRight() {
-        assertEquals(
-            VideoPopExitDirection.RIGHT,
-            resolveVideoPopExitDirection(
-                targetRoute = ScreenRoutes.Home.route,
-                isSingleColumnCard = false,
-                lastClickedCardCenterX = 0.8f
-            )
-        )
-    }
-
-    @Test
-    fun nonSharedReturnToNonCardRoute_singleColumn_slidesDown() {
-        assertEquals(
-            VideoPopExitDirection.DOWN,
-            resolveVideoPopExitDirection(
-                targetRoute = ScreenRoutes.Settings.route,
-                isSingleColumnCard = true,
-                lastClickedCardCenterX = 0.2f
-            )
-        )
-    }
-
-    @Test
-    fun nonSharedReturnToCardList_singleColumn_keepsHorizontalDirectionLikeHome() {
-        assertEquals(
-            VideoPopExitDirection.LEFT,
-            resolveVideoPopExitDirection(
-                targetRoute = ScreenRoutes.History.route,
-                isSingleColumnCard = true,
-                lastClickedCardCenterX = 0.2f
-            )
-        )
-    }
-
-    @Test
-    fun cardReturnTargetPolicy_matchesExpectedRoutes() {
-        assertTrue(isVideoCardReturnTargetRoute(ScreenRoutes.Home.route))
-        assertTrue(isVideoCardReturnTargetRoute(ScreenRoutes.History.route))
-        assertTrue(isVideoCardReturnTargetRoute(ScreenRoutes.Favorite.route))
-        assertTrue(isVideoCardReturnTargetRoute(ScreenRoutes.WatchLater.route))
-        assertTrue(isVideoCardReturnTargetRoute(ScreenRoutes.Search.route))
-        assertTrue(isVideoCardReturnTargetRoute(ScreenRoutes.Dynamic.route))
-        assertTrue(isVideoCardReturnTargetRoute(ScreenRoutes.DynamicDetail.route))
-        assertTrue(isVideoCardReturnTargetRoute(ScreenRoutes.Partition.route))
-        assertTrue(isVideoCardReturnTargetRoute(ScreenRoutes.Space.route))
-        assertTrue(isVideoCardReturnTargetRoute(ScreenRoutes.SeasonSeriesDetail.route))
-        assertTrue(isVideoCardReturnTargetRoute(ScreenRoutes.Category.route))
-        assertFalse(isVideoCardReturnTargetRoute(ScreenRoutes.Settings.route))
-    }
-
-    @Test
-    fun videoToVideoRouteTransition_usesNoOpWhenCardTransitionEnabled() {
-        assertTrue(
-            shouldUseNoOpRouteTransitionBetweenVideoDetails(
-                cardTransitionEnabled = true,
-                fromRoute = VideoRoute.route,
-                toRoute = VideoRoute.route
-            )
-        )
-    }
-
-    @Test
-    fun videoToVideoRouteTransition_disabledWhenCardTransitionDisabledOrRouteMismatch() {
-        assertFalse(
-            shouldUseNoOpRouteTransitionBetweenVideoDetails(
-                cardTransitionEnabled = false,
-                fromRoute = VideoRoute.route,
-                toRoute = VideoRoute.route
-            )
-        )
-        assertFalse(
-            shouldUseNoOpRouteTransitionBetweenVideoDetails(
-                cardTransitionEnabled = true,
-                fromRoute = VideoRoute.route,
-                toRoute = ScreenRoutes.Home.route
-            )
-        )
-    }
-
-    @Test
-    fun videoPushEnterAction_videoToVideoRoute_usesNoOp() {
-        assertEquals(
-            VideoPushEnterAction.NO_OP,
-            resolveVideoPushEnterAction(
-                cardTransitionEnabled = true,
-                predictiveBackAnimationEnabled = false,
-                fromRoute = VideoRoute.route,
-                toRoute = VideoRoute.route,
-                sharedTransitionReady = true
-            )
-        )
-    }
-
-    @Test
-    fun videoPushEnterAction_classicBackWithSharedReady_usesHeroExpandFade() {
-        assertEquals(
-            VideoPushEnterAction.HERO_EXPAND_FADE,
-            resolveVideoPushEnterAction(
-                cardTransitionEnabled = true,
-                predictiveBackAnimationEnabled = false,
-                fromRoute = ScreenRoutes.Home.route,
-                toRoute = VideoRoute.route,
-                sharedTransitionReady = true
-            )
-        )
-    }
-
-    @Test
-    fun videoPushEnterAction_classicBackWithoutSharedReady_usesSoftFade() {
-        assertEquals(
-            VideoPushEnterAction.SOFT_FADE,
-            resolveVideoPushEnterAction(
-                cardTransitionEnabled = true,
-                predictiveBackAnimationEnabled = false,
-                fromRoute = ScreenRoutes.Home.route,
-                toRoute = VideoRoute.route,
-                sharedTransitionReady = false
-            )
-        )
-    }
-
-    @Test
-    fun videoPushEnterAction_predictiveBack_usesLeftSlide() {
-        assertEquals(
-            VideoPushEnterAction.LEFT_SLIDE,
-            resolveVideoPushEnterAction(
-                cardTransitionEnabled = true,
-                predictiveBackAnimationEnabled = true,
-                fromRoute = ScreenRoutes.Home.route,
-                toRoute = VideoRoute.route,
-                sharedTransitionReady = true
-            )
-        )
-    }
-
-    @Test
-    fun videoPushEnterAction_cardTransitionDisabled_usesLeftSlide() {
-        assertEquals(
-            VideoPushEnterAction.LEFT_SLIDE,
-            resolveVideoPushEnterAction(
-                cardTransitionEnabled = false,
-                predictiveBackAnimationEnabled = false,
-                fromRoute = ScreenRoutes.Home.route,
-                toRoute = VideoRoute.route,
-                sharedTransitionReady = false
-            )
-        )
-    }
-
-    @Test
-    fun disposingVideoDestination_whileStillInVideoRoute_shouldClearReturningState() {
-        assertTrue(
-            shouldClearReturningStateWhenDisposingVideoDestination(
-                stillInVideoRoute = true
-            )
-        )
-    }
-
-    @Test
-    fun disposingVideoDestination_toNonVideoRoute_shouldNotForceClearReturningState() {
-        assertFalse(
-            shouldClearReturningStateWhenDisposingVideoDestination(
-                stillInVideoRoute = false
-            )
-        )
-    }
-
-    @Test
-    fun quickReturn_nonHomeCardRoute_alignsWithHomePolicy_andDoesNotForceNoOp() {
-        assertFalse(
-            shouldUseNoOpQuickReturnForNonHomeCardRoute(
-                targetRoute = ScreenRoutes.History.route,
-                cardTransitionEnabled = true,
-                isQuickReturnFromDetail = true,
-                sharedTransitionReady = true,
-                profile = VideoSharedTransitionProfile.COVER_ONLY
-            )
-        )
-    }
-
-    @Test
-    fun quickReturn_homeRoute_doesNotForceNoOpViaNonHomePolicy() {
-        assertFalse(
-            shouldUseNoOpQuickReturnForNonHomeCardRoute(
-                targetRoute = ScreenRoutes.Home.route,
-                cardTransitionEnabled = true,
-                isQuickReturnFromDetail = true,
-                sharedTransitionReady = true,
-                profile = VideoSharedTransitionProfile.COVER_ONLY
-            )
-        )
-    }
-
-    @Test
-    fun quickReturn_coverOnlyProfile_usesNoOpWhenSharedTransitionReady() {
-        assertTrue(
-            shouldUseNoOpRouteTransitionOnQuickReturn(
-                cardTransitionEnabled = true,
-                isQuickReturnFromDetail = true,
-                sharedTransitionReady = true,
-                profile = VideoSharedTransitionProfile.COVER_ONLY
-            )
-        )
-    }
-
-    @Test
-    fun quickReturn_coverOnlyProfile_usesFallbackWhenSharedTransitionNotReady() {
-        assertFalse(
-            shouldUseNoOpRouteTransitionOnQuickReturn(
-                cardTransitionEnabled = true,
-                isQuickReturnFromDetail = true,
-                sharedTransitionReady = false,
-                profile = VideoSharedTransitionProfile.COVER_ONLY
-            )
-        )
-    }
-
-    @Test
-    fun quickReturn_coverAndMetadataProfile_allowsNoOpRouteTransition() {
-        assertTrue(
-            shouldUseNoOpRouteTransitionOnQuickReturn(
-                cardTransitionEnabled = true,
-                isQuickReturnFromDetail = true,
-                sharedTransitionReady = false,
-                profile = VideoSharedTransitionProfile.COVER_AND_METADATA
-            )
-        )
-    }
-
-    @Test
-    fun predictiveBack_enabled_withCardTransitionAndSharedReady_disablesOneTakeReturnForStability() {
-        assertFalse(
-            shouldPreferOneTakeVideoToHomeReturn(
-                predictiveBackAnimationEnabled = true,
-                cardTransitionEnabled = true,
-                sharedTransitionReady = true
-            )
-        )
-    }
-
-    @Test
-    fun predictiveBack_disabled_neverPrefersOneTakeReturn() {
-        assertFalse(
-            shouldPreferOneTakeVideoToHomeReturn(
-                predictiveBackAnimationEnabled = false,
-                cardTransitionEnabled = true,
-                sharedTransitionReady = true
-            )
-        )
-    }
-
-    @Test
-    fun resolveBackRouteMotionMode_cardDisabled_returnsCardDisabled() {
-        assertEquals(
-            BackRouteMotionMode.CARD_DISABLED,
-            resolveBackRouteMotionMode(
-                predictiveBackAnimationEnabled = false,
-                cardTransitionEnabled = false
-            )
-        )
-        assertEquals(
-            BackRouteMotionMode.CARD_DISABLED,
-            resolveBackRouteMotionMode(
-                predictiveBackAnimationEnabled = true,
-                cardTransitionEnabled = false
-            )
-        )
-    }
-
-    @Test
-    fun resolveBackRouteMotionMode_predictiveEnabledWithCard_returnsPredictiveStable() {
-        assertEquals(
-            BackRouteMotionMode.PREDICTIVE_STABLE,
-            resolveBackRouteMotionMode(
-                predictiveBackAnimationEnabled = true,
-                cardTransitionEnabled = true
-            )
-        )
-    }
-
-    @Test
-    fun resolveBackRouteMotionMode_predictiveDisabledWithCard_returnsClassicCard() {
-        assertEquals(
-            BackRouteMotionMode.CLASSIC_CARD,
-            resolveBackRouteMotionMode(
-                predictiveBackAnimationEnabled = false,
-                cardTransitionEnabled = true
-            )
-        )
-    }
-
-    @Test
-    fun predictiveBack_disabled_withCardTransition_usesClassicBackRouteMotion() {
-        assertTrue(
-            shouldUseClassicBackRouteMotion(
-                resolveBackRouteMotionMode(
-                    predictiveBackAnimationEnabled = false,
-                    cardTransitionEnabled = true
-                )
-            )
-        )
-        assertFalse(
-            shouldUseClassicBackRouteMotion(
-                resolveBackRouteMotionMode(
-                    predictiveBackAnimationEnabled = true,
-                    cardTransitionEnabled = true
-                )
-            )
-        )
-    }
-
-    @Test
-    fun predictiveBack_enabled_withCardTransition_usesPredictiveStableBackRouteMotion() {
-        assertTrue(
-            shouldUsePredictiveStableBackRouteMotion(
-                resolveBackRouteMotionMode(
-                    predictiveBackAnimationEnabled = true,
-                    cardTransitionEnabled = true
-                )
-            )
-        )
-    }
-
-    @Test
-    fun predictiveBack_disabled_orCardTransitionDisabled_doesNotUsePredictiveStableBackRouteMotion() {
-        assertFalse(
-            shouldUsePredictiveStableBackRouteMotion(
-                resolveBackRouteMotionMode(
-                    predictiveBackAnimationEnabled = false,
-                    cardTransitionEnabled = true
-                )
-            )
-        )
-        assertFalse(
-            shouldUsePredictiveStableBackRouteMotion(
-                resolveBackRouteMotionMode(
-                    predictiveBackAnimationEnabled = true,
-                    cardTransitionEnabled = false
-                )
-            )
-        )
-    }
-
-    @Test
-    fun predictiveBack_enabled_withCardTransition_usesLinkedSettingsBackMotion() {
-        assertTrue(
-            shouldUseLinkedSettingsBackMotion(
-                resolveBackRouteMotionMode(
-                    predictiveBackAnimationEnabled = true,
-                    cardTransitionEnabled = true
-                )
-            )
-        )
-    }
-
-    @Test
-    fun predictiveBack_disabled_forSettingsBackMotion_fallsBackToClassic() {
-        assertFalse(
-            shouldUseLinkedSettingsBackMotion(
-                resolveBackRouteMotionMode(
-                    predictiveBackAnimationEnabled = false,
-                    cardTransitionEnabled = true
-                )
-            )
-        )
-    }
-
-    @Test
-    fun cardTransition_disabled_forSettingsBackMotion_staysClassic() {
-        assertFalse(
-            shouldUseLinkedSettingsBackMotion(
-                resolveBackRouteMotionMode(
-                    predictiveBackAnimationEnabled = true,
-                    cardTransitionEnabled = false
-                )
-            )
-        )
-    }
-
-    @Test
-    fun returningFromDetailToHome_shouldNotDeferBottomBarReveal() {
-        assertFalse(
-            shouldDeferBottomBarRevealOnVideoReturn(
-                isReturningFromDetail = true,
-                currentRoute = ScreenRoutes.Home.route
-            )
-        )
-    }
-
-    @Test
-    fun notReturningFromDetail_shouldNotDeferBottomBarReveal() {
-        assertFalse(
-            shouldDeferBottomBarRevealOnVideoReturn(
-                isReturningFromDetail = false,
-                currentRoute = ScreenRoutes.Home.route
-            )
-        )
-    }
-
-    @Test
-    fun returningFromDetailOnNonHomeRoute_shouldNotDeferBottomBarReveal() {
-        assertFalse(
-            shouldDeferBottomBarRevealOnVideoReturn(
-                isReturningFromDetail = true,
-                currentRoute = ScreenRoutes.History.route
-            )
-        )
-    }
-
-    @Test
-    fun noOpSharedElement_enabled_whenAllConditionsMet() {
-        assertTrue(
-            shouldUseNoOpSharedElementRouteTransition(
-                cardTransitionEnabled = true,
-                sharedTransitionReady = true,
-                predictiveBackAnimationEnabled = false
-            )
-        )
-    }
-
-    @Test
-    fun noOpSharedElement_disabled_whenCardTransitionDisabled() {
-        assertFalse(
-            shouldUseNoOpSharedElementRouteTransition(
-                cardTransitionEnabled = false,
-                sharedTransitionReady = true,
-                predictiveBackAnimationEnabled = false
-            )
-        )
-    }
-
-    @Test
-    fun noOpSharedElement_disabled_whenSharedTransitionNotReady() {
-        assertFalse(
-            shouldUseNoOpSharedElementRouteTransition(
-                cardTransitionEnabled = true,
-                sharedTransitionReady = false,
-                predictiveBackAnimationEnabled = false
-            )
-        )
-    }
-
-    @Test
-    fun noOpSharedElement_disabled_whenPredictiveBackEnabled() {
-        assertFalse(
-            shouldUseNoOpSharedElementRouteTransition(
-                cardTransitionEnabled = true,
-                sharedTransitionReady = true,
-                predictiveBackAnimationEnabled = true
-            )
-        )
-    }
-
-    @Test
-    fun videoCardReturnEnterAction_nonVideoSource_returnsNull() {
-        assertEquals(
-            null,
-            resolveVideoCardReturnEnterAction(
-                fromRoute = ScreenRoutes.Search.route,
-                targetRoute = ScreenRoutes.Home.route,
-                cardTransitionEnabled = true,
-                predictiveBackAnimationEnabled = false,
-                isQuickReturnFromDetail = false,
-                sharedTransitionReady = false,
-                isTabletLayout = false,
-                allowNoOpSharedElement = false
-            )
-        )
-    }
-
-    @Test
-    fun videoCardReturnEnterAction_sharedElementReadyAndAllowed_returnsNoOp() {
-        assertEquals(
-            VideoCardReturnEnterAction.NO_OP,
-            resolveVideoCardReturnEnterAction(
-                fromRoute = VideoRoute.route,
-                targetRoute = ScreenRoutes.Home.route,
-                cardTransitionEnabled = true,
-                predictiveBackAnimationEnabled = false,
-                isQuickReturnFromDetail = false,
-                sharedTransitionReady = true,
-                isTabletLayout = false,
-                allowNoOpSharedElement = true
-            )
-        )
-    }
-
-    @Test
-    fun videoCardReturnEnterAction_classicBackMotion_returnsRightSlide() {
-        assertEquals(
-            VideoCardReturnEnterAction.RIGHT_SLIDE,
-            resolveVideoCardReturnEnterAction(
-                fromRoute = VideoRoute.route,
-                targetRoute = ScreenRoutes.History.route,
-                cardTransitionEnabled = true,
-                predictiveBackAnimationEnabled = false,
-                isQuickReturnFromDetail = false,
-                sharedTransitionReady = false,
-                isTabletLayout = false,
-                allowNoOpSharedElement = false
-            )
-        )
-    }
-
-    @Test
-    fun videoCardReturnEnterAction_tabletClassicBack_usesSeamlessFade() {
-        assertEquals(
-            VideoCardReturnEnterAction.SEAMLESS_FADE,
-            resolveVideoCardReturnEnterAction(
-                fromRoute = VideoRoute.route,
-                targetRoute = ScreenRoutes.Home.route,
-                cardTransitionEnabled = true,
-                predictiveBackAnimationEnabled = false,
-                isQuickReturnFromDetail = false,
-                sharedTransitionReady = false,
-                isTabletLayout = true,
-                allowNoOpSharedElement = false
-            )
-        )
-    }
-
-    @Test
-    fun videoCardReturnEnterAction_quickReturnCardTargetSharedReady_returnsNoOp() {
-        assertEquals(
-            VideoCardReturnEnterAction.NO_OP,
-            resolveVideoCardReturnEnterAction(
-                fromRoute = VideoRoute.route,
-                targetRoute = ScreenRoutes.Home.route,
-                cardTransitionEnabled = true,
-                predictiveBackAnimationEnabled = false,
-                isQuickReturnFromDetail = true,
-                sharedTransitionReady = true,
-                isTabletLayout = false,
-                allowNoOpSharedElement = false
-            )
-        )
-    }
-
-    @Test
-    fun videoCardReturnEnterAction_quickReturnCardTargetSharedNotReady_avoidsClassicRightSlide() {
-        val action = resolveVideoCardReturnEnterAction(
-            fromRoute = VideoRoute.route,
-            targetRoute = ScreenRoutes.Home.route,
-            cardTransitionEnabled = true,
-            predictiveBackAnimationEnabled = false,
-            isQuickReturnFromDetail = true,
-            sharedTransitionReady = false,
-            isTabletLayout = false,
-            allowNoOpSharedElement = false
-        )
-        assertTrue(
-            action == VideoCardReturnEnterAction.SOFT_FADE ||
-                action == VideoCardReturnEnterAction.NO_OP
-        )
-    }
-
-    @Test
-    fun videoCardReturnEnterAction_quickReturnWithoutSharedReady_keepsClassicRightSlide() {
-        assertEquals(
-            VideoCardReturnEnterAction.RIGHT_SLIDE,
-            resolveVideoCardReturnEnterAction(
-                fromRoute = VideoRoute.route,
-                targetRoute = ScreenRoutes.Settings.route,
-                cardTransitionEnabled = true,
-                predictiveBackAnimationEnabled = false,
-                isQuickReturnFromDetail = true,
-                sharedTransitionReady = false,
-                isTabletLayout = false,
-                allowNoOpSharedElement = false
-            )
-        )
-    }
-
-    @Test
-    fun videoCardReturnEnterAction_predictiveBackToCardTarget_usesNoOp() {
-        assertEquals(
-            VideoCardReturnEnterAction.NO_OP,
-            resolveVideoCardReturnEnterAction(
-                fromRoute = VideoRoute.route,
-                targetRoute = ScreenRoutes.Home.route,
-                cardTransitionEnabled = true,
-                predictiveBackAnimationEnabled = true,
-                isQuickReturnFromDetail = false,
-                sharedTransitionReady = true,
-                isTabletLayout = false,
-                allowNoOpSharedElement = false
-            )
-        )
-    }
-
-    @Test
-    fun videoCardReturnEnterAction_cardDisabled_respectsFallbackAction() {
-        assertEquals(
-            VideoCardReturnEnterAction.SOFT_FADE,
-            resolveVideoCardReturnEnterAction(
-                fromRoute = VideoRoute.route,
-                targetRoute = ScreenRoutes.Home.route,
-                cardTransitionEnabled = false,
-                predictiveBackAnimationEnabled = false,
-                isQuickReturnFromDetail = false,
-                sharedTransitionReady = false,
-                isTabletLayout = false,
-                allowNoOpSharedElement = false,
-                noCardTransitionAction = VideoCardReturnEnterAction.SOFT_FADE
-            )
-        )
-    }
-
-    @Test
-    fun videoPopExitAction_videoToVideo_returnsNoOp() {
-        assertEquals(
-            VideoPopExitAction.NO_OP,
-            resolveVideoPopExitAction(
-                cardTransitionEnabled = true,
-                predictiveBackAnimationEnabled = false,
-                isTabletLayout = false,
-                fromRoute = VideoRoute.route,
-                targetRoute = VideoRoute.route,
-                isQuickReturnFromDetail = false,
-                sharedTransitionReady = false,
-                isSingleColumnCard = false,
-                lastClickedCardCenterX = 0.6f
-            ).action
-        )
-    }
-
-    @Test
-    fun videoPopExitAction_predictiveBackToCardTarget_usesNoOp() {
-        assertEquals(
-            VideoPopExitAction.NO_OP,
-            resolveVideoPopExitAction(
-                cardTransitionEnabled = true,
-                predictiveBackAnimationEnabled = true,
-                isTabletLayout = false,
-                fromRoute = VideoRoute.route,
-                targetRoute = ScreenRoutes.Home.route,
-                isQuickReturnFromDetail = false,
-                sharedTransitionReady = true,
-                isSingleColumnCard = false,
-                lastClickedCardCenterX = 0.4f
-            ).action
-        )
-    }
-
-    @Test
-    fun videoPopExitAction_cardTarget_routeByMode_matrix() {
-        val expected = mapOf(
-            BackRouteMotionMode.CARD_DISABLED to VideoPopExitAction.DIRECTIONAL_SLIDE,
-            BackRouteMotionMode.CLASSIC_CARD to VideoPopExitAction.DIRECTIONAL_SLIDE,
-            BackRouteMotionMode.PREDICTIVE_STABLE to VideoPopExitAction.NO_OP
-        )
-
-        expected.forEach { (mode, expectedAction) ->
-            val (predictiveBackAnimationEnabled, cardTransitionEnabled) = modeFlags(mode)
-            val decision = resolveVideoPopExitAction(
-                cardTransitionEnabled = cardTransitionEnabled,
-                predictiveBackAnimationEnabled = predictiveBackAnimationEnabled,
-                isTabletLayout = false,
-                fromRoute = VideoRoute.route,
-                targetRoute = ScreenRoutes.Home.route,
-                isQuickReturnFromDetail = false,
-                sharedTransitionReady = false,
-                isSingleColumnCard = false,
-                lastClickedCardCenterX = 0.2f
-            )
-            assertEquals(expectedAction, decision.action, "mode=$mode")
-            if (expectedAction == VideoPopExitAction.DIRECTIONAL_SLIDE) {
-                assertEquals(VideoPopExitDirection.LEFT, decision.direction, "mode=$mode")
-            }
         }
     }
 
     @Test
-    fun videoPopExitAction_nonCardQuickReturn_routeByMode_matrix() {
-        val expected = mapOf(
-            BackRouteMotionMode.CARD_DISABLED to VideoPopExitAction.DIRECTIONAL_SLIDE,
-            BackRouteMotionMode.CLASSIC_CARD to VideoPopExitAction.SOFT_FADE,
-            BackRouteMotionMode.PREDICTIVE_STABLE to VideoPopExitAction.NO_OP
+    fun videoReturnWithoutStoredCardSourceUsesTheClassicRouteTransition() {
+        assertEquals(
+            BiliPaiNavRouteTransition.CLASSIC_CARD,
+            resolveBiliPaiNavDisplayPopRouteTransition(
+                cardTransitionEnabled = true,
+                sourceMetadata = BiliPaiNavSourceMetadata(),
+                fromKey = BiliPaiNavKey.VideoDetail(bvid = "BV1"),
+                toKey = BiliPaiNavKey.Home,
+            ),
         )
+    }
 
-        expected.forEach { (mode, expectedAction) ->
-            val (predictiveBackAnimationEnabled, cardTransitionEnabled) = modeFlags(mode)
-            val decision = resolveVideoPopExitAction(
-                cardTransitionEnabled = cardTransitionEnabled,
-                predictiveBackAnimationEnabled = predictiveBackAnimationEnabled,
-                isTabletLayout = false,
-                fromRoute = VideoRoute.route,
-                targetRoute = ScreenRoutes.Settings.route,
-                isQuickReturnFromDetail = true,
-                sharedTransitionReady = false,
-                isSingleColumnCard = false,
-                lastClickedCardCenterX = 0.2f,
-                profile = VideoSharedTransitionProfile.COVER_ONLY
+    @Test
+    fun relatedVideoReturnKeepsTheParentRouteReadyForTheSharedTransition() {
+        assertEquals(
+            BiliPaiNavRouteTransition.NO_OP_SHARED_ELEMENT,
+            resolveBiliPaiNavDisplayPopRouteTransition(
+                cardTransitionEnabled = true,
+                sourceMetadata = BiliPaiNavSourceMetadata(),
+                fromKey = BiliPaiNavKey.VideoDetail(
+                    bvid = "BV-child",
+                    sourceRoute = "video/BV-parent?cid=12",
+                ),
+                toKey = BiliPaiNavKey.VideoDetail(bvid = "BV-parent"),
+            ),
+        )
+    }
+
+    @Test
+    fun disabledCardReturnUsesCapturedSideAndUsesSiblingPopWhenSideIsUnknown() {
+        val from = BiliPaiNavKey.VideoDetail(bvid = "BV1", sourceRoute = "home")
+
+        fun transition(direction: BiliPaiNavCardSourceDirection) =
+            resolveBiliPaiNavDisplayPopRouteTransition(
+                cardTransitionEnabled = false,
+                sourceMetadata = BiliPaiNavSourceMetadata(cardSourceDirection = direction),
+                fromKey = from,
+                toKey = BiliPaiNavKey.Home,
             )
-            assertEquals(expectedAction, decision.action, "mode=$mode")
-            if (expectedAction == VideoPopExitAction.DIRECTIONAL_SLIDE) {
-                assertEquals(VideoPopExitDirection.LEFT, decision.direction, "mode=$mode")
-            }
-        }
-    }
 
-    @Test
-    fun videoPopExitAction_classicBackToCardTarget_usesDirectionalSlide() {
-        val decision = resolveVideoPopExitAction(
-            cardTransitionEnabled = true,
-            predictiveBackAnimationEnabled = false,
-            isTabletLayout = false,
-            fromRoute = VideoRoute.route,
-            targetRoute = ScreenRoutes.Home.route,
-            isQuickReturnFromDetail = false,
-            sharedTransitionReady = false,
-            isSingleColumnCard = false,
-            lastClickedCardCenterX = 0.2f
+        assertEquals(
+            BiliPaiNavRouteTransition.CARD_DISABLED_VIDEO_RETURN_TO_LEFT,
+            transition(BiliPaiNavCardSourceDirection.SOURCE_LEFT),
         )
-        assertEquals(VideoPopExitAction.DIRECTIONAL_SLIDE, decision.action)
-        assertEquals(VideoPopExitDirection.LEFT, decision.direction)
-    }
-
-    @Test
-    fun videoPopExitAction_quickReturnWithoutSharedReady_usesSoftFade() {
-        val decision = resolveVideoPopExitAction(
-            cardTransitionEnabled = true,
-            predictiveBackAnimationEnabled = false,
-            isTabletLayout = false,
-            fromRoute = VideoRoute.route,
-            targetRoute = ScreenRoutes.Settings.route,
-            isQuickReturnFromDetail = true,
-            sharedTransitionReady = false,
-            isSingleColumnCard = false,
-            lastClickedCardCenterX = 0.2f,
-            profile = VideoSharedTransitionProfile.COVER_ONLY
+        assertEquals(
+            BiliPaiNavRouteTransition.CARD_DISABLED_VIDEO_RETURN_TO_RIGHT,
+            transition(BiliPaiNavCardSourceDirection.SOURCE_RIGHT),
         )
-        assertEquals(VideoPopExitAction.SOFT_FADE, decision.action)
+        assertEquals(
+            BiliPaiNavRouteTransition.LIGHT_SIBLING_POP,
+            transition(BiliPaiNavCardSourceDirection.NONE),
+        )
     }
 
     @Test
-    fun videoPopExitAction_cardDisabled_nonCardTarget_singleColumn_usesDirectionalDown() {
-        val decision = resolveVideoPopExitAction(
+    fun cardToVideoPushUsesSharedRouteOnlyWhenTheSourceIsReady() {
+        val target = BiliPaiNavKey.VideoDetail(bvid = "BV1", sourceRoute = "home")
+
+        val sharedReady = resolveBiliPaiNavMotionDecision(
+            fromKey = BiliPaiNavKey.Home,
+            toKey = target,
+            cardTransitionEnabled = true,
+            sharedTransitionReady = true,
+        )
+        val sharedNotReady = resolveBiliPaiNavMotionDecision(
+            fromKey = BiliPaiNavKey.Home,
+            toKey = target,
+            cardTransitionEnabled = true,
+            sharedTransitionReady = false,
+        )
+        val cardDisabled = resolveBiliPaiNavMotionDecision(
+            fromKey = BiliPaiNavKey.Home,
+            toKey = target,
             cardTransitionEnabled = false,
-            predictiveBackAnimationEnabled = false,
-            isTabletLayout = false,
-            fromRoute = VideoRoute.route,
-            targetRoute = ScreenRoutes.Settings.route,
-            isQuickReturnFromDetail = false,
-            sharedTransitionReady = false,
-            isSingleColumnCard = true,
-            lastClickedCardCenterX = 0.2f
+            sharedTransitionReady = true,
         )
-        assertEquals(VideoPopExitAction.DIRECTIONAL_SLIDE, decision.action)
-        assertEquals(VideoPopExitDirection.DOWN, decision.direction)
+
+        assertEquals(BiliPaiNavMotionMode.CLASSIC_CARD, sharedReady.mode)
+        assertEquals(BiliPaiNavRouteTransition.NO_OP_SHARED_ELEMENT, sharedReady.routeTransition)
+        assertEquals(BiliPaiNavRouteTransition.CLASSIC_CARD, sharedNotReady.routeTransition)
+        assertEquals(BiliPaiNavMotionMode.CARD_DISABLED, cardDisabled.mode)
+        assertEquals(BiliPaiNavRouteTransition.FALLBACK, cardDisabled.routeTransition)
+    }
+
+    @Test
+    fun appOwnedRootTabBackIsInterceptedWhileOrdinaryBackUsesTheResolvedPopTransition() {
+        val current = BiliPaiNavKey.VideoDetail(bvid = "BV1", sourceRoute = "home")
+        val metadata = BiliPaiNavSourceMetadata(
+            cardSourceDirection = BiliPaiNavCardSourceDirection.SOURCE_LEFT,
+        )
+
+        val appOwnedBack = resolveBiliPaiBackGestureDecision(
+            cardTransitionEnabled = false,
+            systemBackAction = AppSystemBackAction.RETURN_TO_ROOT_TAB,
+            currentKey = current,
+            previousKey = BiliPaiNavKey.Home,
+            sourceMetadata = metadata,
+        )
+        val ordinaryBack = resolveBiliPaiBackGestureDecision(
+            cardTransitionEnabled = false,
+            systemBackAction = AppSystemBackAction.NAVIGATE_UP,
+            currentKey = current,
+            previousKey = BiliPaiNavKey.Home,
+            sourceMetadata = metadata,
+        )
+
+        assertTrue(appOwnedBack.interceptSystemBack)
+        assertEquals(BiliPaiNavRouteTransition.FALLBACK, appOwnedBack.routeTransition)
+        assertFalse(ordinaryBack.interceptSystemBack)
+        assertEquals(
+            BiliPaiNavRouteTransition.CARD_DISABLED_VIDEO_RETURN_TO_LEFT,
+            ordinaryBack.routeTransition,
+        )
+    }
+
+    @Test
+    fun disabledCardMotionDoesNotApplyCardDirectionToNonCardDestinations() {
+        assertEquals(
+            BiliPaiNavRouteTransition.FALLBACK,
+            resolveBiliPaiNavDisplayPopRouteTransition(
+                cardTransitionEnabled = false,
+                sourceMetadata = BiliPaiNavSourceMetadata(
+                    cardSourceDirection = BiliPaiNavCardSourceDirection.SOURCE_LEFT,
+                ),
+                fromKey = BiliPaiNavKey.VideoDetail(bvid = "BV1", sourceRoute = "home"),
+                toKey = BiliPaiNavKey.Settings,
+            ),
+        )
     }
 }

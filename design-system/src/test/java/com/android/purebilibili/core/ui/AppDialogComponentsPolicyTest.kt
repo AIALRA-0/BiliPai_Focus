@@ -71,6 +71,26 @@ class AppDialogComponentsPolicyTest {
     }
 
     @Test
+    fun `dialog action visual role prioritizes destructive tone over confirm slot`() {
+        assertEquals(
+            AppDialogActionVisualRole.NEUTRAL,
+            resolveAppDialogActionVisualRole(isConfirm = false, tone = AppDialogActionTone.DEFAULT),
+        )
+        assertEquals(
+            AppDialogActionVisualRole.PRIMARY,
+            resolveAppDialogActionVisualRole(isConfirm = true, tone = AppDialogActionTone.DEFAULT),
+        )
+        assertEquals(
+            AppDialogActionVisualRole.DESTRUCTIVE,
+            resolveAppDialogActionVisualRole(isConfirm = false, tone = AppDialogActionTone.DESTRUCTIVE),
+        )
+        assertEquals(
+            AppDialogActionVisualRole.DESTRUCTIVE,
+            resolveAppDialogActionVisualRole(isConfirm = true, tone = AppDialogActionTone.DESTRUCTIVE),
+        )
+    }
+
+    @Test
     fun `popup facades select native hosts and preserve the injected hinge surface`() {
         val popupSurface = java.io.File(
             "src/main/java/com/android/purebilibili/core/ui/AppPopupSurface.kt"
@@ -91,11 +111,12 @@ class AppDialogComponentsPolicyTest {
         assertTrue(popupSurface.contains("LocalAppPopupSurfaceRenderer"))
         assertTrue(popupSurface.contains("renderer.Render("))
         assertTrue(sheet.contains("WindowBottomSheet("))
-        assertTrue(sheet.contains("type = AppPopupSurfaceType.DIALOG"))
+        assertTrue(sheet.contains("if (hingeBottomSheet) AppPopupSurfaceType.SHEET else AppPopupSurfaceType.DIALOG"))
         assertTrue(selection.contains("type = AppPopupSurfaceType.DIALOG"))
         assertTrue(selection.contains("AppSingleChoicePresentation.CENTERED_DIALOG"))
         assertTrue(primitives.contains("DropdownMenu("))
-        assertTrue(primitives.contains("LocalAppUiStyle.current == AppUiStyle.MIUIX &&"))
+        assertTrue(primitives.contains("WindowListPopup("))
+        assertTrue(primitives.contains("nativeMiuixPopupsEnabled"))
         assertTrue(actionMenu.contains("WindowCascadingListPopup("))
         assertTrue(actionMenu.contains("action.onClick?.invoke()"))
     }

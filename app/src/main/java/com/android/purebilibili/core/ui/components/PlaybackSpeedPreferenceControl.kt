@@ -1,20 +1,29 @@
 package com.android.purebilibili.core.ui.components
 
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+import com.android.purebilibili.core.ui.common.CompactIconButtonSlot
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,10 +39,19 @@ import androidx.compose.ui.unit.dp
 import com.android.purebilibili.core.store.normalizeLongPressSpeed
 import com.android.purebilibili.core.store.parseNewPlaybackSpeedOption
 import com.android.purebilibili.core.store.parseLongPressSpeedInput
+import com.android.purebilibili.core.ui.AppSemanticIconFamily
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.AppAlertDialog
 import com.android.purebilibili.core.ui.ContainerLevel
+import com.android.purebilibili.core.ui.currentAppSemanticIconFamily
+import com.android.purebilibili.core.ui.rememberAppPhosphorIconOrNull
+import com.android.purebilibili.core.ui.toCachedImageVector
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.CallOutMenu
+import top.yukonga.miuix.kmp.icon.symbol.Ok as NativeCheck
+import top.yukonga.miuix.kmp.symbol.SymbolWeights
 import kotlin.math.roundToInt
+import com.android.purebilibili.core.ui.AppDialogAction
 
 fun formatPlaybackSpeed(speed: Float): String {
     val hundredths = (speed * 100f).roundToInt()
@@ -50,17 +68,30 @@ fun LongPressSpeedPreferenceControl(
     currentSpeed: Float,
     onSpeedChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
-    title: String? = "长按临时加速",
+    title: String? = stringResource(R.string.w8s_speed_long_press_title),
     subtitle: String? = null,
     titleTrailingContent: (@Composable () -> Unit)? = null,
 ) {
     val displayedSpeed = normalizeLongPressSpeed(currentSpeed)
+    val rowTextStyles = rememberAppPreferenceRowTextStyles()
     var showSpeedEditor by rememberSaveable { mutableStateOf(false) }
     var speedInput by rememberSaveable { mutableStateOf("") }
+    val useGlassAnchorMenu = appGlassMenuAvailable()
+    var glassMenuExpanded by rememberSaveable { mutableStateOf(false) }
+    val openCustomEditor = {
+        speedInput = formatPlaybackSpeed(displayedSpeed).removeSuffix("x")
+        showSpeedEditor = true
+    }
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (useGlassAnchorMenu) {
+                        Modifier.clickable { glassMenuExpanded = true }
+                    } else Modifier,
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -68,12 +99,12 @@ fun LongPressSpeedPreferenceControl(
                     if (titleTrailingContent == null) {
                         AppText(
                             text = title,
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = rowTextStyles.title,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     } else {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            AppText(text = title, style = MaterialTheme.typography.bodyLarge,
+                            AppText(text = title, style = rowTextStyles.title,
                                 color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
                             titleTrailingContent()
                         }
@@ -82,28 +113,126 @@ fun LongPressSpeedPreferenceControl(
                 if (subtitle != null) {
                     AppText(
                         text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = rowTextStyles.subtitle,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
-            AppTextButton(
-                onClick = {
-                    speedInput = formatPlaybackSpeed(displayedSpeed).removeSuffix("x")
-                    showSpeedEditor = true
-                },
-                modifier = Modifier
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .semantics {
-                        contentDescription = "输入长按倍速，当前 ${formatPlaybackSpeed(displayedSpeed)}"
-                    },
-            ) {
-                AppText(
-                    text = formatPlaybackSpeed(displayedSpeed),
-                    color = com.android.purebilibili.core.ui.AppContentColors.link(),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
+            if (useGlassAnchorMenu) {
+                val valueTextStyle = if (
+                    com.android.purebilibili.core.theme.LocalAppUiStyle.current == com.android.purebilibili.core.theme.AppUiStyle.MIUIX ||
+                    com.android.purebilibili.core.ui.rememberResolvedAppListItemStyle() == com.android.purebilibili.core.ui.AppListItemStyle.NATIVE
+                ) {
+                    MaterialTheme.typography.bodySmall
+                } else MaterialTheme.typography.bodyMedium
+                val valueTint = com.android.purebilibili.core.ui.AppContentColors.secondaryText()
+                val selectSpeedDesc = stringResource(R.string.w8s_speed_long_press_select_desc, formatPlaybackSpeed(displayedSpeed))
+                AppGlassMenuAnchor(
+                    onOpen = { glassMenuExpanded = true },
+                    modifier = Modifier
+                        .heightIn(min = 32.dp)
+                        .semantics {
+                            contentDescription = selectSpeedDesc
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 32.dp)
+                            .padding(start = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AppText(
+                            text = formatPlaybackSpeed(displayedSpeed),
+                            style = valueTextStyle,
+                            color = valueTint,
+                            maxLines = 1,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        val phosphorUnfold = rememberAppPhosphorIconOrNull("UnfoldMore")
+                        val useMiuixIcons = phosphorUnfold == null && currentAppSemanticIconFamily() == AppSemanticIconFamily.MIUIX
+                        Icon(
+                            imageVector = phosphorUnfold
+                                ?: if (useMiuixIcons) MiuixIcons.Symbol.CallOutMenu.toCachedImageVector(SymbolWeights.Light) else Icons.Default.UnfoldMore,
+                            contentDescription = null,
+                            tint = valueTint,
+                            modifier = if (useMiuixIcons) Modifier.size(width = 10.dp, height = 16.dp) else Modifier.size(16.dp),
+                        )
+                    }
+                    AppGlassMenu(
+                        expanded = glassMenuExpanded,
+                        onDismissRequest = { glassMenuExpanded = false },
+                        title = title ?: stringResource(R.string.w8s_speed_long_press_title),
+                        useAvailableHeight = true,
+                    ) {
+                        Column {
+                            val isCustom = displayedSpeed !in LONG_PRESS_SPEED_PRESETS
+                            LONG_PRESS_SPEED_PRESETS.forEach { preset ->
+                                val selected = displayedSpeed == preset
+                                AppDropdownMenuItem(
+                                    text = { AppText(formatPlaybackSpeed(preset)) },
+                                    trailingIcon = if (selected) {
+                                        {
+                                            val phosphorCheck = rememberAppPhosphorIconOrNull("Check")
+                                            val useMiuixIcons = phosphorCheck == null && currentAppSemanticIconFamily() == AppSemanticIconFamily.MIUIX
+                                            Icon(
+                                                imageVector = phosphorCheck
+                                                    ?: if (useMiuixIcons) MiuixIcons.Symbol.NativeCheck.toCachedImageVector() else Icons.Default.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    } else null,
+                                    selected = selected,
+                                    onClick = {
+                                        onSpeedChange(preset)
+                                        glassMenuExpanded = false
+                                    },
+                                )
+                            }
+                            AppDropdownMenuItem(
+                                text = {
+                                    AppText(
+                                        if (isCustom) stringResource(R.string.w8s_speed_custom_value_format, formatPlaybackSpeed(displayedSpeed)) else stringResource(R.string.w8s_speed_custom_ellipsis),
+                                    )
+                                },
+                                trailingIcon = if (isCustom) {
+                                    {
+                                        val phosphorCheck = rememberAppPhosphorIconOrNull("Check")
+                                        val useMiuixIcons = phosphorCheck == null && currentAppSemanticIconFamily() == AppSemanticIconFamily.MIUIX
+                                        Icon(
+                                            imageVector = phosphorCheck
+                                                ?: if (useMiuixIcons) MiuixIcons.Symbol.NativeCheck.toCachedImageVector() else Icons.Default.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                } else null,
+                                selected = isCustom,
+                                onClick = {
+                                    glassMenuExpanded = false
+                                    openCustomEditor()
+                                },
+                            )
+                        }
+                    }
+                }
+            } else {
+                val inputSpeedDesc = stringResource(R.string.w8s_speed_long_press_input_desc, formatPlaybackSpeed(displayedSpeed))
+                AppTextButton(
+                    onClick = openCustomEditor,
+                    modifier = Modifier
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .semantics {
+                            contentDescription = inputSpeedDesc
+                        },
+                ) {
+                    AppText(
+                        text = formatPlaybackSpeed(displayedSpeed),
+                        color = com.android.purebilibili.core.ui.AppContentColors.link(),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         }
     }
@@ -111,17 +240,17 @@ fun LongPressSpeedPreferenceControl(
         val candidate = parseLongPressSpeedInput(speedInput)
         AppAlertDialog(
             onDismissRequest = { showSpeedEditor = false },
-            title = { AppText("输入长按倍速") },
+            title = { AppText(stringResource(R.string.w8s_speed_long_press_input_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     AppTextField(
                         value = speedInput,
                         onValueChange = { speedInput = it },
                         modifier = Modifier.fillMaxWidth(),
-                        label = "倍速",
+                        label = stringResource(R.string.w8s_speed_label),
                         placeholder = formatPlaybackSpeed(displayedSpeed),
                         isError = speedInput.isNotBlank() && candidate == null,
-                        supportingText = { AppText("范围 1.0x–8.0x，最多两位小数") }
+                        supportingText = { AppText(stringResource(R.string.w8s_speed_range_hint)) }
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -157,7 +286,7 @@ fun LongPressSpeedPreferenceControl(
                 }
             },
             confirmButton = {
-                AppTextButton(
+                AppDialogAction(
                     onClick = {
                         candidate?.let { speed ->
                             onSpeedChange(speed)
@@ -166,12 +295,12 @@ fun LongPressSpeedPreferenceControl(
                     },
                     enabled = candidate != null
                 ) {
-                    AppText("确定")
+                    AppText(stringResource(R.string.w8s_action_confirm))
                 }
             },
             dismissButton = {
-                AppTextButton(onClick = { showSpeedEditor = false }) {
-                    AppText("取消")
+                AppDialogAction(onClick = { showSpeedEditor = false }) {
+                    AppText(stringResource(R.string.w8s_action_cancel))
                 }
             }
         )
@@ -185,10 +314,11 @@ fun PlaybackSpeedPreferenceControl(
     options: List<Float>,
     onSpeedChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
-    title: String? = "默认播放速度",
+    title: String? = stringResource(R.string.w8s_speed_default_title),
     subtitle: String? = null,
     showCurrentValue: Boolean = true
 ) {
+    val rowTextStyles = rememberAppPreferenceRowTextStyles()
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (title != null || subtitle != null || showCurrentValue) {
             Row(
@@ -199,14 +329,14 @@ fun PlaybackSpeedPreferenceControl(
                     if (title != null) {
                         AppText(
                             text = title,
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = rowTextStyles.title,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                     if (subtitle != null) {
                         AppText(
                             text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = rowTextStyles.subtitle,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -266,12 +396,12 @@ fun PlaybackSpeedOptionsPreferenceControl(
     val candidate = parseNewPlaybackSpeedOption(newSpeedInput, options)
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         AppText(
-            text = "播放器倍速列表",
+            text = stringResource(R.string.w8s_speed_list_title),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurface
         )
         AppText(
-            text = "播放器菜单、双指调速与默认速度共用此列表；长按倍速独立设置。删除已选倍速会自动切换到最接近的选项。1x 不可删除。",
+            text = stringResource(R.string.w8s_speed_list_desc),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -285,7 +415,7 @@ fun PlaybackSpeedOptionsPreferenceControl(
                     color = MaterialTheme.colorScheme.surfaceVariant
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        val roleSuffix = if (speed == defaultSpeed) " · 默认" else ""
+                        val roleSuffix = if (speed == defaultSpeed) stringResource(R.string.w8s_speed_default_suffix) else ""
                         AppText(
                             text = formatPlaybackSpeed(speed) + roleSuffix,
                             modifier = Modifier.padding(start = 12.dp),
@@ -295,11 +425,11 @@ fun PlaybackSpeedOptionsPreferenceControl(
                         AppIconButton(
                             onClick = { onRemoveSpeed(speed) },
                             enabled = speed != 1f,
-                            modifier = Modifier.size(48.dp)
+                            modifier = CompactIconButtonSlot
                         ) {
                             AppIcon(
                                 imageVector = Icons.Default.Close,
-                                contentDescription = "删除 ${formatPlaybackSpeed(speed)} 倍速"
+                                contentDescription = stringResource(R.string.w8s_speed_remove_desc, formatPlaybackSpeed(speed))
                             )
                         }
                     }
@@ -315,10 +445,10 @@ fun PlaybackSpeedOptionsPreferenceControl(
                 value = newSpeedInput,
                 onValueChange = { newSpeedInput = it },
                 modifier = Modifier.weight(1f),
-                label = "新增倍速（0.1–8x）",
+                label = stringResource(R.string.w8s_speed_add_label),
                 isError = newSpeedInput.isNotBlank() && candidate == null,
                 supportingText = if (newSpeedInput.isNotBlank() && candidate == null) {
-                    { AppText("请输入不重复的倍速，最多两位小数") }
+                    { AppText(stringResource(R.string.w8s_speed_add_error)) }
                 } else null
             )
             AppButton(
@@ -331,7 +461,7 @@ fun PlaybackSpeedOptionsPreferenceControl(
                 enabled = candidate != null,
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                AppText("添加")
+                AppText(stringResource(R.string.w8s_action_add))
             }
         }
     }

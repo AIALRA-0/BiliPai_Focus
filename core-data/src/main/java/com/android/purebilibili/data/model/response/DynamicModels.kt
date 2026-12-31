@@ -20,6 +20,8 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import com.android.purebilibili.data.core.R
+import com.android.purebilibili.core.util.coreDataLocalizedString
 
 /**
  *  动态页面数据模型
@@ -207,6 +209,7 @@ object DynamicModulesFlexibleSerializer : KSerializer<DynamicModules> {
             is JsonArray -> {
                 var merged = DynamicModules()
                 var opusTitle: String? = null
+                var opusBlocked: BlockedMajor? = null
                 val opusContentBlocks = mutableListOf<OpusContentBlock>()
                 element.forEach { node ->
                     val obj = node as? JsonObject ?: return@forEach
@@ -227,6 +230,14 @@ object DynamicModulesFlexibleSerializer : KSerializer<DynamicModules> {
                     if (moduleType == "MODULE_TYPE_TITLE" || titleModule != null) {
                         opusTitle = titleModule?.get("text")?.jsonPrimitive?.contentOrNull
                     }
+                    val blockedModule = obj["module_blocked"] as? JsonObject
+                    if (moduleType == "MODULE_TYPE_BLOCKED" || blockedModule != null) {
+                        opusBlocked = blockedModule?.let {
+                            runCatching {
+                                linkCardPayloadJson.decodeFromJsonElement(BlockedMajor.serializer(), it)
+                            }.getOrNull()
+                        } ?: BlockedMajor()
+                    }
                     val contentModule = obj["module_content"] as? JsonObject
                     if (moduleType == "MODULE_TYPE_CONTENT" || contentModule != null) {
                         val paragraphs = contentModule?.get("paragraphs") as? JsonArray
@@ -238,7 +249,8 @@ object DynamicModulesFlexibleSerializer : KSerializer<DynamicModules> {
                 }
                 merged.normalizeWithOpusModules(
                     title = opusTitle,
-                    contentBlocks = opusContentBlocks
+                    contentBlocks = opusContentBlocks,
+                    blocked = opusBlocked,
                 )
             }
             else -> DynamicModules()
@@ -491,7 +503,7 @@ object DynamicModulesFlexibleSerializer : KSerializer<DynamicModules> {
             )
             OpusLinkCard(
                 type = "LINK_CARD_TYPE_GOODS", oid = item.goodsString("id"),
-                title = name.ifBlank { "商品" }, description = price.ifBlank { brief },
+                title = name.ifBlank { coreDataLocalizedString(R.string.cd_goods, "商品") }, description = price.ifBlank { brief },
                 label = goods.goodsString("head_text"), cover = cover, jumpUrl = jumpUrl,
                 badgeText = details.jump_desc.takeIf { jumpUrl.isNotBlank() }.orEmpty(),
                 goodsItem = details,
@@ -536,7 +548,35 @@ object DynamicModulesFlexibleSerializer : KSerializer<DynamicModules> {
             "LINK_CARD_TYPE_UPOWER_LOTTERY" -> parseUpowerLotteryLinkCard(card, type)
             "LINK_CARD_TYPE_ITEM_NULL" -> parseItemNullLinkCard(card, type)
             else -> parseGenericLinkCard(card, type)
-        }.takeIf { it.title.isNotBlank() || it.cover.isNotBlank() || it.jumpUrl.isNotBlank() }
+        }.let(::withResolvedLinkCardJumpUrl)
+            .takeIf { it.title.isNotBlank() || it.cover.isNotBlank() || it.jumpUrl.isNotBlank() }
+    }
+
+    /**
+     * 专栏/视频卡有标题或封面、但 jump_url 为空时，用正数 oid 补站内地址。
+     * 小于 1_000_000_000_000_000 的专栏走 read/cv，视频走 video/av；更大的 id 走 opus。
+     * 已有 jump_url 的卡、投票和商品保持原样。
+     */
+    private fun withResolvedLinkCardJumpUrl(card: OpusLinkCard): OpusLinkCard {
+        if (card.jumpUrl.isNotBlank() || (card.title.isBlank() && card.cover.isBlank())) return card
+        val id = card.oid.toLongOrNull()?.takeIf { it > 0L } ?: return card
+        val jumpUrl = when (card.type) {
+            "LINK_CARD_TYPE_OPUS", "LINK_CARD_TYPE_EVA3_OPUS" ->
+                nativeArticleOrVideoJumpUrl(id, article = true)
+            "LINK_CARD_TYPE_UGC", "LINK_CARD_TYPE_EVA3_VIDEO" ->
+                nativeArticleOrVideoJumpUrl(id, article = false)
+            else -> return card
+        }
+        return card.copy(jumpUrl = jumpUrl)
+    }
+
+    private fun nativeArticleOrVideoJumpUrl(id: Long, article: Boolean): String {
+        if (id >= 1_000_000_000_000_000L) return "https://www.bilibili.com/opus/$id"
+        return if (article) {
+            "https://www.bilibili.com/read/cv$id"
+        } else {
+            "https://www.bilibili.com/video/av$id"
+        }
     }
 
     private fun parseEvaLinkCard(card: JsonObject, key: String, type: String): OpusLinkCard {
@@ -616,7 +656,7 @@ object DynamicModulesFlexibleSerializer : KSerializer<DynamicModules> {
             title = opus.stringValue("title"),
             description = listOf(
                 authorName,
-                statView.takeIf { it.isNotBlank() }?.let { "${it}阅读" }.orEmpty()
+                statView.takeIf { it.isNotBlank() }?.let { coreDataLocalizedString(R.string.cd_reads_fmt, "${it}阅读", it) }.orEmpty()
             ).filter { it.isNotBlank() }.joinToString(" · "),
             cover = normalizeOptionalOpusImageUrl(opus.stringValue("cover")),
             jumpUrl = opus.stringValue("jump_url")
@@ -641,9 +681,9 @@ object DynamicModulesFlexibleSerializer : KSerializer<DynamicModules> {
         return OpusLinkCard(
             type = type,
             oid = card.stringValue("oid").ifBlank { vote.stringValue("vote_id") },
-            title = vote.stringValue("title").ifBlank { vote.stringValue("desc") }.ifBlank { "投票" },
+            title = vote.stringValue("title").ifBlank { vote.stringValue("desc") }.ifBlank { coreDataLocalizedString(R.string.cd_poll, "投票") },
             // 与信息流对齐：描述行只放参与人数，不再把投票文案重复一遍。
-            description = if (joinNum > 0) "$joinNum 人参与" else "",
+            description = if (joinNum > 0) coreDataLocalizedString(R.string.cd_votes_fmt, "$joinNum 人参与", joinNum) else "",
             jumpUrl = vote.stringValue("jump_url")
         )
     }
@@ -654,7 +694,7 @@ object DynamicModulesFlexibleSerializer : KSerializer<DynamicModules> {
         return OpusLinkCard(
             type = type,
             oid = card.stringValue("oid").ifBlank { reserve.stringValue("rid") },
-            title = reserve.stringValue("title").ifBlank { "预约" },
+            title = reserve.stringValue("title").ifBlank { coreDataLocalizedString(R.string.cd_reserve, "预约") },
             description = listOf(
                 reserve.objectValue("desc1").stringValue("text"),
                 reserve.objectValue("desc2").stringValue("text"),
@@ -677,7 +717,7 @@ object DynamicModulesFlexibleSerializer : KSerializer<DynamicModules> {
             oid = card.stringValue("oid").ifBlank { match.stringValue("id") },
             title = match.stringValue("title").ifBlank { matchInfo.stringValue("title") },
             description = match.stringValue("sub_title").ifBlank { matchInfo.stringValue("sub_title") },
-            label = "赛事",
+            label = coreDataLocalizedString(R.string.cd_esports_match, "赛事"),
             cover = normalizeOptionalOpusImageUrl(match.stringValue("cover")),
             jumpUrl = match.stringValue("jump_url"),
             // 补解析 match_info：此前详情侧把比分与左右队伍整段丢掉了，
@@ -692,12 +732,12 @@ object DynamicModulesFlexibleSerializer : KSerializer<DynamicModules> {
         return OpusLinkCard(
             type = type,
             oid = card.stringValue("oid").ifBlank { lottery.stringValue("rid") },
-            title = lottery.stringValue("title").ifBlank { "充电专属抽奖" },
+            title = lottery.stringValue("title").ifBlank { coreDataLocalizedString(R.string.cd_charging_lottery, "充电专属抽奖") },
             description = listOf(
                 lottery.objectValue("desc").stringValue("text"),
                 lottery.objectValue("hint").stringValue("text"),
             ).filter(String::isNotBlank).joinToString(" · "),
-            label = "充电专属抽奖",
+            label = coreDataLocalizedString(R.string.cd_charging_lottery, "充电专属抽奖"),
             jumpUrl = lottery.stringValue("jump_url").ifBlank { button.stringValue("jump_url") },
             badgeText = resolveDynamicCardButtonText(decodeButtonPayload(button)),
         )
@@ -708,7 +748,7 @@ object DynamicModulesFlexibleSerializer : KSerializer<DynamicModules> {
         return OpusLinkCard(
             type = type,
             oid = card.stringValue("oid"),
-            title = itemNull.stringValue("text").ifBlank { "内容已失效" },
+            title = itemNull.stringValue("text").ifBlank { coreDataLocalizedString(R.string.cd_content_expired, "内容已失效") },
             cover = normalizeOptionalOpusImageUrl(itemNull.stringValue("icon"))
         )
     }
@@ -774,7 +814,8 @@ object DynamicModulesFlexibleSerializer : KSerializer<DynamicModules> {
 
     private fun DynamicModules.normalizeWithOpusModules(
         title: String?,
-        contentBlocks: List<OpusContentBlock>
+        contentBlocks: List<OpusContentBlock>,
+        blocked: BlockedMajor? = null,
     ): DynamicModules {
         val existing = module_dynamic
         val paragraphTexts = contentBlocks.mapNotNull { block ->
@@ -790,7 +831,17 @@ object DynamicModulesFlexibleSerializer : KSerializer<DynamicModules> {
         val descText = paragraphTexts.joinToString(separator = "\n").trim()
         val cleanTitle = title?.trim().takeUnless { it.isNullOrBlank() }
         val hasDerivedContent = contentBlocks.isNotEmpty() || descText.isNotBlank() || pics.isNotEmpty() || cleanTitle != null
-        if (!hasDerivedContent) return this
+        if (!hasDerivedContent) {
+            if (blocked == null) return this
+            val existingMajor = existing?.major
+            val blockedMajor = existingMajor?.copy(
+                type = existingMajor.type.ifBlank { "MAJOR_TYPE_BLOCKED" },
+                blocked = existingMajor.blocked ?: blocked,
+            ) ?: DynamicMajor(type = "MAJOR_TYPE_BLOCKED", blocked = blocked)
+            return copy(
+                module_dynamic = (existing ?: DynamicContentModule()).copy(major = blockedMajor)
+            )
+        }
 
         val existingDesc = existing?.desc
         val existingDescText = existingDesc?.text.orEmpty()
@@ -843,7 +894,8 @@ object DynamicModulesFlexibleSerializer : KSerializer<DynamicModules> {
         val mergedMajor = existingMajor?.copy(
             type = "MAJOR_TYPE_OPUS",
             opus = mergedOpus,
-        ) ?: DynamicMajor(type = "MAJOR_TYPE_OPUS", opus = mergedOpus)
+            blocked = existingMajor.blocked ?: blocked,
+        ) ?: DynamicMajor(type = "MAJOR_TYPE_OPUS", opus = mergedOpus, blocked = blocked)
         return copy(
             module_dynamic = DynamicContentModule(
                 desc = mergedDesc ?: existingDesc,
@@ -865,7 +917,9 @@ object DynamicModulesFlexibleSerializer : KSerializer<DynamicModules> {
 data class DynamicBasic(
     val comment_id_str: String = "",   // 评论区 oid
     val comment_type: Int = 0,         // 评论区 type (1=视频, 11=图片, 17=动态)
-    val rid_str: String = ""           // 资源 id
+    val rid_str: String = "",          // 资源 id
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val is_only_fans: Boolean = false  // 充电专属动态标记
 )
 
 // --- 动态模块集合 ---
@@ -1092,8 +1146,18 @@ data class DynamicVipInfo(
 @Serializable
 data class DecorateInfo(
     val card_url: String = "", // 装扮卡片 URL
-    val name: String = ""
+    val name: String = "",
+    val fan: DynamicDecorationFan? = null,
 )
+
+@Serializable
+data class DynamicDecorationFan(
+    val color: String? = null,
+    val num_str: String? = null,
+    val num_desc: String? = null,
+) {
+    val displayNumber: String get() = num_str?.takeIf { it.isNotBlank() } ?: num_desc.orEmpty()
+}
 
 // --- 内容模块 ---
 @Serializable
@@ -1351,7 +1415,8 @@ data class DynamicMajor(
     val common: CommonMajor? = null,
     val music: MusicMajor? = null,
     val none: NoneMajor? = null,
-    val upower_common: UpowerCommonMajor? = null
+    val upower_common: UpowerCommonMajor? = null,
+    val blocked: BlockedMajor? = null
 )
 
 //  [新增] 图文动态 (MAJOR_TYPE_OPUS) - B站新版图文格式
@@ -1507,6 +1572,32 @@ data class NoneMajor(
 )
 
 @Serializable
+data class BlockedMajor(
+    val bg_img: BlockedThemeImage? = null,
+    @Serializable(with = FlexibleIntSerializer::class)
+    val blocked_type: Int = 0,
+    val button: BlockedButton? = null,
+    val title: String = "",
+    val hint_message: String = "",
+    val icon: BlockedThemeImage? = null,
+)
+
+@Serializable
+data class BlockedThemeImage(
+    val img_dark: String = "",
+    val img_day: String = "",
+)
+
+@Serializable
+data class BlockedButton(
+    val icon: String = "",
+    val jump_url: String = "",
+    val text: String = "",
+    @Serializable(with = FlexibleIntSerializer::class)
+    val type: Int = 0,
+)
+
+@Serializable
 data class UpowerCommonMajor(
     val background: DynamicThemeImage? = null,
     val button: DynamicCardButton? = null,
@@ -1578,20 +1669,39 @@ data class ArchiveMajor(
     val jump_url: String = "",
     val badge: DynamicMajorBadge? = null,
     @SerialName("is_charging_arc")
+    @Serializable(with = FlexibleBooleanSerializer::class)
     val isChargingArc: Boolean = false,
+    @SerialName("is_upower_exclusive")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusive: Boolean = false,
+    @SerialName("is_upower_exclusive_with_qa")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusiveWithQa: Boolean = false,
     @SerialName("elec_arc_type")
+    @Serializable(with = FlexibleIntSerializer::class)
     val elecArcType: Int = 0,
     @SerialName("is_ugcpay")
+    @Serializable(with = FlexibleBooleanSerializer::class)
     val isUgcpay: Boolean = false,
     @SerialName("ugc_pay")
+    @Serializable(with = FlexibleIntSerializer::class)
     val ugcPay: Int = 0,
     @SerialName("ugc_pay_preview")
+    @Serializable(with = FlexibleIntSerializer::class)
     val ugcPayPreview: Int = 0,
     @Serializable(with = FlexibleLongSerializer::class)
     val epid: Long = 0,
     @Serializable(with = FlexibleLongSerializer::class)
     val season_id: Long = 0
-)
+) {
+    val isChargingExclusive: Boolean
+        get() = isChargingArc || isUpowerExclusive || isUpowerExclusiveWithQa ||
+            elecArcType == 1 || isUgcpay || ugcPay > 0 || ugcPayPreview > 0 ||
+            when (badge?.text?.trim()) {
+                "充电", "充电专属" -> true
+                else -> false
+            }
+}
 
 @Serializable
 data class DynamicMajorBadge(
@@ -1637,7 +1747,15 @@ data class ArticleMajor(
 data class DynamicStatModule(
     val comment: StatItem = StatItem(),
     val forward: StatItem = StatItem(),
-    val like: StatItem = StatItem()
+    val like: StatItem = StatItem(),
+    val favorite: DynamicFavoriteStat? = null,
+)
+
+@Serializable
+data class DynamicFavoriteStat(
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val status: Boolean = false,
+    val hidden: Boolean = false,
 )
 
 @Serializable

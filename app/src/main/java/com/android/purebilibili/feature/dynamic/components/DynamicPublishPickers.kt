@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.dynamic.components
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.core.ui.components.appActionClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -12,11 +13,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import com.android.purebilibili.core.ui.components.AppLazyVerticalGrid as LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,7 +28,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
-import coil3.compose.AsyncImage
+import com.android.purebilibili.core.plugin.skin.LocalUiSkinState
+import com.android.purebilibili.core.plugin.skin.toSkinEmotePackage
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.AppDialogAction
 import com.android.purebilibili.core.ui.AppShapes
@@ -46,15 +48,26 @@ import com.android.purebilibili.data.repository.CommentRepository
 import com.android.purebilibili.data.repository.DynamicCreateRepository
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
+import androidx.compose.foundation.selection.toggleable
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+import androidx.compose.ui.platform.LocalContext
 
 @Composable
 internal fun DynamicMentionPickerDialog(
     onDismiss: () -> Unit,
     onSelected: (List<DynamicPublishMention>) -> Unit,
 ) {
+    val context = LocalContext.current
     var query by remember { mutableStateOf("") }
     var users by remember { mutableStateOf<List<MentionSearchUser>>(emptyList()) }
     var selected by remember { mutableStateOf<List<DynamicPublishMention>>(emptyList()) }
+    fun toggle(user: MentionSearchUser) {
+        selected = if (selected.any { it.uid == user.uid }) selected.filterNot { it.uid == user.uid }
+        else selected + DynamicPublishMention(user.uid, user.name)
+    }
     var message by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -73,10 +86,10 @@ internal fun DynamicMentionPickerDialog(
                 onSuccess = {
                     if (query == requestedQuery) {
                         users = it
-                        message = if (it.isEmpty()) "没有找到用户" else null
+                        message = if (it.isEmpty()) context.getString(R.string.w11_no_users_found) else null
                     }
                 },
-                onFailure = { if (query == requestedQuery) { users = emptyList(); message = it.message ?: "搜索失败" } },
+                onFailure = { if (query == requestedQuery) { users = emptyList(); message = it.message ?: context.getString(R.string.w11_search_failed) } },
             )
             loading = false
         }
@@ -87,22 +100,29 @@ internal fun DynamicMentionPickerDialog(
     }
     PublishPickerSheet(
         onDismissRequest = ::dismiss,
-        title = { AppText("@ 用户") },
+        title = { AppText(stringResource(R.string.w11_rich_text_mention)) },
         text = {
             PublishPickerContent(
                 query = query,
                 onQueryChange = { query = it; searchJob?.cancel(); loading = false; users = emptyList(); message = null },
-                placeholder = "输入你想@的人",
-                actionLabel = if (loading) "搜索中…" else "搜索",
+                placeholder = stringResource(R.string.w11_mention_hint),
+                actionLabel = stringResource(if (loading) R.string.w11_searching_dots else R.string.w11_search),
                 onSearch = ::search,
                 message = message,
             ) {
+                if (selected.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                    selected.forEach { user ->
+                        AppTextButton(onClick = { selected = selected.filterNot { it.uid == user.uid } }) {
+                            AppText("${user.name} ×")
+                        }
+                    }
+                }
                 users.forEach { user ->
                     AppListItem(
                         headlineContent = { AppText(user.name) },
-                        supportingContent = { AppText("${user.fans} 粉丝") },
+                        supportingContent = { AppText(stringResource(R.string.w11_fans_fmt, user.fans)) },
                         leadingContent = {
-                            AsyncImage(
+                            PageAwareAsyncImage(
                                 model = user.face,
                                 contentDescription = null,
                                 modifier = Modifier
@@ -112,20 +132,19 @@ internal fun DynamicMentionPickerDialog(
                             )
                         },
                         trailingContent = {
-                            AppCheckbox(checked = selected.any { it.uid == user.uid }, onCheckedChange = { checked ->
-                                selected = if (checked) selected + DynamicPublishMention(user.uid, user.name)
-                                else selected.filterNot { it.uid == user.uid }
-                            })
+                            AppCheckbox(checked = selected.any { it.uid == user.uid }, onCheckedChange = null)
                         },
-                        modifier = Modifier.fillMaxWidth().appActionClickable {
-                            onSelected(listOf(DynamicPublishMention(user.uid, user.name)))
-                        },
+                        modifier = Modifier.fillMaxWidth().toggleable(
+                            value = selected.any { it.uid == user.uid },
+                            role = Role.Checkbox,
+                            onValueChange = { toggle(user) },
+                        ),
                     )
                 }
             }
         },
-        confirmButton = { AppTextButton(enabled = selected.isNotEmpty(), onClick = { onSelected(selected) }) { AppText("确定（${selected.size}）") } },
-        dismissButton = { AppTextButton(onClick = ::dismiss) { AppText("取消") } },
+        confirmButton = { AppTextButton(enabled = selected.isNotEmpty(), onClick = { onSelected(selected) }) { AppText(stringResource(R.string.w11_confirm_count_fmt, selected.size)) } },
+        dismissButton = { AppTextButton(onClick = ::dismiss) { AppText(stringResource(R.string.w11_cancel)) } },
     )
 }
 
@@ -135,6 +154,7 @@ internal fun DynamicTopicPickerDialog(
     onSelected: (DynamicPublishTopic) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
+    val context = LocalContext.current
     var topics by remember { mutableStateOf<List<DynamicTopicSearchItem>>(emptyList()) }
     var message by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
@@ -157,10 +177,10 @@ internal fun DynamicTopicPickerDialog(
                         page = requestedPage
                         activeQuery = requestedQuery
                         hasMore = result.page_info?.has_more ?: (result.topic_items.size >= 20)
-                        message = if (topics.isEmpty()) "没有找到话题" else null
+                        message = if (topics.isEmpty()) context.getString(R.string.w11_no_topics_found) else null
                     }
                 },
-                onFailure = { if (query == requestedQuery) message = it.message ?: "搜索失败" },
+                onFailure = { if (query == requestedQuery) message = it.message ?: context.getString(R.string.w11_search_failed) },
             )
             loading = false
         }
@@ -171,13 +191,13 @@ internal fun DynamicTopicPickerDialog(
     }
     PublishPickerSheet(
         onDismissRequest = onDismiss,
-        title = { AppText("选择话题") },
+        title = { AppText(stringResource(R.string.w11_choose_topic)) },
         text = {
             PublishPickerContent(
                 query = query,
                 onQueryChange = { searchJob?.cancel(); loading = false; query = it; topics = emptyList(); hasMore = false; message = null },
-                placeholder = "搜索话题",
-                actionLabel = if (loading) "搜索中…" else "搜索",
+                placeholder = stringResource(R.string.w11_search_topics),
+                actionLabel = stringResource(if (loading) R.string.w11_searching_dots else R.string.w11_search),
                 onSearch = { search(false) },
                 message = message,
             ) {
@@ -192,11 +212,11 @@ internal fun DynamicTopicPickerDialog(
                             .appActionClickable { onSelected(DynamicPublishTopic(topic.id, topic.name)) },
                     )
                 }
-                if (hasMore) AppTextButton(onClick = { search(true) }, enabled = !loading) { AppText(if (loading) "加载中…" else "加载更多") }
+                if (hasMore) AppTextButton(onClick = { search(true) }, enabled = !loading) { AppText(stringResource(if (loading) R.string.w11_loading_dots else R.string.w11_load_more)) }
             }
         },
         confirmButton = {},
-        dismissButton = { AppDialogAction(onClick = onDismiss) { AppText("取消") } },
+        dismissButton = { AppDialogAction(onClick = onDismiss) { AppText(stringResource(R.string.w11_cancel)) } },
     )
 }
 
@@ -206,21 +226,30 @@ internal fun DynamicEmotePanel(
     enabled: Boolean = true,
     onSelected: (String) -> Unit,
 ) {
+    val uiSkinState = LocalUiSkinState.current
+    val skinEmotePkg = remember(uiSkinState) { uiSkinState.toSkinEmotePackage() }
     var emotes by remember { mutableStateOf(DynamicEmoteCatalog.snapshot()) }
-    var packages by remember { mutableStateOf(DynamicEmoteCatalog.snapshotPackages()) }
-    var selectedPackageId by remember { mutableStateOf(packages.firstOrNull()?.id) }
-    var loading by remember { mutableStateOf(emotes.isEmpty()) }
+    var remotePackages by remember { mutableStateOf(DynamicEmoteCatalog.snapshotPackages()) }
+    val packages = remember(skinEmotePkg, remotePackages) {
+        listOfNotNull(skinEmotePkg) + remotePackages
+    }
+    var selectedPackageId by remember(skinEmotePkg?.id) {
+        mutableStateOf(skinEmotePkg?.id ?: packages.firstOrNull()?.id)
+    }
+    var loading by remember { mutableStateOf(emotes.isEmpty() && skinEmotePkg == null) }
     val sessionKey = DynamicEmoteCatalog.currentSessionKey()
     LaunchedEffect(sessionKey) {
         loading = true
         emotes = DynamicEmoteCatalog.ensureLoaded()
-        packages = DynamicEmoteCatalog.snapshotPackages()
-        if (packages.none { it.id == selectedPackageId }) selectedPackageId = packages.firstOrNull()?.id
+        remotePackages = DynamicEmoteCatalog.snapshotPackages()
+        if (packages.none { it.id == selectedPackageId }) {
+            selectedPackageId = skinEmotePkg?.id ?: remotePackages.firstOrNull()?.id
+        }
         loading = false
     }
-    if (emotes.isEmpty()) {
+    if (emotes.isEmpty() && skinEmotePkg == null) {
         androidx.compose.foundation.layout.Box(modifier, contentAlignment = Alignment.Center) {
-            AppText(if (loading) "正在加载表情…" else "暂无表情")
+            AppText(stringResource(if (loading) R.string.w11_loading_emojis_dots else R.string.w11_no_emojis))
         }
     } else {
         Column(modifier) {
@@ -238,7 +267,7 @@ internal fun DynamicEmotePanel(
                         Modifier.size(48.dp).appActionClickable(enabled = enabled) { onSelected(text) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        AsyncImage(model = emotes[text] ?: url, contentDescription = text, modifier = Modifier.size(32.dp), contentScale = ContentScale.Fit)
+                        PageAwareAsyncImage(model = emotes[text] ?: url, contentDescription = text, modifier = Modifier.size(32.dp), contentScale = ContentScale.Fit)
                     }
                 }
             }

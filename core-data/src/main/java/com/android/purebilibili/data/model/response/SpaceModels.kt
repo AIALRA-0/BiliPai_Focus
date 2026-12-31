@@ -5,6 +5,8 @@ package com.android.purebilibili.data.model.response
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNames
+import com.android.purebilibili.data.core.R
+import com.android.purebilibili.core.util.coreDataLocalizedString
 
 // =============== UP主空间 API 响应模型 ===============
 
@@ -300,7 +302,7 @@ data class SpaceAggregateArchiveItem(
     val length: String = "",
     val duration: Int = 0,
     val play: Int = 0,
-    val danmaku: Int = 0,
+    val danmaku: Int? = null,
     val reply: Int = 0,
     val ctime: Long = 0,
     val tname: String = "",
@@ -446,6 +448,12 @@ data class SpaceVideoItem(
     @Serializable(with = FlexibleBooleanSerializer::class)
     @SerialName("is_charging_arc")
     val isChargingArc: Boolean = false,
+    @SerialName("is_upower_exclusive")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusive: Boolean = false,
+    @SerialName("is_upower_exclusive_with_qa")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusiveWithQa: Boolean = false,
     @SerialName("elec_arc_type")
     val elecArcType: Int = 0,
     @Serializable(with = FlexibleBooleanSerializer::class)
@@ -467,14 +475,17 @@ data class SpaceVideoItem(
     @SerialName("is_lesson_video")
     @Serializable(with = FlexibleBooleanSerializer::class)
     val isLessonVideo: Boolean = false,
-    val badges: List<SpaceAggregateBadge> = emptyList()
+    val badges: List<SpaceAggregateBadge> = emptyList(),
+    @SerialName("video_review")
+    val danmaku: Int? = null
 ) {
     val statusLabels: List<String>
         get() = resolveVideoStatusLabels(
             cooperation = isCooperation || isUnionVideo == 1,
             interactive = isSteins,
             course = isLessonVideo,
-            charging = isChargingArc || elecArcType == 1 || isUgcpay || ugcPay > 0 || ugcPayPreview > 0,
+            charging = isChargingArc || isUpowerExclusive || isUpowerExclusiveWithQa ||
+                elecArcType == 1 || isUgcpay || ugcPay > 0 || ugcPayPreview > 0,
             serverLabels = badges.map { it.text },
         )
 }
@@ -521,12 +532,20 @@ data class SpaceVideoCategory(
 )
 
 //  视频排序方式
-enum class VideoSortOrder(val apiValue: String, val displayName: String) {
+enum class VideoSortOrder(val apiValue: String, private val defaultDisplayName: String) {
     PUBDATE("pubdate", "最新发布"),
     OLDEST_PUBDATE("pubdate", "最早发布"),
     CLICK("click", "最多播放"),
-    STOW("stow", "最多收藏")
-}
+    STOW("stow", "最多收藏");
+
+    val displayName: String
+        get() = when (this) {
+            PUBDATE -> R.string.cd_sort_newest
+            OLDEST_PUBDATE -> R.string.cd_sort_oldest
+            CLICK -> R.string.cd_bgm_sort_views
+            STOW -> R.string.cd_sort_most_fav
+            else -> null
+        }?.let { coreDataLocalizedString(it, defaultDisplayName) } ?: defaultDisplayName}
 
 // ==========  合集和系列 Models ==========
 
@@ -687,8 +706,45 @@ data class SpaceTopArcData(
     val duration: Int = 0,
     val pubdate: Long = 0,
     val stat: SpaceTopArcStat = SpaceTopArcStat(),
-    val reason: String = ""  // 置顶理由
-)
+    val reason: String = "", // 置顶理由
+    val rights: VideoRights? = null,
+    @SerialName("is_charging_arc")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isChargingArc: Boolean = false,
+    @SerialName("is_upower_exclusive")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusive: Boolean = false,
+    @SerialName("is_upower_exclusive_with_qa")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusiveWithQa: Boolean = false,
+    @SerialName("elec_arc_type")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val elecArcType: Int = 0,
+    @SerialName("is_ugcpay")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUgcpay: Boolean = false,
+    @SerialName("ugc_pay")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val ugcPay: Int = 0,
+    @SerialName("ugc_pay_preview")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val ugcPayPreview: Int = 0,
+    @SerialName("charging_pay")
+    val chargingPay: WatchLaterChargingPay? = null,
+    val badges: List<SpaceAggregateBadge> = emptyList(),
+) {
+    val statusLabels: List<String>
+        get() = resolveVideoStatusLabels(
+            cooperation = rights?.isCooperation == 1,
+            interactive = rights?.isSteinGate == 1,
+            charging = isChargingArc || isUpowerExclusive || isUpowerExclusiveWithQa ||
+                elecArcType == 1 || isUgcpay || ugcPay > 0 || ugcPayPreview > 0 ||
+                chargingPay?.level != null ||
+                (rights?.ugcPay ?: 0) > 0 || (rights?.ugcPayPreview ?: 0) > 0,
+            paid = (rights?.pay ?: 0) > 0 || (rights?.arcPay ?: 0) > 0,
+            serverLabels = badges.map { it.text },
+        )
+}
 
 @kotlinx.serialization.Serializable
 data class SpaceTopArcStat(
@@ -744,6 +800,7 @@ data class SpaceDynamicModules(
     val module_dynamic: SpaceDynamicContent? = null,
     val module_more: DynamicMoreModule? = null,
     val module_stat: SpaceDynamicStat? = null,
+    val module_tag: DynamicTagModule? = null,
     val module_dispute: DynamicDisputeModule? = null,
     val module_interaction: DynamicInteractionModule? = null,
 )
@@ -818,17 +875,26 @@ data class SpaceDynamicArchive(
     val duration_text: String = "",
     val stat: SpaceDynamicArchiveStat = SpaceDynamicArchiveStat(),
     val badge: DynamicMajorBadge? = null,
-    @Serializable(with = FlexibleBooleanSerializer::class)
     @SerialName("is_charging_arc")
-    val isChargingArc: Boolean = false,
-    @SerialName("elec_arc_type")
-    val elecArcType: Int = 0,
     @Serializable(with = FlexibleBooleanSerializer::class)
+    val isChargingArc: Boolean = false,
+    @SerialName("is_upower_exclusive")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusive: Boolean = false,
+    @SerialName("is_upower_exclusive_with_qa")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusiveWithQa: Boolean = false,
+    @SerialName("elec_arc_type")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val elecArcType: Int = 0,
     @SerialName("is_ugcpay")
+    @Serializable(with = FlexibleBooleanSerializer::class)
     val isUgcpay: Boolean = false,
     @SerialName("ugc_pay")
+    @Serializable(with = FlexibleIntSerializer::class)
     val ugcPay: Int = 0,
     @SerialName("ugc_pay_preview")
+    @Serializable(with = FlexibleIntSerializer::class)
     val ugcPayPreview: Int = 0
 )
 

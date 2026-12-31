@@ -32,37 +32,23 @@ class DynamicPublishComposerPolicyTest {
     }
 
     @Test
-    fun liquidDockReuseFollowsTheUserSetting() {
+    fun composerUsesTheSharedModalSheetAndImagePreviewBackdrop() {
         val source = loadComposerSource()
 
-        assertTrue(source.contains("reuseEnabled = liquidGlassEnabled"))
-        assertTrue(source.contains("shellLensIntensity = resolveFloatingDockGeometryScale("))
-        assertTrue(source.contains("if (liquidGlassEnabled)"))
-        assertTrue(source.contains("AppNativeSegmentedControl("))
+        assertTrue(source.contains("AppModalBottomSheet("))
+        assertTrue(source.contains("sheetSurfaceModifier = previewPageMotion.backdropModifier"))
+        assertTrue(source.contains("AppModalSheetNavigationHost("))
+        assertTrue(source.contains("dismissOnBackPress = false"))
     }
 
     @Test
-    fun publishComposerCapturesBackdropFromFormSiblingNotChromeParent() {
+    fun customPanelsKeepImeHandoffBoundToTheComposerSheet() {
         val source = loadComposerSource()
-        val dialogText = source
-            .substringAfter("text = {")
-            .substringBefore("confirmButton = {")
-        val outerColumnHeader = dialogText
-            .substringAfter("Column(")
-            .substringBefore("verticalArrangement")
 
-        assertTrue(dialogText.contains("layerBackdrop(publishChromeBackdrop)"))
-        assertTrue(dialogText.contains(".matchParentSize()"))
-        assertTrue(dialogText.contains("if (publishChromeBackdrop != null)"))
-        assertTrue(dialogText.contains("Modifier.layerBackdrop(publishChromeBackdrop)"))
-        assertTrue(outerColumnHeader.contains("verticalScroll(rememberScrollState())"))
-        assertTrue(!outerColumnHeader.contains("layerBackdrop"))
-        assertTrue(dialogText.contains("backdrop = publishChromeBackdrop"))
-        assertTrue(dialogText.contains("miuixBackdrop = publishChromeBackdrop"))
-        assertTrue(
-            dialogText.indexOf("layerBackdrop(publishChromeBackdrop)") <
-                dialogText.indexOf("backdrop = publishChromeBackdrop")
-        )
+        assertTrue(source.contains("BindImePanelHandoffObserver("))
+        assertTrue(source.contains("state = imeHandoff"))
+        assertTrue(source.contains("showPanel = customPanelVisible"))
+        assertTrue(source.contains("imeHandoff.beginHandoffToKeyboard(panelHeightDp)"))
     }
 
     private fun loadComposerSource(): String {

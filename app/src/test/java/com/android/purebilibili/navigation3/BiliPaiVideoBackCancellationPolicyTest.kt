@@ -1,6 +1,6 @@
 package com.android.purebilibili.navigation3
 
-import com.android.purebilibili.core.ui.transition.VideoCardTransitionSettleState
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -13,21 +13,17 @@ class BiliPaiVideoBackCancellationPolicyTest {
 
         assertTrue(
             shouldRecoverVideoPlayerAfterBackCancellation(
-                settleState = VideoCardTransitionSettleState.CancelRestore,
                 currentKey = currentVideo,
                 targetKey = parentVideo,
             ),
         )
+        val host = File("src/main/java/com/android/purebilibili/navigation3/BiliPaiNavDisplayHost.kt").readText()
+        val cancel = host.substringAfter("onBackCancelled = {").substringBefore("transition = globalTransition")
+        assertTrue(cancel.contains("onCancelVideoCardGesture()"))
+        assertFalse(host.substringBefore("onBackCancelled = {").contains("onCancelVideoCardGesture()"))
+        assertFalse(host.substringAfter("transition = globalTransition").contains("onCancelVideoCardGesture()"))
         assertFalse(
             shouldRecoverVideoPlayerAfterBackCancellation(
-                settleState = VideoCardTransitionSettleState.AutoReturn,
-                currentKey = currentVideo,
-                targetKey = parentVideo,
-            ),
-        )
-        assertFalse(
-            shouldRecoverVideoPlayerAfterBackCancellation(
-                settleState = VideoCardTransitionSettleState.CancelRestore,
                 currentKey = currentVideo,
                 targetKey = BiliPaiNavKey.Home,
             ),

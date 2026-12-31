@@ -13,6 +13,39 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class PlaybackCdnFallbackPolicyTest {
+    @Test
+    fun `candidate discovery restores signed track urls instead of a synthesized host`() {
+        val base = "https://a.mcdn.bilivideo.cn/upgcxcode/v.m4s?sign=a%2Fb"
+        val backup = "https://b.mcdn.bilivideo.cn/upgcxcode/v.m4s?sign=c%2Fd"
+        val video = DashVideo(id = 80, baseUrl = base, backupUrl = listOf(backup), codecs = "hev1")
+        val audio = DashAudio(id = 30280, baseUrl = base, backupUrl = listOf(backup))
+
+        assertEquals(listOf(base, backup), buildPlaybackVideoUrlCandidates(video.getValidUrl(), 80, listOf(video)))
+        assertEquals(listOf(base, backup), buildPlaybackAudioUrlCandidates(audio.getValidUrl(), listOf(audio)))
+    }
+
+    @Test
+    fun `fallback keeps original signed urls when every returned route is risky`() {
+        val first = PlaybackCdnCandidate(
+            videoUrl = "https://a.mcdn.bilivideo.cn/v?sign=a%2Fb",
+            audioUrl = "https://a.mcdn.bilivideo.cn/a?sign=c%2Fd",
+            source = PlaybackCdnCandidateSource.ORIGINAL,
+        )
+        val second = first.copy(
+            videoUrl = "https://b.mcdn.bilivideo.cn/v?sign=e%2Ff",
+            audioUrl = "https://b.mcdn.bilivideo.cn/a?sign=g%2Fh",
+        )
+        val state = buildPlaybackCdnFallbackState(
+            first.videoUrl, first.audioUrl, first.videoUrl, first.audioUrl,
+            regionLabel = null,
+            fallbackCandidates = listOf(first, second),
+        )
+
+        assertEquals(listOf(first, second), state.fallbackCandidates)
+        assertEquals(second.videoUrl, state.fallbackVideoUrl)
+        assertEquals(second.audioUrl, state.fallbackAudioUrl)
+    }
+
 
     @Test
     fun `video candidates keep backups on selected HEVC track when AVC is listed first`() {
@@ -74,7 +107,6 @@ class PlaybackCdnFallbackPolicyTest {
             originalVideoUrl = "https://upos-a.bilivideo.com/video.m4s",
             originalAudioUrl = "https://upos-a.bilivideo.com/audio.m4s",
             regionLabel = null,
-            selectedVideoUrlWasRewritten = true,
             usesCustomRule = true,
             fallbackCandidates = listOf(
                 PlaybackCdnCandidate(
@@ -105,17 +137,36 @@ class PlaybackCdnFallbackPolicyTest {
     }
 
     @Test
+    fun `fallback uses ranked pairs in order without revisiting the selected pair`() {
+        val first = PlaybackCdnCandidate(
+            "https://a.bilivideo.com/video.m4s?os=mcdn",
+            "https://a.bilivideo.com/audio.m4s",
+            PlaybackCdnCandidateSource.ORIGINAL,
+        )
+        val selected = first.copy(videoUrl = "https://b.bilivideo.com/video.m4s")
+        val last = first.copy(videoUrl = "https://c.bilivideo.com/video.m4s")
+        val state = buildPlaybackCdnFallbackState(
+            selected.videoUrl, selected.audioUrl, selected.videoUrl, selected.audioUrl,
+            regionLabel = null, fallbackCandidates = listOf(first, selected, last),
+        )
+
+        assertEquals(first.videoUrl, state.fallbackVideoUrl)
+        val next = state.advanceFallback(first.videoUrl, first.audioUrl)
+        assertEquals(last.videoUrl, next.fallbackVideoUrl)
+        assertTrue(next.advanceFallback(last.videoUrl, last.audioUrl).fallbackConsumed)
+    }
+
+    @Test
     fun `cdn rewrite keeps original playback pair as fallback`() {
         val state = buildPlaybackCdnFallbackState(
             selectedVideoUrl = "https://cn-sh-ct-01-01.bilivideo.com/video.m4s",
             selectedAudioUrl = "https://cn-sh-ct-01-01.bilivideo.com/audio.m4s",
             originalVideoUrl = "https://upos-sz-mirrorali.bilivideo.com/video.m4s",
             originalAudioUrl = "https://upos-sz-mirrorali.bilivideo.com/audio.m4s",
-            regionLabel = "上海",
-            selectedVideoUrlWasRewritten = true
+            regionLabel = "上海"
         )
 
-        assertTrue(state.hasFallbackCandidate)
+        assertTrue(state.usesCdnRewrite)
         assertEquals("https://upos-sz-mirrorali.bilivideo.com/video.m4s", state.fallbackVideoUrl)
         assertEquals("https://upos-sz-mirrorali.bilivideo.com/audio.m4s", state.fallbackAudioUrl)
         assertTrue(shouldFallbackFromCdnRewrite(state, playbackReady = false))
@@ -131,36 +182,9 @@ class PlaybackCdnFallbackPolicyTest {
             regionLabel = null
         )
 
-        assertFalse(state.hasFallbackCandidate)
+        assertFalse(state.usesCdnRewrite)
+        assertTrue(state.fallbackConsumed)
         assertFalse(shouldFallbackFromCdnRewrite(state, playbackReady = false))
-    }
-
-    @Test
-    fun `only a rewritten video candidate is classified as rewrite timeout`() {
-        assertFalse(
-            wasPlaybackVideoUrlRewritten(
-                source = PlaybackCdnCandidateSource.ORIGINAL,
-                selectedVideoUrl = "https://upos-backup.bilivideo.com/video.m4s",
-                originalVideoUrl = "https://upos-main.bilivideo.com/video.m4s",
-                hasExplicitHostPreference = false
-            )
-        )
-        assertTrue(
-            wasPlaybackVideoUrlRewritten(
-                source = PlaybackCdnCandidateSource.REGION,
-                selectedVideoUrl = "https://upos-region.bilivideo.com/video.m4s",
-                originalVideoUrl = "https://upos-main.bilivideo.com/video.m4s",
-                hasExplicitHostPreference = false
-            )
-        )
-        assertTrue(
-            wasPlaybackVideoUrlRewritten(
-                source = PlaybackCdnCandidateSource.ORIGINAL,
-                selectedVideoUrl = "https://upos-preferred.bilivideo.com/video.m4s",
-                originalVideoUrl = "https://upos-main.bilivideo.com/video.m4s",
-                hasExplicitHostPreference = true
-            )
-        )
     }
 
     @Test
@@ -201,10 +225,7 @@ class PlaybackCdnFallbackPolicyTest {
             audioFallbackUrl = "https://audio.example.com/30280-backup.m4s"
         )
 
-        assertTrue(state.hasFallbackCandidate)
-        assertFalse(state.selectedVideoUrlWasRewritten)
-        assertFalse(shouldFallbackFromCdnRewrite(state, playbackReady = false))
-        assertTrue(shouldFallbackFromPlaybackCdnError(state))
+        assertTrue(state.usesCdnRewrite)
         assertEquals("https://audio.example.com/30280-backup.m4s", state.fallbackAudioUrl)
         assertTrue(
             shouldFallbackFromCdnRewrite(
@@ -224,8 +245,7 @@ class PlaybackCdnFallbackPolicyTest {
             selectedAudioUrl = null,
             originalVideoUrl = "https://upos-sz-mirrorali.bilivideo.com/video.m4s",
             originalAudioUrl = null,
-            regionLabel = "上海",
-            selectedVideoUrlWasRewritten = true
+            regionLabel = "上海"
         )
 
         val consumed = state.markFallbackConsumed()
@@ -240,8 +260,7 @@ class PlaybackCdnFallbackPolicyTest {
             selectedAudioUrl = "https://cn-sh-ct-01-01.bilivideo.com/audio.m4s",
             originalVideoUrl = "https://upos-sz-mirrorali.bilivideo.com/video.m4s",
             originalAudioUrl = "https://upos-sz-mirrorali.bilivideo.com/audio.m4s",
-            regionLabel = "上海",
-            selectedVideoUrlWasRewritten = true
+            regionLabel = "上海"
         )
 
         assertTrue(
@@ -262,8 +281,7 @@ class PlaybackCdnFallbackPolicyTest {
             selectedAudioUrl = "https://cn-sh-ct-01-01.bilivideo.com/audio.m4s",
             originalVideoUrl = "https://upos-sz-mirrorali.bilivideo.com/video.m4s",
             originalAudioUrl = "https://upos-sz-mirrorali.bilivideo.com/audio.m4s",
-            regionLabel = "上海",
-            selectedVideoUrlWasRewritten = true
+            regionLabel = "上海"
         )
 
         assertTrue(
@@ -284,8 +302,7 @@ class PlaybackCdnFallbackPolicyTest {
             selectedAudioUrl = "https://cn-sh-ct-01-01.bilivideo.com/audio.m4s",
             originalVideoUrl = "https://upos-sz-mirrorali.bilivideo.com/video.m4s",
             originalAudioUrl = "https://upos-sz-mirrorali.bilivideo.com/audio.m4s",
-            regionLabel = "上海",
-            selectedVideoUrlWasRewritten = true
+            regionLabel = "上海"
         )
 
         assertFalse(
@@ -319,5 +336,23 @@ class PlaybackCdnFallbackPolicyTest {
         assertEquals(1, ready.readyCount)
         assertEquals(0, ready.playbackErrorCount)
         assertEquals(1_000L, ready.lastUpdatedAtMs)
+    }
+
+    @Test
+    fun `mirror missing a cold file is excluded even after the playurl is re-signed`() {
+        val path = "/upgcxcode/77/57/44484985777/44484985777-1-30032.m4s"
+        val akamaiAudio = "https://upos-hz-mirrorakam.akamaized.net/upgcxcode/77/57/44484985777/44484985777-1-30232.m4s?e=new"
+        val akamai = PlaybackCdnCandidate(
+            "https://upos-hz-mirrorakam.akamaized.net$path?e=new", akamaiAudio, PlaybackCdnCandidateSource.ORIGINAL
+        )
+        val cosov = PlaybackCdnCandidate(
+            "https://upos-sz-mirrorcosov.bilivideo.com$path?e=new", null, PlaybackCdnCandidateSource.ORIGINAL
+        )
+        val missing = setOfNotNull(mediaFileKey("https://upos-hz-mirrorakam.akamaized.net$path?e=old"))
+
+        assertTrue(isMissingMediaFileStatus(567))
+        assertFalse(isMissingMediaFileStatus(503))
+        assertEquals(listOf(cosov), excludeMissingMediaFileCandidates(listOf(akamai, cosov), missing))
+        assertEquals(listOf(akamai), excludeMissingMediaFileCandidates(listOf(akamai), missing))
     }
 }

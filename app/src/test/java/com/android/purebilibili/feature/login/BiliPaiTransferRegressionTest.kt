@@ -91,12 +91,20 @@ class BiliPaiTransferRegressionTest {
                 BiliPaiJsPluginManifest("transfer.unapproved", "未授权插件", permissions = setOf(PluginCapability.NETWORK)),
                 script = "should not be installed", grantedCapabilities = setOf(PluginCapability.NETWORK), enabled = true,
             )),
-            kotlinPlugins = listOf(BiliPaiTransferredPackage("未授权包", "invalid package")),
+            bpxExtensions = listOf(
+                BiliPaiTransferredBpxExtension(
+                    id = "community.transfer.unapproved",
+                    name = "未授权 BPX",
+                    source = """{"bpxVersion":2,"id":"community.transfer.unapproved","name":"未授权 BPX","author":{"name":"T"},"mounts":[{"slot":"feed.pipe"}]}""",
+                    enabled = true,
+                )
+            ),
         )
         val report = BiliPaiTransferContent.apply(context, payload)
         assertEquals(2, report.items.size)
         assertTrue(report.items.all { !it.success && it.message == "未授权，已跳过" })
         assertFalse(java.io.File(context.filesDir, "bilipai_js_plugins/packages/transfer.unapproved/plugin.js").exists())
+        assertFalse(java.io.File(context.filesDir, "bpx_extensions/community.transfer.unapproved.meta.json").exists())
     }
 
     @Test
@@ -141,5 +149,64 @@ class BiliPaiTransferRegressionTest {
         assertThrows(CancellationException::class.java) {
             transferCatching<Unit> { throw CancellationException("closed") }
         }
+    }
+
+    @Test
+    fun chunkBufferReportsMissingIndicesAndCompressesLargeJsonSettings() {
+        val qrs = BiliPaiTransferChunks.split("t1", "a".repeat(2_600))
+        assertTrue(qrs.size >= 3)
+        val buffer = BiliPaiTransferChunkBuffer()
+        assertNull(buffer.offer(qrs[0]).getOrThrow())
+        assertNull(buffer.offer(qrs[2]).getOrThrow())
+        assertTrue(1 in buffer.missingIndices())
+        assertFalse(0 in buffer.missingIndices())
+        assertFalse(2 in buffer.missingIndices())
+
+        // Large pretty-printed JSON payload compresses well below the 79KB ciphertext cap
+        val sender = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        val receiver = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        val base64 = Base64.getUrlEncoder()
+        val request = BiliPaiTransferRequest(
+            transferId = UUID.randomUUID().toString(),
+            receiverDeviceId = base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(receiver.public.encoded)),
+            receiverPublicKey = base64.encodeToString(receiver.public.encoded),
+            expiresAt = System.currentTimeMillis() + 600_000,
+        )
+        val bigSettings = (1..350).joinToString(",", "{", "}") { "\"setting_key_$it\": \"value_text_$it\"" }
+        val payload = BiliPaiTransferPayload(
+            session = BiliPaiSessionBundle(42L, "session"),
+            settingsJson = bigSettings,
+        )
+        val envelope = BiliPaiTransferCrypto.encryptPayload(sender, "sender", request, payload)
+        val encodedQrs = BiliPaiTransferCodec.encodeEnvelopeQrs(envelope)
+        // With PREFERRED_CHUNK_DATA = 760, GZIP still keeps ~12KB JSON settings compact (~10 chunks vs ~30+ uncompressed)
+        assertTrue("Expected GZIP compression to keep chunk count compact, got ${encodedQrs.size}", encodedQrs.size <= 12)
+        val decrypted = BiliPaiTransferCrypto.decryptPayload(receiver.private, request, envelope)
+        assertEquals(payload, decrypted)
+    }
+
+    @Test
+    fun contentOnlyTransfer_stripsSessionCredentialsAndRejectsEmptySelection() = runTest {
+        val context = RuntimeEnvironment.getApplication() as Context
+        val emptyError = transferCatching {
+            BiliPaiTransferContent.collect(
+                context = context,
+                selection = BiliPaiTransferContentSelection(),
+                session = BiliPaiSessionBundle(mid = 99L, sessData = "secret-cookie"),
+                contentOnly = true,
+            )
+        }.exceptionOrNull()
+        assertNotNull(emptyError)
+
+        val payload = BiliPaiTransferContent.collect(
+            context = context,
+            selection = BiliPaiTransferContentSelection(settings = true),
+            session = BiliPaiSessionBundle(mid = 99L, sessData = "secret-cookie"),
+            contentOnly = true,
+        )
+        assertTrue(payload.contentOnly)
+        assertEquals(0L, payload.session.mid)
+        assertEquals("", payload.session.sessData)
+        assertNotNull(payload.settingsJson)
     }
 }

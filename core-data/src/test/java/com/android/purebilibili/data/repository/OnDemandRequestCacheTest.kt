@@ -1,14 +1,17 @@
 package com.android.purebilibili.data.repository
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -137,6 +140,26 @@ class OnDemandRequestCacheTest {
     }
 
     @Test
+    fun shrinkingCompletedEntriesKeepsInFlightWorkAndLimitsFutureResults() = runTest {
+        val cache = OnDemandRequestCache<String, String>(8, 1000L, backgroundScope)
+        cache.getOrLoad("old") { "old" }
+        cache.getOrLoad("current") { "current" }
+        val gate = CompletableDeferred<Unit>()
+        val pending = async { cache.getOrLoad("next") { gate.await(); "next" } }
+        runCurrent()
+        cache.limitCompletedEntries(1)
+        assertNull(cache.peek("old"))
+        assertEquals("current", cache.peek("current"))
+        val other = async { cache.getOrLoad("next") { error("duplicate load") } }
+        runCurrent()
+        gate.complete(Unit)
+        assertEquals("next", pending.await())
+        assertEquals("next", other.await())
+        assertNull(cache.peek("current"))
+        assertEquals("next", cache.peek("next"))
+    }
+
+    @Test
     fun differentAccountsNeverShareAnEntry() = runTest {
         val cache = OnDemandRequestCache<String, String>(2, 1000L, backgroundScope)
         assertEquals("first-user", cache.getOrLoad("account-one:video") { "first-user" })
@@ -169,6 +192,43 @@ class OnDemandRequestCacheTest {
         gate.complete(Unit)
         assertEquals("details", request.await())
         assertNull(cache.peek("video"))
+    }
+
+    @Test
+    fun completedUncachedEntryIsNotReusedBeforePreviousWaiterFinalizes() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val unconfined = UnconfinedTestDispatcher(testScheduler)
+        var calls = 0
+        val cache = OnDemandRequestCache<String, String>(
+            maxEntries = 2,
+            maxAgeMs = 0L,
+            scope = CoroutineScope(backgroundScope.coroutineContext + unconfined),
+        )
+        val first = async {
+            cache.getOrLoad("video") {
+                calls += 1
+                gate.await()
+                "first"
+            }
+        }
+        runCurrent()
+        assertEquals(1, calls)
+
+        // Completing the gate finishes the shared Deferred immediately on UnconfinedTestDispatcher
+        // while `first` is still queued on StandardTestDispatcher (its `finally` has not run yet).
+        gate.complete(Unit)
+        assertFalse(first.isCompleted)
+
+        val second = async(unconfined) {
+            cache.getOrLoad("video") {
+                calls += 1
+                "second"
+            }
+        }
+
+        assertEquals("second", second.await())
+        assertEquals("first", first.await())
+        assertEquals(2, calls)
     }
 
     @Test

@@ -1,5 +1,9 @@
 package com.android.purebilibili.feature.home.components
 
+import com.android.purebilibili.core.ui.liquidglass.primitives.withGlassCorners
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.ProvideAppEntryIconColors
 import com.android.purebilibili.core.ui.components.AppIcon
@@ -13,7 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -25,13 +29,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import com.android.purebilibili.core.ui.rememberAppBookmarkIcon
 import com.android.purebilibili.core.ui.rememberAppChevronForwardIcon
 import com.android.purebilibili.core.ui.rememberAppDownloadIcon
@@ -82,7 +84,7 @@ fun MineSideDrawer(
     onWatchLaterClick: () -> Unit,
     onInboxClick: () -> Unit,
     onSettingsClick: () -> Unit,
-    onProfileClick: () -> Unit,
+    onProfileClick: (Dp) -> Unit,
     onAccountSwitchClick: (() -> Unit)? = null,
     hazeState: HazeState? = null, // 毛玻璃效果状态
     isBlurEnabled: Boolean = true, // [新增] 模糊开关状态
@@ -95,16 +97,16 @@ fun MineSideDrawer(
     skinBackgroundTint: Color? = null,
 ) {
     val scope = rememberCoroutineScope()
-    val configuration = LocalConfiguration.current
-    val layoutPolicy = remember(configuration.screenWidthDp) {
+    val windowWidthDp = com.android.purebilibili.core.util.LocalWindowSizeClass.current.widthDp.value.toInt()
+    val layoutPolicy = remember(windowWidthDp) {
         resolveMineSideDrawerLayoutPolicy(
-            widthDp = configuration.screenWidthDp
+            widthDp = windowWidthDp
         )
     }
     // 侧边栏宽度自适应：中屏/大屏不再沿用手机上限 360dp
-    val drawerWidth = remember(configuration.screenWidthDp, layoutPolicy) {
+    val drawerWidth = remember(windowWidthDp, layoutPolicy) {
         resolveMineSideDrawerWidthDp(
-            screenWidthDp = configuration.screenWidthDp,
+            screenWidthDp = windowWidthDp,
             policy = layoutPolicy
         ).dp
     }
@@ -172,7 +174,7 @@ fun MineSideDrawer(
     }
     val chevronColor = secondaryContentColor.copy(alpha = if (isDark) 0.92f else 0.84f)
 
-    val drawerShape = AppShapes.endRounded(layoutPolicy.drawerEdgeRadiusDp.dp)
+    val drawerShape = AppShapes.endRounded(layoutPolicy.drawerEdgeRadiusDp.dp).withGlassCorners(liquidGlassActive)
 
     // 使用 Surface 替代 ModalDrawerSheet 以绕过最小宽度限制 (240dp)
     AppSurface(
@@ -207,18 +209,25 @@ fun MineSideDrawer(
                 .fillMaxSize()
         ) {
             if (hasSkinBackground) {
-                AsyncImage(
+                PageAwareAsyncImage(
                     model = File(requireNotNull(skinBackgroundImagePath)),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .matchParentSize()
-                        .alpha(if (isDark) 0.58f else 0.72f)
+                        .alpha(
+                            when {
+                                liquidGlassActive && isDark -> 0.34f
+                                liquidGlassActive -> 0.42f
+                                isDark -> 0.58f
+                                else -> 0.72f
+                            }
+                        )
                         .clearAndSetSemantics {}
                 )
             }
             if (!skinBottomTrimImagePath.isNullOrBlank()) {
-                AsyncImage(
+                PageAwareAsyncImage(
                     model = File(skinBottomTrimImagePath),
                     contentDescription = null,
                     contentScale = ContentScale.FillWidth,
@@ -226,7 +235,7 @@ fun MineSideDrawer(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .alpha(0.90f)
+                        .alpha(if (liquidGlassActive) 0.62f else 0.90f)
                         .clearAndSetSemantics {}
                 )
             }
@@ -284,7 +293,7 @@ fun MineSideDrawer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = layoutPolicy.sectionHorizontalPaddingDp.dp)
-                    .clickable { closeAndRun(onProfileClick) }
+                    .clickable { closeAndRun { onProfileClick(layoutPolicy.profileAvatarSizeDp.dp) } }
             ) {
                 Row(
                     modifier = Modifier
@@ -293,9 +302,9 @@ fun MineSideDrawer(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     // 头像 (尺寸再次微调，适应更窄的栏宽)
-                    AsyncImage(
+                    PageAwareAsyncImage(
                         model = user.face,
-                        contentDescription = "用户头像",
+                        contentDescription = stringResource(R.string.home_user_avatar),
                         modifier = Modifier
                             .size(layoutPolicy.profileAvatarSizeDp.dp)
                             .clip(CircleShape)
@@ -307,7 +316,7 @@ fun MineSideDrawer(
                     // 用户名 + 等级 / 大会员（与个人空间同一行：LV + 主题色软胶囊）
                     Column(modifier = Modifier.weight(1f)) {
                         AppText(
-                            text = user.name.ifEmpty { "未登录" },
+                            text = user.name.ifEmpty { stringResource(R.string.home_not_logged_in) },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = activeContentColor,
@@ -321,11 +330,11 @@ fun MineSideDrawer(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (user.level > 0) {
-                                    UserLevelBadge(level = user.level)
+                                    UserLevelBadge(level = user.level, isSeniorMember = user.isSeniorMember)
                                 }
                                 if (user.isVip) {
                                     UserVipBadge(
-                                        label = resolveUserVipBadgeLabel(
+                                        label = com.android.purebilibili.core.ui.components.localizedUserVipBadgeLabel(
                                             label = user.vipLabel,
                                             vipType = user.vipType,
                                         ),
@@ -367,7 +376,7 @@ fun MineSideDrawer(
                     if (onAccountSwitchClick != null) {
                         AppPreference(
                             icon = accountSwitchIcon,
-                            title = "切换账号",
+                            title = stringResource(R.string.home_switch_account),
                             onClick = { closeAndRun(onAccountSwitchClick) },
                             iconTint = AppContentColors.secondaryText(),
                             textColor = activeContentColor,
@@ -378,7 +387,7 @@ fun MineSideDrawer(
                     }
                     AppPreference(
                         icon = downloadIcon,
-                        title = "离线缓存",
+                        title = stringResource(R.string.drawer_offline_cache),
                         onClick = { closeAndRun(onDownloadClick) },
                         iconTint = AppContentColors.secondaryText(),
                         textColor = activeContentColor,
@@ -388,7 +397,7 @@ fun MineSideDrawer(
                     AppHorizontalDivider(modifier = Modifier.padding(start = AppSpacingTokens.TripleExtraLarge), thickness = dividerThickness, color = dividerColor)
                     AppPreference(
                         icon = historyIcon,
-                        title = "历史记录",
+                        title = stringResource(R.string.bottom_nav_history_desc),
                         onClick = { closeAndRun(onHistoryClick) },
                         iconTint = AppContentColors.secondaryText(),
                         textColor = activeContentColor,
@@ -398,7 +407,7 @@ fun MineSideDrawer(
                     AppHorizontalDivider(modifier = Modifier.padding(start = AppSpacingTokens.TripleExtraLarge), thickness = dividerThickness, color = dividerColor)
                     AppPreference(
                         icon = tvIcon,
-                        title = "番剧影视",
+                        title = stringResource(R.string.drawer_bangumi_films),
                         onClick = { closeAndRun(onBangumiClick) },
                         iconTint = AppContentColors.secondaryText(),
                         textColor = activeContentColor,
@@ -408,7 +417,7 @@ fun MineSideDrawer(
                     AppHorizontalDivider(modifier = Modifier.padding(start = AppSpacingTokens.TripleExtraLarge), thickness = dividerThickness, color = dividerColor)
                     AppPreference(
                         icon = bookmarkIcon,
-                        title = "我的收藏",
+                        title = stringResource(R.string.drawer_my_favorites),
                         onClick = { closeAndRun(onFavoriteClick) },
                         iconTint = AppContentColors.secondaryText(),
                         textColor = activeContentColor,
@@ -418,7 +427,7 @@ fun MineSideDrawer(
                     AppHorizontalDivider(modifier = Modifier.padding(start = AppSpacingTokens.TripleExtraLarge), thickness = dividerThickness, color = dividerColor)
                     AppPreference(
                         icon = likeIcon,
-                        title = "我的点赞",
+                        title = stringResource(R.string.drawer_my_likes),
                         onClick = { closeAndRun(onLikedVideosClick) },
                         iconTint = AppContentColors.secondaryText(),
                         textColor = activeContentColor,
@@ -428,7 +437,7 @@ fun MineSideDrawer(
                     AppHorizontalDivider(modifier = Modifier.padding(start = AppSpacingTokens.TripleExtraLarge), thickness = dividerThickness, color = dividerColor)
                     AppPreference(
                         icon = watchLaterIcon,
-                        title = "稍后再看",
+                        title = stringResource(R.string.bottom_nav_watch_later_desc),
                         onClick = { closeAndRun(onWatchLaterClick) },
                         iconTint = AppContentColors.secondaryText(),
                         textColor = activeContentColor,
@@ -438,7 +447,7 @@ fun MineSideDrawer(
                     AppHorizontalDivider(modifier = Modifier.padding(start = AppSpacingTokens.TripleExtraLarge), thickness = dividerThickness, color = dividerColor)
                     AppPreference(
                         icon = inboxIcon,
-                        title = "消息中心",
+                        title = stringResource(R.string.drawer_message_center),
                         onClick = { closeAndRun(onInboxClick) },
                         iconTint = AppContentColors.secondaryText(),
                         textColor = activeContentColor,
@@ -465,7 +474,7 @@ fun MineSideDrawer(
                 ) {
                     AppPreference(
                         icon = logoutIcon,
-                        title = "退出登录",
+                        title = stringResource(R.string.drawer_logout),
                         onClick = { closeAndRun(onLogout) },
                         iconTint = colorScheme.error,
                         textColor = colorScheme.error,

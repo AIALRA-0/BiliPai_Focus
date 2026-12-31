@@ -1,6 +1,5 @@
 package com.android.purebilibili.feature.video.ui.pager
 
-import androidx.compose.ui.layout.ContentScale
 import com.android.purebilibili.data.model.response.Page
 import com.android.purebilibili.data.model.response.RelatedVideo
 import com.android.purebilibili.data.model.response.VideoItem
@@ -82,33 +81,13 @@ internal fun shouldShowPortraitCover(
     isLoading: Boolean,
     isCurrentPage: Boolean,
     isPlayerReadyForThisVideo: Boolean,
-    hasRenderedFirstFrame: Boolean
+    hasRenderedFirstFrame: Boolean,
+    hasRenderedSurfaceFrame: Boolean,
 ): Boolean {
     if (!isCurrentPage) return true
     // 首帧出现后不因缓冲重新盖回封面，避免播放中画面跳变。
     if (isLoading && !hasRenderedFirstFrame) return true
-    return !isPlayerReadyForThisVideo || !hasRenderedFirstFrame
-}
-
-internal fun shouldUseViewportBoundPortraitCover(
-    isCurrentPage: Boolean,
-    isPlayerReadyForThisVideo: Boolean,
-    hasRenderedFirstFrame: Boolean
-): Boolean {
-    if (!isCurrentPage) return true
-    if (!isPlayerReadyForThisVideo) return true
-    if (!hasRenderedFirstFrame) return true
-    return false
-}
-
-internal fun resolvePortraitCoverContentScale(isVerticalVideo: Boolean = false): ContentScale =
-    if (isVerticalVideo) ContentScale.Crop else ContentScale.Fit
-
-internal fun resolvePortraitCoverViewportAspect(
-    currentVideoAspect: Float,
-    hasRenderedFirstFrame: Boolean
-): Float {
-    return if (hasRenderedFirstFrame) currentVideoAspect else 9f / 16f
+    return !isPlayerReadyForThisVideo || !hasRenderedFirstFrame || !hasRenderedSurfaceFrame
 }
 
 internal fun shouldShowPortraitPauseIcon(
@@ -126,37 +105,28 @@ internal fun shouldShowPortraitPauseIcon(
     return true
 }
 
-internal fun shouldHandlePortraitSeekGesture(scale: Float): Boolean {
-    return scale <= 1.01f
-}
-
-internal fun shouldHandlePortraitTapGesture(scale: Float): Boolean {
-    return scale <= 1.01f
-}
+/** A restored lock belongs to a video part, even after the list has been reordered. */
+internal fun retainedPortraitLock(owner: String?, current: String?, inPip: Boolean): String? =
+    owner?.takeIf { !inPip && (current == null || current == it) }
 
 internal fun shouldEnablePortraitPagerUserScroll(
-    scale: Float,
     commentOverlayActive: Boolean,
-    upPreviewActive: Boolean
+    upPreviewActive: Boolean,
+    screenLocked: Boolean = false,
 ): Boolean {
-    return shouldHandlePortraitTapGesture(scale = scale) &&
-        !commentOverlayActive &&
-        !upPreviewActive
+    return !commentOverlayActive && !upPreviewActive && !screenLocked
 }
 
 internal fun shouldBlockPortraitPagerScrollForCommentOverlay(
     commentSheetVisible: Boolean,
     subReplyVisible: Boolean,
     commentVisibilityProgress: Float,
-    progressEpsilon: Float = 0.001f
+    progressEpsilon: Float = 0.001f,
+    detailSheetVisible: Boolean = false,
 ): Boolean {
-    return commentSheetVisible ||
+    return detailSheetVisible || commentSheetVisible ||
         subReplyVisible ||
         commentVisibilityProgress > progressEpsilon
-}
-
-internal fun shouldHandlePortraitLongPressGesture(scale: Float): Boolean {
-    return scale <= 1.01f
 }
 
 internal fun shouldRestorePortraitLongPressSpeed(
@@ -336,8 +306,10 @@ internal fun shufflePortraitRecommendations(
 internal suspend fun filterPortraitOnlyVerticalRecommendations(
     recommendations: List<RelatedVideo>,
     enabled: Boolean,
+    minVerticalRatio: Float = 1.0f,
 ): List<RelatedVideo> {
     if (!enabled || recommendations.isEmpty()) return recommendations
+    val strictRatio = minVerticalRatio.coerceIn(0.8f, 1.5f) > 1.0f
     // Detail lookup is required because lightweight recommendation cards do not consistently
     // carry dimensions. Bound concurrency so filtering finishes before insertion without
     // turning a feed page into an unbounded request burst.
@@ -345,13 +317,15 @@ internal suspend fun filterPortraitOnlyVerticalRecommendations(
         coroutineScope {
             batch.map { candidate ->
                 async {
-                    when (candidate.isVertical) {
-                        true -> candidate
-                        false -> null
-                        null -> candidate.takeIf {
+                    val trustPositiveFlag = !strictRatio
+                    when {
+                        candidate.isVertical == false -> null
+                        candidate.isVertical == true && trustPositiveFlag -> candidate
+                        else -> candidate.takeIf {
                             VideoRepository.isVerticalVideo(
                                 bvid = candidate.bvid,
                                 aid = candidate.aid,
+                                minVerticalRatio = minVerticalRatio,
                             )
                         }
                     }

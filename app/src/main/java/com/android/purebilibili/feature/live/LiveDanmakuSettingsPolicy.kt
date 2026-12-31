@@ -4,8 +4,9 @@ import com.android.purebilibili.core.store.DanmakuSettings
 import kotlin.math.roundToInt
 
 internal enum class LiveDanmakuStyleOption {
-    NormalFontScale, FullscreenFontScale, Opacity, Speed,
-    FontWeight, StrokeWidth, LineHeight, ScrollDuration, StaticDuration, SuperChatWidth,
+    NormalFontScale, FullscreenFontScale, Opacity, Speed, DisplayArea,
+    FontWeight, StrokeWidth, LineHeight, ScrollDuration, StaticDuration,
+    SuperChatWidth, SuperChatOpacity, SuperChatScale,
 }
 
 /** 字号随全屏状态选择，其他样式保留窗口方向对应的存量设置。 */
@@ -27,6 +28,7 @@ internal fun applyLiveDanmakuStylePreview(
     preview: Map<LiveDanmakuStyleOption, Float>,
 ): DanmakuSettings = saved.copy(
     fontScale = preview[if (isFullscreen) LiveDanmakuStyleOption.FullscreenFontScale else LiveDanmakuStyleOption.NormalFontScale] ?: saved.fontScale,
+    displayArea = preview[LiveDanmakuStyleOption.DisplayArea] ?: saved.displayArea,
     opacity = preview[LiveDanmakuStyleOption.Opacity] ?: saved.opacity,
     speed = preview[LiveDanmakuStyleOption.Speed] ?: saved.speed,
     fontWeight = preview[LiveDanmakuStyleOption.FontWeight]?.roundToInt() ?: saved.fontWeight,
@@ -42,11 +44,14 @@ internal fun savedLiveDanmakuStyleValue(
     fullscreen: DanmakuSettings,
     isLandscape: Boolean,
     superChatWidth: Int,
+    superChatOpacity: Float = 1f,
+    superChatScale: Float = 1f,
 ): Float {
     val window = if (isLandscape) fullscreen else normal
     return when (option) {
         LiveDanmakuStyleOption.NormalFontScale -> normal.fontScale
         LiveDanmakuStyleOption.FullscreenFontScale -> fullscreen.fontScale
+        LiveDanmakuStyleOption.DisplayArea -> window.displayArea
         LiveDanmakuStyleOption.Opacity -> window.opacity
         LiveDanmakuStyleOption.Speed -> window.speed
         LiveDanmakuStyleOption.FontWeight -> window.fontWeight.toFloat()
@@ -55,5 +60,7 @@ internal fun savedLiveDanmakuStyleValue(
         LiveDanmakuStyleOption.ScrollDuration -> window.scrollDurationSeconds
         LiveDanmakuStyleOption.StaticDuration -> window.staticDurationSeconds
         LiveDanmakuStyleOption.SuperChatWidth -> superChatWidth.toFloat()
+        LiveDanmakuStyleOption.SuperChatOpacity -> superChatOpacity
+        LiveDanmakuStyleOption.SuperChatScale -> superChatScale
     }
 }

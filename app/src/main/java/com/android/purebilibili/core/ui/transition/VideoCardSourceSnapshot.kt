@@ -44,7 +44,7 @@ internal data class VideoCardSourceInfoPresentation(
     val useTintedInfoSurface: Boolean = false,
     /** Whether the stationary card exposes the bottom-right overflow affordance. */
     val showOverflowMenu: Boolean = false,
-    /** Regular home cards keep two title lines and single-line metadata at every width. */
+    /** Regular home cards keep two title lines and a single-line footer. */
     val singleLineMetadata: Boolean = false,
     /** Empty means no info-region online row; an unknown visible count is recorded as “—”. */
     val onlineCountText: String = "",
@@ -72,6 +72,9 @@ internal data class VideoCardSourceCoverPresentation(
     val historyProgressFraction: Float = 0f,
     /** 源封面的实际圆角，与透明横卡的整行外框圆角独立；未记录时沿用默认值。 */
     val cornerRadiusDp: Float? = null,
+    val fitImage: Boolean = false,
+    val usePersonalCoverMetadata: Boolean = false,
+    val keepStatsAtBottom: Boolean = false,
 )
 
 /**
@@ -115,6 +118,8 @@ internal data class VideoCardSourceChromeSnapshot(
     val nativeInfoBounds: Rect? = null,
     /** Compact playback bar uses an early source-chrome handoff on return. */
     val isNowPlayingBar: Boolean = false,
+    /** The card was drawn over a wallpaper that should show through its landing outline. */
+    val hasWallpaperBackdrop: Boolean = false,
 )
 
 /** 相同内容也可能来自另一次点击；只有原始快照实例能使用该次点击的像素。 */

@@ -8,7 +8,6 @@ import android.net.Uri
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
-import android.widget.Toast
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -16,11 +15,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
+import com.android.purebilibili.core.ui.adaptive.DeviceThermalBudgetState
 import com.android.purebilibili.danmaku.parser.TimedDanmakuWindow
 import com.android.purebilibili.danmaku.parser.bas.BasDanmaku
 import com.android.purebilibili.danmaku.parser.bas.BasTarget
@@ -30,6 +29,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.ceil
+import com.android.purebilibili.R
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 /** Mode 9 is a retained, native multi-object scene, not a Mode 7 text array. */
 @Composable
@@ -63,14 +64,21 @@ fun BasDanmakuOverlay(
     }
     LaunchedEffect(player, items, view, wake, renderingPaused) {
         if (renderingPaused) return@LaunchedEffect
+        var lastRenderedFrameNs = 0L
         while (isActive) {
             val position = player.currentPosition
             view.frame(position)
             if (!player.isPlaying || items.isEmpty()) {
+                lastRenderedFrameNs = 0L
                 wake.receive()
             } else if (view.hasActiveScene) {
-                withFrameNanos { }
+                val minIntervalNs = resolveSpecialDanmakuMinFrameIntervalNs(
+                    thermalTier = DeviceThermalBudgetState.tier,
+                    activeCount = view.activeSceneCount,
+                )
+                lastRenderedFrameNs = awaitNextSpecialDanmakuFrame(lastRenderedFrameNs, minIntervalNs)
             } else {
+                lastRenderedFrameNs = 0L
                 val next = view.nextSceneTimeMs
                 if (next == null) wake.receive()
                 else {
@@ -111,6 +119,7 @@ private class BasOverlayView(context: Context, private val player: Player) : Vie
     private var downY = 0f
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     val hasActiveScene: Boolean get() = active.isNotEmpty()
+    val activeSceneCount: Int get() = active.size
 
     init {
         setWillNotDraw(false)
@@ -231,7 +240,7 @@ private class BasOverlayView(context: Context, private val player: Player) : Vie
         val browser = browsers.firstOrNull { it.activityInfo.packageName == preferred?.activityInfo?.packageName }
             ?: browsers.firstOrNull()
         if (browser == null) {
-            Toast.makeText(context, "未找到可打开弹幕链接的浏览器", Toast.LENGTH_SHORT).show()
+            AppStatusPillBus.showOrToast(context, context.getString(R.string.w9v_bas_no_browser))
             return
         }
         try {
@@ -240,9 +249,9 @@ private class BasOverlayView(context: Context, private val player: Player) : Vie
                 .setPackage(browser.activityInfo.packageName)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (_: ActivityNotFoundException) {
-            Toast.makeText(context, "无法打开弹幕链接", Toast.LENGTH_SHORT).show()
+            AppStatusPillBus.showOrToast(context, context.getString(R.string.w9v_bas_cannot_open))
         } catch (_: SecurityException) {
-            Toast.makeText(context, "浏览器拒绝打开弹幕链接", Toast.LENGTH_SHORT).show()
+            AppStatusPillBus.showOrToast(context, context.getString(R.string.w9v_bas_browser_rejected))
         }
     }
 

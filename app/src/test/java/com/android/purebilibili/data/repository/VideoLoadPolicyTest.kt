@@ -174,13 +174,6 @@ class VideoLoadPolicyTest {
         assertFalse(shouldTryAppApiForTargetQuality(64))
         assertFalse(shouldTryAppApiForTargetQuality(112))
         assertFalse(shouldTryAppApiForTargetQuality(120))
-        assertFalse(
-            shouldTryAppApiForTargetQuality(
-                targetQn = 64,
-                hasSessionCookie = true,
-                directedTrafficMode = true
-            )
-        )
     }
 
     @Test
@@ -226,44 +219,6 @@ class VideoLoadPolicyTest {
                 returnedQuality = 64,
                 dashVideoIds = listOf(80, 64, 32)
             )
-        )
-    }
-
-    @Test
-    fun `shouldEnableDirectedTrafficMode only when enabled on mobile network`() {
-        assertTrue(
-            shouldEnableDirectedTrafficMode(
-                directedTrafficEnabled = true,
-                isOnMobileData = true
-            )
-        )
-        assertFalse(
-            shouldEnableDirectedTrafficMode(
-                directedTrafficEnabled = true,
-                isOnMobileData = false
-            )
-        )
-        assertFalse(
-            shouldEnableDirectedTrafficMode(
-                directedTrafficEnabled = false,
-                isOnMobileData = true
-            )
-        )
-    }
-
-    @Test
-    fun `directed traffic never changes the web request platform`() {
-        val overrides = buildDirectedTrafficWbiOverrides(
-            directedTrafficEnabled = true,
-            isOnMobileData = true
-        )
-        assertTrue(overrides.isEmpty())
-
-        assertTrue(
-            buildDirectedTrafficWbiOverrides(
-                directedTrafficEnabled = false,
-                isOnMobileData = true
-            ).isEmpty()
         )
     }
 
@@ -504,7 +459,7 @@ class VideoLoadPolicyTest {
             isVip = true,
             isMobileData = false,
             hasAccessToken = true,
-            currentPlayableDashVideoIds = listOf(120, 80),
+            initialQuality = 120,
             userHasExplicitQualitySelection = false,
             upgradeAlreadyAttempted = false
         )
@@ -514,7 +469,7 @@ class VideoLoadPolicyTest {
             isVip = true,
             isMobileData = false,
             hasAccessToken = true,
-            currentPlayableDashVideoIds = listOf(125, 120),
+            initialQuality = 125,
             userHasExplicitQualitySelection = false,
             upgradeAlreadyAttempted = false
         )
@@ -524,14 +479,38 @@ class VideoLoadPolicyTest {
             isVip = true,
             isMobileData = false,
             hasAccessToken = true,
-            currentPlayableDashVideoIds = listOf(120, 80),
+            initialQuality = 120,
             userHasExplicitQualitySelection = true,
             upgradeAlreadyAttempted = false
+        )
+
+        val sdrOnlyDevice = shouldScheduleHdrAutoUpgrade(
+            isInitialRequest = true,
+            isAutoHighestQuality = true,
+            isVip = true,
+            isMobileData = false,
+            hasAccessToken = true,
+            initialQuality = 120,
+            userHasExplicitQualitySelection = false,
+            upgradeAlreadyAttempted = false,
+            isHdrSupported = false,
+            isDolbyVisionSupported = false,
         )
 
         assertTrue(eligible)
         assertFalse(alreadyHasHdr)
         assertFalse(explicitlySelected)
+        assertFalse(sdrOnlyDevice)
+    }
+
+    @Test
+    fun `HDR upgrade retains lower candidates when the highest tier is unavailable`() {
+        val advertisedQualities = listOf(129, 126, 125, 120)
+        assertEquals(listOf(129, 126, 125), resolveHdrAutoUpgradeCandidates(advertisedQualities, true, true))
+        assertEquals(listOf(129, 125), resolveHdrAutoUpgradeCandidates(advertisedQualities, true, false))
+        assertEquals(listOf(126), resolveHdrAutoUpgradeCandidates(advertisedQualities, false, true))
+        assertEquals(emptyList(), resolveHdrAutoUpgradeCandidates(advertisedQualities, false, false))
+        assertEquals(listOf(125), resolveHdrAutoUpgradeCandidates(listOf(120, 80), true, false))
     }
 
     @Test

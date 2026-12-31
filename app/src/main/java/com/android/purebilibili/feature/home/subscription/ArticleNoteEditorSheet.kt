@@ -2,6 +2,8 @@
 
 package com.android.purebilibili.feature.home.subscription
 
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 import com.android.purebilibili.core.ui.AppContentColors
 
 import androidx.compose.foundation.background
@@ -56,6 +58,7 @@ import com.android.purebilibili.feature.video.ui.section.VideoNotePreviewPane
 import com.android.purebilibili.feature.video.ui.section.documentToHtml
 import com.android.purebilibili.feature.video.ui.section.htmlToDocument
 import com.mohamedrejeb.richeditor.model.rememberRichTextState
+import com.android.purebilibili.core.ui.AppDialogAction
 
 /**
  * 文章（RSS）笔记编辑器：复用视频笔记编辑器的构件（工具栏/编辑区/HTML 往返/实时预览），
@@ -83,12 +86,11 @@ internal fun ArticleNoteEditorSheet(
     var confirmDelete by remember { mutableStateOf(false) }
     var initialized by remember { mutableStateOf(false) }
 
-    LaunchedEffect(visible, savedNoteContent, prefillDocument, summaryDraft) {
+    LaunchedEffect(visible, articleTitle, savedNoteContent, prefillDocument) {
         if (!visible || initialized) return@LaunchedEffect
         initialized = true
         val document = when {
             prefillDocument != null -> prefillDocument
-            summaryDraft != null -> summaryDraft
             savedNoteContent != null ->
                 VideoNoteContentCodec.decode(
                     title = savedNoteTitle ?: articleTitle,
@@ -124,7 +126,7 @@ internal fun ArticleNoteEditorSheet(
                 .padding(horizontal = 18.dp)
         ) {
             AppText(
-                text = "文章笔记",
+                text = stringResource(R.string.w8h_sub_notes),
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
             )
             AppText(
@@ -136,8 +138,8 @@ internal fun ArticleNoteEditorSheet(
             AppOutlinedTextField(
                 value = title,
                 onValueChange = { title = it },
-                label = { AppText("标题") },
-                labelText = "标题",
+                label = { AppText(stringResource(R.string.w8h_note_title_label)) },
+                labelText = stringResource(R.string.w8h_note_title_label),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -154,12 +156,12 @@ internal fun ArticleNoteEditorSheet(
                 ) {
                     AppIcon(
                         Icons.Outlined.AutoAwesome,
-                        contentDescription = "生成摘要草稿",
+                        contentDescription = stringResource(R.string.w8h_note_summary_desc),
                         modifier = Modifier.size(18.dp),
                     )
                 }
                 AppText(
-                    text = if (summaryDraft != null) "从原文生成摘要草稿" else "原文内容不足以生成摘要",
+                    text = stringResource(if (summaryDraft != null) R.string.w8h_note_summary_ready else R.string.w8h_note_summary_short),
                     style = MaterialTheme.typography.labelSmall,
                     color = AppContentColors.secondaryText(),
                     modifier = Modifier.align(Alignment.CenterVertically),
@@ -236,7 +238,7 @@ internal fun ArticleNoteEditorSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AppText(
-                    text = "$charCount 字",
+                    text = stringResource(R.string.w8h_note_char_count, charCount),
                     style = MaterialTheme.typography.labelSmall,
                     color = AppContentColors.secondaryText(),
                     modifier = Modifier.weight(1f)
@@ -245,14 +247,14 @@ internal fun ArticleNoteEditorSheet(
                     AppIconButton(onClick = { confirmDelete = true }) {
                         AppIcon(
                             Icons.Outlined.Delete,
-                            contentDescription = "删除笔记",
+                            contentDescription = stringResource(R.string.w8h_sub_delete_note_desc),
                             modifier = Modifier.size(18.dp),
                         )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                 }
                 AppTextButton(onClick = onDismiss) {
-                    AppText("取消")
+                    AppText(stringResource(R.string.w8h_cancel))
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 AppButton(
@@ -265,7 +267,7 @@ internal fun ArticleNoteEditorSheet(
                     },
                     enabled = !saving
                 ) {
-                    AppText(if (saving) "保存中" else "保存")
+                    AppText(stringResource(if (saving) R.string.w8h_saving else R.string.w8h_save))
                 }
             }
             Spacer(modifier = Modifier.height(24.dp))
@@ -275,19 +277,19 @@ internal fun ArticleNoteEditorSheet(
     if (confirmDelete) {
         AppAlertDialog(
             onDismissRequest = { confirmDelete = false },
-            title = { AppText("删除文章笔记") },
-            text = { AppText("本地保存的这篇笔记将被删除，确认要删除吗？") },
+            title = { AppText(stringResource(R.string.w8h_note_delete_title)) },
+            text = { AppText(stringResource(R.string.w8h_note_delete_body)) },
             confirmButton = {
-                AppTextButton(onClick = {
+                AppDialogAction(onClick = {
                     confirmDelete = false
                     onDelete()
                 }) {
-                    AppText("删除")
+                    AppText(stringResource(R.string.w8h_delete))
                 }
             },
             dismissButton = {
-                AppTextButton(onClick = { confirmDelete = false }) {
-                    AppText("取消")
+                AppDialogAction(onClick = { confirmDelete = false }) {
+                    AppText(stringResource(R.string.w8h_cancel))
                 }
             }
         )

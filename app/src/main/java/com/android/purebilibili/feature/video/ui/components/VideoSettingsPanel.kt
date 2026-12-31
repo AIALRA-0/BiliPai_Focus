@@ -7,10 +7,16 @@ import com.android.purebilibili.core.ui.AppAlertDialog as AlertDialog
 
 import com.android.purebilibili.core.store.FullscreenActionCount
 import com.android.purebilibili.core.store.FullscreenActionCountSettings
+import com.android.purebilibili.core.store.ChapterBarPosition
 import com.android.purebilibili.core.store.ChapterDisplayMode
-import com.android.purebilibili.feature.settings.playbackSettingTitle
+import com.android.purebilibili.core.store.player.PlayerMenuConfiguration
+import com.android.purebilibili.core.store.player.PlayerMenuStore
+import com.android.purebilibili.feature.video.ui.components.FullscreenMoreMenuEntry.*
+import com.android.purebilibili.core.theme.AppUiStyle
+import com.android.purebilibili.core.theme.LocalAppUiStyle
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.components.AppIcon
+import com.android.purebilibili.core.ui.components.AppRadioButton
 import com.android.purebilibili.core.ui.motion.folmeExpandEnterTransition
 import com.android.purebilibili.core.ui.motion.folmeExpandExitTransition
 import com.android.purebilibili.core.ui.components.AppText
@@ -21,10 +27,13 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -42,6 +51,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PhotoCamera
 import com.android.purebilibili.core.ui.AppModalBottomSheet
@@ -77,13 +88,16 @@ import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
 import com.android.purebilibili.feature.settings.SettingsIconRole
 import com.android.purebilibili.feature.settings.rememberSettingsSemanticIcon
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
+@Composable
 private fun piliCodecLabel(codec: String?): String = when (normalizeCodecFamilyKey(codec)) {
     "avc1" -> "AVC (H.264)"
     "hev1" -> "HEVC (H.265)"
     "av01" -> "AV1"
     "dvh1", "dvhe" -> "Dolby Vision"
-    else -> codec ?: "未知"
+    else -> codec ?: stringResource(R.string.w9v_unknown)
 }
 
 private enum class VideoSettingsPanelTextRole {
@@ -228,10 +242,15 @@ private fun videoSettingsChipContentColor(isSelected: Boolean): Color {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun VideoSettingsPanel(
+internal fun VideoSettingsPanel(
     // 定时关闭
     sleepTimerMinutes: Int?,
     onSleepTimerChange: (Int?) -> Unit,
+    abLoopState: com.android.purebilibili.feature.video.playback.policy.VideoAbLoopState =
+        com.android.purebilibili.feature.video.playback.policy.VideoAbLoopState(),
+    onSetAbLoopPointA: () -> Unit = {},
+    onSetAbLoopPointB: () -> Unit = {},
+    onClearAbLoop: () -> Unit = {},
     isFullscreen: Boolean = false,
     playerBounds: androidx.compose.ui.unit.IntRect? = null,
 
@@ -253,11 +272,13 @@ fun VideoSettingsPanel(
     currentSpeed: Float = 1.0f,
     onSpeedChange: (Float) -> Unit = {},
 
-    // 镜像翻转
+    // 镜像翻转与缩放
     isFlippedHorizontal: Boolean = false,
     isFlippedVertical: Boolean = false,
+    videoScale: Float = 1f,
     onFlipHorizontal: () -> Unit = {},
     onFlipVertical: () -> Unit = {},
+    onVideoScaleChange: (Float) -> Unit = {},
 
     // 音频模式
     isAudioOnly: Boolean = false,
@@ -280,7 +301,7 @@ fun VideoSettingsPanel(
     currentSecondCodec: String = "avc1",
     onSecondCodecChange: (String) -> Unit = {},
     currentAudioQuality: Int = -1,
-    selectedAudioQuality: Int = -1,
+    audioQualityValue: String? = null,
     availableAudioQualities: List<AudioQualityOption> = emptyList(),
     onAudioQualityChange: (Int) -> Unit = {},
     anime4kEnabled: Boolean = false,
@@ -302,30 +323,54 @@ fun VideoSettingsPanel(
     onSaveCover: () -> Unit = {},
     onCaptureScreenshot: () -> Unit = {},
     onDownloadAudio: () -> Unit = {},
+    onOpenClipStudio: (() -> Unit)? = null,
+    onOpenInAdjacentWindow: (() -> Unit)? = null,
 
     onWatchLater: (() -> Unit)? = null,
     onShowNotes: (() -> Unit)? = null,
     onDownloadVideo: (() -> Unit)? = null,
     onEditPlayUrl: (() -> Unit)? = null,
     onSubtitleSettings: (() -> Unit)? = null,
+    subtitleValue: String? = null,
     onLoadSubtitle: (() -> Unit)? = null,
     onSaveSubtitle: (() -> Unit)? = null,
     onShowPlaybackInfo: (() -> Unit)? = null,
     onReport: (() -> Unit)? = null,
     onCast: (() -> Unit)? = null,
     onEnterPip: (() -> Unit)? = null,
+    enterPipLabel: String? = null,
     onShare: (() -> Unit)? = null,
-    playbackOrderLabel: String = "顺序播放",
+    playbackOrderLabel: String = stringResource(R.string.w9v_order_sequential_default),
     playbackOrderOptions: List<String> = emptyList(),
     onPlaybackOrderChange: ((Int) -> Unit)? = null,
     playerVolume: Float = 1f,
     onPlayerVolumeChange: ((Float) -> Unit)? = null,
     playerVolumeUnavailableReason: String? = null,
+    audioEffectPreset: com.android.purebilibili.core.player.audio.PlayerAudioEffectPreset =
+        com.android.purebilibili.core.player.audio.PlayerAudioEffectPreset.OFF,
+    onAudioEffectPresetChange: ((com.android.purebilibili.core.player.audio.PlayerAudioEffectPreset) -> Unit)? = null,
+    spatialAudioBadge: String? = null,
+    audioOutputBadge: String? = null,
+    audioOutputIdentity: String? = null,
+    monoAudioEnabled: Boolean = false,
+    onMonoAudioEnabledChange: ((Boolean) -> Unit)? = null,
+    bluetoothSafeGainEnabled: Boolean = true,
+    onBluetoothSafeGainEnabledChange: ((Boolean) -> Unit)? = null,
+    bluetoothDisconnectRewindEnabled: Boolean = true,
+    onBluetoothDisconnectRewindEnabledChange: ((Boolean) -> Unit)? = null,
+    bluetoothMediaButtonBehavior: com.android.purebilibili.core.player.audio.BluetoothMediaButtonBehavior =
+        com.android.purebilibili.core.player.audio.BluetoothMediaButtonBehavior.QUEUE_TRACK,
+    onBluetoothMediaButtonBehaviorChange: ((com.android.purebilibili.core.player.audio.BluetoothMediaButtonBehavior) -> Unit)? = null,
+    audioSyncOffsetMs: Int = 0,
+    onAudioSyncOffsetMsChange: ((Int) -> Unit)? = null,
+    bluetoothHeadphoneHiResPolicyEnabled: Boolean = false,
+    onBluetoothHeadphoneHiResPolicyEnabledChange: ((Boolean) -> Unit)? = null,
+    initialOpenAudioDialog: Boolean = false,
     isBackgroundPlaybackEnabled: Boolean = false,
     onBackgroundPlaybackChange: ((Boolean) -> Unit)? = null,
     availableCodecIds: List<String> = emptyList(),
-    sleepWaitForVideoEnd: Boolean = false,
-    onSleepWaitForVideoEndChange: ((Boolean) -> Unit)? = null,
+    sleepWaitForCurrentVideoEnd: Boolean = false,
+    onSleepWaitForCurrentVideoEndChange: ((Boolean) -> Unit)? = null,
     sleepExitApp: Boolean = false,
     onSleepExitAppChange: ((Boolean) -> Unit)? = null,
     cdnServiceLabels: List<String> = emptyList(),
@@ -333,15 +378,27 @@ fun VideoSettingsPanel(
     onCdnServiceSelected: ((Int) -> Unit)? = null,
     chapterDisplayMode: ChapterDisplayMode = ChapterDisplayMode.WITH_CONTROLS,
     onChapterDisplayModeChange: ((ChapterDisplayMode) -> Unit)? = null,
+    chapterBarPosition: ChapterBarPosition = ChapterBarPosition.BOTTOM,
+    onChapterBarPositionChange: ((ChapterBarPosition) -> Unit)? = null,
     // 两种方向与材质共用已有的诊断显示设置；未接入的调用方不显示此入口。
     playerDiagnosticsEnabled: Boolean = false,
     onPlayerDiagnosticsChange: ((Boolean) -> Unit)? = null,
+    uiStyle: AppUiStyle = LocalAppUiStyle.current,
+    customizeFullscreenMoreMenu: Boolean = false,
+    menuConfiguration: PlayerMenuConfiguration? = null,
+    topShortcutOnBar: FullscreenMoreMenuEntry? = null,
+    bottomControlOverflowEntries: Set<FullscreenMoreMenuEntry> = emptySet(),
+    onOpenMovedQualityMenu: (() -> Unit)? = null,
+    onOpenMovedSpeedMenu: (() -> Unit)? = null,
+    onBpxActions: (() -> Unit)? = null,
     // 关闭面板
     onDismiss: () -> Unit
 ) {
-    PlayerNativeMenuTheme {
-    var page by remember { mutableStateOf("main") }
-    var showPlayerVolumeDialog by remember { mutableStateOf(false) }
+    PlayerNativeMenuTheme(uiStyle) {
+    var page by remember(customizeFullscreenMoreMenu) { mutableStateOf("main") }
+    // 编辑页与普通页切换时不能重建退出守卫，否则未保存修改会被静默丢弃。
+    val editorExitGuard = remember { PlayerMenuEditorExitGuard() }
+    var showPlayerVolumeDialog by remember(initialOpenAudioDialog) { mutableStateOf(initialOpenAudioDialog) }
     val controlCenterMotion: VideoControlCenterMotion? = null
     val useMiuixNonGlassPresentation = isMiuixNonGlassEnabled()
     val panelSpec = rememberVideoSettingsPanelVisualSpec()
@@ -372,6 +429,9 @@ fun VideoSettingsPanel(
     val hideCenterPlayback = com.android.purebilibili.feature.video.ui.overlay.rememberHideCenterPlayback()
     val visibleActionCounts by remember(context) { FullscreenActionCountSettings.getVisibleCounts(context) }
         .collectAsStateWithLifecycle(initialValue = null)
+    val visibleTopBarItems by remember(context) {
+        com.android.purebilibili.core.store.FullscreenTopBarSettings.getVisibleItems(context)
+    }.collectAsStateWithLifecycle(initialValue = null)
     val seekForwardSeconds by com.android.purebilibili.core.store.SettingsManager
         .getSeekForwardSeconds(context)
         .collectAsStateWithLifecycle(initialValue = 10
@@ -391,13 +451,9 @@ fun VideoSettingsPanel(
         .getLongPressSpeedLockEnabled(context)
         .collectAsStateWithLifecycle(initialValue = false
         )
-    val twoFingerVerticalSpeedEnabled by com.android.purebilibili.core.store.SettingsManager
-        .getTwoFingerVerticalSpeedEnabled(context)
-        .collectAsStateWithLifecycle(initialValue = false
-        )
-    val twoFingerHorizontalSpeedEnabled by com.android.purebilibili.core.store.SettingsManager
-        .getTwoFingerHorizontalSpeedEnabled(context)
-        .collectAsStateWithLifecycle(initialValue = false
+    val longPressSpeedLockFeedbackEnabled by com.android.purebilibili.core.store.SettingsManager
+        .getLongPressSpeedLockFeedbackEnabled(context)
+        .collectAsStateWithLifecycle(initialValue = true
         )
     val defaultPlaybackSpeed by com.android.purebilibili.core.store.SettingsManager
         .getDefaultPlaybackSpeed(context)
@@ -425,23 +481,41 @@ fun VideoSettingsPanel(
     val gestureTapIcon = rememberAppGestureTapIcon()
     val settingsIcon = rememberAppSettingsIcon()
 
-    if (showPlayerVolumeDialog && onPlayerVolumeChange != null) {
-        var draftVolume by remember { mutableFloatStateOf(playerVolume.coerceIn(1f, 3f)) }
-        AlertDialog(
-            onDismissRequest = { showPlayerVolumeDialog = false },
-            title = { Text("播放器音量") },
-            text = {
-                Column {
-                    Text("${(draftVolume * 100).toInt()}%")
-                    Slider(draftVolume, { draftVolume = it }, valueRange = 1f..3f, steps = 39)
-                }
-            },
-            dismissButton = { TextButton({ showPlayerVolumeDialog = false }) { Text("取消") } },
-            confirmButton = { TextButton({ onPlayerVolumeChange(draftVolume); showPlayerVolumeDialog = false }) { Text("确认") } },
+    val canOpenAudioDialog = onPlayerVolumeChange != null ||
+        onAudioEffectPresetChange != null ||
+        onMonoAudioEnabledChange != null ||
+        onBluetoothSafeGainEnabledChange != null ||
+        onBluetoothDisconnectRewindEnabledChange != null ||
+        onBluetoothMediaButtonBehaviorChange != null ||
+        onAudioSyncOffsetMsChange != null
+
+    if (showPlayerVolumeDialog && canOpenAudioDialog) key(audioOutputIdentity) {
+        PlayerAudioBluetoothDialog(
+            playerVolume = playerVolume,
+            onPlayerVolumeChange = onPlayerVolumeChange,
+            audioEffectPreset = audioEffectPreset,
+            onAudioEffectPresetChange = onAudioEffectPresetChange,
+            spatialAudioBadge = spatialAudioBadge,
+            audioOutputBadge = audioOutputBadge,
+            monoAudioEnabled = monoAudioEnabled,
+            onMonoAudioEnabledChange = onMonoAudioEnabledChange,
+            bluetoothSafeGainEnabled = bluetoothSafeGainEnabled,
+            onBluetoothSafeGainEnabledChange = onBluetoothSafeGainEnabledChange,
+            bluetoothDisconnectRewindEnabled = bluetoothDisconnectRewindEnabled,
+            onBluetoothDisconnectRewindEnabledChange = onBluetoothDisconnectRewindEnabledChange,
+            bluetoothHeadphoneHiResPolicyEnabled = bluetoothHeadphoneHiResPolicyEnabled,
+            onBluetoothHeadphoneHiResPolicyEnabledChange = onBluetoothHeadphoneHiResPolicyEnabledChange,
+            bluetoothMediaButtonBehavior = bluetoothMediaButtonBehavior,
+            onBluetoothMediaButtonBehaviorChange = onBluetoothMediaButtonBehaviorChange,
+            audioSyncOffsetMs = audioSyncOffsetMs,
+            onAudioSyncOffsetMsChange = onAudioSyncOffsetMsChange,
+            onDismiss = { showPlayerVolumeDialog = false },
+            audioEffectUnavailableReason = playerVolumeUnavailableReason,
         )
     }
     PlayerNativeSettingsHost(
         onDismiss = onDismiss,
+        allowUserDismiss = { page != "editMenu" || editorExitGuard.allowDismiss(onDismiss) },
         isFullscreen = isFullscreen,
         playerBounds = playerBounds,
     ) {
@@ -451,90 +525,395 @@ fun VideoSettingsPanel(
             // 下一层弹窗必须等共用玻璃宿主释放；原生面板保留原来的执行顺序。
             if (dispatchAfterDismiss != null) dispatchAfterDismiss(finish) else finish()
         }
+        val mainRows = if (page == "main" || page == "editMenu" || page == "playbackSettings") {
+            buildMap<FullscreenMoreMenuEntry, @Composable () -> Unit> {
+                nearbyHandoff?.takeIf { com.android.purebilibili.feature.nearby.NEARBY_HANDOFF_ENABLED }?.let { controller ->
+                    put(NEARBY_HANDOFF) { PlayerSettingsRow(NEARBY_HANDOFF.title) { dismissWithAction(controller.openDevices) } }
+                }
+                onWatchLater?.let { action ->
+                    put(WATCH_LATER) { PlayerSettingsRow(WATCH_LATER.localizedTitle()) { dismissWithAction(action) } }
+                }
+                onShowNotes?.let { action ->
+                    put(NOTES) { PlayerSettingsRow(NOTES.localizedTitle()) { dismissWithAction(action) } }
+                }
+                onDownloadVideo?.let { action ->
+                    put(DOWNLOAD) { PlayerSettingsRow(DOWNLOAD.localizedTitle()) { dismissWithAction(action) } }
+                }
+                put(SAVE_COVER) { PlayerSettingsRow(SAVE_COVER.localizedTitle()) { dismissWithAction(onSaveCover) } }
+                put(SLEEP_TIMER) {
+                    PlayerSettingsRow(
+                        SLEEP_TIMER.localizedTitle(),
+                        if (sleepWaitForCurrentVideoEnd) stringResource(R.string.w9v_sleep_wait_current_end)
+                        else formatPlayerMenuTimerValue(sleepTimerMinutes, context),
+                    ) { page = "sleep" }
+                }
+                put(AB_LOOP) {
+                    PlayerSettingsRow(
+                        AB_LOOP.localizedTitle(),
+                        com.android.purebilibili.feature.video.playback.policy.formatAbLoopSummary(abLoopState),
+                    ) { page = "abLoop" }
+                }
+                onEditPlayUrl?.let { action ->
+                    put(PLAY_URL) { PlayerSettingsRow(PLAY_URL.localizedTitle()) { dismissWithAction(action) } }
+                }
+                onChapterDisplayModeChange?.let { onModeChange ->
+                    put(CHAPTERS) {
+                        PlayerSettingsPopupRow(
+                            title = CHAPTERS.localizedTitle(),
+                            current = chapterDisplayMode.label,
+                            options = ChapterDisplayMode.entries.map { it.label },
+                        ) { index -> onModeChange(ChapterDisplayMode.entries[index]) }
+                        if (onChapterBarPositionChange != null && chapterDisplayMode != ChapterDisplayMode.HIDDEN) {
+                            PlayerSettingsPopupRow(
+                                title = stringResource(R.string.pb_title_chapter_bar_position),
+                                current = chapterBarPosition.label,
+                                options = ChapterBarPosition.entries.map { it.label },
+                            ) { index -> onChapterBarPositionChange(ChapterBarPosition.entries[index]) }
+                        }
+                    }
+                }
+                put(CENTER_PLAYBACK) {
+                    PlayerSettingsToggleRow(
+                        title = CENTER_PLAYBACK.localizedTitle(),
+                        checked = !hideCenterPlayback,
+                        onCheckedChange = { visible ->
+                            scope.launch {
+                                com.android.purebilibili.core.store.player.PlayerSettingsStore
+                                    .setHideCenterPlayback(context, !visible)
+                            }
+                        },
+                    )
+                }
+                put(RELOAD) { PlayerSettingsRow(RELOAD.localizedTitle()) { dismissWithAction(onReload) } }
+                put(ENHANCEMENT) {
+                    PlayerSettingsRow(
+                        ENHANCEMENT.localizedTitle(),
+                        resolveAnime4KSettingsSubtitle(anime4kEnabled, anime4kAvailable, anime4kBypassReason),
+                    ) { page = "enhancement" }
+                }
+                if (canOpenAudioDialog) {
+                    val audioSummary = buildList {
+                        if (onPlayerVolumeChange != null) {
+                            add("${(playerVolume * 100).toInt()}%")
+                        }
+                        if (onAudioEffectPresetChange != null &&
+                            audioEffectPreset != com.android.purebilibili.core.player.audio.PlayerAudioEffectPreset.OFF
+                        ) {
+                            add(audioEffectPreset.label)
+                        }
+                        if (monoAudioEnabled) {
+                            add(stringResource(R.string.w9v_mono_short))
+                        }
+                        com.android.purebilibili.core.player.audio.formatBluetoothAvSyncBadge(audioSyncOffsetMs)?.let(::add)
+                        if (!spatialAudioBadge.isNullOrBlank()) {
+                            add(spatialAudioBadge)
+                        }
+                    }.joinToString(" · ").ifBlank { audioOutputBadge ?: stringResource(R.string.w9v_audio_settings_title) }
+                    put(VOLUME) {
+                        PlayerSettingsRow(VOLUME.localizedTitle(), audioSummary) { showPlayerVolumeDialog = true }
+                    }
+                } else if (playerVolumeUnavailableReason != null) {
+                    put(VOLUME) { PlayerSettingsRow(VOLUME.localizedTitle(), playerVolumeUnavailableReason, onClick = null) }
+                }
+                if (cdnCount > 0 || cdnServiceLabels.isNotEmpty()) {
+                    put(CDN) {
+                        val service = cdnServiceLabels.getOrNull(currentCdnServiceIndex) ?: stringResource(R.string.w9v_cdn_line_fmt, currentCdnIndex + 1)
+                        PlayerSettingsRow(CDN.localizedTitle(), service) { page = "cdn" }
+                    }
+                }
+                put(TRANSFORM) {
+                    val transform = buildList {
+                        if (isFlippedHorizontal) add(stringResource(R.string.w9v_flip_horizontal))
+                        if (isFlippedVertical) add(stringResource(R.string.w9v_flip_vertical))
+                        if (kotlin.math.abs(videoScale - 1f) >= 0.01f) add("${(videoScale * 100).toInt()}%")
+                    }.joinToString("、").ifEmpty { stringResource(R.string.w9v_default) }
+                    PlayerSettingsRow(TRANSFORM.localizedTitle(), transform) { page = "transform" }
+                }
+                if (qualityLabels.isNotEmpty()) {
+                    put(QUALITY) {
+                        PlayerSettingsRow(QUALITY.localizedTitle(), currentQualityLabel.ifBlank { stringResource(R.string.w9v_unknown) }) {
+                            if (onOpenMovedQualityMenu != null) {
+                                dismissWithAction(onOpenMovedQualityMenu)
+                            } else {
+                                page = "quality"
+                            }
+                        }
+                    }
+                }
+                if (availableAudioQualities.isNotEmpty()) {
+                    put(AUDIO_QUALITY) {
+                        PlayerSettingsRow(AUDIO_QUALITY.localizedTitle(), audioQualityValue ?: stringResource(R.string.w9v_unknown)) { page = "audio" }
+                    }
+                }
+                put(CODEC) {
+                    PlayerSettingsRow(CODEC.localizedTitle(), stringResource(R.string.w9v_codec_summary_fmt, piliCodecLabel(currentCodec), piliCodecLabel(playingVideoCodec))) { page = "codec" }
+                }
+                onPlaybackOrderChange?.let { change ->
+                    put(PLAYBACK_ORDER) {
+                        PlayerSettingsPopupRow(PLAYBACK_ORDER.localizedTitle(), playbackOrderLabel, playbackOrderOptions, onSelected = change)
+                    }
+                }
+                onShowDanmakuPool?.let { action ->
+                    put(DANMAKU_LIST) { PlayerSettingsRow(DANMAKU_LIST.localizedTitle()) { dismissWithAction(action) } }
+                }
+                put(DANMAKU_SETTINGS) { PlayerSettingsRow(DANMAKU_SETTINGS.localizedTitle()) { dismissWithAction(onDanmakuSettingsClick) } }
+                onSubtitleSettings?.let { action ->
+                    put(SUBTITLE_SETTINGS) { PlayerSettingsRow(SUBTITLE_SETTINGS.localizedTitle(), subtitleValue) { dismissWithAction(action) } }
+                }
+                onLoadSubtitle?.let { action ->
+                    put(LOAD_SUBTITLES) { PlayerSettingsRow(LOAD_SUBTITLES.localizedTitle()) { dismissWithAction(action) } }
+                }
+                onSaveSubtitle?.let { action ->
+                    put(SAVE_SUBTITLES) { PlayerSettingsRow(SAVE_SUBTITLES.localizedTitle()) { dismissWithAction(action) } }
+                }
+                onShowPlaybackInfo?.let { action ->
+                    put(PLAYBACK_INFO) { PlayerSettingsRow(PLAYBACK_INFO.localizedTitle()) { dismissWithAction(action) } }
+                }
+                onPlayerDiagnosticsChange?.let { change ->
+                    put(DIAGNOSTICS) {
+                        PlayerSettingsToggleRow(DIAGNOSTICS.localizedTitle(), playerDiagnosticsEnabled, change)
+                    }
+                }
+                onReport?.let { action ->
+                    put(REPORT) { PlayerSettingsRow(REPORT.localizedTitle()) { dismissWithAction(action) } }
+                }
+                if (isFullscreen) {
+                    put(TOP_BAR_ITEMS) {
+                        val summary = visibleTopBarItems?.let {
+                            "${it.size}/${com.android.purebilibili.core.store.FullscreenTopBarItem.entries.size}"
+                        }
+                        PlayerSettingsRow(TOP_BAR_ITEMS.localizedTitle(), summary) { page = "topBarItems" }
+                    }
+                    put(ACTION_COUNTS) { PlayerSettingsRow(ACTION_COUNTS.localizedTitle()) { page = "actionCounts" } }
+                }
+                put(ADVANCED) { PlayerSettingsRow(ADVANCED.localizedTitle()) { page = "advanced" } }
+                if (onOpenMovedSpeedMenu != null) {
+                    put(SPEED) {
+                        PlayerSettingsRow(SPEED.localizedTitle(), PlaybackSpeed.formatSpeedFull(currentSpeed)) {
+                            dismissWithAction(onOpenMovedSpeedMenu)
+                        }
+                    }
+                }
+            }
+        } else emptyMap()
+        // 同窗玻璃菜单自行避让系统栏，原生面板仍保留导航栏内边距。
+        val menuModifier = Modifier.fillMaxWidth().then(
+            if (LocalPlayerGlassSettingsSurface.current) Modifier else Modifier.navigationBarsPadding()
+        )
+        val fullscreenMainListState = rememberLazyListState()
+        val playbackSettingsListState = rememberLazyListState()
+        val settingsListState = rememberLazyListState()
+        if (page == "editMenu") {
+            PlayerMenuEditor(
+                configuration = menuConfiguration,
+                defaultEntries = fullscreenMoreMenuEntries,
+                availableEntries = mainRows.keys + SPEED,
+                onBack = { page = "main" },
+                onSave = { PlayerMenuStore.FULLSCREEN.save(context, it) },
+                onSaved = { page = "main" },
+                exitGuard = editorExitGuard,
+                modifier = menuModifier,
+                topShortcutEntries = fullscreenTopShortcutEntries,
+                bottomControlOptions = fullscreenBottomControlOptions,
+                playbackSettingsEntries = fullscreenPlaybackSettingsEntries,
+            )
+            return@PlayerNativeSettingsHost
+        }
+        val visibleEntries = if (customizeFullscreenMoreMenu) {
+            (menuConfiguration ?: PlayerMenuConfiguration())
+                .visibleEntries(fullscreenMoreMenuEntries, mainRows.keys, bottomControlOverflowEntries)
+                .filterNot { it == topShortcutOnBar }
+        } else emptyList()
+        val playbackSettingsEntries = visibleEntries.filter { it in fullscreenPlaybackSettingsEntries }
         LazyColumn(
-            // 同窗玻璃菜单由覆盖层避让系统栏，列表只保留紧凑留白；原生面板沿用原参数。
-            modifier = Modifier.fillMaxWidth().then(
-                if (LocalPlayerGlassSettingsSurface.current) Modifier else Modifier.navigationBarsPadding()
-            ),
+            modifier = menuModifier,
+            state = when {
+                page == "main" && customizeFullscreenMoreMenu -> fullscreenMainListState
+                page == "playbackSettings" -> playbackSettingsListState
+                else -> settingsListState
+            },
             contentPadding = PaddingValues(vertical = if (LocalPlayerGlassSettingsSurface.current) 6.dp else 14.dp),
         ) {
-            if (page != "advanced") {
+            if (page == "main") {
+                if (customizeFullscreenMoreMenu) {
+                    item(key = "edit_menu") {
+                        PlayerSettingsRow(
+                            stringResource(R.string.w9v_menu_editor_title),
+                            onClick = { page = "editMenu" },
+                        )
+                    }
+                    val firstPlaybackSetting = playbackSettingsEntries.firstOrNull()
+                    visibleEntries.forEach { entry ->
+                        when {
+                            entry == firstPlaybackSetting -> item(key = "playback_settings") {
+                                PlayerSettingsRow(stringResource(R.string.w9v_entry_playback_settings)) { page = "playbackSettings" }
+                            }
+                            entry !in fullscreenPlaybackSettingsEntries -> item(key = entry.id) {
+                                mainRows.getValue(entry)()
+                            }
+                        }
+                    }
+                    item(key = "gesture_guide_entry") {
+                        PlayerSettingsRow(stringResource(R.string.w9v_gesture_guide_title), stringResource(R.string.w9v_gesture_guide_subtitle)) { page = "gestureGuide" }
+                    }
+                } else {
+                    item {
+                        mainRows.values.forEach { row -> row() }
+                        PlayerSettingsRow(stringResource(R.string.w9v_gesture_guide_title), stringResource(R.string.w9v_gesture_guide_subtitle)) { page = "gestureGuide" }
+                    }
+                }
+                if (onBpxActions != null) {
+                    item(key = "bpx_actions", contentType = "bpx_actions") {
+                        PlayerSettingsRow(stringResource(R.string.bpx_actions), onClick = onBpxActions)
+                    }
+                }
+            } else if (page == "playbackSettings") {
                 item {
-                    if (page != "main") PlayerSettingsRow("返回", onClick = { page = if (page == "cdnAdvanced") "cdn" else "main" })
-                    val submenuTitle = when (page) { "quality" -> "选择画质"; "audio" -> "选择音质"; "codec" -> "首选编码格式"; "cdn", "cdnAdvanced" -> "CDN 设置"; "transform" -> "画面变换"; "enhancement" -> "画质增强"; "actionCounts" -> FullscreenActionCountSettings.TITLE; else -> null }
+                    PlayerSettingsRow(stringResource(R.string.w9v_back)) { page = "main" }
+                    AppText(
+                        stringResource(R.string.w9v_entry_playback_settings),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                }
+                items(playbackSettingsEntries, key = { it.id }) { entry -> mainRows.getValue(entry)() }
+                item(key = "playback_gesture_guide_entry") {
+                    PlayerSettingsRow(stringResource(R.string.w9v_gesture_guide_title), stringResource(R.string.w9v_gesture_guide_subtitle)) { page = "gestureGuide" }
+                }
+            } else if (page != "advanced") {
+                item {
+                    PlayerSettingsRow(stringResource(R.string.w9v_back)) {
+                        page = when (page) {
+                            "cdnAdvanced" -> "cdn"
+                            "abLoop", "enhancement", "cdn", "transform", "audio", "codec" ->
+                                if (customizeFullscreenMoreMenu) "playbackSettings" else "main"
+                            else -> "main"
+                        }
+                    }
+                    val submenuTitle = when (page) {
+                        "quality" -> stringResource(R.string.w9v_entry_quality)
+                        "audio" -> stringResource(R.string.w9v_entry_audio_quality)
+                        "codec" -> stringResource(R.string.w9v_entry_codec)
+                        "cdn", "cdnAdvanced" -> stringResource(R.string.w9v_entry_cdn)
+                        "transform" -> stringResource(R.string.w9v_entry_transform)
+                        "abLoop" -> stringResource(R.string.w9v_entry_ab_loop)
+                        "enhancement" -> stringResource(R.string.w9v_entry_enhancement)
+                        "gestureGuide" -> stringResource(R.string.w9v_gesture_guide_title)
+                        "actionCounts" -> stringResource(R.string.w9v_entry_action_counts)
+                        "topBarItems" -> stringResource(R.string.w9v_entry_top_bar_items)
+                        else -> null
+                    }
                     submenuTitle?.let { title ->
-                        Box(Modifier.fillMaxWidth().height(45.dp), contentAlignment = Alignment.Center) { Text(title, fontSize = 14.sp) }
+                        Box(Modifier.fillMaxWidth().height(45.dp), contentAlignment = Alignment.Center) {
+                            AppText(title, style = com.android.purebilibili.core.ui.appSectionLabelTextStyle())
+                        }
                     }
                     when (page) {
-                        "main" -> {
-                            nearbyHandoff?.takeIf { com.android.purebilibili.feature.nearby.NEARBY_HANDOFF_ENABLED }?.let { controller ->
-                                PlayerSettingsRow(com.android.purebilibili.feature.nearby.NEARBY_TITLE) {
-                                    dismissWithAction { controller.openDevices() }
-                                }
-                            }
-                            onWatchLater?.let { action -> PlayerSettingsRow("稍后再看（添加 / 移出）") { dismissWithAction(action) } }
-                            onShowNotes?.let { action -> PlayerSettingsRow("查看笔记") { dismissWithAction(action) } }
-                            onDownloadVideo?.let { action -> PlayerSettingsRow("离线缓存") { dismissWithAction(action) } }
-                            PlayerSettingsRow("保存封面") { dismissWithAction(onSaveCover) }
-                            PlayerSettingsRow("定时关闭", sleepTimerMinutes?.let { "剩余 $it 分钟" }) { page = "sleep" }
-                            onEditPlayUrl?.let { action -> PlayerSettingsRow("播放地址") { dismissWithAction(action) } }
-                            onChapterDisplayModeChange?.let { onModeChange ->
-                                PlayerSettingsPopupRow(
-                                    title = playbackSettingTitle("playback.chapter_display_mode"),
-                                    current = chapterDisplayMode.label,
-                                    options = ChapterDisplayMode.entries.map { it.label },
-                                ) { index -> onModeChange(ChapterDisplayMode.entries[index]) }
-                            }
-                            PlayerSettingsToggleRow(
-                                title = playbackSettingTitle("playback.show_center_playback_button"),
-                                checked = !hideCenterPlayback,
-                                onCheckedChange = { visible ->
+                        "gestureGuide" -> {
+                            val doubleTapLikeEnabled by remember(context) {
+                                com.android.purebilibili.core.store.SettingsManager.getDoubleTapLike(context)
+                            }.collectAsStateWithLifecycle(initialValue = true)
+                            val longPressSlideMode by remember(context) {
+                                com.android.purebilibili.core.store.SettingsManager.getLongPressSpeedSlideMode(context)
+                            }.collectAsStateWithLifecycle(
+                                initialValue = com.android.purebilibili.core.store.LongPressSpeedSlideMode.PRESETS,
+                            )
+                            AppText(
+                                text = stringResource(R.string.w9v_quick_toggles),
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                style = com.android.purebilibili.core.ui.appSectionLabelTextStyle(),
+                                color = AppContentColors.secondaryText(),
+                            )
+                            VideoSettingsSwitchRow(
+                                icon = Icons.Outlined.ThumbUp,
+                                title = stringResource(R.string.w9v_double_tap_like_title),
+                                subtitle = stringResource(R.string.w9v_double_tap_like_sub),
+                                checked = doubleTapLikeEnabled,
+                                onCheckedChange = { enabled ->
                                     scope.launch {
-                                        com.android.purebilibili.core.store.player.PlayerSettingsStore
-                                            .setHideCenterPlayback(context, !visible)
+                                        com.android.purebilibili.core.store.SettingsManager
+                                            .setDoubleTapLike(context, enabled)
                                     }
                                 },
                             )
-                            PlayerSettingsRow("重载视频") { dismissWithAction(onReload) }
                             PlayerSettingsRow(
-                                "画质增强",
-                                resolveAnime4KSettingsSubtitle(anime4kEnabled, anime4kAvailable, anime4kBypassReason),
-                            ) { page = "enhancement" }
-                            if (onPlayerVolumeChange != null) {
-                                PlayerSettingsRow("播放器音量", "当前: ${(playerVolume * 100).toInt()}%") { showPlayerVolumeDialog = true }
-                            } else if (playerVolumeUnavailableReason != null) {
-                                PlayerSettingsRow("播放器音量", playerVolumeUnavailableReason, onClick = null)
-                            }
-                            if (cdnCount > 0 || cdnServiceLabels.isNotEmpty()) PlayerSettingsRow("CDN 设置", "当前：${cdnServiceLabels.getOrNull(currentCdnServiceIndex) ?: "线路 ${currentCdnIndex + 1}"}，无法播放请切换") { page = "cdn" }
-                            PlayerSettingsRow(
-                                "画面变换",
-                                buildList {
-                                    if (isFlippedHorizontal) add("左右翻转")
-                                    if (isFlippedVertical) add("上下翻转")
-                                }.joinToString("、").ifEmpty { "默认" },
-                            ) { page = "transform" }
-                            if (qualityLabels.isNotEmpty()) PlayerSettingsRow("选择画质", "当前画质 $currentQualityLabel") { page = "quality" }
-                            if (availableAudioQualities.isNotEmpty()) PlayerSettingsRow("选择音质", availableAudioQualities.firstOrNull { it.preferenceId == selectedAudioQuality }?.label?.let { "当前音质 $it" } ?: "当前音质未知") { page = "audio" }
-                            PlayerSettingsRow("首选编码格式", "首选 ${piliCodecLabel(currentCodec)}，当前播放 ${piliCodecLabel(playingVideoCodec)}") { page = "codec" }
-                            onPlaybackOrderChange?.let { change -> PlayerSettingsPopupRow("播完后行为", playbackOrderLabel, playbackOrderOptions, onSelected = change) }
-                            onShowDanmakuPool?.let { action -> PlayerSettingsRow("弹幕列表") { dismissWithAction(action) } }
-                            PlayerSettingsRow("弹幕设置") { dismissWithAction(onDanmakuSettingsClick) }
-                            onSubtitleSettings?.let { action -> PlayerSettingsRow("字幕设置") { dismissWithAction(action) } }
-                            onLoadSubtitle?.let { action -> PlayerSettingsRow("加载字幕") { dismissWithAction(action) } }
-                            onSaveSubtitle?.let { action -> PlayerSettingsRow("保存字幕") { dismissWithAction(action) } }
-                            onShowPlaybackInfo?.let { action -> PlayerSettingsRow("播放信息") { dismissWithAction(action) } }
-                            onPlayerDiagnosticsChange?.let { change ->
-                                PlayerSettingsToggleRow(
-                                    title = "播放器诊断",
-                                    checked = playerDiagnosticsEnabled,
-                                    onCheckedChange = change,
+                                title = stringResource(R.string.w9v_long_press_slide_title_fmt, longPressSlideMode.label),
+                                subtitle = when (longPressSlideMode) {
+                                    com.android.purebilibili.core.store.LongPressSpeedSlideMode.OFF ->
+                                        stringResource(R.string.w9v_long_press_slide_fixed)
+                                    com.android.purebilibili.core.store.LongPressSpeedSlideMode.PRESETS ->
+                                        stringResource(R.string.w9v_long_press_slide_stepped)
+                                    com.android.purebilibili.core.store.LongPressSpeedSlideMode.CONTINUOUS ->
+                                        stringResource(R.string.w9v_long_press_slide_continuous)
+                                },
+                                onClick = {
+                                    val nextMode = when (longPressSlideMode) {
+                                        com.android.purebilibili.core.store.LongPressSpeedSlideMode.OFF ->
+                                            com.android.purebilibili.core.store.LongPressSpeedSlideMode.PRESETS
+                                        com.android.purebilibili.core.store.LongPressSpeedSlideMode.PRESETS ->
+                                            com.android.purebilibili.core.store.LongPressSpeedSlideMode.CONTINUOUS
+                                        com.android.purebilibili.core.store.LongPressSpeedSlideMode.CONTINUOUS ->
+                                            com.android.purebilibili.core.store.LongPressSpeedSlideMode.OFF
+                                    }
+                                    scope.launch {
+                                        com.android.purebilibili.core.store.SettingsManager
+                                            .setLongPressSpeedSlideMode(context, nextMode)
+                                    }
+                                },
+                            )
+                            AppText(
+                                text = stringResource(R.string.w9v_gesture_cheat_sheet),
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+                                style = com.android.purebilibili.core.ui.appSectionLabelTextStyle(),
+                                color = AppContentColors.secondaryText(),
+                            )
+                            val gestureCheatSheet = remember(context) {
+                                listOf(
+                                    context.getString(R.string.w9v_gesture_swipe_lr) to context.getString(R.string.w9v_gesture_swipe_lr_desc),
+                                    context.getString(R.string.w9v_gesture_swipe_left_ud) to context.getString(R.string.w9v_gesture_swipe_left_ud_desc),
+                                    context.getString(R.string.w9v_gesture_swipe_right_ud) to context.getString(R.string.w9v_gesture_swipe_right_ud_desc),
+                                    context.getString(R.string.w9v_gesture_long_press) to context.getString(R.string.w9v_gesture_long_press_desc),
+                                    context.getString(R.string.w9v_gesture_pinch) to context.getString(R.string.w9v_gesture_pinch_desc),
+                                    context.getString(R.string.w9v_gesture_swipe_bottom_up) to context.getString(R.string.w9v_gesture_swipe_bottom_up_desc),
                                 )
                             }
-                            onReport?.let { action -> PlayerSettingsRow("举报") { dismissWithAction(action) } }
-                            if (isFullscreen) {
-                                PlayerSettingsRow(FullscreenActionCountSettings.TITLE) { page = "actionCounts" }
+                            gestureCheatSheet.forEach { (gestureTitle, gestureDesc) ->
+                                PlayerSettingsRow(title = gestureTitle, subtitle = gestureDesc, onClick = null)
                             }
-                            PlayerSettingsRow("高级设置") { page = "advanced" }
+                        }
+                        "topBarItems" -> {
+                            com.android.purebilibili.core.store.FullscreenTopBarItemGroup.entries.forEach { group ->
+                                AppText(
+                                    text = group.title,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AppContentColors.secondaryText(),
+                                )
+                                com.android.purebilibili.core.store.FullscreenTopBarItem.entries
+                                    .filter { it.group == group }
+                                    .forEach { item ->
+                                        PlayerSettingsToggleRow(
+                                            title = item.title,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            checked = visibleTopBarItems?.contains(item) == true,
+                                            enabled = visibleTopBarItems != null,
+                                            onCheckedChange = { visible ->
+                                                scope.launch {
+                                                    com.android.purebilibili.core.store.FullscreenTopBarSettings.setVisible(context, item, visible)
+                                                }
+                                            },
+                                        )
+                                    }
+                            }
+                            if (visibleTopBarItems != null &&
+                                visibleTopBarItems != com.android.purebilibili.core.store.FullscreenTopBarSettings.defaultVisibleItems
+                            ) {
+                                PlayerSettingsRow(stringResource(R.string.w9v_reset_default)) {
+                                    scope.launch {
+                                        com.android.purebilibili.core.store.FullscreenTopBarSettings.resetDefaults(context)
+                                    }
+                                }
+                            }
                         }
                         "actionCounts" -> {
                             FullscreenActionCount.entries.forEach { count ->
@@ -549,20 +928,78 @@ fun VideoSettingsPanel(
                                 )
                             }
                         }
+                        "abLoop" -> {
+                            PlayerSettingsRow(
+                                stringResource(R.string.w9v_ab_current_range),
+                                com.android.purebilibili.feature.video.playback.policy.formatAbLoopSummary(abLoopState),
+                                onClick = null,
+                            )
+                            PlayerSettingsRow(stringResource(R.string.w9v_ab_set_a)) { onSetAbLoopPointA() }
+                            PlayerSettingsRow(stringResource(R.string.w9v_ab_set_b)) { onSetAbLoopPointB() }
+                            if (abLoopState.hasAnyPoint) {
+                                PlayerSettingsRow(stringResource(R.string.w9v_ab_clear)) { onClearAbLoop() }
+                            }
+                        }
                         "transform" -> {
-                            VideoSettingsSwitchRow(flipHorizontalIcon, "左右翻转", null, isFlippedHorizontal) { onFlipHorizontal() }
-                            VideoSettingsSwitchRow(flipVerticalIcon, "上下翻转", null, isFlippedVertical) { onFlipVertical() }
-                            if (isFlippedHorizontal || isFlippedVertical) {
-                                PlayerSettingsRow("恢复默认") {
+                            VideoSettingsSwitchRow(flipHorizontalIcon, stringResource(R.string.w9v_flip_horizontal), null, isFlippedHorizontal) { onFlipHorizontal() }
+                            VideoSettingsSwitchRow(flipVerticalIcon, stringResource(R.string.w9v_flip_vertical), null, isFlippedVertical) { onFlipVertical() }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = AppSpacingTokens.Large, vertical = AppSpacingTokens.Small),
+                                verticalArrangement = Arrangement.spacedBy(AppSpacingTokens.Small),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    VideoSettingsPanelText(stringResource(R.string.w9v_video_zoom), VideoSettingsPanelTextRole.TITLE)
+                                    VideoSettingsPanelText(
+                                        "${(videoScale * 100).toInt()}%",
+                                        VideoSettingsPanelTextRole.BODY,
+                                        color = if (kotlin.math.abs(videoScale - 1f) >= 0.01f) AppContentColors.accent() else AppContentColors.secondaryText(),
+                                    )
+                                }
+                                Slider(
+                                    value = videoScale.coerceIn(0.5f, 2.0f),
+                                    onValueChange = { onVideoScaleChange((it * 20f).toInt() / 20f) },
+                                    valueRange = 0.5f..2.0f,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    listOf(0.75f to "75%", 1.0f to "100%", 1.15f to "115%", 1.33f to "21:9", 1.5f to "150%").forEach { (preset, label) ->
+                                        val selected = kotlin.math.abs(videoScale - preset) < 0.02f
+                                        AppSurface(
+                                            onClick = { onVideoScaleChange(preset) },
+                                            shape = AppShapes.container(ContainerLevel.Chip),
+                                            color = if (selected) AppContentColors.accent().copy(alpha = 0.18f)
+                                                else AppSurfaceTokens.surfaceContainerHigh().copy(alpha = 0.65f),
+                                        ) {
+                                            VideoSettingsPanelText(
+                                                text = label,
+                                                role = VideoSettingsPanelTextRole.OPTION,
+                                                color = if (selected) AppContentColors.accent() else AppContentColors.primaryText(),
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (isFlippedHorizontal || isFlippedVertical || kotlin.math.abs(videoScale - 1f) >= 0.01f) {
+                                PlayerSettingsRow(stringResource(R.string.w9v_reset_default)) {
                                     if (isFlippedHorizontal) onFlipHorizontal()
                                     if (isFlippedVertical) onFlipVertical()
+                                    if (kotlin.math.abs(videoScale - 1f) >= 0.01f) onVideoScaleChange(1f)
                                 }
                             }
                         }
                         "enhancement" -> {
                             VideoSettingsSwitchRow(
                                 icon = qualityIcon,
-                                title = "画质增强",
+                                title = stringResource(R.string.w9v_entry_enhancement),
                                 subtitle = resolveAnime4KSettingsSubtitle(anime4kEnabled, anime4kAvailable, anime4kBypassReason),
                                 checked = anime4kEnabled && anime4kAvailable,
                                 enabled = anime4kAvailable,
@@ -589,7 +1026,7 @@ fun VideoSettingsPanel(
                         }
                         "sleep" -> PlayerSleepTimerSettings(
                             sleepTimerMinutes, onSleepTimerChange,
-                            sleepWaitForVideoEnd, onSleepWaitForVideoEndChange,
+                            sleepWaitForCurrentVideoEnd, onSleepWaitForCurrentVideoEndChange,
                             sleepExitApp, onSleepExitAppChange, onDismiss,
                         )
                         "quality" -> qualityLabels.forEachIndexed { index, label ->
@@ -622,11 +1059,11 @@ fun VideoSettingsPanel(
                                     PlayerSettingsSelectionRow(label, index == currentCdnServiceIndex) { select(index); onDismiss() }
                                 }
                             }
-                            if (cdnServiceLabels.isNotEmpty() && page == "cdn") PlayerSettingsRow("线路诊断") { page = "cdnAdvanced" }
+                            if (cdnServiceLabels.isNotEmpty() && page == "cdn") PlayerSettingsRow(stringResource(R.string.w9v_cdn_diagnostics)) { page = "cdnAdvanced" }
                             if (cdnServiceLabels.isEmpty() || page == "cdnAdvanced") {
                             repeat(cdnCount) { index ->
                                 val diagnostic = cdnLineDiagnostics.firstOrNull { it.index == index }
-                                PlayerSettingsRow(diagnostic?.displayName ?: "线路 ${index + 1}", if (index == currentCdnIndex) "当前" else null) {
+                                PlayerSettingsRow(diagnostic?.displayName ?: stringResource(R.string.w9v_cdn_line_fmt, index + 1), if (index == currentCdnIndex) stringResource(R.string.w9v_current) else null) {
                                     com.android.purebilibili.feature.plugin.CdnTransferRuntime.preferHost(diagnostic?.host)
                                     onSwitchCdnTo(index)
                                 }
@@ -637,11 +1074,15 @@ fun VideoSettingsPanel(
                     }
                 }
             } else {
-                item { PlayerSettingsRow("返回") { page = "main" } }
+                item { PlayerSettingsRow(stringResource(R.string.w9v_back)) { page = "main" } }
                 item {
-                    onCast?.let { action -> PlayerSettingsRow("投屏") { dismissWithAction(action) } }
-                    onEnterPip?.let { action -> PlayerSettingsRow("画中画") { dismissWithAction(action) } }
-                    onShare?.let { action -> PlayerSettingsRow("分享") { dismissWithAction(action) } }
+                    onCast?.let { action -> PlayerSettingsRow(stringResource(R.string.w9v_entry_cast)) { dismissWithAction(action) } }
+                    onEnterPip?.let { action ->
+                        PlayerSettingsRow(enterPipLabel ?: stringResource(R.string.w9v_entry_pip)) {
+                            dismissWithAction(action)
+                        }
+                    }
+                    onShare?.let { action -> PlayerSettingsRow(stringResource(R.string.w9v_share)) { dismissWithAction(action) } }
                 }
             val groups = VideoControlCenterGroups(this, controlCenterMotion)
 
@@ -665,7 +1106,7 @@ fun VideoSettingsPanel(
                         )
                         Spacer(modifier = Modifier.width(customSectionIconGap))
                         VideoSettingsPanelText(
-                            text = "资源下载",
+                            text = stringResource(R.string.w9v_resource_download),
                             role = VideoSettingsPanelTextRole.TITLE,
 
                             legacyFontWeight = FontWeight.Medium,
@@ -680,16 +1121,32 @@ fun VideoSettingsPanel(
                     ) {
                         SettingsActionPill(
                             icon = Icons.Filled.PhotoCamera,
-                            label = "视频截图",
+                            label = stringResource(R.string.w9v_video_screenshot),
                             onClick = { dismissWithAction(onCaptureScreenshot) },
                             policy = actionPolicy
                         )
                         SettingsActionPill(
                             icon = musicIcon,
-                            label = "下载音频",
+                            label = stringResource(R.string.w9v_download_audio),
                             onClick = { dismissWithAction(onDownloadAudio) },
                             policy = actionPolicy
                         )
+                        if (onOpenClipStudio != null) {
+                            SettingsActionPill(
+                                icon = Icons.Outlined.PlayCircle,
+                                label = stringResource(R.string.w9v_clip_segment),
+                                onClick = { dismissWithAction(onOpenClipStudio) },
+                                policy = actionPolicy
+                            )
+                        }
+                        if (onOpenInAdjacentWindow != null) {
+                            SettingsActionPill(
+                                icon = Icons.Outlined.PlayCircle,
+                                label = stringResource(R.string.w9v_side_by_side_window),
+                                onClick = { dismissWithAction(onOpenInAdjacentWindow) },
+                                policy = actionPolicy
+                            )
+                        }
                     }
                 }
                 SettingsDivider()
@@ -714,7 +1171,7 @@ fun VideoSettingsPanel(
                         )
                         Spacer(modifier = Modifier.width(customSectionIconGap))
                         VideoSettingsPanelText(
-                            text = "次选编码",
+                            text = stringResource(R.string.w9v_secondary_codec),
                             role = VideoSettingsPanelTextRole.TITLE,
 
                             legacyFontWeight = FontWeight.Medium,
@@ -723,10 +1180,10 @@ fun VideoSettingsPanel(
                         Spacer(modifier = Modifier.width(customInlineTextGap))
 
                         val secondCodecLabel = when(currentSecondCodec) {
-                            "avc1" -> "AVC (兼容)"
-                            "hev1" -> "HEVC (高效)"
-                            "av01" -> "AV1 (高压缩)"
-                            else -> "未知"
+                            "avc1" -> stringResource(R.string.w9v_codec_avc_compat)
+                            "hev1" -> stringResource(R.string.w9v_codec_hevc_eff)
+                            "av01" -> stringResource(R.string.w9v_codec_av1_comp)
+                            else -> stringResource(R.string.w9v_unknown)
                         }
                         VideoSettingsPanelText(
                             text = secondCodecLabel,
@@ -792,7 +1249,7 @@ fun VideoSettingsPanel(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             VideoSettingsPanelText(
-                                text = "AI原生翻译",
+                                text = stringResource(R.string.w9v_ai_native_translation),
                                 role = VideoSettingsPanelTextRole.TITLE,
 
                                 legacyFontWeight = FontWeight.Medium,
@@ -801,7 +1258,7 @@ fun VideoSettingsPanel(
                             Spacer(modifier = Modifier.width(customInlineTextGap))
 
                             val currentLangItem = aiAudioInfo.items.find { it.langCode == currentAudioLang }
-                            val langLabel = currentLangItem?.langDoc ?: "原声"
+                            val langLabel = currentLangItem?.langDoc ?: stringResource(R.string.w9v_original_audio)
 
                             VideoSettingsPanelText(
                                 text = langLabel,
@@ -875,7 +1332,7 @@ fun VideoSettingsPanel(
                         )
                         Spacer(modifier = Modifier.width(customSectionIconGap))
                         VideoSettingsPanelText(
-                            text = "播放倍速",
+                            text = stringResource(R.string.w9v_entry_speed),
                             role = VideoSettingsPanelTextRole.TITLE,
 
                             legacyFontWeight = FontWeight.Medium,
@@ -897,7 +1354,7 @@ fun VideoSettingsPanel(
                     )
                     Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
                     VideoSettingsPanelText(
-                        text = "可在播放设置中调整倍速列表",
+                        text = stringResource(R.string.w9v_speed_list_hint),
                         role = VideoSettingsPanelTextRole.BODY,
 
                         color = AppContentColors.secondaryText()
@@ -910,11 +1367,11 @@ fun VideoSettingsPanel(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     VideoSettingsSwitchRow(
                         icon = settingsIcon,
-                        title = "记忆上次播放速度",
+                        title = stringResource(R.string.w9v_remember_last_speed),
                         subtitle = if (rememberLastPlaybackSpeed) {
-                            "已开启记忆上次速度（当前优先）"
+                            stringResource(R.string.w9v_remember_last_speed_on_sub)
                         } else {
-                            "当前默认 ${formatPlaybackSpeed(defaultPlaybackSpeed)}"
+                            stringResource(R.string.w9v_default_speed_fmt, formatPlaybackSpeed(defaultPlaybackSpeed))
                         },
                         checked = rememberLastPlaybackSpeed,
                         onCheckedChange = { checked ->
@@ -939,7 +1396,7 @@ fun VideoSettingsPanel(
                                     .setDefaultPlaybackSpeed(context, speed)
                             }
                         },
-                        title = "默认播放速度",
+                        title = stringResource(R.string.w9v_default_speed_title),
                         subtitle = null,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -958,11 +1415,11 @@ fun VideoSettingsPanel(
 
                     VideoSettingsSwitchRow(
                         icon = speedIcon,
-                        title = "双击跳转",
+                        title = stringResource(R.string.w9v_double_tap_seek_title),
                         subtitle = if (doubleTapSeekEnabled) {
-                            "快进 ${seekForwardSeconds}s / 后退 ${seekBackwardSeconds}s"
+                            stringResource(R.string.w9v_double_tap_seek_fmt, seekForwardSeconds, seekBackwardSeconds)
                         } else {
-                            "已关闭"
+                            stringResource(R.string.w9v_already_off)
                         },
                         checked = doubleTapSeekEnabled,
                         onCheckedChange = { checked ->
@@ -984,7 +1441,7 @@ fun VideoSettingsPanel(
 
                             // 快进秒数选择
                             VideoSettingsPanelText(
-                                text = "快进秒数（双击右侧）",
+                                text = stringResource(R.string.w9v_seek_forward_sec_label),
                                 role = VideoSettingsPanelTextRole.BODY,
 
                                 color = AppContentColors.secondaryText(),
@@ -1003,7 +1460,7 @@ fun VideoSettingsPanel(
 
                             // 后退秒数选择
                             VideoSettingsPanelText(
-                                text = "后退秒数（双击左侧）",
+                                text = stringResource(R.string.w9v_seek_backward_sec_label),
                                 role = VideoSettingsPanelTextRole.BODY,
 
                                 color = AppContentColors.secondaryText(),
@@ -1049,7 +1506,7 @@ fun VideoSettingsPanel(
                         Spacer(modifier = Modifier.width(customSectionIconGap))
                         Column(modifier = Modifier.weight(1f)) {
                             VideoSettingsPanelText(
-                                text = "长按倍速",
+                                text = stringResource(R.string.w9v_long_press_speed_section),
                                 role = VideoSettingsPanelTextRole.TITLE,
 
                                 legacyFontWeight = FontWeight.Medium,
@@ -1075,8 +1532,8 @@ fun VideoSettingsPanel(
             groups.item {
                 VideoSettingsSwitchRow(
                     icon = gestureTapIcon,
-                    title = "长按倍速锁定",
-                    subtitle = "长按后拖至上下区域保持倍速",
+                    title = stringResource(R.string.w9v_long_press_speed_lock_title),
+                    subtitle = stringResource(R.string.w9v_long_press_speed_lock_sub),
                     checked = longPressSpeedLockEnabled,
                     onCheckedChange = { checked ->
                         scope.launch {
@@ -1093,41 +1550,31 @@ fun VideoSettingsPanel(
             }
 
             groups.item {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    VideoSettingsSwitchRow(
-                        icon = flipVerticalIcon,
-                        title = "双指上下滑动调倍速",
-                        subtitle = "仅全屏生效，开启一项时会关闭另一项",
-                        checked = twoFingerVerticalSpeedEnabled,
-                        onCheckedChange = { checked ->
-                            scope.launch {
-                                com.android.purebilibili.core.store.SettingsManager
-                                    .setTwoFingerVerticalSpeedEnabled(context, checked)
-                            }
+                VideoSettingsSwitchRow(
+                    icon = gestureTapIcon,
+                    title = stringResource(R.string.w9v_speed_lock_toast_title),
+                    subtitle = stringResource(R.string.w9v_speed_lock_toast_sub),
+                    checked = longPressSpeedLockFeedbackEnabled,
+                    onCheckedChange = { checked ->
+                        scope.launch {
+                            com.android.purebilibili.core.store.SettingsManager
+                                .setLongPressSpeedLockFeedbackEnabled(context, checked)
                         }
-                    )
+                    }
+                )
+                SettingsDivider()
+            }
 
-                    VideoSettingsSwitchRow(
-                        icon = flipHorizontalIcon,
-                        title = "双指左右滑动调倍速",
-                        subtitle = "仅全屏生效，开启一项时会关闭另一项",
-                        checked = twoFingerHorizontalSpeedEnabled,
-                        onCheckedChange = { checked ->
-                            scope.launch {
-                                com.android.purebilibili.core.store.SettingsManager
-                                    .setTwoFingerHorizontalSpeedEnabled(context, checked)
-                            }
-                        }
-                    )
-                }
+            groups.item {
+                PlayerTwoFingerSpeedRows(context, scope, flipVerticalIcon, flipHorizontalIcon)
                 SettingsDivider()
             }
 
             groups.item {
                 VideoSettingsSwitchRow(
                     icon = rememberSettingsSemanticIcon(SettingsIconRole.PROGRESS_PEAK_DANMAKU),
-                    title = "高能进度条趋势",
-                    subtitle = if (progressPeakDanmakuEnabled) "在进度条上展示弹幕高能热度曲线" else "关闭高能弹幕热度曲线",
+                    title = stringResource(R.string.w9v_heatmap_trend_title),
+                    subtitle = stringResource(if (progressPeakDanmakuEnabled) R.string.w9v_heatmap_trend_on else R.string.w9v_heatmap_trend_off),
                     checked = progressPeakDanmakuEnabled,
                     onCheckedChange = { checked ->
                         scope.launch {
@@ -1142,8 +1589,8 @@ fun VideoSettingsPanel(
             groups.item {
                 VideoSettingsSwitchRow(
                     icon = rememberSettingsSemanticIcon(SettingsIconRole.PROGRESS_PEAK_DANMAKU),
-                    title = "显示计数弹幕",
-                    subtitle = if (danmakuHotBarEnabled) "按内容长度自动显示 1～3 条完整横幅，均匀排布" else "已关闭，普通弹幕照常显示",
+                    title = stringResource(R.string.w9v_hot_danmaku_title),
+                    subtitle = stringResource(if (danmakuHotBarEnabled) R.string.w9v_hot_danmaku_on else R.string.w9v_hot_danmaku_off),
                     checked = danmakuHotBarEnabled,
                     onCheckedChange = { checked ->
                         scope.launch {
@@ -1321,5 +1768,47 @@ private fun SeekSecondsOptions(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PlayerTwoFingerSpeedRows(
+    context: android.content.Context,
+    scope: kotlinx.coroutines.CoroutineScope,
+    flipVerticalIcon: ImageVector,
+    flipHorizontalIcon: ImageVector,
+) {
+    val twoFingerVerticalSpeedEnabled by com.android.purebilibili.core.store.SettingsManager
+        .getTwoFingerVerticalSpeedEnabled(context)
+        .collectAsStateWithLifecycle(initialValue = false)
+    val twoFingerHorizontalSpeedEnabled by com.android.purebilibili.core.store.SettingsManager
+        .getTwoFingerHorizontalSpeedEnabled(context)
+        .collectAsStateWithLifecycle(initialValue = false)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        VideoSettingsSwitchRow(
+            icon = flipVerticalIcon,
+            title = stringResource(R.string.w9v_two_finger_v_speed_title),
+            subtitle = stringResource(R.string.w9v_two_finger_v_speed_sub),
+            checked = twoFingerVerticalSpeedEnabled,
+            onCheckedChange = { checked ->
+                scope.launch {
+                    com.android.purebilibili.core.store.SettingsManager
+                        .setTwoFingerVerticalSpeedEnabled(context, checked)
+                }
+            }
+        )
+
+        VideoSettingsSwitchRow(
+            icon = flipHorizontalIcon,
+            title = stringResource(R.string.w9v_two_finger_h_speed_title),
+            subtitle = stringResource(R.string.w9v_two_finger_h_speed_sub),
+            checked = twoFingerHorizontalSpeedEnabled,
+            onCheckedChange = { checked ->
+                scope.launch {
+                    com.android.purebilibili.core.store.SettingsManager
+                        .setTwoFingerHorizontalSpeedEnabled(context, checked)
+                }
+            }
+        )
     }
 }

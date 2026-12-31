@@ -1,0 +1,11 @@
+<resources>
+    <string name="release698_hl_subreply_badge">評論體驗</string>
+    <string name="release698_hl_subreply_t">樓中樓清晰看影片與樹狀/經典一鍵切換</string>
+    <string name="release698_hl_subreply_d">樓中樓看評論時不再模糊上方影片畫面，並在評論詳情新增樹狀/經典樣式一鍵切換，附帶柔焦模糊與彈簧波紋對焦過渡。</string>
+    <string name="release698_hl_back_perf_t">預測性返回與全站流暢度深度最佳化</string>
+    <string name="release698_hl_back_perf_d">消除底部彈層、圖片預覽、全螢幕覆層及評論面板在預測性返回手勢中的逐幀重組，並最佳化首頁對齊行、分段元件與生命週期收集開銷。</string>
+    <string name="release698_hl_bar_sink_t">徹底修復關閉系統小橫條後底欄下沉</string>
+    <string name="release698_hl_bar_sink_d">移除 Miuix 貼底底欄底層 24dp 最低留白限制，關閉系統手勢提示線後底欄自然下沉貼底。</string>
+    <string name="release698_hl_player_403_t">背景切回 403 過期直取新流與多端改進</string>
+    <string name="release698_hl_player_403_d">長時間背景切回遇到簽名過期 403 時直接重取播放位址不再反覆試線，並完善動態 UP 更新篩選、投屏代理與 Wear 遙控體驗。</string>
+</resources>

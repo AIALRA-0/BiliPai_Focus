@@ -7,17 +7,16 @@ import com.android.purebilibili.core.store.DEFAULT_TOP_TAB_ORDER
 import com.android.purebilibili.core.store.DEFAULT_TOP_TAB_VISIBLE
 import com.android.purebilibili.core.store.DEFAULT_TOP_TAB_LABEL_MODE
 import com.android.purebilibili.core.store.FocusSettingsStore
-import com.android.purebilibili.core.store.MAX_HOME_TOP_TABS
 import com.android.purebilibili.core.store.HomeTopLayoutOrder
 import com.android.purebilibili.core.store.HomeTopRightAction
 import com.android.purebilibili.core.store.HomeTopTabSettings
 import com.android.purebilibili.core.store.KEY_FOCUS_HOME_TOP_TABS_MIGRATION_VERSION
-import com.android.purebilibili.core.store.KEY_HIDE_TOP_TABS
-import com.android.purebilibili.core.store.KEY_HOME_TOP_LAYOUT_ORDER
-import com.android.purebilibili.core.store.KEY_HOME_TOP_RIGHT_ACTION
-import com.android.purebilibili.core.store.KEY_TOP_TAB_LABEL_MODE
-import com.android.purebilibili.core.store.KEY_TOP_TAB_ORDER
-import com.android.purebilibili.core.store.KEY_TOP_TAB_VISIBLE_TABS
+import com.android.purebilibili.core.store.SettingsManager.KEY_HIDE_TOP_TABS
+import com.android.purebilibili.core.store.SettingsManager.KEY_HOME_TOP_LAYOUT_ORDER
+import com.android.purebilibili.core.store.SettingsManager.KEY_HOME_TOP_RIGHT_ACTION
+import com.android.purebilibili.core.store.SettingsManager.KEY_TOP_TAB_LABEL_MODE
+import com.android.purebilibili.core.store.SettingsManager.KEY_TOP_TAB_ORDER
+import com.android.purebilibili.core.store.SettingsManager.KEY_TOP_TAB_VISIBLE_TABS
 import com.android.purebilibili.core.store.resolveFocusHomeTopTabMigrationBoundary
 import com.android.purebilibili.core.store.settingsDataStore
 import kotlinx.coroutines.flow.Flow
@@ -33,12 +32,9 @@ object HomeTopTabSettingsStore {
         val orderIds = (preferences[KEY_TOP_TAB_ORDER] ?: DEFAULT_TOP_TAB_ORDER).split(",").filter { it.isNotBlank() }
         val visibleIds = (preferences[KEY_TOP_TAB_VISIBLE_TABS] ?: DEFAULT_TOP_TAB_VISIBLE)
             .split(",").filter { it.isNotBlank() }.toSet()
-        val cappedVisibleIds = if (visibleIds.size <= MAX_HOME_TOP_TABS) visibleIds else {
-            orderIds.filter { it in visibleIds }.take(MAX_HOME_TOP_TABS).toSet()
-        }
         return HomeTopTabSettings(
             orderIds = orderIds,
-            visibleIds = cappedVisibleIds,
+            visibleIds = visibleIds,
             hideTopTabs = preferences[KEY_HIDE_TOP_TABS] ?: false,
         )
     }
@@ -71,7 +67,7 @@ object HomeTopTabSettingsStore {
     fun getTopTabOrder(context: Context): Flow<List<String>> = afterLegacyMigration(context) {
         context.settingsDataStore.data.map { preferences ->
             (preferences[KEY_TOP_TAB_ORDER] ?: DEFAULT_TOP_TAB_ORDER).split(",").filter { it.isNotBlank() }
-        }
+        }.distinctUntilChanged()
     }
     suspend fun setTopTabOrder(context: Context, order: List<String>) {
         migrateLegacyFocusHomeTopTabs(context)
@@ -87,11 +83,11 @@ object HomeTopTabSettingsStore {
             preferences[KEY_TOP_TAB_ORDER] = order.joinToString(",")
             val orderedSelection = (order.filter { it in visibleTabs } + visibleTabs).distinct()
             preferences[KEY_TOP_TAB_VISIBLE_TABS] =
-                orderedSelection.take(MAX_HOME_TOP_TABS).joinToString(",")
+                orderedSelection.joinToString(",")
         }
     }
     fun getTopTabVisibleTabs(context: Context): Flow<Set<String>> = afterLegacyMigration(context) {
-        context.settingsDataStore.data.map { preferences -> mapFromPreferences(preferences).visibleIds }
+        context.settingsDataStore.data.map { preferences -> mapFromPreferences(preferences).visibleIds }.distinctUntilChanged()
     }
     suspend fun setTopTabVisibleTabs(context: Context, tabs: Set<String>) {
         migrateLegacyFocusHomeTopTabs(context)
@@ -100,8 +96,7 @@ object HomeTopTabSettingsStore {
                 .split(",")
                 .filter { it.isNotBlank() }
             val orderedSelection = (order.filter { it in tabs } + tabs).distinct()
-            val cappedSelection = orderedSelection.take(MAX_HOME_TOP_TABS)
-            preferences[KEY_TOP_TAB_VISIBLE_TABS] = cappedSelection.joinToString(",")
+            preferences[KEY_TOP_TAB_VISIBLE_TABS] = orderedSelection.joinToString(",")
         }
     }
 

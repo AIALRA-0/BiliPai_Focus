@@ -32,7 +32,7 @@ class ApkArtifactNamingPolicyTest {
 
         assertTrue(workflow.contains("assembleDev"))
         assertTrue(workflow.contains("outputs/bilipai/\${{ steps.set_build_type.outputs.build_type }}"))
-        assertTrue(workflow.contains("-name \"BiliPai-*.apk\""))
+        assertTrue(workflow.contains("-name \"BiliPai-Focus-*.apk\""))
         assertFalse(workflow.contains("find \${{ github.workspace }}/app/build/outputs/apk/"))
     }
 }

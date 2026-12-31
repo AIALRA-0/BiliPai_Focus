@@ -2,6 +2,8 @@
 
 package com.android.bilipai.tv.ui
 
+import androidx.compose.ui.res.stringResource
+import com.android.bilipai.tv.R
 import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.compose.animation.core.tween
@@ -52,13 +54,16 @@ import kotlinx.coroutines.flow.first
 internal val GRID_DENSITY_STEPS = listOf(1.3f, 1.15f, 1f, 0.85f, 0.7f)
 private const val GRID_ZOOM_HOLD_MS = 500L
 
-internal fun gridDensityLabel(scale: Float): String = when {
-    scale >= 1.3f -> "宽松"
-    scale >= 1.15f -> "较宽"
-    scale >= 0.99f -> "标准"
-    scale >= 0.84f -> "较密"
-    else -> "密集"
-}
+@Composable
+internal fun gridDensityLabel(scale: Float): String = stringResource(
+    when {
+        scale >= 1.3f -> R.string.tv_density_loose
+        scale >= 1.15f -> R.string.tv_density_wide
+        scale >= 0.99f -> R.string.tv_density_standard
+        scale >= 0.84f -> R.string.tv_density_dense
+        else -> R.string.tv_density_tight
+    }
+)
 
 @Composable
 fun TvVideoGrid(
@@ -174,8 +179,8 @@ fun TvVideoGrid(
         LazyVerticalGrid(columns = GridCells.Fixed(columns), state = gridState,
             contentPadding = PaddingValues(TvUiTokens.gridPadding), horizontalArrangement = Arrangement.spacedBy(TvUiTokens.cardGap),
             verticalArrangement = Arrangement.spacedBy(TvUiTokens.cardGap), modifier = Modifier.fillMaxSize().testTag("tv-grid")) {
-            if (header != null) item(key = "catalog-header", span = { GridItemSpan(maxLineSpan) }) { header() }
-            itemsIndexed(state.items, key = { _, item -> item.tvId() }) { index, item ->
+            if (header != null) item(key = "catalog-header", contentType = "tv_catalog_header", span = { GridItemSpan(maxLineSpan) }) { header() }
+            itemsIndexed(state.items, key = { _, item -> item.tvId() }, contentType = { _, _ -> "tv_video" }) { index, item ->
                 val requester = requesters.getValue(item.tvId())
                 val cardSupportingContent: (@Composable () -> Unit)? = if (supportingContent != null) {
                     { supportingContent(item) }
@@ -197,7 +202,7 @@ fun TvVideoGrid(
         }
         if (zoomMode) {
             Text(
-                "列数 $columns · 左右调整 · 确认完成",
+                stringResource(R.string.tv_grid_zoom_hint_format, columns),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier

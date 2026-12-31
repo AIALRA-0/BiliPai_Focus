@@ -1,8 +1,11 @@
 package com.android.purebilibili.feature.video.player
 
 import android.view.KeyEvent as AndroidKeyEvent
+import androidx.compose.ui.input.key.KeyEvent
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerKeyboardPolicyTest {
@@ -11,14 +14,16 @@ class PlayerKeyboardPolicyTest {
         keyCode: Int,
         action: Int = AndroidKeyEvent.ACTION_DOWN,
         metaState: Int = 0,
-    ): PlayerKeyInput {
-        return PlayerKeyInput(
-            keyCode = keyCode,
-            isKeyDown = action == AndroidKeyEvent.ACTION_DOWN,
-            isCtrlPressed = (metaState and AndroidKeyEvent.META_CTRL_ON) != 0,
-            isAltPressed = (metaState and AndroidKeyEvent.META_ALT_ON) != 0,
-            isMetaPressed = (metaState and AndroidKeyEvent.META_META_ON) != 0,
-            isShiftPressed = (metaState and AndroidKeyEvent.META_SHIFT_ON) != 0,
+    ): KeyEvent {
+        return KeyEvent(
+            AndroidKeyEvent(
+                0L,
+                0L,
+                action,
+                keyCode,
+                0,
+                metaState,
+            )
         )
     }
 
@@ -279,6 +284,87 @@ class PlayerKeyboardPolicyTest {
                 currentPositionMs = 0L,
                 durationMs = 0L,
                 action = PlayerKeyAction.SeekRelative(5_000L)
+            )
+        )
+    }
+
+    @Test
+    fun twoPaneFallbackAllowsMediaShortcutsWhilePreservingListNavigationKeys() {
+        val space = createKeyEvent(AndroidKeyEvent.KEYCODE_SPACE)
+        val fullscreen = createKeyEvent(AndroidKeyEvent.KEYCODE_F)
+        val danmaku = createKeyEvent(AndroidKeyEvent.KEYCODE_D)
+        val mute = createKeyEvent(AndroidKeyEvent.KEYCODE_M)
+        val seekBackJ = createKeyEvent(AndroidKeyEvent.KEYCODE_J)
+        val arrowUp = createKeyEvent(AndroidKeyEvent.KEYCODE_DPAD_UP)
+        val arrowLeft = createKeyEvent(AndroidKeyEvent.KEYCODE_DPAD_LEFT)
+        val enter = createKeyEvent(AndroidKeyEvent.KEYCODE_ENTER)
+
+        assertTrue(isSafeTwoPaneFallbackPlayerKeyAction(space, PlayerKeyAction.PlayPause))
+        assertTrue(isSafeTwoPaneFallbackPlayerKeyAction(fullscreen, PlayerKeyAction.ToggleFullscreen))
+        assertTrue(isSafeTwoPaneFallbackPlayerKeyAction(danmaku, PlayerKeyAction.ToggleDanmaku))
+        assertTrue(isSafeTwoPaneFallbackPlayerKeyAction(mute, PlayerKeyAction.ToggleMute))
+        assertTrue(isSafeTwoPaneFallbackPlayerKeyAction(seekBackJ, PlayerKeyAction.SeekRelative(-10_000L)))
+
+        assertFalse(isSafeTwoPaneFallbackPlayerKeyAction(arrowUp, PlayerKeyAction.VolumeUp))
+        assertFalse(isSafeTwoPaneFallbackPlayerKeyAction(arrowLeft, PlayerKeyAction.SeekRelative(-5_000L)))
+        assertFalse(isSafeTwoPaneFallbackPlayerKeyAction(enter, PlayerKeyAction.ToggleFullscreen))
+    }
+
+    @Test
+    fun focusSettleStep_retriesWhenUnfocusedAndSettlesAfterStableHoldOrBudget() {
+        assertEquals(
+            PlayerKeyboardFocusSettleStep.REQUEST_FOCUS,
+            resolvePlayerKeyboardFocusSettleStep(
+                hasFocus = false,
+                elapsedMs = 0L,
+                heldFocusMs = 0L,
+                attempts = 0,
+            )
+        )
+        assertEquals(
+            PlayerKeyboardFocusSettleStep.WAIT_STABILITY,
+            resolvePlayerKeyboardFocusSettleStep(
+                hasFocus = true,
+                elapsedMs = 120L,
+                heldFocusMs = 100L,
+                attempts = 1,
+            )
+        )
+        // Focus stolen back by closing dialog / previous page triggers re-request within budget
+        assertEquals(
+            PlayerKeyboardFocusSettleStep.REQUEST_FOCUS,
+            resolvePlayerKeyboardFocusSettleStep(
+                hasFocus = false,
+                elapsedMs = 260L,
+                heldFocusMs = 0L,
+                attempts = 2,
+            )
+        )
+        assertEquals(
+            PlayerKeyboardFocusSettleStep.SETTLED,
+            resolvePlayerKeyboardFocusSettleStep(
+                hasFocus = true,
+                elapsedMs = 500L,
+                heldFocusMs = PLAYER_KEYBOARD_FOCUS_STABLE_HOLD_MS,
+                attempts = 2,
+            )
+        )
+        assertEquals(
+            PlayerKeyboardFocusSettleStep.SETTLED,
+            resolvePlayerKeyboardFocusSettleStep(
+                hasFocus = false,
+                elapsedMs = PLAYER_KEYBOARD_FOCUS_MAX_SETTLE_MS,
+                heldFocusMs = 0L,
+                attempts = 4,
+            )
+        )
+        assertEquals(
+            PlayerKeyboardFocusSettleStep.SETTLED,
+            resolvePlayerKeyboardFocusSettleStep(
+                hasFocus = false,
+                elapsedMs = 400L,
+                heldFocusMs = 0L,
+                attempts = PLAYER_KEYBOARD_FOCUS_MAX_ATTEMPTS,
             )
         )
     }

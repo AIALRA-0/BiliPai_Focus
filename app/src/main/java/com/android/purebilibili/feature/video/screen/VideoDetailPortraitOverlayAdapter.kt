@@ -2,6 +2,8 @@
 
 package com.android.purebilibili.feature.video.screen
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
+import com.android.purebilibili.core.ui.components.rememberContentImageDimFilter
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -25,7 +27,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.ContentScale
 import androidx.media3.exoplayer.ExoPlayer
-import coil3.compose.AsyncImage
 import com.android.purebilibili.core.ui.motion.emphasizedEnterTween
 import com.android.purebilibili.core.ui.motion.emphasizedExitTween
 import com.android.purebilibili.data.repository.StoryRepository
@@ -46,6 +47,7 @@ internal fun VideoDetailPortraitOverlayAdapter(
     useOfficialInlinePortraitDetailExperience: Boolean,
     isLandscape: Boolean,
     shouldAnimatePortraitPager: Boolean,
+    entryTransitionFinished: Boolean,
     motionSpec: StandalonePortraitPagerMotionSpec,
     initialBvidOverride: String?,
     initialStartPositionMs: Long,
@@ -55,6 +57,8 @@ internal fun VideoDetailPortraitOverlayAdapter(
     sharedPlayer: ExoPlayer?,
     useTextureSurfaceForNavigation: Boolean,
     isPlayerSurfaceReady: Boolean = true,
+    portraitFullscreenMotion: PortraitInWindowFullscreenMotionState? = null,
+    portraitFullscreenGeometry: PortraitInWindowFullscreenGeometry? = null,
     onExitFullscreen: () -> Unit,
     onHomeClick: () -> Unit,
     onVideoChange: (String) -> Unit,
@@ -63,6 +67,7 @@ internal fun VideoDetailPortraitOverlayAdapter(
     onExitSnapshot: (String, Long, Long, String) -> Unit,
     onSearchClick: () -> Unit,
     onUserClick: (Long) -> Unit,
+    onOpenBilibiliLink: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val showPortraitFullscreen = shouldShowStandalonePortraitPager(
@@ -98,7 +103,8 @@ internal fun VideoDetailPortraitOverlayAdapter(
                 .fillMaxSize()
                 .background(Color.Black)
         ) {
-            AsyncImage(
+            PageAwareAsyncImage(
+                colorFilter = rememberContentImageDimFilter(),
                 model = entryCoverUrl,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
@@ -106,7 +112,7 @@ internal fun VideoDetailPortraitOverlayAdapter(
             )
         }
     }
-    // 内嵌进入直接更新全屏布局并复用播放器，退出保留原有缩放与位移。
+    // 独立播放器可在退场时继续显示。共享播放器随详情恢复，需要同时移除浮层。
     val portraitExitTransition = remember(motionSpec) {
         val exitSpec = emphasizedExitTween<Float>(motionSpec.exitDurationMillis)
         fadeOut(exitSpec) + scaleOut(
@@ -118,18 +124,39 @@ internal fun VideoDetailPortraitOverlayAdapter(
             targetOffsetY = { -(it * motionSpec.exitTranslateUpFraction).roundToInt() },
         )
     }
-    val portraitOnlyVerticalRecommendations by com.android.purebilibili.core.store.SettingsManager
-        .getPortraitOnlyVerticalRecommendations(context)
-        .collectAsStateWithLifecycle(initialValue = false)
+    val portraitOnlyVerticalRecommendations by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager
+            .getPortraitOnlyVerticalRecommendations(context)
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(context) {
+            com.android.purebilibili.core.store.SettingsManager
+                .peekPortraitOnlyVerticalRecommendations()
+        }
+    )
+    if (sharedPlayer != null && !showPortraitFullscreen) return
     AnimatedVisibility(
-        visible = showPortraitFullscreen && success != null,
+        visible = entryTransitionFinished &&
+            showPortraitFullscreen &&
+            success != null &&
+            portraitOnlyVerticalRecommendations != null,
         enter = if (shouldAnimatePortraitPager) {
             fadeIn(emphasizedEnterTween(motionSpec.enterDurationMillis))
         } else {
             EnterTransition.None
         },
         exit = portraitExitTransition,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .then(
+                if (portraitFullscreenMotion != null && portraitFullscreenGeometry != null) {
+                    Modifier.portraitFullscreenEnterLayer(
+                        state = portraitFullscreenMotion,
+                        inlineBoundsProvider = { portraitFullscreenGeometry.playerBoundsInRoot },
+                    )
+                } else {
+                    Modifier
+                }
+            ),
     ) {
         success?.let { playableState ->
             val info = playableState.info
@@ -156,8 +183,10 @@ internal fun VideoDetailPortraitOverlayAdapter(
                 initialBvid = initialBvidOverride ?: info.bvid,
                 initialInfo = info,
                 recommendations = portraitRecommendations,
-                onlyVerticalRecommendations = portraitOnlyVerticalRecommendations,
+                onlyVerticalRecommendations = portraitOnlyVerticalRecommendations == true,
                 isInPipMode = isInPipMode,
+                ownsSystemBars = false,
+                collectDanmakuReceipts = showPortraitFullscreen,
                 onBack = onExitFullscreen,
                 onHomeClick = onHomeClick,
                 onVideoChange = onVideoChange,
@@ -172,6 +201,7 @@ internal fun VideoDetailPortraitOverlayAdapter(
                 onExitSnapshot = onExitSnapshot,
                 onSearchClick = onSearchClick,
                 onUserClick = onUserClick,
+                onOpenBilibiliLink = onOpenBilibiliLink,
                 onExitFullscreen = onExitFullscreen,
             )
         }

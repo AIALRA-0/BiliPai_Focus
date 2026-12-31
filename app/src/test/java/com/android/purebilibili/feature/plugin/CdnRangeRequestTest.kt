@@ -1,9 +1,13 @@
 package com.android.purebilibili.feature.plugin
 
+import com.android.purebilibili.plugin.sdk.PlaybackCdnCandidate
+import com.android.purebilibili.plugin.sdk.PlaybackCdnCandidateSource
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.IOException
 import java.net.InetAddress
@@ -14,6 +18,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
@@ -34,6 +39,68 @@ class CdnRangeRequestTest {
     fun `server ignoring range is rejected`() = runTest {
         withServer { socket -> respond(socket, 200, "bytes 10-13/100", "abcd") }.use { server ->
             assertFailsWith<IOException> { readExactCdnRange(client, server.url, CdnByteRange(10, 13)) }
+        }
+    }
+
+    @Test
+    fun `range policy rejects a redirect even when its destination can serve the requested bytes`() = runTest {
+        withServer { socket -> respond(socket, 206, "bytes 10-13/100", "abcd") }.use { destination ->
+            fun redirect(socket: Socket) {
+                socket.getOutputStream().write(
+                    "HTTP/1.1 302 Found\r\nLocation: ${destination.url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .encodeToByteArray()
+                )
+            }
+            withServer(::redirect).use { source ->
+                val rangeClient = client.newBuilder().useCdnRangePolicy().build()
+                val error = assertFailsWith<IOException> {
+                    readExactCdnRange(rangeClient, source.url, CdnByteRange(10, 13))
+                }
+                assertTrue(error.message.orEmpty().contains("HTTP 302"))
+            }
+            withServer(::redirect).use { source ->
+                val sample = readExactCdnRange(client, source.url, CdnByteRange(10, 13))
+                assertContentEquals("abcd".encodeToByteArray(), sample.bytes)
+            }
+        }
+    }
+
+    @Test
+    fun `fallback measurement selects a valid range over a rejected request`() = runTest {
+        withServer { socket -> respond(socket, 403, "bytes 10-13/100", "") }.use { rejected ->
+            withServer { socket -> respond(socket, 206, "bytes 10-13/100", "abcd") }.use { available ->
+                val failed = PlaybackCdnCandidate(rejected.url, null, PlaybackCdnCandidateSource.ORIGINAL)
+                val usable = PlaybackCdnCandidate(available.url, null, PlaybackCdnCandidateSource.ORIGINAL)
+                val choice = withContext(Dispatchers.IO) {
+                    measurePlaybackCdnFallback(
+                        client, listOf(failed to failed.videoUrl, usable to usable.videoUrl), CdnByteRange(10, 13),
+                    )
+                }
+                assertEquals(usable, choice)
+            }
+        }
+    }
+
+    @Test
+    fun `fallback stops an already connected stalled candidate when another range is valid`() = runTest {
+        val stalled = CountDownLatch(1)
+        val closed = CountDownLatch(1)
+        withServer { socket ->
+            stalled.countDown()
+            if (socket.getInputStream().read() == -1) closed.countDown()
+        }.use { slow ->
+            withServer { socket ->
+                if (stalled.await(2, TimeUnit.SECONDS)) respond(socket, 206, "bytes 10-13/100", "abcd")
+            }.use { fast ->
+                val candidates = listOf(slow.url, fast.url).map {
+                    PlaybackCdnCandidate(it, null, PlaybackCdnCandidateSource.ORIGINAL) to it
+                }
+                val choice = withContext(Dispatchers.IO) {
+                    measurePlaybackCdnFallback(client, candidates, CdnByteRange(10, 13))
+                }
+                assertEquals(fast.url, choice?.videoUrl)
+                assertTrue(closed.await(2, TimeUnit.SECONDS))
+            }
         }
     }
 

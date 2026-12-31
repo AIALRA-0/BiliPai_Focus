@@ -13,17 +13,50 @@ import org.junit.Test
 class DanmakuConfigPolicyTest {
 
     @Test
-    fun `count bar never reserves tracks in massive mode`() {
-        for (height in listOf(0f, 64f, 128f, 1000f)) {
-            assertEquals(0f, resolveDanmakuHotBarReservedHeightPx(height, 720, true), 0f)
-        }
+    fun `count bar reservation is bounded by the measured viewport`() {
+        assertEquals(64f, resolveDanmakuHotBarReservedHeightPx(64f, 720), 0f)
+        assertEquals(32f, resolveDanmakuHotBarReservedHeightPx(64f, 32), 0f)
+        assertEquals(0f, resolveDanmakuHotBarReservedHeightPx(64f, 0), 0f)
     }
 
     @Test
-    fun `normal mode restores bounded count bar reservation`() {
-        assertEquals(64f, resolveDanmakuHotBarReservedHeightPx(64f, 720, false), 0f)
-        assertEquals(32f, resolveDanmakuHotBarReservedHeightPx(64f, 32, false), 0f)
-        assertEquals(0f, resolveDanmakuHotBarReservedHeightPx(64f, 0, false), 0f)
+    fun `hot danmaku slot uses one stable layout band`() {
+        val viewport = DanmakuViewport(1920, 1080, 3f)
+        val lineHeight = 18f * 3f * 1.6f
+        val slot = resolveHotDanmakuSlotHeightPx(
+            enabled = true,
+            viewport = viewport,
+            fontScale = 1f,
+            lineHeightMultiplier = 1.6f,
+            isFullscreen = true,
+            barMinHeightPx = 30f * 3f,
+        )
+
+        assertEquals(30f * 3f, slot, 0.001f)
+        assertEquals(
+            lineHeight,
+            resolveHotDanmakuSlotHeightPx(
+                enabled = true,
+                viewport = viewport,
+                fontScale = 1f,
+                lineHeightMultiplier = 1.6f,
+                isFullscreen = true,
+                barMinHeightPx = 1f,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            0f,
+            resolveHotDanmakuSlotHeightPx(
+                enabled = false,
+                viewport = viewport,
+                fontScale = 1f,
+                lineHeightMultiplier = 1.6f,
+                isFullscreen = true,
+                barMinHeightPx = 30f * 3f,
+            ),
+            0f,
+        )
     }
 
     @Test
@@ -46,10 +79,28 @@ class DanmakuConfigPolicyTest {
             )
         )
         assertEquals(
-            10500L,
+            14000L,
             resolveDanmakuScrollDurationMillis(
                 scrollDurationSeconds = 7.0f,
-                speedFactor = 1.5f,
+                speedFactor = 0.5f,
+                scrollFixedVelocity = false,
+                viewportWidthPx = 1080
+            )
+        )
+        assertEquals(
+            3500L,
+            resolveDanmakuScrollDurationMillis(
+                scrollDurationSeconds = 7.0f,
+                speedFactor = 2.0f,
+                scrollFixedVelocity = false,
+                viewportWidthPx = 1080
+            )
+        )
+        assertEquals(
+            2333L,
+            resolveDanmakuScrollDurationMillis(
+                scrollDurationSeconds = 7.0f,
+                speedFactor = 3.0f,
                 scrollFixedVelocity = false,
                 viewportWidthPx = 1080
             )
@@ -219,5 +270,42 @@ class DanmakuConfigPolicyTest {
             DANMAKU_LAYER_REVERSE,
             resolveDanmakuRenderLayerType(type = 6, staticDanmakuToScroll = false)
         )
+    }
+
+    @Test
+    fun `fillDisplayArea viewport uses full band height without re-applying displayAreaRatio`() {
+        assertEquals(
+            1f,
+            resolveEffectiveDanmakuDisplayAreaRatio(displayAreaRatio = 0.25f, fillDisplayArea = true),
+            0f,
+        )
+        assertEquals(
+            1f,
+            resolveEffectiveDanmakuDisplayAreaRatio(displayAreaRatio = 0.5f, fillDisplayArea = true),
+            0f,
+        )
+        assertEquals(
+            0.5f,
+            resolveEffectiveDanmakuDisplayAreaRatio(displayAreaRatio = 0.5f, fillDisplayArea = false),
+            0f,
+        )
+        assertEquals(
+            0.1f,
+            resolveEffectiveDanmakuDisplayAreaRatio(displayAreaRatio = 0.01f, fillDisplayArea = false),
+            0f,
+        )
+    }
+
+    @Test
+    fun `resolveRenderConfig propagates uniform textColor override`() {
+        val viewport = DanmakuViewport(1920, 1080, 3f)
+        val defaultConfig = DanmakuConfig().resolveRenderConfig(viewport, isFullscreen = false)
+        assertEquals(0, defaultConfig.textColorOverride)
+
+        val customColor = 0xFF7FD6FF.toInt()
+        val overriddenConfig = DanmakuConfig().apply {
+            textColor = customColor
+        }.resolveRenderConfig(viewport, isFullscreen = true)
+        assertEquals(customColor, overriddenConfig.textColorOverride)
     }
 }

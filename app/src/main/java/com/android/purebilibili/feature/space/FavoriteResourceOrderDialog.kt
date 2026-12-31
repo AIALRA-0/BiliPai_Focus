@@ -1,5 +1,7 @@
 package com.android.purebilibili.feature.space
 
+import com.android.purebilibili.app.StatusBarScrollableContent
+
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
@@ -30,6 +32,10 @@ import com.android.purebilibili.core.store.AccountSessionIdentity
 import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.core.ui.AppAlertDialog
 import com.android.purebilibili.core.ui.components.*
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
+import com.android.purebilibili.core.ui.AppDialogAction
 
 @Composable
 internal fun FavoriteResourceOrderDialog(
@@ -87,18 +93,19 @@ internal fun FavoriteResourceOrderContent(
     AppAlertDialog(
         modifier = modifier,
         onDismissRequest = requestDismiss,
-        title = { AppText("收藏内容排序") },
+        title = { AppText(stringResource(R.string.w14_spc_order_dialog_title)) },
         text = {
             Column {
-                AppText("长按拖动手柄或点按上下箭头调整顺序，保存后同步到收藏夹。可继续加载更多内容。")
-                if (state.loading) AppText("正在读取收藏内容…", Modifier.padding(vertical = 12.dp))
+                AppText(stringResource(R.string.w14_spc_order_dialog_hint))
+                if (state.loading) AppText(stringResource(R.string.w14_spc_loading_fav_items), Modifier.padding(vertical = 12.dp))
                 state.error?.let { AppText(it, Modifier.padding(vertical = 8.dp)) }
-                if (state.original != null && state.draft.isEmpty()) AppText("收藏夹暂无内容", Modifier.padding(vertical = 12.dp))
+                if (state.original != null && state.draft.isEmpty()) AppText(stringResource(R.string.w14_spc_empty_folder), Modifier.padding(vertical = 12.dp))
                 if (state.draft.isNotEmpty()) {
+                    StatusBarScrollableContent(listState, enabled = !busy && draggedId == null, overlay = true)
                     LazyColumn(
                         state = listState,
                         userScrollEnabled = !busy && draggedId == null,
-                        modifier = Modifier.fillMaxWidth().heightIn(max = listHeight),
+                        modifier = Modifier.fillMaxWidth().heightIn(max = listHeight).appScrollBoundaryHaptics(listState),
                     ) {
                         itemsIndexed(state.draft, key = { _, tag -> tag.orderKey }) { index, tag ->
                             val dragging = draggedId == tag.orderKey
@@ -121,19 +128,19 @@ internal fun FavoriteResourceOrderContent(
                                         AppIconButton(
                                             onClick = { onMove(tag.orderKey, state.draft[index - 1].orderKey) },
                                             enabled = !busy && draggedId == null && index > 0,
-                                        ) { AppIcon(Icons.Outlined.KeyboardArrowUp, "上移${tag.title}") }
+                                        ) { AppIcon(Icons.Outlined.KeyboardArrowUp, stringResource(R.string.w14_spc_move_up_fmt, tag.title)) }
                                         AppIconButton(
                                             onClick = { onMove(tag.orderKey, state.draft[index + 1].orderKey) },
                                             enabled = !busy && draggedId == null && index < state.draft.lastIndex,
-                                        ) { AppIcon(Icons.Outlined.KeyboardArrowDown, "下移${tag.title}") }
+                                        ) { AppIcon(Icons.Outlined.KeyboardArrowDown, stringResource(R.string.w14_spc_move_down_fmt, tag.title)) }
                                         Box(
                                             modifier = Modifier
                                                 .size(48.dp)
                                                 .semantics {
-                                                    contentDescription = "长按拖动${tag.title}"
+                                                    contentDescription = localizedString(R.string.w14_spc_drag_fmt, "长按拖动${tag.title}", tag.title)
                                                     customActions = if (busy) emptyList() else buildList {
-                                                        if (index > 0) add(CustomAccessibilityAction("上移") { onMove(tag.orderKey, state.draft[index - 1].orderKey); true })
-                                                        if (index < state.draft.lastIndex) add(CustomAccessibilityAction("下移") { onMove(tag.orderKey, state.draft[index + 1].orderKey); true })
+                                                        if (index > 0) add(CustomAccessibilityAction(localizedString(R.string.w14_move_up, "上移")) { onMove(tag.orderKey, state.draft[index - 1].orderKey); true })
+                                                        if (index < state.draft.lastIndex) add(CustomAccessibilityAction(localizedString(R.string.w14_move_down, "下移")) { onMove(tag.orderKey, state.draft[index + 1].orderKey); true })
                                                     }
                                                 }
                                                 .focusable(!busy)
@@ -180,35 +187,35 @@ internal fun FavoriteResourceOrderContent(
                     }
                 }
                 if (state.original != null) {
-                    AppText("已加载 ${state.draft.size} 项" + (state.total?.let { "，共 $it 项" } ?: ""))
+                    AppText(stringResource(R.string.w14_spc_loaded_count_fmt, state.draft.size) + (state.total?.let { stringResource(R.string.w14_spc_total_suffix_fmt, it) } ?: ""))
                 }
                 if (state.hasMore || (state.error != null && state.page > 0)) {
-                    AppTextButton(onClick = onLoadMore, enabled = !busy && draggedId == null) { AppText("继续加载") }
+                    AppTextButton(onClick = onLoadMore, enabled = !busy && draggedId == null) { AppText(stringResource(R.string.w14_continue_load)) }
                 }
                 AppTextButton(
                     enabled = !busy && draggedId == null,
                     onClick = { if (state.dirty) pendingDiscard = "reload" else onReload() },
-                ) { AppText(if (state.original == null) "重试" else "重新读取") }
+                ) { AppText(stringResource(if (state.original == null) R.string.w14_retry else R.string.w14_reload_short)) }
             }
         },
         confirmButton = {
-            AppTextButton(onClick = onSave, enabled = state.dirty && !busy && draggedId == null) {
-                AppText(if (state.saving) "保存中…" else "保存")
+            AppDialogAction(onClick = onSave, enabled = state.dirty && !busy && draggedId == null) {
+                AppText(stringResource(if (state.saving) R.string.w14_saving else R.string.w14_save))
             }
         },
-        dismissButton = { AppTextButton(onClick = requestDismiss, enabled = !state.saving) { AppText("取消") } },
+        dismissButton = { AppDialogAction(onClick = requestDismiss, enabled = !state.saving) { AppText(stringResource(R.string.w14_cancel)) } },
     )
     if (pendingDiscard != null) {
         AppAlertDialog(
             onDismissRequest = { pendingDiscard = null },
-            title = { AppText("放弃未保存的排序？") },
-            text = { AppText("当前排序尚未同步到 B 站。") },
-            confirmButton = { AppTextButton(onClick = {
+            title = { AppText(stringResource(R.string.w14_discard_order_title)) },
+            text = { AppText(stringResource(R.string.w14_discard_order_desc)) },
+            confirmButton = { AppDialogAction(onClick = {
                 val reload = pendingDiscard == "reload"
                 pendingDiscard = null
                 if (reload) onReload() else onDismiss()
-            }) { AppText("放弃修改") } },
-            dismissButton = { AppTextButton(onClick = { pendingDiscard = null }) { AppText("继续调整") } },
+            }) { AppText(stringResource(R.string.w14_discard_changes)) } },
+            dismissButton = { AppDialogAction(onClick = { pendingDiscard = null }) { AppText(stringResource(R.string.w14_continue_editing)) } },
         )
     }
 }

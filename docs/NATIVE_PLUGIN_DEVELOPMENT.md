@@ -148,24 +148,24 @@ private fun initPluginStackNow() {
 interface Plugin {
     /** 唯一标识符，如 "sponsorblock" */
     val id: String
-    
+
     /** 显示名称，如 "空降助手" */
     val name: String
-    
+
     /** 插件描述 */
     val description: String
-    
+
     /** 版本号，如 "1.0.0" */
     val version: String
-    
+
     /** 插件作者（可选，默认 "Unknown"） */
     val author: String
         get() = "Unknown"
-    
+
     /** 插件图标（可选） */
     val icon: ImageVector?
         get() = null
-    
+
     /** 是否暂不可用（用于标识功能尚未完成） */
     val unavailable: Boolean
         get() = false
@@ -184,13 +184,13 @@ interface Plugin {
             entryClassName = this::class.java.name,
             capabilities = emptySet()
         )
-    
+
     /** 插件启用时调用 */
     suspend fun onEnable() {}
-    
+
     /** 插件禁用时调用 */
     suspend fun onDisable() {}
-    
+
     /** 插件配置界面（可选） */
     @Composable
     fun SettingsContent(): Unit = Unit
@@ -233,7 +233,7 @@ interface PlayerPlugin : Plugin {
      * @param cid 视频 cid（分P）
      */
     suspend fun onVideoLoad(bvid: String, cid: Long)
-    
+
     /**
      * 播放位置更新回调（约每 500ms 调用一次）
      * @param positionMs 当前播放位置（毫秒）
@@ -243,7 +243,7 @@ interface PlayerPlugin : Plugin {
 
     /** 用户拖动进度条或点击章节时调用 */
     fun onUserSeek(positionMs: Long) {}
-    
+
     /**
      * 视频播放结束时回调
      */
@@ -257,7 +257,7 @@ interface PlayerPlugin : Plugin {
 sealed class SkipAction {
     /** 不执行跳过 */
     object None : SkipAction()
-    
+
     /** 自动跳转到指定位置 */
     data class SkipTo(
         val positionMs: Long,        // 跳转目标位置
@@ -267,7 +267,7 @@ sealed class SkipAction {
         val categoryName: String? = null,
         val showToast: Boolean = true,
     ) : SkipAction()
-    
+
     /** 显示跳过按钮（手动跳过模式） */
     data class ShowButton(
         val skipToMs: Long,    // 点击后跳转位置
@@ -293,13 +293,13 @@ class SkipIntroPlugin : PlayerPlugin {
     override val name = "跳过片头"
     override val description = "自动跳过视频前 10 秒"
     override val version = "1.0.0"
-    
+
     private var hasSkipped = false
-    
+
     override suspend fun onVideoLoad(bvid: String, cid: Long) {
         hasSkipped = false
     }
-    
+
     override suspend fun onPositionUpdate(positionMs: Long): SkipAction? {
         if (!hasSkipped && positionMs < 10_000) {
             hasSkipped = true
@@ -359,7 +359,7 @@ class LowViewFilter : FeedPlugin {
     override val name = "低播放过滤"
     override val description = "隐藏播放量低于 1000 的视频"
     override val version = "1.0.0"
-    
+
     override fun shouldShowItem(item: VideoItem): Boolean {
         return (item.stat?.view ?: 0) >= 1000
     }
@@ -380,7 +380,7 @@ interface DanmakuPlugin : Plugin {
      * @return 处理后的弹幕，返回 null 表示屏蔽
      */
     fun filterDanmaku(danmaku: DanmakuItem): DanmakuItem?
-    
+
     /**
      * 获取弹幕样式
      * @return 自定义样式，返回 null 使用默认样式
@@ -422,9 +422,9 @@ class SubtitleHighlight : DanmakuPlugin {
     override val name = "同传高亮"
     override val description = "高亮显示翻译弹幕"
     override val version = "1.0.0"
-    
+
     override fun filterDanmaku(danmaku: DanmakuItem): DanmakuItem? = danmaku
-    
+
     override fun styleDanmaku(danmaku: DanmakuItem): DanmakuStyle? {
         if (danmaku.content.startsWith("【") && danmaku.content.endsWith("】")) {
             return DanmakuStyle(
@@ -452,13 +452,13 @@ class MyPlugin : Plugin {
         val threshold: Int = 1000,
         val enabled: Boolean = true
     )
-    
+
     private var config = Config()
-    
+
     override suspend fun onEnable() {
         loadConfig()
     }
-    
+
     private suspend fun loadConfig() {
         val context = PluginManager.getContext()
         val json = PluginStore.getConfigJson(context, id)
@@ -466,7 +466,7 @@ class MyPlugin : Plugin {
             config = Json.decodeFromString(json)
         }
     }
-    
+
     private suspend fun saveConfig() {
         val context = PluginManager.getContext()
         val json = Json.encodeToString(config)
@@ -486,7 +486,7 @@ class MyPlugin : Plugin {
 override fun SettingsContent() {
     val context = LocalContext.current
     var threshold by remember { mutableStateOf(config.threshold) }
-    
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -496,9 +496,9 @@ override fun SettingsContent() {
             text = "阈值设置",
             style = MaterialTheme.typography.titleMedium
         )
-        
+
         Spacer(modifier = Modifier.height(8.dp))
-        
+
         Row(
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -506,7 +506,7 @@ override fun SettingsContent() {
             Spacer(Modifier.weight(1f))
             OutlinedTextField(
                 value = threshold.toString(),
-                onValueChange = { 
+                onValueChange = {
                     threshold = it.toIntOrNull() ?: 0
                     // 保存配置
                     scope.launch {
@@ -517,7 +517,7 @@ override fun SettingsContent() {
                 modifier = Modifier.width(100.dp)
             )
         }
-        
+
         // 开关示例
         Row(
             verticalAlignment = Alignment.CenterVertically
@@ -662,10 +662,10 @@ adb logcat | grep "PluginManager\|MyPlugin"
 @Test
 fun `filter should hide short videos`() {
     val plugin = MyFilterPlugin()
-    
+
     val shortVideo = VideoItem(duration = 30, ...)
     val longVideo = VideoItem(duration = 120, ...)
-    
+
     assertFalse(plugin.shouldShowItem(shortVideo))
     assertTrue(plugin.shouldShowItem(longVideo))
 }

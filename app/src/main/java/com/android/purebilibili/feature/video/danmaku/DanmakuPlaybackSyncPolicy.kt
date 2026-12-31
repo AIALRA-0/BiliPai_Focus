@@ -12,6 +12,38 @@ private const val EXPLICIT_SEEK_RESYNC_TOLERANCE_MS = 500L
 private const val EXPLICIT_SEEK_RESYNC_WINDOW_MS = 1500L
 private const val MIN_ENGINE_PLAYBACK_SPEED = 0.1f
 private const val MAX_ENGINE_PLAYBACK_SPEED = 4.0f
+internal const val MIN_DANMAKU_TIME_OFFSET_MS = -60_000L
+internal const val MAX_DANMAKU_TIME_OFFSET_MS = 60_000L
+
+internal fun normalizeDanmakuTimeOffsetMs(offsetMs: Long): Long =
+    offsetMs.coerceIn(MIN_DANMAKU_TIME_OFFSET_MS, MAX_DANMAKU_TIME_OFFSET_MS)
+
+/** 与字幕偏移约定一致：正值延后显示，负值提前显示。 */
+internal fun applyDanmakuTimeOffsetMs(positionMs: Long, offsetMs: Long): Long =
+    (positionMs - offsetMs).coerceAtLeast(0L)
+
+internal fun formatDanmakuTimeOffsetLabel(offsetMs: Long): String {
+    if (offsetMs == 0L) return "0.0s"
+    val seconds = kotlin.math.abs(offsetMs) / 1000.0
+    val direction = com.android.purebilibili.core.network.NetworkModule.appContext?.getString(if (offsetMs > 0L) com.android.purebilibili.R.string.w10b_danmaku_offset_delay else com.android.purebilibili.R.string.w10b_danmaku_offset_advance) ?: if (offsetMs > 0L) "延后" else "提前"
+    return String.format(java.util.Locale.US, "%s %.1fs", direction, seconds)
+}
+
+internal enum class DanmakuReloadSource { ONLINE, LOCAL }
+
+/** 连续回收时，空时间线可能是上次回收的结果。换视频或重新加载时由会话重置。 */
+internal fun pendingDanmakuReload(
+    previous: DanmakuReloadSource?,
+    cid: Long,
+    local: Boolean,
+    hadDataOrLoad: Boolean,
+): DanmakuReloadSource? = when {
+    cid <= 0L -> null
+    previous != null -> previous
+    !hadDataOrLoad -> null
+    local -> DanmakuReloadSource.LOCAL
+    else -> DanmakuReloadSource.ONLINE
+}
 
 internal enum class DanmakuSyncAction {
     None,
@@ -154,13 +186,21 @@ internal fun resolveDanmakuActionForPlaybackState(
 
 internal fun resolveDanmakuActionForPositionDiscontinuity(
     reason: Int,
-    hasData: Boolean
+    hasData: Boolean,
+    isSameMediaItemRepeatLoop: Boolean = false,
 ): DanmakuSyncAction {
     if (!hasData) return DanmakuSyncAction.None
     val isSeekDiscontinuity =
         reason == androidx.media3.common.Player.DISCONTINUITY_REASON_SEEK ||
             reason == androidx.media3.common.Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
-    return if (isSeekDiscontinuity) DanmakuSyncAction.HardResync else DanmakuSyncAction.None
+    val isLoopDiscontinuity =
+        reason == androidx.media3.common.Player.DISCONTINUITY_REASON_AUTO_TRANSITION &&
+            isSameMediaItemRepeatLoop
+    return if (isSeekDiscontinuity || isLoopDiscontinuity) {
+        DanmakuSyncAction.HardResync
+    } else {
+        DanmakuSyncAction.None
+    }
 }
 
 internal fun resolveDanmakuActionForForegroundRecovery(

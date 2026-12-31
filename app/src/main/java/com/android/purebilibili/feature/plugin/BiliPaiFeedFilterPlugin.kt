@@ -1,7 +1,9 @@
 // 文件路径: feature/plugin/BiliPaiFeedFilterPlugin.kt
 package com.android.purebilibili.feature.plugin
 
+import com.android.purebilibili.core.filter.recordFilteredVideo
 import com.android.purebilibili.core.plugin.BuiltinPluginIds
+import com.android.purebilibili.core.store.ContentFilterReason
 
 import com.android.purebilibili.core.ui.AppContentColors
 
@@ -12,10 +14,8 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import com.android.purebilibili.core.ui.components.AppSurface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,15 +36,20 @@ import com.android.purebilibili.core.ui.AppAlertDialog
 import com.android.purebilibili.core.ui.AppDialogAction
 import com.android.purebilibili.core.ui.components.AppChoiceOption
 import com.android.purebilibili.core.ui.components.AppOutlinedTextField
+import com.android.purebilibili.core.ui.components.AppPreference
 import com.android.purebilibili.core.ui.components.AppSingleChoicePreference
 import com.android.purebilibili.core.ui.components.AppSwitchPreference
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.data.model.response.VideoItem
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
 
 /**
  * 推荐流过滤插件(移植自 BiliPai 的「推荐流设置」RecommendFilter)。
@@ -57,56 +62,286 @@ import com.android.purebilibili.core.ui.ContainerLevel
 class BiliPaiFeedFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
 
     override val id = BuiltinPluginIds.FEED_FILTER
-    override val name = "推荐流过滤"
-    override val description = "移植自 BiliPai 的推荐流过滤: 时长/播放量/点赞率/标题关键词/屏蔽用户/白名单"
-    override val version = "1.0.0"
-    override val author = "qyo123oyq"
-    override val icon: ImageVector = Icons.Outlined.FilterList
+    override val name: String get() = localizedString(R.string.w15_ff_plugin_name, "内容过滤")
+    override val description: String get() = localizedString(R.string.w15_ff_plugin_desc, "管理视频、评论、弹幕、动态共享屏蔽词，以及视频时长、播放量、点赞率与过滤范围")
+    override val version = "1.1.0"
+    override val author = "qyo123oyq, elegantland"
+    override val icon: ImageVector = ContentFilterEntryIcon
 
     private var config = BiliPaiFeedFilterConfig()
 
     // 编译期组装的正则(配置变更时重建)
     private var rcmdRegExp: Regex? = null       // 标题关键词
     private var zoneRegExp: Regex? = null       // 分区关键词(tname)
+    private var zoneKeywords: List<String> = emptyList()
+    private var tagKeywords: List<String> = emptyList()
+
+    private val videoTagFilter = VideoTagFilter(
+        loadTags = { rawId ->
+            val canonicalBvid = com.android.purebilibili.core.util.IdUtils.resolveCanonicalBvid(rawId)
+                ?: return@VideoTagFilter emptyList()
+            val response = try {
+                com.android.purebilibili.core.network.NetworkModule.api.getVideoTags(canonicalBvid)
+            } catch (http: retrofit2.HttpException) {
+                throw VideoTagLookupException(
+                    code = http.code(),
+                    message = http.message().orEmpty(),
+                )
+            }
+            if (response.code != 0) {
+                throw VideoTagLookupException(
+                    code = response.code,
+                    message = response.message.ifBlank {
+                        localizedString(R.string.w15_ad_tag_load_failed_fmt, "标签加载失败(${response.code})", response.code)
+                    },
+                )
+            }
+            response.data.orEmpty().map { it.tag_name }
+        },
+        onFailure = { bvid, error -> Log.w(TAG, "视频 $bvid 标签加载失败，保留条目: ${error.message}") },
+        shouldNotifyOnCacheUpdate = { tags ->
+            val keywords = tagKeywords
+            keywords.isNotEmpty() && tags.any { tag ->
+                keywords.any { kw -> tag.contains(kw, ignoreCase = true) }
+            }
+        },
+        onCacheUpdated = { notifyVideoTagLookupUpdated() },
+    )
+
+    private val videoZoneFilter = VideoTagFilter(
+        loadTags = { rawId ->
+            val canonicalBvid = com.android.purebilibili.core.util.IdUtils.resolveCanonicalBvid(rawId)
+                ?: return@VideoTagFilter emptyList()
+            val response = try {
+                com.android.purebilibili.core.network.NetworkModule.api.getVideoInfo(canonicalBvid)
+            } catch (http: retrofit2.HttpException) {
+                throw VideoTagLookupException(
+                    code = http.code(),
+                    message = http.message().orEmpty(),
+                )
+            }
+            if (response.code != 0) {
+                throw VideoTagLookupException(
+                    code = response.code,
+                    message = response.message.ifBlank { "分区加载失败(${response.code})" },
+                )
+            }
+            val info = response.data ?: return@VideoTagFilter emptyList()
+            zoneNamesForVideo(
+                VideoItem(
+                    bvid = canonicalBvid,
+                    tid = info.tid,
+                    tname = info.tname,
+                )
+            )
+        },
+        onFailure = { bvid, error -> Log.w(TAG, "视频 $bvid 分区加载失败，保留条目: ${error.message}") },
+        shouldNotifyOnCacheUpdate = { zones ->
+            val keywords = zoneKeywords
+            keywords.isNotEmpty() && zones.any { zone ->
+                keywords.any { kw -> zone.contains(kw, ignoreCase = true) }
+            }
+        },
+        onCacheUpdated = { notifyVideoTagLookupUpdated() },
+    )
+
+    internal fun hasVideoTagRules(): Boolean = tagKeywords.isNotEmpty() || zoneKeywords.isNotEmpty()
+
+    private fun isExemptFromTagFilter(item: VideoItem): Boolean {
+        val mid = item.owner.mid
+        if (mid > 0L && config.whitelistMids.containsKey(mid)) return true
+        if (item.isFollowed && config.exemptFilterForFollowed) return true
+        return false
+    }
+
+    private fun <T> resolveMissingZoneLookupKey(
+        item: T,
+        bvid: (T) -> String,
+        asVideoItem: (T) -> VideoItem,
+    ): String {
+        val video = asVideoItem(item)
+        if (isExemptFromTagFilter(video)) return ""
+        if (zoneNamesForVideo(video).isNotEmpty()) return ""
+        return com.android.purebilibili.core.util.IdUtils.resolveCanonicalBvid(bvid(item), video.aid).orEmpty()
+    }
+
+    internal suspend fun <T> filterVideoTags(
+        items: List<T>,
+        bvid: (T) -> String,
+        asVideoItem: (T) -> VideoItem,
+    ): List<T> {
+        if (items.isEmpty()) return items
+        var result = items
+        val keywords = tagKeywords
+        if (keywords.isNotEmpty()) {
+            result = videoTagFilter.filter(result, keywords, bvid = { item ->
+                val video = asVideoItem(item)
+                if (isExemptFromTagFilter(video)) ""
+                else com.android.purebilibili.core.util.IdUtils.resolveCanonicalBvid(bvid(item), video.aid).orEmpty()
+            }) { item, keyword ->
+                recordFilteredVideo(asVideoItem(item), ContentFilterReason.TAG, matchedRule = keyword)
+            }
+        }
+        val zones = zoneKeywords
+        if (result.isNotEmpty() && zones.isNotEmpty()) {
+            result = videoZoneFilter.filter(
+                result,
+                zones,
+                bvid = { item -> resolveMissingZoneLookupKey(item, bvid, asVideoItem) },
+            ) { item, keyword ->
+                recordFilteredVideo(asVideoItem(item), ContentFilterReason.CATEGORY, matchedRule = keyword)
+            }
+        }
+        return result
+    }
+
+    internal suspend fun <T> filterVideoTagsFromCache(
+        items: List<T>,
+        bvid: (T) -> String,
+        asVideoItem: (T) -> VideoItem,
+    ): List<T> {
+        if (items.isEmpty()) return items
+        var result = items
+        val keywords = tagKeywords
+        if (keywords.isNotEmpty()) {
+            result = videoTagFilter.filterCached(result, keywords, bvid = { item ->
+                val video = asVideoItem(item)
+                if (isExemptFromTagFilter(video)) ""
+                else com.android.purebilibili.core.util.IdUtils.resolveCanonicalBvid(bvid(item), video.aid).orEmpty()
+            }) { item, keyword ->
+                recordFilteredVideo(asVideoItem(item), ContentFilterReason.TAG, matchedRule = keyword)
+            }
+        }
+        val zones = zoneKeywords
+        if (result.isNotEmpty() && zones.isNotEmpty()) {
+            result = videoZoneFilter.filterCached(
+                result,
+                zones,
+                bvid = { item -> resolveMissingZoneLookupKey(item, bvid, asVideoItem) },
+            ) { item, keyword ->
+                recordFilteredVideo(asVideoItem(item), ContentFilterReason.CATEGORY, matchedRule = keyword)
+            }
+        }
+        return result
+    }
+
+    internal suspend fun <T> filterVideoTagsCachedAndPrefetch(
+        items: List<T>,
+        bvid: (T) -> String,
+        asVideoItem: (T) -> VideoItem,
+    ): List<T> {
+        if (items.isEmpty()) return items
+        var result = items
+        val keywords = tagKeywords
+        if (keywords.isNotEmpty()) {
+            result = videoTagFilter.filterCachedAndPrefetch(result, keywords, bvid = { item ->
+                val video = asVideoItem(item)
+                if (isExemptFromTagFilter(video)) ""
+                else com.android.purebilibili.core.util.IdUtils.resolveCanonicalBvid(bvid(item), video.aid).orEmpty()
+            }) { item, keyword ->
+                recordFilteredVideo(asVideoItem(item), ContentFilterReason.TAG, matchedRule = keyword)
+            }
+        }
+        val zones = zoneKeywords
+        if (result.isNotEmpty() && zones.isNotEmpty()) {
+            result = videoZoneFilter.filterCachedAndPrefetch(
+                result,
+                zones,
+                bvid = { item -> resolveMissingZoneLookupKey(item, bvid, asVideoItem) },
+            ) { item, keyword ->
+                recordFilteredVideo(asVideoItem(item), ContentFilterReason.CATEGORY, matchedRule = keyword)
+            }
+        }
+        return result
+    }
 
     override suspend fun onEnable() {
         loadConfig(PluginManager.getContext())
         rebuildRegexes()
+        com.android.purebilibili.core.store.ContentFilterRules.setKeywordFilteringEnabled(true)
         Log.d(TAG, "推荐流过滤已启用")
     }
 
     override suspend fun onDisable() {
+        com.android.purebilibili.core.store.ContentFilterRules.setKeywordFilteringEnabled(false)
         Log.d(TAG, "推荐流过滤已禁用")
     }
 
     // ==================== 过滤规则(还原 BiliPai RecommendFilter) ====================
 
     override fun shouldShowItem(item: VideoItem, feedKind: FeedKind): Boolean {
-        return shouldShowFeedItem(
-            config = config,
-            item = item,
-            feedKind = feedKind,
-            rcmdRegExp = rcmdRegExp,
-            zoneRegExp = zoneRegExp
-        )
+        val match = feedItemFilterMatch(config, item, feedKind, rcmdRegExp, zoneRegExp) ?: return true
+        recordFilteredVideo(item, match.first, matchedRule = match.second)
+        return false
     }
 
     // ==================== 配置持久化 ====================
 
     private suspend fun loadConfig(context: android.content.Context) {
-        try {
-            val json = PluginStore.getConfigJson(context, id)
-            if (json != null) {
-                config = Json.decodeFromString(BiliPaiFeedFilterConfig.serializer(), json)
+        var needsPersist = false
+        PluginStore.getConfigJson(context, id)?.let { rawJson ->
+            val decoded = Json.decodeFromString(BiliPaiFeedFilterConfig.serializer(), rawJson)
+            // 兼容旧配置：此前已配置分区关键词但尚未写入 enableZoneFilter 字段的老用户自动迁移为开启。
+            if (!rawJson.contains("\"enableZoneFilter\"") && decoded.banWordForZone.isNotBlank()) {
+                config = decoded.copy(enableZoneFilter = true)
+                needsPersist = true
+            } else {
+                config = decoded
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "加载配置失败, 使用默认值: ${e.message}")
+        }
+        com.android.purebilibili.core.store.ContentFilterRules.migrateVideoPattern(context, config.banWordForRecommend)
+        val users = com.android.purebilibili.data.repository.BlockedUpRepository.getInstance(context)
+        val existing = users.getAllBlockedUps().first().mapTo(hashSetOf()) { it.mid }
+        config.recommendBlockedMids.forEach { (mid, name) ->
+            if (mid > 0L && mid !in existing) users.blockUp(mid, name, "")
+        }
+        if (config.banWordForRecommend.isNotEmpty() || config.recommendBlockedMids.isNotEmpty()) {
+            config = config.copy(banWordForRecommend = "", recommendBlockedMids = emptyMap())
+            needsPersist = true
+        }
+        if (needsPersist) {
+            PluginStore.setConfigJson(context, id, Json.encodeToString(BiliPaiFeedFilterConfig.serializer(), config))
         }
     }
 
     private fun rebuildRegexes() {
+        val zonePattern = if (config.enableZoneFilter) {
+            parseBanWordToRegex(config.banWordForZone).orEmpty()
+        } else {
+            ""
+        }
+        val zoneKeywords = if (config.enableZoneFilter) {
+            config.banWordForZone.lineSequence()
+                .map(String::trim)
+                .filter(String::isNotEmpty)
+                .toList()
+        } else {
+            emptyList()
+        }
+        com.android.purebilibili.core.store.ContentFilterRules.setVideoPolicy(
+            com.android.purebilibili.core.store.ContentVideoKeywordPolicy(
+                whitelist = config.whitelistMids.keys.toSet(), exemptFollowed = config.exemptFilterForFollowed,
+                applyToPopular = config.applyToHotVideos, applyToRank = config.applyToRankVideos,
+                applyToSearch = config.applyToSearch, zonePattern = zonePattern,
+                zoneKeywords = zoneKeywords,
+            )
+        )
         rcmdRegExp = parseBanWordToRegex(config.banWordForRecommend)?.let { Regex(it, RegexOption.IGNORE_CASE) }
-        zoneRegExp = parseBanWordToRegex(config.banWordForZone)?.let { Regex(it, RegexOption.IGNORE_CASE) }
+        zoneRegExp = zonePattern.takeIf { it.isNotBlank() }?.let { Regex(it, RegexOption.IGNORE_CASE) }
+        this.zoneKeywords = zoneKeywords.distinct()
+        tagKeywords = config.banWordForTag.lineSequence()
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+            .distinct()
+            .toList()
+        if (tagKeywords.isNotEmpty() || this.zoneKeywords.isNotEmpty()) {
+            notifyVideoTagLookupUpdated()
+        }
+    }
+
+    internal fun applyExternalConfig(next: BiliPaiFeedFilterConfig) {
+        config = next
+        rebuildRegexes()
     }
 
     private fun persistConfig(context: android.content.Context, next: BiliPaiFeedFilterConfig) {
@@ -120,17 +355,10 @@ class BiliPaiFeedFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
     // ==================== 设置 UI ====================
 
     @Composable
-    override fun SettingsContent() {
-        FeedFilterSettingsContent(Modifier.padding(16.dp))
-    }
-
-    @Composable
-    override fun SettingsContent(modifier: Modifier) {
-        FeedFilterSettingsContent(modifier)
-    }
-
-    @Composable
-    private fun FeedFilterSettingsContent(modifier: Modifier = Modifier) {
+    internal fun FeedFilterSettingsContent(
+        onOpenHistory: () -> Unit,
+        modifier: Modifier = Modifier,
+    ) {
         val context = androidx.compose.ui.platform.LocalContext.current
         val scope = rememberCoroutineScope()
         var loaded by remember { mutableStateOf(false) }
@@ -153,16 +381,22 @@ class BiliPaiFeedFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
         }
 
         Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            FilterSection("过滤规则") {
+            FilterSection(stringResource(R.string.w15_ff_sec_cross_block)) {
+                SharedContentFilterPreferences()
+                RepeatedReplyFilterPreference()
+                ContentFilterHistoryPreference(onClick = onOpenHistory)
+                AppText(stringResource(R.string.w15_ff_cross_block_note))
+            }
+            FilterSection(stringResource(R.string.w15_ff_sec_rules)) {
                 NumericCustomSelect(
-                    title = "视频时长过滤",
-                    subtitle = "隐藏时长小于该值的视频(秒)",
+                    title = stringResource(R.string.w15_ff_min_dur_title),
+                    subtitle = stringResource(R.string.w15_ff_min_dur_sub),
                     presets = listOf(
-                        0L to "不过滤",
-                        30L to "30 秒",
-                        60L to "60 秒",
-                        90L to "90 秒",
-                        120L to "120 秒",
+                        0L to stringResource(R.string.w15_ff_no_limit),
+                        30L to stringResource(R.string.w15_sec_30),
+                        60L to stringResource(R.string.w15_sec_60),
+                        90L to stringResource(R.string.w15_sec_90),
+                        120L to stringResource(R.string.w15_sec_120),
                     ),
                     selected = cfg.minDurationForRcmd,
                     customMarker = -1L,
@@ -170,10 +404,10 @@ class BiliPaiFeedFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
                     onSelect = { persist(cfg.copy(minDurationForRcmd = it)) }
                 )
                 NumericCustomSelect(
-                    title = "播放量过滤",
-                    subtitle = "隐藏播放量低于该值的视频",
+                    title = stringResource(R.string.w15_ff_min_view_title),
+                    subtitle = stringResource(R.string.w15_ff_min_view_sub),
                     presets = listOf(
-                        0L to "不过滤",
+                        0L to stringResource(R.string.w15_ff_no_limit),
                         50L to "50",
                         100L to "100",
                         500L to "500",
@@ -185,10 +419,10 @@ class BiliPaiFeedFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
                     onSelect = { persist(cfg.copy(minPlayForRcmd = it)) }
                 )
                 NumericCustomSelect(
-                    title = "点赞率过滤",
-                    subtitle = "隐藏点赞率低于该值的视频(%)",
+                    title = stringResource(R.string.w15_ff_like_ratio_title),
+                    subtitle = stringResource(R.string.w15_ff_like_ratio_sub),
                     presets = listOf(
-                        0 to "不过滤",
+                        0 to stringResource(R.string.w15_ff_no_limit),
                         1 to "1%",
                         2 to "2%",
                         3 to "3%",
@@ -201,63 +435,74 @@ class BiliPaiFeedFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
                 )
                 AppSwitchPreference(
                     icon = com.android.purebilibili.feature.settings.rememberSettingsSemanticIcon(com.android.purebilibili.feature.settings.SettingsIconRole.FILTER_EXEMPT_FOLLOWED),
-                    title = "已关注 UP 主豁免",
-                    subtitle = "推荐流中已关注的 UP 主不受过滤影响",
+                    title = stringResource(R.string.w15_ff_exempt_following),
+                    subtitle = stringResource(R.string.w15_ff_exempt_following_sub),
                     checked = cfg.exemptFilterForFollowed,
                     onCheckedChange = { persist(cfg.copy(exemptFilterForFollowed = it)) }
                 )
+                AppSwitchPreference(
+                    title = stringResource(R.string.w15_ff_block_course_title),
+                    subtitle = stringResource(R.string.w15_ff_block_course_sub),
+                    checked = cfg.blockCourseVideos,
+                    onCheckedChange = { persist(cfg.copy(blockCourseVideos = it)) },
+                )
+                AppSwitchPreference(
+                    title = stringResource(R.string.w15_ff_block_charging_title),
+                    subtitle = stringResource(R.string.w15_ff_block_charging_sub),
+                    checked = cfg.blockChargingVideos,
+                    onCheckedChange = { persist(cfg.copy(blockChargingVideos = it)) },
+                )
             }
 
-            FilterSection("关键词过滤") {
-                KeywordField(
-                    title = "标题关键词",
-                    subtitle = "每行一个关键词, 支持正则",
-                    value = cfg.banWordForRecommend,
-                    onValue = { persist(cfg.copy(banWordForRecommend = it)) }
+            FilterSection(stringResource(R.string.w15_ff_sec_keywords)) {
+                AppSwitchPreference(
+                    title = stringResource(R.string.w15_ff_enable_zone_filter_title),
+                    subtitle = stringResource(R.string.w15_ff_enable_zone_filter_sub),
+                    checked = cfg.enableZoneFilter,
+                    onCheckedChange = { persist(cfg.copy(enableZoneFilter = it)) },
                 )
-                KeywordField(
-                    title = "分区关键词",
-                    subtitle = "按视频分区名(tname)过滤, 每行一个, 支持正则",
+                KeywordDialogPreference(
+                    title = stringResource(R.string.w15_ff_zone_kw_title),
+                    subtitle = stringResource(R.string.w15_ff_zone_kw_sub),
                     value = cfg.banWordForZone,
-                    onValue = { persist(cfg.copy(banWordForZone = it)) }
+                    onValue = { persist(cfg.copy(banWordForZone = it)) },
+                )
+                KeywordDialogPreference(
+                    title = stringResource(R.string.w15_ff_tag_kw_title),
+                    subtitle = stringResource(R.string.w15_ff_tag_kw_sub),
+                    value = cfg.banWordForTag,
+                    onValue = { persist(cfg.copy(banWordForTag = it)) },
                 )
             }
 
-            FilterSection("屏蔽用户 / 白名单") {
-                KeywordField(
-                    title = "屏蔽用户",
-                    subtitle = "每行一个 UID, 推荐流中隐藏其视频",
-                    value = config.recommendBlockedMids.toEditorText(),
-                    onValue = {
-                        persist(cfg.copy(recommendBlockedMids = parseUidMap(it)))
-                    }
-                )
-                KeywordField(
-                    title = "白名单用户",
-                    subtitle = "每行一个 UID, 白名单用户完全豁免过滤",
-                    value = config.whitelistMids.toEditorText(),
+            FilterSection(stringResource(R.string.w15_ff_sec_users)) {
+                SharedBlockedUsersPreference()
+                KeywordDialogPreference(
+                    title = stringResource(R.string.w15_ff_whitelist_title),
+                    subtitle = stringResource(R.string.w15_ff_whitelist_sub),
+                    value = cfg.whitelistMids.toEditorText(),
                     onValue = {
                         persist(cfg.copy(whitelistMids = parseUidMap(it)))
                     }
                 )
             }
 
-            FilterSection("应用于其他信息流") {
+            FilterSection(stringResource(R.string.w15_ff_sec_feeds)) {
                 AppSwitchPreference(
                     icon = com.android.purebilibili.feature.settings.rememberSettingsSemanticIcon(com.android.purebilibili.feature.settings.SettingsIconRole.FILTER_HOT_VIDEOS),
-                    title = "过滤器也应用于热门视频",
+                    title = stringResource(R.string.w15_ff_apply_popular),
                     checked = cfg.applyToHotVideos,
                     onCheckedChange = { persist(cfg.copy(applyToHotVideos = it)) }
                 )
                 AppSwitchPreference(
                     icon = com.android.purebilibili.feature.settings.rememberSettingsSemanticIcon(com.android.purebilibili.feature.settings.SettingsIconRole.FILTER_RANKING),
-                    title = "过滤器也应用于排行榜",
+                    title = stringResource(R.string.w15_ff_apply_ranking),
                     checked = cfg.applyToRankVideos,
                     onCheckedChange = { persist(cfg.copy(applyToRankVideos = it)) }
                 )
                 AppSwitchPreference(
                     icon = com.android.purebilibili.feature.settings.rememberSettingsSemanticIcon(com.android.purebilibili.feature.settings.SettingsIconRole.SEARCH_DISCOVER_SECTION),
-                    title = "过滤器也应用于搜索结果",
+                    title = stringResource(R.string.w15_ff_apply_search),
                     checked = cfg.applyToSearch,
                     onCheckedChange = { persist(cfg.copy(applyToSearch = it)) }
                 )
@@ -273,7 +518,7 @@ class BiliPaiFeedFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
                 style = MaterialTheme.typography.titleMedium,
                 color = AppContentColors.primaryText()
             )
-            Surface(
+            AppSurface(
                 modifier = Modifier.fillMaxWidth().clip(AppShapes.container(ContainerLevel.Card)),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
             ) {
@@ -300,7 +545,7 @@ class BiliPaiFeedFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
             AppChoiceOption(value = value, label = label)
         } + AppChoiceOption(
             value = customMarker,
-            label = if (isCustom) "自定义（当前值：$selected）" else "自定义",
+            label = if (isCustom) stringResource(R.string.w15_ff_custom_val_fmt, selected.toString()) else stringResource(R.string.w15_custom),
         )
 
         AppSingleChoicePreference(
@@ -322,7 +567,7 @@ class BiliPaiFeedFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
         if (showDialog) {
             AppAlertDialog(
                 onDismissRequest = { showDialog = false },
-                title = { AppText("自定义$title") },
+                title = { AppText(stringResource(R.string.w15_ff_custom_title_fmt, title)) },
                 text = {
                     AppOutlinedTextField(
                         value = draft,
@@ -335,41 +580,62 @@ class BiliPaiFeedFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
                     AppDialogAction(onClick = {
                         parse(draft.trim())?.let { onSelect(it) }
                         showDialog = false
-                    }) { AppText("确定") }
+                    }) { AppText(stringResource(R.string.w15_confirm)) }
                 },
                 dismissButton = {
-                    AppDialogAction(onClick = { showDialog = false }) { AppText("取消") }
+                    AppDialogAction(onClick = { showDialog = false }) { AppText(stringResource(R.string.w15_cancel)) }
                 }
             )
         }
     }
 
     @Composable
-    private fun KeywordField(
+    private fun KeywordDialogPreference(
         title: String,
         subtitle: String,
         value: String,
         onValue: (String) -> Unit,
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            AppText(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                color = AppContentColors.primaryText()
-            )
-            if (subtitle.isNotEmpty()) {
-                AppText(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AppContentColors.secondaryText()
-                )
-            }
-            AppOutlinedTextField(
-                value = value,
-                onValueChange = onValue,
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                minLines = 2,
-                maxLines = 6,
+        val count = remember(value) {
+            value.lineSequence().map(String::trim).filter(String::isNotEmpty).distinct().count()
+        }
+        var editing by remember { mutableStateOf(false) }
+        var draft by remember(value) { mutableStateOf(value) }
+
+        AppPreference(
+            title = title,
+            subtitle = subtitle,
+            value = stringResource(R.string.live_block_count, count),
+            onClick = {
+                draft = value
+                editing = true
+            },
+        )
+
+        if (editing) {
+            AppAlertDialog(
+                onDismissRequest = { editing = false },
+                title = { AppText(title) },
+                text = {
+                    AppOutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 3,
+                        maxLines = 8,
+                    )
+                },
+                confirmButton = {
+                    AppDialogAction(onClick = {
+                        onValue(draft)
+                        editing = false
+                    }) { AppText(stringResource(R.string.w15_save)) }
+                },
+                dismissButton = {
+                    AppDialogAction(onClick = { editing = false }) {
+                        AppText(stringResource(R.string.w15_cancel))
+                    }
+                },
             )
         }
     }
@@ -410,6 +676,88 @@ class BiliPaiFeedFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
             Regex("(\\d+)").find(line)?.groupValues?.get(1)?.toLongOrNull()?.let { return it }
             return line.toLongOrNull()
         }
+
+        internal suspend fun readZoneBlockKeywords(context: android.content.Context): Set<String> {
+            val cfg = loadPersistedConfig(context)
+            return cfg.banWordForZone.lineSequence()
+                .map(String::trim)
+                .filter(String::isNotEmpty)
+                .toSet()
+        }
+
+        internal suspend fun addZoneBlockKeywords(
+            context: android.content.Context,
+            keywords: Collection<String>,
+        ): List<String> {
+            val current = loadPersistedConfig(context)
+            val (nextText, added) = mergeZoneBlockKeywords(current.banWordForZone, keywords)
+            if (added.isEmpty()) return emptyList()
+            val updated = current.copy(banWordForZone = nextText)
+            saveAndSyncConfig(context, updated)
+            return added
+        }
+
+        internal suspend fun removeZoneBlockKeywords(
+            context: android.content.Context,
+            keywords: Collection<String>,
+        ): List<String> {
+            val current = loadPersistedConfig(context)
+            val (nextText, removed) = removeZoneBlockKeywordsText(current.banWordForZone, keywords)
+            if (removed.isEmpty()) return emptyList()
+            val updated = current.copy(banWordForZone = nextText)
+            saveAndSyncConfig(context, updated)
+            return removed
+        }
+
+        internal suspend fun readTagBlockKeywords(context: android.content.Context): Set<String> {
+            val cfg = loadPersistedConfig(context)
+            return cfg.banWordForTag.lineSequence()
+                .map(String::trim)
+                .filter(String::isNotEmpty)
+                .toSet()
+        }
+
+        internal suspend fun addTagBlockKeywords(
+            context: android.content.Context,
+            keywords: Collection<String>,
+        ): List<String> {
+            val current = loadPersistedConfig(context)
+            val (nextText, added) = mergeZoneBlockKeywords(current.banWordForTag, keywords)
+            if (added.isEmpty()) return emptyList()
+            val updated = current.copy(banWordForTag = nextText)
+            saveAndSyncConfig(context, updated)
+            return added
+        }
+
+        internal suspend fun removeTagBlockKeywords(
+            context: android.content.Context,
+            keywords: Collection<String>,
+        ): List<String> {
+            val current = loadPersistedConfig(context)
+            val (nextText, removed) = removeZoneBlockKeywordsText(current.banWordForTag, keywords)
+            if (removed.isEmpty()) return emptyList()
+            val updated = current.copy(banWordForTag = nextText)
+            saveAndSyncConfig(context, updated)
+            return removed
+        }
+
+        private suspend fun loadPersistedConfig(context: android.content.Context): BiliPaiFeedFilterConfig {
+            val raw = PluginStore.getConfigJson(context, BuiltinPluginIds.FEED_FILTER) ?: return BiliPaiFeedFilterConfig()
+            return runCatching { Json.decodeFromString(BiliPaiFeedFilterConfig.serializer(), raw) }
+                .getOrElse { BiliPaiFeedFilterConfig() }
+        }
+
+        private suspend fun saveAndSyncConfig(context: android.content.Context, updated: BiliPaiFeedFilterConfig) {
+            PluginStore.setConfigJson(
+                context,
+                BuiltinPluginIds.FEED_FILTER,
+                Json.encodeToString(BiliPaiFeedFilterConfig.serializer(), updated),
+            )
+            val plugin = PluginManager.plugins
+                .firstOrNull { it.plugin.id == BuiltinPluginIds.FEED_FILTER }
+                ?.plugin as? BiliPaiFeedFilterPlugin
+            plugin?.applyExternalConfig(updated)
+        }
     }
 }
 
@@ -420,10 +768,14 @@ data class BiliPaiFeedFilterConfig(
     val minPlayForRcmd: Long = 0,                      // 最小播放量, 0 不过滤
     val minLikeRatioForRecommend: Int = 0,             // 最小点赞率(%), 0 不过滤
     val banWordForRecommend: String = "",              // 标题关键词(换行分隔)
+    val enableZoneFilter: Boolean = false,             // 是否启用分区关键词过滤（默认关闭）
     val banWordForZone: String = "",                   // 分区关键词(tname, 换行分隔)
+    val banWordForTag: String = "",                    // 视频标签关键词(tag_name, 换行分隔)
     val recommendBlockedMids: Map<Long, String> = emptyMap(), // 本地推荐屏蔽用户
     val whitelistMids: Map<Long, String> = emptyMap(), // 白名单用户
     val exemptFilterForFollowed: Boolean = true,       // 已关注豁免
+    val blockCourseVideos: Boolean = false,            // 屏蔽课堂视频（默认关闭）
+    val blockChargingVideos: Boolean = false,          // 屏蔽充电专属视频（默认关闭）
     val applyToHotVideos: Boolean = false,             // 应用于热门
     val applyToRankVideos: Boolean = false,            // 应用于排行榜
     val applyToSearch: Boolean = false                 // 应用于搜索
@@ -444,7 +796,181 @@ internal fun shouldShowFeedItem(
     feedKind: FeedKind,
     rcmdRegExp: Regex?,
     zoneRegExp: Regex?
-): Boolean {
+): Boolean = feedItemFilterReason(config, item, feedKind, rcmdRegExp, zoneRegExp) == null
+
+internal object VideoZoneCatalog {
+    private val parentNamesByTid = mapOf(
+        1 to "动画", 13 to "番剧", 167 to "国创", 3 to "音乐", 129 to "舞蹈", 4 to "游戏",
+        36 to "知识", 188 to "科技", 234 to "运动", 223 to "汽车", 160 to "生活",
+        211 to "美食", 217 to "动物圈", 119 to "鬼畜", 155 to "时尚", 202 to "资讯",
+        5 to "娱乐", 181 to "影视", 177 to "纪录片", 23 to "电影", 11 to "电视剧",
+    )
+
+    // B 站视频接口返回的 tid 绝大多数为二级子分区 ID，映射到“主分区 + 子分区”便于按大类或子类关键词命中。
+    private val subZoneEntriesByTid = mapOf(
+        // 动画 (1)
+        24 to (1 to "MAD·AMV"), 25 to (1 to "MMD·3D"), 47 to (1 to "短片·手书"),
+        257 to (1 to "配音"), 210 to (1 to "手办·模玩"), 86 to (1 to "特摄"),
+        253 to (1 to "动漫杂谈"), 27 to (1 to "综合"),
+        // 番剧 (13) / 国创 (167)
+        33 to (13 to "连载动画"), 32 to (13 to "完结动画"), 51 to (13 to "资讯"), 152 to (13 to "官方延伸"),
+        153 to (167 to "国产动画"), 168 to (167 to "国产原创相关"), 169 to (167 to "布袋戏"),
+        195 to (167 to "动态漫·广播剧"), 170 to (167 to "资讯"),
+        // 音乐 (3)
+        28 to (3 to "原创音乐"), 31 to (3 to "翻唱"), 30 to (3 to "VOCALOID·UTAU"),
+        59 to (3 to "演奏"), 193 to (3 to "MV"), 29 to (3 to "音乐现场"),
+        130 to (3 to "音乐综合"), 243 to (3 to "乐评盘点"), 244 to (3 to "音乐教学"),
+        266 to (3 to "AI音乐"), 265 to (3 to "电台"),
+        // 舞蹈 (129)
+        20 to (129 to "宅舞"), 198 to (129 to "街舞"), 199 to (129 to "明星舞蹈"),
+        200 to (129 to "国风舞蹈"), 255 to (129 to "手势·网红舞"), 154 to (129 to "舞蹈综合"), 156 to (129 to "舞蹈教程"),
+        // 游戏 (4)
+        17 to (4 to "单机游戏"), 171 to (4 to "电子竞技"), 172 to (4 to "手机游戏"),
+        65 to (4 to "网络游戏"), 173 to (4 to "桌游棋牌"), 121 to (4 to "GMV"),
+        136 to (4 to "音游"), 19 to (4 to "Mugen"),
+        // 知识 (36)
+        201 to (36 to "科学科普"), 124 to (36 to "社科·法律·心理"), 228 to (36 to "人文历史"),
+        207 to (36 to "财经商业"), 208 to (36 to "校园学习"), 209 to (36 to "职业职场"),
+        229 to (36 to "设计·创意"), 122 to (36 to "野生技能协会"),
+        // 科技 (188)
+        95 to (188 to "数码"), 230 to (188 to "软件应用"), 231 to (188 to "计算机技术"),
+        232 to (188 to "科工机械"), 233 to (188 to "极客DIY"),
+        // 运动 (234)
+        235 to (234 to "篮球"), 249 to (234 to "足球"), 164 to (234 to "健身"),
+        236 to (234 to "竞技体育"), 237 to (234 to "运动文化"), 238 to (234 to "运动综合"),
+        // 汽车 (223)
+        258 to (223 to "汽车知识科普"), 245 to (223 to "赛车"), 246 to (223 to "改装玩车"),
+        247 to (223 to "新能源车"), 248 to (223 to "房车"), 240 to (223 to "摩托车"),
+        227 to (223 to "购车攻略"), 176 to (223 to "汽车生活"),
+        // 生活 (160)
+        138 to (160 to "搞笑"), 254 to (160 to "亲子"), 250 to (160 to "出行"),
+        251 to (160 to "三农"), 239 to (160 to "家居房产"), 161 to (160 to "手工"),
+        162 to (160 to "绘画"), 21 to (160 to "日常"),
+        // 美食 (211)
+        76 to (211 to "美食制作"), 212 to (211 to "美食侦探"), 213 to (211 to "美食测评"),
+        214 to (211 to "田园美食"), 215 to (211 to "美食记录"),
+        // 动物圈 (217)
+        218 to (217 to "喵星人"), 219 to (217 to "汪星人"), 222 to (217 to "小宠异宠"),
+        221 to (217 to "野生动物"), 220 to (217 to "动物二创"), 75 to (217 to "动物综合"),
+        // 鬼畜 (119)
+        22 to (119 to "鬼畜调教"), 26 to (119 to "音MAD"), 126 to (119 to "人力VOCALOID"),
+        216 to (119 to "鬼畜剧场"), 127 to (119 to "教程演示"),
+        // 时尚 (155)
+        157 to (155 to "美妆护肤"), 252 to (155 to "仿妆cos"), 158 to (155 to "穿搭"), 159 to (155 to "时尚潮流"),
+        // 资讯 (202)
+        203 to (202 to "热点"), 204 to (202 to "环球"), 205 to (202 to "社会"), 206 to (202 to "综合"),
+        // 娱乐 (5)
+        71 to (5 to "综艺"), 241 to (5 to "娱乐杂谈"), 242 to (5 to "粉丝创作"), 137 to (5 to "明星综合"),
+        // 影视 (181)
+        182 to (181 to "影视杂谈"), 183 to (181 to "影视剪辑"), 260 to (181 to "影视整活"),
+        259 to (181 to "AI影像"), 85 to (181 to "小剧场"), 184 to (181 to "预告·资讯"),
+    )
+
+    fun zoneNames(tid: Int): List<String> {
+        parentNamesByTid[tid]?.let { return listOf(it) }
+        val (parentTid, subName) = subZoneEntriesByTid[tid] ?: return emptyList()
+        return listOfNotNull(parentNamesByTid[parentTid], subName).distinct()
+    }
+}
+
+internal fun mergeZoneBlockKeywords(
+    current: String,
+    added: Collection<String>,
+): Pair<String, List<String>> {
+    val existing = current.lineSequence()
+        .map(String::trim)
+        .filter(String::isNotEmpty)
+        .toMutableList()
+    val actuallyAdded = mutableListOf<String>()
+    added.map(String::trim)
+        .filter(String::isNotEmpty)
+        .forEach { word ->
+            if (existing.none { it.equals(word, ignoreCase = true) }) {
+                existing.add(word)
+                actuallyAdded.add(word)
+            }
+        }
+    return existing.joinToString("\n") to actuallyAdded
+}
+
+internal fun removeZoneBlockKeywordsText(
+    current: String,
+    removed: Collection<String>,
+): Pair<String, List<String>> {
+    val targets = removed.map(String::trim).filter(String::isNotEmpty)
+    if (targets.isEmpty()) return current to emptyList()
+    val kept = mutableListOf<String>()
+    val actuallyRemoved = mutableListOf<String>()
+    current.lineSequence()
+        .map(String::trim)
+        .filter(String::isNotEmpty)
+        .forEach { word ->
+            if (targets.any { it.equals(word, ignoreCase = true) }) {
+                actuallyRemoved.add(word)
+            } else {
+                kept.add(word)
+            }
+        }
+    return kept.joinToString("\n") to actuallyRemoved
+}
+
+internal fun zoneNamesForVideo(item: VideoItem): List<String> = buildList {
+    item.tname.takeIf { it.isNotBlank() }?.let(::add)
+    if (item.tid > 0) {
+        VideoZoneCatalog.zoneNames(item.tid).forEach { name ->
+            if (name !in this) add(name)
+        }
+    }
+}
+
+private fun feedItemFilterReason(
+    config: BiliPaiFeedFilterConfig,
+    item: VideoItem,
+    feedKind: FeedKind,
+    rcmdRegExp: Regex?,
+    zoneRegExp: Regex?,
+): ContentFilterReason? = feedItemFilterMatch(config, item, feedKind, rcmdRegExp, zoneRegExp)?.first
+
+private fun firstMatchingBanWordLine(raw: String, candidates: Collection<String>): String? {
+    if (raw.isBlank() || candidates.isEmpty()) return null
+    raw.lineSequence()
+        .map(String::trim)
+        .filter(String::isNotEmpty)
+        .forEach { line ->
+            val pattern = if (line.contains('|') && !line.startsWith("(")) "($line)" else line
+            val regex = runCatching { Regex(pattern, RegexOption.IGNORE_CASE) }.getOrNull() ?: return@forEach
+            if (candidates.any { it.isNotBlank() && regex.containsMatchIn(it) }) return line
+        }
+    return null
+}
+
+private fun isCourseVideoItem(item: VideoItem): Boolean =
+    item.isLessonVideo ||
+        item.contentType.equals("ketang", ignoreCase = true) ||
+        item.contentType.equals("cheese", ignoreCase = true) ||
+        item.badges.any { badge ->
+            val text = badge.text.trim()
+            text == "课堂" || text == "课程"
+        }
+
+private fun isChargingVideoItem(item: VideoItem): Boolean =
+    item.isChargingArc ||
+        item.isChargeVideo ||
+        item.isUpowerExclusive ||
+        item.isUpowerExclusiveWithQa ||
+        item.elecArcType == 1 ||
+        item.chargingPay?.level != null ||
+        (item.rights?.ugcPay ?: 0) > 0 ||
+        (item.rights?.ugcPayPreview ?: 0) > 0 ||
+        item.badges.any { it.text.contains("充电") }
+
+private fun feedItemFilterMatch(
+    config: BiliPaiFeedFilterConfig,
+    item: VideoItem,
+    feedKind: FeedKind,
+    rcmdRegExp: Regex?,
+    zoneRegExp: Regex?,
+): Pair<ContentFilterReason, String>? {
     // 按来源开关: BiliPai 的「过滤器也应用于热门/排行/搜索」
     val allowedByKind = when (feedKind) {
         FeedKind.HOME_POPULAR -> config.applyToHotVideos
@@ -452,41 +978,62 @@ internal fun shouldShowFeedItem(
         FeedKind.SEARCH -> config.applyToSearch
         else -> true
     }
-    if (!allowedByKind) return true
+    if (!allowedByKind) return null
 
     val mid = item.owner.mid
     // 白名单: 最高优先级豁免
-    if (mid > 0L && config.whitelistMids.containsKey(mid)) return true
+    if (mid > 0L && config.whitelistMids.containsKey(mid)) return null
 
     // 已关注豁免(仅推荐流, 与 BiliPai filter() 一致; 其余来源用 filterAll 无豁免)
     if (feedKind == FeedKind.HOME_RECOMMEND && item.isFollowed && config.exemptFilterForFollowed) {
-        return true
+        return null
+    }
+
+    // 课堂 / 充电专属视频屏蔽（遵循上方过滤范围与豁免开关）
+    if (config.blockCourseVideos && isCourseVideoItem(item)) {
+        return ContentFilterReason.CATEGORY to "课堂"
+    }
+    if (config.blockChargingVideos && isChargingVideoItem(item)) {
+        return ContentFilterReason.CATEGORY to "充电专属"
     }
 
     // 时长过滤: duration > 0 && < minDuration
     val hasVideoStatistics = item.contentType !in setOf("bangumi", "picture")
-    if (hasVideoStatistics && item.duration > 0 && item.duration < config.minDurationForRcmd) return false
+    if (hasVideoStatistics && item.duration > 0 && item.duration < config.minDurationForRcmd) {
+        return ContentFilterReason.DURATION to "${item.duration}s < ${config.minDurationForRcmd}s"
+    }
 
     // 播放量 / 点赞率(整数乘法, 避免浮点)
     val view = item.stat.view.toLong()
     val like = item.stat.like.toLong()
-    if (hasVideoStatistics && view >= 0 && (view < config.minPlayForRcmd ||
-            (like > -1 && like * 100L < config.minLikeRatioForRecommend * view))) {
-        return false
+    if (hasVideoStatistics && view >= 0) {
+        if (view < config.minPlayForRcmd) {
+            return ContentFilterReason.PLAY_COUNT to "$view < ${config.minPlayForRcmd}"
+        }
+        if (like > -1 && like * 100L < config.minLikeRatioForRecommend * view) {
+            return ContentFilterReason.LIKE_RATIO to "< ${config.minLikeRatioForRecommend}%"
+        }
     }
 
     // 标题关键词
-    if (rcmdRegExp != null && rcmdRegExp.containsMatchIn(item.title)) return false
+    if (rcmdRegExp != null && rcmdRegExp.containsMatchIn(item.title)) {
+        val rule = firstMatchingBanWordLine(config.banWordForRecommend, listOf(item.title))
+            ?: rcmdRegExp.find(item.title)?.value.orEmpty()
+        return ContentFilterReason.TITLE_PATTERN to rule
+    }
 
     // 本地屏蔽用户
     if (mid > 0L && config.recommendBlockedMids.isNotEmpty() && config.recommendBlockedMids.containsKey(mid)) {
-        return false
+        return ContentFilterReason.BLOCKED_USER to ""
     }
 
-    // 分区关键词(tname)
-    if (item.tname.isNotEmpty() && zoneRegExp != null && zoneRegExp.containsMatchIn(item.tname)) {
-        return false
+    // 分区关键词(tname)。PC feed_version=V1 常缺 tname，需用 tid 映射兜底。
+    val zoneNames = zoneNamesForVideo(item)
+    if (zoneNames.isNotEmpty() && zoneRegExp != null && zoneNames.any { zoneRegExp.containsMatchIn(it) }) {
+        val rule = firstMatchingBanWordLine(config.banWordForZone, zoneNames)
+            ?: zoneNames.firstNotNullOfOrNull { zoneRegExp.find(it)?.value }.orEmpty()
+        return ContentFilterReason.CATEGORY to rule
     }
 
-    return true
+    return null
 }

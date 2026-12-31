@@ -1,5 +1,7 @@
 package com.android.purebilibili.core.ui.components
 
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -7,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import com.android.purebilibili.core.ui.AppAlertDialog
+import com.android.purebilibili.core.ui.AppDialogAction
 
 /**
  * Keep the existing follow action, but require an explicit second step before unfollowing.
@@ -28,13 +31,13 @@ internal fun rememberFollowActionWithConfirmation(
     if (showConfirmation && isFollowing) {
         AppAlertDialog(
             onDismissRequest = { showConfirmation = false },
-            title = { AppText("取消关注") },
+            title = { AppText(stringResource(R.string.w8s_unfollow_title)) },
             text = {
-                val name = userName.ifBlank { "这位 UP 主" }
-                AppText("确定取消关注「$name」吗？\n重新关注后，可能需要重新选择关注分组。")
+                val name = userName.ifBlank { stringResource(R.string.w8s_unfollow_fallback_up) }
+                AppText(stringResource(R.string.w8s_unfollow_confirm_body, name))
             },
             confirmButton = {
-                AppTextButton(onClick = {
+                AppDialogAction(onClick = {
                     // Dismiss first to reject repeated taps. A stale dialog must never
                     // toggle a different UP or re-follow someone whose state changed.
                     if (showConfirmation) {
@@ -43,10 +46,10 @@ internal fun rememberFollowActionWithConfirmation(
                             latestAction.value()
                         }
                     }
-                }) { AppText("继续取关") }
+                }) { AppText(stringResource(R.string.w8s_unfollow_continue)) }
             },
             dismissButton = {
-                AppTextButton(onClick = { showConfirmation = false }) { AppText("取消") }
+                AppDialogAction(onClick = { showConfirmation = false }) { AppText(stringResource(R.string.w8s_action_cancel)) }
             },
         )
     }

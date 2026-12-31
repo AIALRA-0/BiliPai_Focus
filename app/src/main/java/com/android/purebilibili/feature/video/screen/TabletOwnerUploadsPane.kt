@@ -1,5 +1,7 @@
 package com.android.purebilibili.feature.video.screen
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
+import com.android.purebilibili.core.ui.components.rememberContentImageDimFilter
 import com.android.purebilibili.core.ui.AppContentColors
 
 import androidx.compose.foundation.background
@@ -14,7 +16,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.runtime.key
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -22,33 +25,33 @@ import com.android.purebilibili.core.ui.AdaptiveLoadingIndicator
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
 import com.android.purebilibili.core.ui.components.AppText
-import com.android.purebilibili.feature.space.SpaceUiState
-import com.android.purebilibili.feature.space.SpaceViewModel
+import com.android.purebilibili.core.util.FormatUtils
+import com.android.purebilibili.core.store.TokenManager
+import com.android.purebilibili.core.ui.components.AppTextButton
+import com.android.purebilibili.R
 
 @Composable
 internal fun TabletOwnerUploadsPane(
     mid: Long,
     onVideoClick: (String, android.os.Bundle?) -> Unit,
-    spaceViewModel: SpaceViewModel = viewModel(key = "tablet_owner_uploads_$mid")
+    uploads: TabletOwnerUploadsViewModel = viewModel(key = "tablet_owner_uploads_$mid")
 ) {
-    val state by spaceViewModel.uiState.collectAsStateWithLifecycle()
-    LaunchedEffect(mid) {
-        if (mid > 0L) spaceViewModel.loadSpaceInfo(mid)
-    }
-
-    when (val current = state) {
-        SpaceUiState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            AdaptiveLoadingIndicator()
-        }
-        is SpaceUiState.Error -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            AppText(current.message, color = AppContentColors.error())
-        }
-        is SpaceUiState.Success -> LazyColumn(
+    val account by TokenManager.accountIdentity.collectAsStateWithLifecycle()
+    val state by uploads.state.collectAsStateWithLifecycle()
+    LaunchedEffect(mid, account) { uploads.load(mid, account) }
+    key(mid, account) {
+        val current = state.takeIf { it.account == account && it.mid == mid } ?: TabletOwnerUploadsState()
+        val lfmtContext = androidx.compose.ui.platform.LocalContext.current
+        LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(current.videos, key = { it.bvid.ifBlank { it.aid.toString() } }) { video ->
+            items(
+                current.videos,
+                key = { it.bvid.ifBlank { it.aid.toString() } },
+                contentType = { "upload" },
+            ) { video ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -58,13 +61,15 @@ internal fun TabletOwnerUploadsPane(
                         .padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    coil3.compose.AsyncImage(
-                        model = com.android.purebilibili.core.util.FormatUtils.fixImageUrl(video.pic),
+                    val coverAspectRatio = com.android.purebilibili.core.ui.nonGridVideoCardCoverAspectRatio()
+                    PageAwareAsyncImage(
+                        colorFilter = rememberContentImageDimFilter(),
+                        model = FormatUtils.fixImageUrl(video.pic),
                         contentDescription = video.title,
-                        contentScale = ContentScale.Crop,
+                        contentScale = com.android.purebilibili.feature.home.resolveHomeFeedCoverContentScale(coverAspectRatio),
                         modifier = Modifier
                             .width(112.dp)
-                            .aspectRatio(16f / 9f)
+                            .aspectRatio(coverAspectRatio)
                             .clip(AppShapes.container(ContainerLevel.Chip))
                     )
                     Spacer(Modifier.width(10.dp))
@@ -76,10 +81,32 @@ internal fun TabletOwnerUploadsPane(
                         )
                         Spacer(Modifier.height(4.dp))
                         AppText(
-                            text = "${com.android.purebilibili.core.util.FormatUtils.formatStat(video.play.toLong())}播放 · ${video.comment}评论",
+                            text = buildString {
+                                append(lfmtContext.getString(R.string.w10v_views_stat_fmt, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, video.play.toLong())))
+                                video.danmaku?.let { count ->
+                                    append(lfmtContext.getString(R.string.w10v_danmaku_stat_dot_fmt, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, count.toLong())))
+                                }
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = AppContentColors.secondaryText()
                         )
+                    }
+                }
+            }
+            if (current.loading || current.failed || current.hasMore || current.videos.isEmpty()) {
+                item(key = "uploads_footer", contentType = "status") {
+                    Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                        when {
+                            current.failed -> AppTextButton(onClick = uploads::loadMoreOrRetry) {
+                                AppText(stringResource(R.string.w14_spc_video_load_retry))
+                            }
+                            current.loading -> AdaptiveLoadingIndicator()
+                            current.hasMore -> {
+                                LaunchedEffect(current.videos.size) { uploads.loadMoreOrRetry() }
+                                AdaptiveLoadingIndicator()
+                            }
+                            else -> AppText(stringResource(R.string.w10v_no_uploads_yet))
+                        }
                     }
                 }
             }

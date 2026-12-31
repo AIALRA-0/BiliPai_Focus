@@ -60,6 +60,44 @@ data class AppSegmentedControlPolicy(
     val preferredCornerRadius: Dp,
 )
 
+internal data class AppSegmentedControlSlotLayout(
+    val itemWidth: Dp,
+    val horizontalPadding: Dp,
+    val contentWidth: Dp,
+    val viewportWidth: Dp,
+    val scrollable: Boolean,
+)
+
+internal fun resolveAppSegmentedControlSlotLayout(
+    optionCount: Int,
+    maxWidth: Dp,
+    containerHorizontalPadding: Dp,
+    fixedItemWidth: Dp?,
+    measuredItemWidths: List<Dp>,
+    itemSpacing: Dp,
+): AppSegmentedControlSlotLayout {
+    if (optionCount <= 0) {
+        return AppSegmentedControlSlotLayout(0.dp, 0.dp, 0.dp, 0.dp, false)
+    }
+    val horizontalPadding = minOf(containerHorizontalPadding.coerceAtLeast(0.dp), maxWidth / 2)
+    val requiredItemWidth = measuredItemWidths.maxOrNull() ?: 0.dp
+    val availableItemWidth = fixedItemWidth?.coerceAtLeast(0.dp) ?: if (maxWidth.value.isFinite()) {
+        ((maxWidth - horizontalPadding * 2 - itemSpacing * (optionCount - 1)) / optionCount)
+            .coerceAtLeast(0.dp)
+    } else {
+        requiredItemWidth
+    }
+    val itemWidth = maxOf(availableItemWidth, requiredItemWidth)
+    val contentWidth = itemWidth * optionCount + itemSpacing * (optionCount - 1) + horizontalPadding * 2
+    return AppSegmentedControlSlotLayout(
+        itemWidth = itemWidth,
+        horizontalPadding = horizontalPadding,
+        contentWidth = contentWidth,
+        viewportWidth = minOf(contentWidth, maxWidth),
+        scrollable = contentWidth > maxWidth,
+    )
+}
+
 internal fun resolveAppSegmentedControlPolicy(
     uiStyle: AppUiStyle,
 ): AppSegmentedControlPolicy {
@@ -95,3 +133,16 @@ fun rememberAppSegmentedControlPolicy(): AppSegmentedControlPolicy {
         resolveAppSegmentedControlPolicy(uiStyle)
     }
 }
+
+internal const val MD3_SEGMENT_PRESSED_SCALE = 0.96f
+
+internal fun resolveMaterial3SegmentMotionEnabled(
+    componentMotionEnabled: Boolean,
+    systemReduceMotion: Boolean,
+): Boolean = componentMotionEnabled && !systemReduceMotion
+
+internal fun resolveMaterial3SegmentPressScale(
+    enabled: Boolean,
+    pressed: Boolean,
+    motionEnabled: Boolean,
+): Float = if (enabled && pressed && motionEnabled) MD3_SEGMENT_PRESSED_SCALE else 1f

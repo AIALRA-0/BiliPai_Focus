@@ -41,7 +41,7 @@ class HomeEmbeddedTopTabPageStructureTest {
         val source = File("src/main/java/com/android/purebilibili/feature/bangumi/HomeBangumiTabPage.kt").readText()
         assertTrue(source.contains("scrollToTopRequestId"))
         assertTrue(source.contains("listBottomPadding = contentPadding.calculateBottomPadding()"))
-        assertTrue(!source.contains(".padding(contentPadding)"))
+        assertTrue(source.contains("listTopPadding = homeTopPadding + channelHeight"))
         assertTrue(!source.contains("categoryTabsVisible"))
         assertTrue(!source.contains("AnimatedVisibility("))
     }
@@ -56,10 +56,11 @@ class HomeEmbeddedTopTabPageStructureTest {
         assertTrue(source.contains(".then(chromeSource?.modifier ?: Modifier)"))
         assertTrue(source.contains(".globalWallpaperAwareBackground(AppSurfaceTokens.background())"))
         assertTrue(!source.contains("tabBackdrop = channelBackdrop"))
-        assertTrue(source.contains("listTopPadding = channelHeight"))
+        assertTrue(source.contains("listTopPadding = homeTopPadding + channelHeight"))
         assertTrue(source.contains("chromeSource?.takeIf {"))
         assertTrue(source.contains("shouldCaptureBangumiHubChrome(state) && it.isReady"))
         assertTrue(source.contains("tabBackdrop = null"))
         assertTrue(source.indexOf("chromeSource?.modifier") < source.indexOf("miuixBackdrop = channelBackdrop"))
     }
+
 }

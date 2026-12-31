@@ -41,6 +41,11 @@ internal fun VideoCardTransitionHostDepthLayer(
     sourceBoundsProvider: () -> Rect? = { null },
     /** 背景遮罩独立深度（引擎 maskAlpha 通道）；缺省跟随 [progressProvider]。 */
     maskProgressProvider: (() -> Float)? = null,
+    /** 用户「散焦节奏」对应的模糊半径缩放系数；默认 1.0 保持原强度。 */
+    blurRadiusScaleProvider: () -> Float = { 1f },
+    blurProgressProvider: () -> Float = progressProvider,
+    /** 全局壁纸开启时跳过不透明缩放间隙填充，空隙露出主题 backing 色与壁纸观感连贯。 */
+    wallpaperBackdropVisible: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val contentLayer = snapshotHandle.contentLayer
@@ -86,7 +91,7 @@ internal fun VideoCardTransitionHostDepthLayer(
                     exposure = exposure,
                     liveProgress = maskProgressProvider?.invoke() ?: progress,
                 )
-                val frozenLayerAlpha = resolveVideoCardTransitionFrozenLayerAlpha(
+                val frozenLayerAlpha = snapshotState.frozenAlpha(
                     exposure = exposure,
                     depthProgress = progress,
                 )
@@ -116,30 +121,28 @@ internal fun VideoCardTransitionHostDepthLayer(
                     deviceCornerRadiusPx = deviceCornerRadiusPx,
                     scaleReduction = scaleReductionProvider(),
                     maskProgress = maskProgress,
+                    blurProgress = resolveHostOwnedDepthProgress(exposure, blurProgressProvider()),
                 )
-                // 恒定半径 + 合成混合：冻结内容静态，固定半径的模糊只在首帧光栅化一次，
-                // 锐利原层与模糊层按混合强度叠合成渐进模糊——不依赖 live 内容垫底，
-                // 不会透出窗口底色，免除逐帧变半径的 RenderThread 重光栅化。
-                val fixedBlurRadiusPx = if (frame.blurRadiusPx > 0.01f) {
-                    resolveVideoCardTransitionMaxBlurRadiusPx(motionTier, density)
+                // 随进度改变模糊半径（量化步长由 frame.blurRadiusPx 决定），
+                // 保持满不透明度绘制模糊层，避免中段透出下层清晰文字。
+                val safeRadiusScale = blurRadiusScaleProvider().let {
+                    if (it.isFinite()) it.coerceIn(0.35f, 1.25f) else 1f
+                }
+                val effectiveBlurRadiusPx = if (frame.blurRadiusPx > 0.01f) {
+                    frame.blurRadiusPx * safeRadiusScale
                 } else {
                     0f
                 }
+                val sourceBounds = sourceBoundsProvider()
                 val blendPivot = resolveVideoCardTransitionBackgroundScalePivotOffset(
-                    sourceBounds = sourceBoundsProvider(),
+                    sourceBounds = sourceBounds,
                     canvasSize = size,
                 )
-                applyVideoCardTransitionSnapshotFrame(
-                    contentLayer = contentLayer,
-                    snapshotState = snapshotState,
-                    frame = frame,
-                    canvasSize = size,
-                    sourceBounds = sourceBoundsProvider(),
-                    layerAlpha = frozenLayerAlpha,
-                    rasterScale = snapshotHandle.prepareEffectLayer(this, fixedBlurRadiusPx),
-                    blurRadiusPxOverride = fixedBlurRadiusPx,
-                )
-                if (shouldDrawVideoCardTransitionScaleGapFill(frame.contentScale)) {
+                if (shouldDrawVideoCardTransitionScaleGapFill(
+                        frame.contentScale,
+                        wallpaperBackdropVisible,
+                    )
+                ) {
                     drawRect(
                         resolveVideoCardTransitionScaleGapFillColor(
                             isLightBackground = frame.useLightScrimTint,
@@ -147,13 +150,27 @@ internal fun VideoCardTransitionHostDepthLayer(
                         )
                     )
                 }
-                snapshotHandle.drawSharpSourceAligned(
-                    scope = this,
-                    contentScale = frame.contentScale,
-                    pivot = blendPivot,
-                    alpha = resolveVideoCardSharpSnapshotAlpha(frozenLayerAlpha, frame.blurAlpha),
-                )
-                drawLayer(contentLayer)
+                if (effectiveBlurRadiusPx > 0.01f) {
+                    applyVideoCardTransitionSnapshotFrame(
+                        contentLayer = contentLayer,
+                        snapshotState = snapshotState,
+                        frame = frame,
+                        canvasSize = size,
+                        sourceBounds = sourceBounds,
+                        layerAlpha = frozenLayerAlpha,
+                        rasterScale = snapshotHandle.prepareEffectLayer(this, effectiveBlurRadiusPx),
+                        blurRadiusPxOverride = effectiveBlurRadiusPx,
+                        contentAlphaOverride = frozenLayerAlpha,
+                    )
+                    drawLayer(contentLayer)
+                } else {
+                    snapshotHandle.drawSharpSourceAligned(
+                        scope = this,
+                        contentScale = frame.contentScale,
+                        pivot = blendPivot,
+                        alpha = frozenLayerAlpha,
+                    )
+                }
                 VideoCardTransitionDiagnostics.onSourceLayerDrawn()
                 if (frame.scrimAlpha > 0.001f) {
                     val scrimColor = if (frame.useLightScrimTint) {

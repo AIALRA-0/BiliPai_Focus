@@ -6,12 +6,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 @Serializable
 data class SavedSubscriptionFeed(
@@ -60,10 +63,15 @@ object SubscriptionFeedStore {
         }
     }
 
-    suspend fun add(context: Context, title: String, url: String): Result<SavedSubscriptionFeed> {
+    suspend fun add(
+        context: Context,
+        title: String,
+        url: String,
+        group: String = "",
+    ): Result<SavedSubscriptionFeed> {
         val trimmedUrl = url.trim()
         if (!isHttpFeedUrl(trimmedUrl)) {
-            return Result.failure(IllegalArgumentException("只接受 http 或 https 订阅地址"))
+            return Result.failure(IllegalArgumentException(localizedString(R.string.w17_feed_http_only, "只接受 http 或 https 订阅地址")))
         }
         return mutex.withLock {
             withContext(Dispatchers.IO) {
@@ -72,9 +80,43 @@ object SubscriptionFeedStore {
                     id = uniqueFeedId(trimmedUrl, current.map { it.id }.toSet()),
                     title = title.trim().ifBlank { trimmedUrl },
                     url = trimmedUrl,
+                    group = group.trim(),
                 )
                 write(context, current.filterNot { it.url == feed.url } + feed)
                 Result.success(feed)
+            }
+        }
+    }
+
+    /** 编辑现有订阅的名称、地址或分组；地址变更时校验合法性与去重。 */
+    suspend fun updateFeed(
+        context: Context,
+        id: String,
+        title: String,
+        url: String,
+        group: String,
+    ): Result<SavedSubscriptionFeed> {
+        val trimmedUrl = url.trim()
+        if (!isHttpFeedUrl(trimmedUrl)) {
+            return Result.failure(IllegalArgumentException(localizedString(R.string.w17_feed_http_only, "只接受 http 或 https 订阅地址")))
+        }
+        return mutex.withLock {
+            withContext(Dispatchers.IO) {
+                val current = read(context)
+                val existing = current.firstOrNull { it.id == id }
+                    ?: return@withContext Result.failure(IllegalArgumentException(localizedString(R.string.w17_feed_not_found, "订阅不存在")))
+                if (current.any { it.id != id && it.url == trimmedUrl }) {
+                    return@withContext Result.failure(IllegalArgumentException(localizedString(R.string.w17_feed_dup_url, "该订阅地址已存在")))
+                }
+                val updated = existing.copy(
+                    title = title.trim().ifBlank { trimmedUrl },
+                    url = trimmedUrl,
+                    group = group.trim(),
+                )
+                if (updated != existing) {
+                    write(context, current.map { if (it.id == id) updated else it })
+                }
+                Result.success(updated)
             }
         }
     }
@@ -100,6 +142,49 @@ object SubscriptionFeedStore {
         mutex.withLock {
             withContext(Dispatchers.IO) {
                 write(context, read(context).map { if (it.id == id) it.copy(enabled = enabled) else it })
+            }
+        }
+    }
+
+    /** 按分组批量启用或停用订阅；返回实际发生状态变化的条目数。 */
+    suspend fun setGroupEnabled(context: Context, group: String, enabled: Boolean): Int {
+        val normalized = group.trim()
+        return mutex.withLock {
+            withContext(Dispatchers.IO) {
+                val current = read(context)
+                val updated = applyGroupEnabled(current, normalized, enabled)
+                val changed = current.zip(updated).count { it.first != it.second }
+                if (changed > 0) write(context, updated)
+                changed
+            }
+        }
+    }
+
+    /** 批量启用或停用所选订阅。 */
+    suspend fun setEnabledForIds(context: Context, ids: Set<String>, enabled: Boolean): Int {
+        if (ids.isEmpty()) return 0
+        return mutex.withLock {
+            withContext(Dispatchers.IO) {
+                val current = read(context)
+                val updated = applyBatchEnabled(current, ids, enabled)
+                val changed = current.zip(updated).count { it.first != it.second }
+                if (changed > 0) write(context, updated)
+                changed
+            }
+        }
+    }
+
+    /** 批量修改所选订阅的分组。 */
+    suspend fun setGroupForIds(context: Context, ids: Set<String>, group: String): Int {
+        if (ids.isEmpty()) return 0
+        val normalized = group.trim()
+        return mutex.withLock {
+            withContext(Dispatchers.IO) {
+                val current = read(context)
+                val updated = applyBatchGroup(current, ids, normalized)
+                val changed = current.zip(updated).count { it.first != it.second }
+                if (changed > 0) write(context, updated)
+                changed
             }
         }
     }
@@ -148,7 +233,7 @@ object SubscriptionFeedStore {
         try {
             stream.writer(Charsets.UTF_8).apply { write(json.encodeToString(feeds)); flush() }
             file.finishWrite(stream)
-            _revision.value += 1
+            _revision.update { it + 1 }
         } catch (error: Exception) {
             file.failWrite(stream)
             throw error
@@ -167,7 +252,7 @@ object SubscriptionFeedStore {
             // 保留坏文件以便排查，返回空并给出显式日志。
             com.android.purebilibili.core.util.Logger.w(
                 "SubscriptionFeedStore",
-                "订阅列表文件解析失败，暂按空列表处理: ${error.message}"
+                localizedString(R.string.w17_feed_parse_err_fmt, "订阅列表文件解析失败，暂按空列表处理: ${error.message}", error.message.orEmpty())
             )
             emptyList()
         }
@@ -175,4 +260,39 @@ object SubscriptionFeedStore {
 
     private fun file(context: Context): AtomicFile =
         AtomicFile(File(context.filesDir, "plugin/subscription_feeds.json"))
+}
+
+internal fun applyGroupEnabled(
+    feeds: List<SavedSubscriptionFeed>,
+    group: String,
+    enabled: Boolean,
+): List<SavedSubscriptionFeed> {
+    val normalized = group.trim()
+    return feeds.map { feed ->
+        if (feed.group.trim() == normalized && feed.enabled != enabled) feed.copy(enabled = enabled)
+        else feed
+    }
+}
+
+internal fun applyBatchEnabled(
+    feeds: List<SavedSubscriptionFeed>,
+    ids: Set<String>,
+    enabled: Boolean,
+): List<SavedSubscriptionFeed> {
+    return feeds.map { feed ->
+        if (feed.id in ids && feed.enabled != enabled) feed.copy(enabled = enabled)
+        else feed
+    }
+}
+
+internal fun applyBatchGroup(
+    feeds: List<SavedSubscriptionFeed>,
+    ids: Set<String>,
+    group: String,
+): List<SavedSubscriptionFeed> {
+    val normalized = group.trim()
+    return feeds.map { feed ->
+        if (feed.id in ids && feed.group != normalized) feed.copy(group = normalized)
+        else feed
+    }
 }

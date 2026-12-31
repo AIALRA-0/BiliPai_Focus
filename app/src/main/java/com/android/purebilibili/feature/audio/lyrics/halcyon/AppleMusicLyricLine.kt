@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -73,7 +74,8 @@ internal fun appleMusicLyricStackedSecondaryPadding(aboveOriginal: Boolean) =
 @Composable
 internal fun AppleMusicSingleLyricLine(
     line: HalcyonLyricLine,
-    currentPositionMs: Long,
+    currentPositionMs: Long = Long.MIN_VALUE,
+    currentPositionMsState: State<Long>? = null,
     showTranslation: Boolean,
     showPronunciation: Boolean,
     fontFamily: FontFamily?,
@@ -118,6 +120,7 @@ internal fun AppleMusicSingleLyricLine(
         userScrolling = true,
         nonCurrentLineBlurEnabled = false,
         currentPositionMs = currentPositionMs,
+        currentPositionMsState = currentPositionMsState,
         showTranslation = showTranslation,
         showPronunciation = showPronunciation,
         pronunciationBelow = pronunciationBelow,
@@ -163,7 +166,8 @@ internal fun AppleMusicLyricLine(
     userScrolling: Boolean,
     nonCurrentLineBlurEnabled: Boolean,
     nonCurrentLineBlurPercent: Int = 100,
-    currentPositionMs: Long,
+    currentPositionMs: Long = Long.MIN_VALUE,
+    currentPositionMsState: State<Long>? = null,
     showTranslation: Boolean,
     showPronunciation: Boolean,
     pronunciationBelow: Boolean,
@@ -262,6 +266,20 @@ internal fun AppleMusicLyricLine(
         line.text.isRtlText() || (line.text.isBlank() && line.backgroundText.orEmpty().isRtlText())
     }
 
+    val targetLineBlurDp = if (
+        nonCurrentLineBlurEnabled && nonCurrentLineBlurPercent > 0 &&
+        !userScrolling && !active && abs(distance) >= 2
+    ) {
+        ((2 + abs(distance)) * nonCurrentLineBlurPercent.coerceIn(0, 100) / 100f).dp
+    } else {
+        0.dp
+    }
+    val animatedLineBlurDpState = androidx.compose.animation.core.animateDpAsState(
+        targetValue = targetLineBlurDp,
+        animationSpec = tween(durationMillis = if (userScrolling) 160 else 260),
+        label = "lyric_line_rack_focus_blur",
+    )
+
     CompositionLocalProvider(LocalLayoutDirection provides (if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr)) {
         Column(
             modifier = modifier
@@ -270,10 +288,22 @@ internal fun AppleMusicLyricLine(
                     scaleX = scale.value
                     scaleY = scale.value
                     alpha = lineAlpha.value
+                    val blurDp = animatedLineBlurDpState.value
+                    val blurEffect = if (blurDp > 0.1.dp) {
+                        com.android.purebilibili.core.ui.transition.BlurRenderEffectCache
+                            .resolveShared(blurDp.toPx())
+                    } else {
+                        null
+                    }
+                    renderEffect = blurEffect
                     // Fade each draw command instead of compositing the row off-screen, so the
                     // dim/bright karaoke passes keep blending exactly as they did when the row
-                    // alpha lived in the text colors.
-                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                    // alpha lived in the text colors; renderEffect requires Auto when active.
+                    compositingStrategy = if (blurEffect != null) {
+                        CompositingStrategy.Auto
+                    } else {
+                        CompositingStrategy.ModulateAlpha
+                    }
                     translationY = (distance * -2f) * density
                     transformOrigin = TransformOrigin(
                         pivotFractionX = when (textAlign) {
@@ -284,21 +314,6 @@ internal fun AppleMusicLyricLine(
                         pivotFractionY = 0.5f
                     )
                 }
-            .then(
-                if (
-                    nonCurrentLineBlurEnabled && nonCurrentLineBlurPercent > 0 &&
-                    // Preserve the feathered focus gradient for every non-current row. The
-                    // distance-dependent blur is part of the lyric visual hierarchy, not merely
-                    // a decoration for the nearest pair.
-                    !userScrolling && !active && abs(distance) >= 2
-                ) {
-                    Modifier.blur(
-                        ((2 + abs(distance)) * nonCurrentLineBlurPercent.coerceIn(0, 100) / 100f).dp
-                    )
-                } else {
-                    Modifier
-                }
-            )
             .then(
                 if (interactive) {
                     Modifier.appleMusicTouchRipple(
@@ -336,6 +351,9 @@ internal fun AppleMusicLyricLine(
         val inlineRuby = showPronunciation && pronunciation.isNotBlank() && annotatableBase &&
             (line.pronunciationWords.isNotEmpty() || isInlineRubyPronunciation(pronunciation))
         val showPronunciationAbove = showPronunciation && pronunciation.isNotBlank() && !pronunciationBelow && !inlineRuby
+        val secondaryMarqueeActive = singleLine &&
+            !com.android.purebilibili.core.ui.LocalSystemReduceMotion.current &&
+            com.android.purebilibili.core.ui.rememberVisualWorkActive()
         val showPronunciationBelow = showPronunciation && pronunciation.isNotBlank() && pronunciationBelow && !inlineRuby
         if (showPronunciationAbove) {
             BasicText(
@@ -347,7 +365,7 @@ internal fun AppleMusicLyricLine(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(appleMusicLyricStackedSecondaryPadding(aboveOriginal = true))
-                    .then(if (singleLine) Modifier.basicMarquee() else Modifier)
+                    .then(if (secondaryMarqueeActive) Modifier.basicMarquee() else Modifier)
             )
         }
         val primaryText = line.text.ifBlank { line.backgroundText.orEmpty().ifBlank { "♪" } }
@@ -402,6 +420,7 @@ internal fun AppleMusicLyricLine(
                 text = primaryText,
                 words = primaryWords,
                 positionMs = currentPositionMs,
+                positionMsState = currentPositionMsState,
                 active = active,
                 style = primaryStyle,
                 contentColor = contentColor,
@@ -436,7 +455,7 @@ internal fun AppleMusicLyricLine(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(appleMusicLyricStackedSecondaryPadding(aboveOriginal = false))
-                    .then(if (singleLine) Modifier.basicMarquee() else Modifier)
+                    .then(if (secondaryMarqueeActive) Modifier.basicMarquee() else Modifier)
             )
         }
         line.translation?.takeIf { showTranslation && it.isNotBlank() }?.let { translation ->
@@ -449,7 +468,7 @@ internal fun AppleMusicLyricLine(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(appleMusicLyricStackedSecondaryPadding(aboveOriginal = false))
-                    .then(if (singleLine) Modifier.basicMarquee() else Modifier)
+                    .then(if (secondaryMarqueeActive) Modifier.basicMarquee() else Modifier)
             )
         }
         val showBackground = showBackgroundText && active
@@ -461,6 +480,7 @@ internal fun AppleMusicLyricLine(
                     text = background,
                     words = line.backgroundWords,
                     positionMs = currentPositionMs,
+                    positionMsState = currentPositionMsState,
                     active = active,
                     style = secondaryStyle.copy(color = contentColor.copy(alpha = 0.72f)),
                     contentColor = contentColor,
@@ -686,10 +706,12 @@ private fun StatusBarMergedTimedLyricRow(
     // A single marquee owns both runs.  Measuring two independent fill-width Text nodes is what
     // previously made a long or multi-fragment secondary line wrap beneath the primary instead
     // of remaining part of the same status-bar row.
+    val mergedMarqueeActive = !com.android.purebilibili.core.ui.LocalSystemReduceMotion.current &&
+        com.android.purebilibili.core.ui.rememberVisualWorkActive()
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .basicMarquee(),
+            .then(if (mergedMarqueeActive) Modifier.basicMarquee() else Modifier),
         contentAlignment = contentAlignment
     ) {
         Row(

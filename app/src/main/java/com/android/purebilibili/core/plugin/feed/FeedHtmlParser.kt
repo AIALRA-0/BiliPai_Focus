@@ -1,19 +1,14 @@
 package com.android.purebilibili.core.plugin.feed
 
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
+import org.jsoup.nodes.Node
+import org.jsoup.nodes.TextNode
 import java.net.URI
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
-private sealed interface HtmlNode {
-    data class Text(val value: String) : HtmlNode
-    data class Element(
-        val tag: String,
-        val attrs: Map<String, String>,
-        val children: MutableList<HtmlNode> = mutableListOf(),
-    ) : HtmlNode
-}
-
-private val htmlToken = Regex("""(?s)<!--.*?-->|<![^>]*>|<[^>]+>""")
-private val htmlAttribute = Regex("""([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
-private val voidTags = setOf("img", "br", "hr", "meta", "link", "input", "source", "wbr")
+private val htmlWhitespace = Regex("[\\t\\r\\n ]+")
 private val ignoredTags = setOf("script", "style", "noscript", "nav", "header", "footer", "aside", "form")
 private val boundaryTags = setOf("p", "div", "section", "article", "figure", "li")
 
@@ -26,138 +21,155 @@ fun feedPlainText(html: String): String = parseFeedHtml(html)
             is FeedBlock.BulletList -> block.items.joinToString(" ", transform = ::plain)
             is FeedBlock.NumberedList -> block.items.joinToString(" ", transform = ::plain)
             is FeedBlock.Code -> block.text
-            is FeedBlock.Image -> block.alt
+            is FeedBlock.Image -> listOf(block.alt, block.caption).filter { it.isNotBlank() }.joinToString(" ")
             is FeedBlock.EmbeddedLink -> block.title
+            FeedBlock.Divider -> ""
+            is FeedBlock.Table -> (listOf(block.headers) + block.rows)
+                .flatten()
+                .joinToString(" ", transform = ::plain)
         }
     }.replace(Regex("\\s+"), " ").trim()
 
-fun parseFeedHtml(html: String, baseUrl: String? = null): List<FeedBlock> {
+fun parseFeedHtml(html: String, baseUrl: String? = null): List<FeedBlock> =
+    parseFeedHtml(Jsoup.parseBodyFragment(html, baseUrl.orEmpty()).body(), baseUrl)
+
+internal fun parseFeedHtml(content: Element, baseUrl: String?): List<FeedBlock> {
     val blocks = mutableListOf<FeedBlock>()
     val pending = mutableListOf<FeedInline>()
     fun flush() {
-        val content = trimInlines(pending)
-        if (content.isNotEmpty()) blocks += FeedBlock.Paragraph(content)
+        val contentInlines = trimInlines(pending)
+        if (contentInlines.isNotEmpty()) blocks += FeedBlock.Paragraph(contentInlines)
         pending.clear()
     }
-    fun visit(node: HtmlNode, bold: Boolean = false, italic: Boolean = false, link: String? = null) {
+    fun visit(
+        node: Node,
+        bold: Boolean = false,
+        italic: Boolean = false,
+        code: Boolean = false,
+        link: String? = null,
+    ) {
         when (node) {
-            is HtmlNode.Text -> {
-                val text = decodeFeedEntities(node.value).replace(Regex("[\\t\\r\\n ]+"), " ")
-                pending += if (link != null) FeedInline.Link(text, link) else FeedInline.Text(text, bold, italic)
+            is TextNode -> {
+                val text = node.wholeText.replace(htmlWhitespace, " ").replace('\u00A0', ' ')
+                pending += if (link != null) FeedInline.Link(text, link) else FeedInline.Text(text, bold, italic, code)
             }
-            is HtmlNode.Element -> {
-                if (node.tag in ignoredTags) return
-                when (node.tag) {
+            is Element -> {
+                val tag = node.normalName()
+                if (tag in ignoredTags) return
+                when (tag) {
                     "img" -> { flush(); imageBlock(node, baseUrl)?.let(blocks::add) }
+                    "figure" -> {
+                        flush()
+                        val caption = node.selectFirst("figcaption")?.let {
+                            plain(trimInlines(inlines(it.childNodes(), baseUrl)))
+                        }.orEmpty()
+                        val figureImages = node.select("img").mapNotNull { imageBlock(it, baseUrl, caption) }
+                        if (figureImages.isNotEmpty()) {
+                            blocks += figureImages
+                            node.childNodes().forEach { child ->
+                                val childTag = (child as? Element)?.normalName()
+                                if (childTag != "figcaption" && childTag != "img") {
+                                    // Keep non-caption text/links inside figure when no img wrapper handled them.
+                                    if (child is Element && child.selectFirst("img") == null) {
+                                        visit(child, bold, italic, code, link)
+                                    }
+                                }
+                            }
+                            flush()
+                        } else {
+                            node.childNodes().forEach { visit(it, bold, italic, code, link) }
+                            flush()
+                        }
+                    }
+                    "hr" -> {
+                        flush()
+                        blocks += FeedBlock.Divider
+                    }
                     "br" -> pending += FeedInline.Text("\n")
                     "h1", "h2", "h3", "h4", "h5", "h6" -> {
                         flush()
-                        trimInlines(inlines(node.children, baseUrl)).takeIf { it.isNotEmpty() }
-                            ?.let { blocks += FeedBlock.Heading(node.tag.drop(1).toInt(), it) }
+                        trimInlines(inlines(node.childNodes(), baseUrl)).takeIf { it.isNotEmpty() }
+                            ?.let { blocks += FeedBlock.Heading(tag.drop(1).toInt(), it) }
                     }
                     "blockquote" -> {
                         flush()
-                        trimInlines(inlines(node.children, baseUrl)).takeIf { it.isNotEmpty() }
+                        trimInlines(inlines(node.childNodes(), baseUrl)).takeIf { it.isNotEmpty() }
                             ?.let { blocks += FeedBlock.Quote(it) }
                     }
                     "pre" -> {
                         flush()
-                        nodeText(node).trim('\n', ' ', '\t').takeIf { it.isNotEmpty() }
+                        node.wholeText().trim('\n', ' ', '\t').takeIf { it.isNotEmpty() }
                             ?.let { blocks += FeedBlock.Code(it) }
                     }
                     "ul", "ol" -> {
                         flush()
-                        val lines = node.children.filterIsInstance<HtmlNode.Element>()
-                            .filter { it.tag == "li" }
-                            .map { trimInlines(inlines(it.children, baseUrl)) }
+                        val lines = node.childNodes().filterIsInstance<Element>()
+                            .filter { it.normalName() == "li" }
+                            .map { trimInlines(inlines(it.childNodes(), baseUrl)) }
                             .filter { it.isNotEmpty() }
-                        if (lines.isNotEmpty()) blocks += if (node.tag == "ol") FeedBlock.NumberedList(lines) else FeedBlock.BulletList(lines)
+                        if (lines.isNotEmpty()) blocks += if (tag == "ol") FeedBlock.NumberedList(lines) else FeedBlock.BulletList(lines)
+                    }
+                    "table" -> {
+                        flush()
+                        tableBlock(node, baseUrl)?.let(blocks::add)
                     }
                     "iframe", "video", "audio" -> {
                         flush()
-                        resolveFeedUrl(node.attrs["src"] ?: node.attrs["href"], baseUrl)
-                            ?.let { blocks += FeedBlock.EmbeddedLink("打开嵌入内容", it) }
+                        resolveFeedUrl(node.attr("src").ifBlank { node.attr("href") }, baseUrl)
+                            ?.let { blocks += FeedBlock.EmbeddedLink(localizedString(R.string.w17_feed_open_embed, "打开嵌入内容"), it) }
                     }
                     "a", "b", "strong", "i", "em", "span", "small", "code" ->
-                        node.children.forEach {
+                        node.childNodes().forEach {
                             visit(
                                 it,
-                                bold || node.tag == "b" || node.tag == "strong",
-                                italic || node.tag == "i" || node.tag == "em",
-                                if (node.tag == "a") resolveFeedUrl(node.attrs["href"], baseUrl) else link,
+                                bold || tag == "b" || tag == "strong",
+                                italic || tag == "i" || tag == "em",
+                                code || tag == "code",
+                                if (tag == "a") resolveFeedUrl(node.attr("href"), baseUrl) else link,
                             )
                         }
                     else -> {
-                        val boundary = node.tag in boundaryTags
+                        val boundary = tag in boundaryTags
                         if (boundary) flush()
-                        node.children.forEach { visit(it, bold, italic, link) }
+                        node.childNodes().forEach { visit(it, bold, italic, code, link) }
                         if (boundary) flush()
                     }
                 }
             }
+            else -> Unit
         }
     }
-    parseHtmlTree(html).children.forEach { visit(it) }
+    content.childNodes().forEach { visit(it) }
     flush()
     return blocks
 }
 
-private fun parseHtmlTree(html: String): HtmlNode.Element {
-    val root = HtmlNode.Element("root", emptyMap())
-    val stack = mutableListOf(root)
-    var cursor = 0
-    htmlToken.findAll(html).forEach { match ->
-        if (match.range.first > cursor) stack.last().children += HtmlNode.Text(html.substring(cursor, match.range.first))
-        val token = match.value
-        when {
-            token.startsWith("<!") -> Unit
-            token.startsWith("</") -> {
-                val tag = token.drop(2).takeWhile { it.isLetterOrDigit() }.lowercase()
-                val index = stack.indexOfLast { it.tag == tag }
-                if (index > 0) repeat(stack.size - index) { stack.removeAt(stack.lastIndex) }
-            }
-            else -> {
-                val tag = token.drop(1).takeWhile { it.isLetterOrDigit() }.lowercase()
-                if (tag.isNotEmpty()) {
-                    val attrs = htmlAttribute.findAll(token).associate { attribute ->
-                        attribute.groupValues[1].lowercase() to
-                            decodeFeedEntities(attribute.groupValues.drop(2).firstOrNull { it.isNotEmpty() }.orEmpty())
-                    }
-                    val element = HtmlNode.Element(tag, attrs)
-                    stack.last().children += element
-                    if (tag !in voidTags && !token.endsWith("/>") && stack.size < 128) stack += element
-                }
-            }
-        }
-        cursor = match.range.last + 1
-    }
-    if (cursor < html.length) stack.last().children += HtmlNode.Text(html.substring(cursor))
-    return root
-}
-
 private fun inlines(
-    nodes: List<HtmlNode>, baseUrl: String?, bold: Boolean = false,
-    italic: Boolean = false, link: String? = null,
+    nodes: List<Node>, baseUrl: String?, bold: Boolean = false,
+    italic: Boolean = false, code: Boolean = false, link: String? = null,
 ): List<FeedInline> = buildList {
     nodes.forEach { node ->
         when (node) {
-            is HtmlNode.Text -> {
-                val value = decodeFeedEntities(node.value).replace(Regex("[\\t\\r\\n ]+"), " ")
-                if (value.isNotEmpty()) add(if (link != null) FeedInline.Link(value, link) else FeedInline.Text(value, bold, italic))
+            is TextNode -> {
+                val value = node.wholeText.replace(htmlWhitespace, " ").replace('\u00A0', ' ')
+                if (value.isNotEmpty()) add(if (link != null) FeedInline.Link(value, link) else FeedInline.Text(value, bold, italic, code))
             }
-            is HtmlNode.Element -> {
-                if (node.tag in ignoredTags || node.tag == "img") return@forEach
-                if (node.tag == "br") add(FeedInline.Text("\n", bold, italic))
+            is Element -> {
+                val tag = node.normalName()
+                if (tag in ignoredTags || tag == "img") return@forEach
+                if (tag == "br") add(FeedInline.Text("\n", bold, italic, code))
                 else {
                     addAll(inlines(
-                        node.children, baseUrl,
-                        bold || node.tag == "b" || node.tag == "strong",
-                        italic || node.tag == "i" || node.tag == "em",
-                        if (node.tag == "a") resolveFeedUrl(node.attrs["href"], baseUrl) else link,
+                        node.childNodes(), baseUrl,
+                        bold || tag == "b" || tag == "strong",
+                        italic || tag == "i" || tag == "em",
+                        code || tag == "code",
+                        if (tag == "a") resolveFeedUrl(node.attr("href"), baseUrl) else link,
                     ))
-                    if (node.tag in boundaryTags) add(FeedInline.Text(" "))
+                    if (tag in boundaryTags) add(FeedInline.Text(" "))
                 }
             }
+            else -> Unit
         }
     }
 }
@@ -175,17 +187,27 @@ private fun trimInlines(input: List<FeedInline>): List<FeedInline> {
     return output.filter { when (it) { is FeedInline.Text -> it.text.isNotEmpty(); is FeedInline.Link -> it.text.isNotEmpty() } }
 }
 
-private fun imageBlock(node: HtmlNode.Element, baseUrl: String?): FeedBlock.Image? {
+private fun imageBlock(node: Element, baseUrl: String?, caption: String = ""): FeedBlock.Image? {
     val source = sequenceOf("data-src", "data-original", "data-lazy-src", "src")
-        .mapNotNull { node.attrs[it] }.mapNotNull { resolveFeedUrl(it, baseUrl) }.firstOrNull()
-        ?: node.attrs["srcset"]?.substringBefore(',')?.trim()?.substringBefore(' ')
-            ?.let { resolveFeedUrl(it, baseUrl) }
-    return source?.let { FeedBlock.Image(it, node.attrs["alt"].orEmpty()) }
+        .mapNotNull { resolveFeedUrl(node.attr(it), baseUrl) }.firstOrNull()
+        ?: node.attr("srcset").substringBefore(',').trim().substringBefore(' ')
+            .let { resolveFeedUrl(it, baseUrl) }
+    return source?.let { FeedBlock.Image(it, node.attr("alt"), caption) }
 }
 
-private fun nodeText(node: HtmlNode): String = when (node) {
-    is HtmlNode.Text -> decodeFeedEntities(node.value)
-    is HtmlNode.Element -> node.children.joinToString("") { nodeText(it) }
+private fun tableBlock(table: Element, baseUrl: String?): FeedBlock.Table? {
+    val rows = table.select("tr").mapNotNull { row ->
+        val cells = row.children().filter { it.normalName() == "th" || it.normalName() == "td" }
+        if (cells.isEmpty()) return@mapNotNull null
+        val isHeaderRow = row.parent()?.normalName() == "thead" ||
+            cells.all { it.normalName() == "th" }
+        isHeaderRow to cells.map { cell -> trimInlines(inlines(cell.childNodes(), baseUrl)) }
+    }
+    if (rows.isEmpty()) return null
+    val headerIndex = rows.indexOfFirst { it.first }
+    val headers = if (headerIndex >= 0) rows[headerIndex].second else emptyList()
+    val bodyRows = rows.filterIndexed { index, _ -> index != headerIndex }.map { it.second }
+    return FeedBlock.Table(headers = headers, rows = bodyRows)
 }
 
 private fun plain(inlines: List<FeedInline>): String = inlines.joinToString("") {
@@ -198,18 +220,4 @@ internal fun resolveFeedUrl(raw: String?, baseUrl: String?): String? {
         val resolved = if (baseUrl.isNullOrBlank()) URI(candidate) else URI(baseUrl).resolve(candidate)
         resolved.toString().takeIf(::isHttpFeedUrl)
     }.getOrNull()
-}
-
-internal fun decodeFeedEntities(raw: String): String = Regex("&(#(?:x[0-9a-fA-F]+|[0-9]+)|[a-zA-Z]+);").replace(raw) { match ->
-    when (val entity = match.groupValues[1]) {
-        "nbsp" -> " "; "amp" -> "&"; "lt" -> "<"; "gt" -> ">"; "quot" -> "\""
-        "apos", "#39" -> "'"; "hellip" -> "…"; "mdash" -> "—"; "ndash" -> "–"
-        else -> if (entity.startsWith('#')) {
-            val code = runCatching {
-                if (entity.startsWith("#x", true)) entity.drop(2).toInt(16) else entity.drop(1).toInt()
-            }.getOrNull()
-            code?.takeIf { it in 1..0x10FFFF && it !in 0xD800..0xDFFF }
-                ?.let { String(Character.toChars(it)) } ?: match.value
-        } else match.value
-    }
 }

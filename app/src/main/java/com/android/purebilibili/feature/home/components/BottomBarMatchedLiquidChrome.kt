@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.home.components
 
+import com.android.purebilibili.core.ui.liquidglass.primitives.withGlassCorners
 import androidx.compose.ui.graphics.graphicsLayer
 
 import com.android.purebilibili.core.ui.components.appElasticPress
@@ -29,7 +30,6 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -46,12 +46,10 @@ import com.android.purebilibili.core.ui.motion.BottomBarMotionSpec
 import com.android.purebilibili.core.ui.motion.continuityTween
 import com.android.purebilibili.core.ui.motion.emphasizedEnterTween
 import com.android.purebilibili.core.ui.motion.emphasizedExitTween
-import com.android.purebilibili.core.ui.motion.rememberSystemReduceMotion
+import com.android.purebilibili.core.ui.LocalSystemReduceMotion
 import com.android.purebilibili.core.ui.motion.softLandingSpring
 import dev.chrisbanes.haze.HazeState
 import top.yukonga.miuix.kmp.blur.Backdrop
-import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import com.android.purebilibili.core.ui.blur.currentUnifiedBlurIntensity
 
 internal enum class BottomBarLiquidOrientation {
@@ -246,22 +244,23 @@ internal fun Modifier.bottomBarMatchedLiquidDockSurface(
     drawShellLens: Boolean = true,
     shellLensIntensity: Float = 1f
 ): Modifier = composed {
-    val isScrolling = isScrollInProgressProvider()
-    // The tuned glass material does not read scroll progress. Avoid running a
-    // composition-driven tail animation during card navigation for an unused value.
-    // Non-glass callers and the refined preset keep their original material behavior.
-    val materialScrollProgress = if (materialScrollProgressOverride != null) {
-        materialScrollProgressOverride
-    } else if (glassEnabled && liquidGlassPreset == BottomBarLiquidGlassPreset.BILIPAI_TUNED) {
-        0f
-    } else {
-        val animatedScrollProgress by animateFloatAsState(
+    val usesScrollReaction = materialScrollProgressOverride == null &&
+        glassEnabled &&
+        liquidGlassPreset == BottomBarLiquidGlassPreset.IOS26_REFINED
+    val isScrolling = if (usesScrollReaction) isScrollInProgressProvider() else false
+    // The tuned glass material and non-glass surfaces do not read scroll progress.
+    // Avoid running a composition-driven tail animation or subscribing to scroll state.
+    val materialScrollProgressProvider: (() -> Float)? = if (usesScrollReaction) {
+        val animatedScrollProgressState = animateFloatAsState(
             targetValue = if (isScrolling) 1f else 0f,
             animationSpec = continuityTween(resolveBottomBarMaterialScrollAnimationDurationMillis(isScrolling)),
             label = "bottomBarMatchedMaterialScrollProgress"
         )
-        animatedScrollProgress
+        remember(animatedScrollProgressState) { { animatedScrollProgressState.value } }
+    } else {
+        null
     }
+    val materialScrollProgress = materialScrollProgressOverride ?: 0f
     // Miuix-only: no legacy fallback. Null backdrop degrades inside biliPaiMiuixFloatingDockSurface.
     biliPaiMiuixFloatingDockSurface(
         shape = shape,
@@ -280,9 +279,10 @@ internal fun Modifier.bottomBarMatchedLiquidDockSurface(
         liquidGlassTuning = liquidGlassTuning,
         isScrolling = isScrolling,
         materialScrollProgress = materialScrollProgress,
+        materialScrollProgressProvider = materialScrollProgressProvider,
         materialMotionProgress = materialMotionProgress,
         interactionState = interactionState,
-                    materialPressProgress = materialPressProgress
+        materialPressProgress = materialPressProgress
     )
 }
 
@@ -325,6 +325,8 @@ internal fun BottomBarMatchedReusableLiquidDock(
     isScrollInProgressProvider: () -> Boolean = { false },
     /** 仅含文字、图标的内容无需录制外壳；内部有玻璃采样控件时保留默认值。 */
     captureShellForContent: Boolean = true,
+    /** 外壳可独立测量和放置，内容沿用原有槽位。 */
+    shellModifier: Modifier = Modifier,
     content: @Composable BoxScope.(liquidChromeActive: Boolean) -> Unit
 ) {
     val elasticState = com.android.purebilibili.core.ui.components.rememberAppElasticPressState(
@@ -360,8 +362,14 @@ internal fun BottomBarMatchedReusableLiquidDock(
     val parentGlass = com.android.purebilibili.core.ui.blur.LocalAppGlassContainer.current
         .takeIf { glassEnabled }
     val suppliedBackdrop = if (parentGlass != null) parentGlass.backdrop else backdrop
-    val localBackdrop = if (suppliedBackdrop == null) rememberLayerBackdrop() else null
-    val effectiveBackdrop = (suppliedBackdrop ?: localBackdrop)?.let {
+    // 纯色采样也必须实际录制；alpha(0) 会使隐藏层被跳过，折射读到空纹理。
+    val localBackdrop = if (suppliedBackdrop == null) {
+        com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource(
+            drawContentToScreen = false,
+            recordingBackground = AppSurfaceTokens.background(),
+        )
+    } else null
+    val effectiveBackdrop = (suppliedBackdrop ?: localBackdrop?.takeIf { it.isReady }?.backdrop)?.let {
         com.android.purebilibili.feature.home.components.liquid.rememberStableBackdrop(it)
     }
     // 只录制外壳这一兄弟层，内部控件不得进入自身消费的背景源。
@@ -409,6 +417,7 @@ internal fun BottomBarMatchedReusableLiquidDock(
         enabled = elasticFeedbackEnabled,
         state = elasticState,
         transformInBackdrop = glassEnabled,
+        highlightShape = if (glassEnabled) shape.withGlassCorners() else androidx.compose.foundation.shape.CircleShape,
         allowConsumedDrag = allowConsumedDrag,
     )) {
         if (localBackdrop != null) {
@@ -418,13 +427,7 @@ internal fun BottomBarMatchedReusableLiquidDock(
                     .then(if (drawShellLens) {
                         Modifier.bottomBarMatchedCaptureOverflow(captureSafeInset)
                     } else Modifier)
-                    .alpha(0f)
-                    .then(
-                        if (com.android.purebilibili.core.ui.blur.LocalChromeBackdropRecordingAllowed.current) {
-                            Modifier.layerBackdrop(localBackdrop)
-                        } else Modifier
-                    )
-                    .background(AppSurfaceTokens.background())
+                    .then(localBackdrop.modifier)
             )
         }
         BottomBarMatchedLiquidDock(
@@ -437,7 +440,10 @@ internal fun BottomBarMatchedReusableLiquidDock(
             drawShellLens = drawShellLens,
             shellLensIntensity = shellLensIntensity,
             blurRadius = tuning.shellBlurRadiusDp.dp,
-            modifier = Modifier.matchParentSize().then(shellSource?.modifier ?: Modifier),
+            modifier = Modifier
+                .matchParentSize()
+                .then(shellModifier)
+                .then(shellSource?.modifier ?: Modifier),
             liquidGlassPreset = renderConfig.preset,
             liquidGlassTuning = liquidGlassTuning,
             isScrollInProgressProvider = isScrollInProgressProvider
@@ -551,7 +557,7 @@ internal fun BottomBarMatchedDockVisibility(
     animateScale: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val reduceMotion = rememberSystemReduceMotion()
+    val reduceMotion = LocalSystemReduceMotion.current
     val direction = if (edge == BottomBarMatchedDockEdge.BOTTOM) 1 else -1
     val transformOrigin = if (edge == BottomBarMatchedDockEdge.BOTTOM) {
         TransformOrigin(0.5f, 1f)
@@ -605,9 +611,10 @@ internal fun BottomBarMatchedDockVisibility(
     enterFadeDurationMillis: Int = 255,
     exitFadeDurationMillis: Int = 160,
     animateScale: Boolean = true,
+    animateEnter: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val reduceMotion = rememberSystemReduceMotion()
+    val reduceMotion = LocalSystemReduceMotion.current
     val direction = if (edge == BottomBarMatchedDockEdge.BOTTOM) 1 else -1
     val transformOrigin = if (edge == BottomBarMatchedDockEdge.BOTTOM) {
         TransformOrigin(0.5f, 1f)
@@ -627,7 +634,9 @@ internal fun BottomBarMatchedDockVisibility(
     AnimatedVisibility(
         visibleState = visibleState,
         modifier = modifier,
-        enter = if (reduceMotion) {
+        enter = if (!animateEnter) {
+            androidx.compose.animation.EnterTransition.None
+        } else if (reduceMotion) {
             fadeIn(animationSpec = continuityTween(100))
         } else if (scaleForTransition) {
             enterTransition + scaleIn(

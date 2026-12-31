@@ -2,6 +2,8 @@ package com.android.purebilibili.core.ui
 
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
@@ -14,14 +16,20 @@ import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.theme.LocalAppUiStyle
 import com.android.purebilibili.core.theme.resolveAndroidNativeChromeTokens
 import com.android.purebilibili.core.theme.resolveCornerRadiusScale
+import com.android.purebilibili.core.ui.liquidglass.primitives.GlassContour
+import com.android.purebilibili.core.ui.liquidglass.primitives.MAX_GENERIC_OUTLINE_EXTENT_PX
 import top.yukonga.miuix.kmp.squircle.addSquircleRect
 
 /** Uses the same upstream path geometry as native Miuix controls. */
 internal data class MiuixContainerShape(val radius: Dp) : Shape {
-    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline =
-        Outline.Generic(Path().apply {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        if (maxOf(size.width, size.height) > MAX_GENERIC_OUTLINE_EXTENT_PX) {
+            return RoundedCornerShape(radius).createOutline(size, layoutDirection, density)
+        }
+        return Outline.Generic(Path().apply {
             addSquircleRect(size.width, size.height, with(density) { radius.toPx() })
         })
+    }
 }
 
 /**
@@ -38,6 +46,7 @@ object AppShapes {
         layoutDirection: LayoutDirection,
         density: Density,
     ): Float = when (shape) {
+        is GlassContour -> transitionCornerRadiusPx(shape.source, size, layoutDirection, density)
         is MiuixContainerShape -> with(density) { shape.radius.toPx() }
         else -> when (val outline = shape.createOutline(size, layoutDirection, density)) {
             is Outline.Rounded -> outline.roundRect.topLeftCornerRadius.x
@@ -60,6 +69,9 @@ object AppShapes {
                 ContainerLevel.ProminentCard -> return 20.dp
                 ContainerLevel.Chip -> return 10.dp
                 ContainerLevel.Dialog -> return 32.dp
+                ContainerLevel.Sheet -> if (!liquidGlassEnabled) {
+                    return top.yukonga.miuix.kmp.layout.BottomSheetDefaults.cornerRadius
+                }
                 else -> Unit
             }
         }
@@ -162,6 +174,15 @@ object AppShapes {
         liquidGlassEnabled = LocalAppThemeConfig.current.liquidGlassEnabled,
     )
 
+    /** 显式覆盖半径时按当前材质返回连续曲率或圆角形状。 */
+    @Composable
+    fun customContainer(radius: Dp): Shape =
+        if (LocalAppUiStyle.current == AppUiStyle.MIUIX && !LocalAppThemeConfig.current.liquidGlassEnabled) {
+            MiuixContainerShape(radius)
+        } else {
+            RoundedCornerShape(radius)
+        }
+
     /** Uses the 12dp media role in Miuix and preserves each legacy shape in MD3. */
     @Composable
     fun mediaCover(
@@ -203,4 +224,58 @@ object AppShapes {
         large = containerCornerDp(ContainerLevel.Card),
         small = containerCornerDp(ContainerLevel.Tag),
     )
+
+    /** 同心圆角派生纯公式：`R_inner = max(minCorner, R_outer - inset)`；无外层上下文时回退语义层级。 */
+    fun resolveConcentricCornerDp(
+        outerCornerDp: Dp?,
+        insetDp: Dp,
+        fallbackDp: Dp,
+        minCornerDp: Dp = 4.dp,
+    ): Dp {
+        if (outerCornerDp == null) return fallbackDp
+        return (outerCornerDp - insetDp.coerceAtLeast(0.dp)).coerceAtLeast(minCornerDp)
+    }
+
+    @Composable
+    fun concentricInnerCornerDp(
+        inset: Dp,
+        fallbackLevel: ContainerLevel,
+        minCorner: Dp = 4.dp,
+    ): Dp = resolveConcentricCornerDp(
+        outerCornerDp = LocalContainerOuterCornerDp.current,
+        insetDp = inset,
+        fallbackDp = containerCornerDp(fallbackLevel),
+        minCornerDp = minCorner,
+    )
+
+    @Composable
+    fun concentricInnerShape(
+        inset: Dp,
+        fallbackLevel: ContainerLevel,
+        minCorner: Dp = 4.dp,
+    ): Shape {
+        val uiStyle = LocalAppUiStyle.current
+        val liquidGlassEnabled = LocalAppThemeConfig.current.liquidGlassEnabled
+        val radius = concentricInnerCornerDp(
+            inset = inset,
+            fallbackLevel = fallbackLevel,
+            minCorner = minCorner,
+        )
+        return if (uiStyle == AppUiStyle.MIUIX && !liquidGlassEnabled) {
+            MiuixContainerShape(radius)
+        } else {
+            RoundedCornerShape(radius)
+        }
+    }
+}
+
+/** 向下透传父容器外圆角半径，供嵌套卡片、按钮组与封面派生严格同心内圆角。 */
+val LocalContainerOuterCornerDp = compositionLocalOf<Dp?> { null }
+
+@Composable
+fun ProvideOuterCornerRadius(
+    radius: Dp,
+    content: @Composable () -> Unit,
+) {
+    CompositionLocalProvider(LocalContainerOuterCornerDp provides radius, content = content)
 }

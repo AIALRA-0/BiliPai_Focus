@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import com.android.purebilibili.core.ui.AppAlertDialog
@@ -30,6 +30,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import com.android.purebilibili.core.ui.components.AppIcon
+import com.android.purebilibili.core.ui.AppSemanticIconFamily
+import com.android.purebilibili.core.ui.currentAppSemanticIconFamily
+import com.android.purebilibili.core.ui.rememberAppPhosphorIconOrNull
+import com.android.purebilibili.core.ui.toCachedImageVector
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Ok as NativeCheck
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -100,7 +107,7 @@ fun PlayerSelectionPopup(
                 PlayerListPopupPlacement.END_BOTTOM -> com.android.purebilibili.core.ui.components.AppGlassMenuPlacement.END_BOTTOM
                 PlayerListPopupPlacement.ANCHOR_END -> com.android.purebilibili.core.ui.components.AppGlassMenuPlacement.ANCHOR_END
             },
-            anchorBounds = popupAnchorBounds?.let { androidx.compose.ui.geometry.Rect(
+            anchorBounds = popupAnchorBounds?.takeUnless { anchorToGlassSource }?.let { androidx.compose.ui.geometry.Rect(
                 it.left.toFloat(), it.top.toFloat(), it.right.toFloat(), it.bottom.toFloat()) },
             minWidth = minWidth.coerceAtMost(glassMaxWidth),
             maxWidth = glassMaxWidth,
@@ -165,6 +172,10 @@ fun PlayerSelectionPopup(
         // 必须用测量到的真实高度才能贴着锚点展开。
         val menuHeightPx = with(menuDensity) { height.roundToPx() }
         var menuMeasuredSize by remember { mutableStateOf(IntSize.Zero) }
+        com.android.purebilibili.core.ui.LocalNavigationBackHandler(
+            enabled = true,
+            onBackCompleted = onDismissRequest,
+        )
         Popup(
             onDismissRequest = onDismissRequest,
             properties = PopupProperties(
@@ -271,6 +282,10 @@ fun PlayerSelectionPopup(
             PlayerListPopupPlacement.ANCHOR_END -> return
         }
         val origin = remember { mutableStateOf(Offset.Zero) }
+        com.android.purebilibili.core.ui.LocalNavigationBackHandler(
+            enabled = true,
+            onBackCompleted = onDismissRequest,
+        )
         // 这层 fillMaxSize 只是为了拿窗口原点来做绝对定位，但调用方把本组件放在底栏的
         // Column 里，直接 fillMaxSize 会把 Column 撑到整屏高（198 -> 1260），导致
         // align(BottomStart) 的底栏跑到顶部。用 Popup 承载后，fillMaxSize 只作用于 Popup
@@ -342,8 +357,10 @@ fun PlayerSelectionItem(
     modifier: Modifier = Modifier,
     index: Int = 0,
     optionCount: Int = 1,
+    dismissOnClick: Boolean = true,
 ) {
     PlayerNativeDropdownItem(
+        dismissOnClick = dismissOnClick,
         item = DropdownItem(text = text, summary = summary),
         optionSize = optionCount,
         isSelected = selected,
@@ -361,13 +378,18 @@ internal fun PlayerNativeDropdownItem(
     isSelected: Boolean,
     index: Int,
     enabled: Boolean = item.enabled,
+    dismissOnClick: Boolean = true,
     modifier: Modifier = Modifier,
     onSelectedIndexChange: (Int) -> Unit,
 ) {
     val itemModifier = modifier.semantics(mergeDescendants = true) { selected = isSelected }
+    val selectWithFeedback = com.android.purebilibili.core.ui.components.appValueChangeWithFeedback<Int>(
+        onValueChange = onSelectedIndexChange,
+    )
     if (com.android.purebilibili.core.ui.components.LocalAppGlassMenuScope.current != null) {
         com.android.purebilibili.core.ui.components.AppDropdownMenuItem(
             modifier = itemModifier,
+            dismissOnClick = dismissOnClick,
             text = {
                 Column {
                     Text(item.text)
@@ -375,8 +397,18 @@ internal fun PlayerNativeDropdownItem(
                 }
             },
             enabled = enabled,
-            trailingIcon = if (isSelected) { { Icon(Icons.Default.Check, contentDescription = null) } } else null,
-            onClick = { onSelectedIndexChange(index) },
+            trailingIcon = if (isSelected) {
+                {
+                    val phosphorCheck = rememberAppPhosphorIconOrNull("Check")
+                    val useMiuixIcons = phosphorCheck == null && currentAppSemanticIconFamily() == AppSemanticIconFamily.MIUIX
+                    Icon(
+                        imageVector = phosphorCheck
+                            ?: if (useMiuixIcons) MiuixIcons.Symbol.NativeCheck.toCachedImageVector() else Icons.Default.Check,
+                        contentDescription = null,
+                    )
+                }
+            } else null,
+            onClick = { selectWithFeedback(index) },
         )
         return
     }
@@ -388,7 +420,7 @@ internal fun PlayerNativeDropdownItem(
                 isSelected = isSelected,
                 index = index,
                 enabled = enabled,
-                onSelectedIndexChange = onSelectedIndexChange,
+                onSelectedIndexChange = selectWithFeedback,
             )
         }
     } else {
@@ -404,9 +436,9 @@ internal fun PlayerNativeDropdownItem(
             },
             enabled = enabled,
             trailingIcon = if (isSelected) {
-                { Icon(Icons.Default.Check, contentDescription = null) }
+                { AppIcon(Icons.Default.Check, contentDescription = null) }
             } else null,
-            onClick = { onSelectedIndexChange(index) },
+            onClick = { selectWithFeedback(index) },
         )
     }
 }

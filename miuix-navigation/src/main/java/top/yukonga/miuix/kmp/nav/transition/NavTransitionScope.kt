@@ -41,6 +41,13 @@ class NavGesture(
     val swipeEdge: NavSwipeEdge,
     val touchY: Float,
     val initialTouchY: Float = touchY,
+    val touchX: Float = Float.NaN,
+    val initialTouchX: Float = touchX,
+    val freeDrag: Boolean = false,
+    val velocityX: Float = 0f,
+    val velocityY: Float = 0f,
+    /** Input timestamp for motion effects that sample a subset of pointer events. Zero if unavailable. */
+    val eventTimeMillis: Long = 0L,
 )
 
 /** Which release path started the current settle. */
@@ -81,6 +88,14 @@ interface NavSettle {
      * settle replaces an interrupted one.
      */
     val elapsedMillis: Float
+
+    /**
+     * Sub-millisecond wall-clock nanoseconds since this settle started. Defaults to converting
+     * [elapsedMillis] so existing implementations remain source-compatible while live settles
+     * avoid integer-millisecond truncation jitter on 120Hz/144Hz displays.
+     */
+    val elapsedNanos: Long
+        get() = (elapsedMillis.toDouble() * 1_000_000.0).toLong()
 }
 
 /**
@@ -113,6 +128,13 @@ interface NavTransitionScope {
 
     /** Predictive-back gesture context, or `null` when the transition is not driven by a gesture. */
     val gesture: NavGesture?
+
+    /**
+     * Coarse, composition-safe flag indicating whether a gesture currently owns this transition.
+     * Unlike [gesture] (replaced on every pointer event), live scopes derive this so it only flips
+     * at gesture start and resolution.
+     */
+    val isGestureActive: Boolean get() = gesture != null
 
     /**
      * Whether this [NavDisplay] is currently handling a navigation transition.

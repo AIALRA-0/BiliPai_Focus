@@ -6,7 +6,10 @@ plugins {
 
 android {
     namespace = "com.android.bilipai.tv"
-    compileSdk { version = release(37) { minorApiLevel = 0 } }
+    androidResources {
+        generateLocaleConfig = true
+    }
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
     defaultConfig {
         applicationId = "com.android.bilipai.tv"
         minSdk = 26
@@ -41,6 +44,12 @@ android {
     testOptions { unitTests.all { it.useJUnitPlatform() } }
 }
 
+composeCompiler {
+    stabilityConfigurationFiles.add(
+        rootProject.layout.projectDirectory.file("compose_stability.conf")
+    )
+}
+
 dependencies {
     implementation(project(":brand-motion"))
     implementation(project(":design-tokens"))
@@ -52,11 +61,11 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.ui:ui")
     // 与移动端同一图标源（卡片统计行 PlayCircleOutline/Subtitles 等），保证两端外观一致。
-    implementation("androidx.compose.material:material-icons-extended")
+    implementation(project(":material-icons"))
     // 与移动端同一版本的 Haze：毛玻璃面板（背模糊），RenderEffect 真实高斯模糊，低版本回退半透明。
     // TV 不引入 haze-blur-materials：其 HazeMaterials 依赖 material3 的 MaterialTheme。
-    implementation("dev.chrisbanes.haze:haze:2.0.1")
-    implementation("dev.chrisbanes.haze:haze-blur:2.0.1")
+    implementation("dev.chrisbanes.haze:haze:2.3.0")
+    implementation("dev.chrisbanes.haze:haze-blur:2.3.0")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.tv:tv-material:1.0.0")
     // 动态取色：与移动端同一 Palette 库，从壁纸/封面提取强调色。
@@ -64,9 +73,9 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-savedstate:2.11.0")
-    implementation("androidx.media3:media3-ui:1.11.1")
-    implementation("io.coil-kt.coil3:coil-compose:3.6.3")
-    implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.3")
+    implementation("androidx.media3:media3-ui:1.11.2")
+    implementation("io.coil-kt.coil3:coil-compose:3.7.0")
+    implementation("io.coil-kt.coil3:coil-network-okhttp:3.7.0")
     implementation("com.google.zxing:core:3.5.4")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")

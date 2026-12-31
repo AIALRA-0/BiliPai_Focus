@@ -16,6 +16,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.android.purebilibili.R
 import com.android.purebilibili.app.MESSAGE_NOTIFICATION_SERVICE_CHANNEL_ID
+import com.android.purebilibili.core.notification.resolveAppNotificationSmallIconRes
 import com.android.purebilibili.core.util.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -77,13 +78,13 @@ class MessageNotificationService : Service() {
             val stop = PendingIntent.getService(this, NOTIFICATION_ID, stopIntent(this),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val notification = NotificationCompat.Builder(this, MESSAGE_NOTIFICATION_SERVICE_CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_notification)
-                .setContentTitle("BiliPai 消息通知")
-                .setContentText("后台消息监测运行中")
+                .setSmallIcon(resolveAppNotificationSmallIconRes(this))
+                .setContentTitle(getString(R.string.w14_msg_service_title))
+                .setContentText(getString(R.string.w14_msg_service_running))
                 .setOngoing(true)
                 .setSilent(true)
                 .setContentIntent(MessageNotificationNotifier.contentIntent(this, NOTIFICATION_ID, "resident", "message_notification_settings"))
-                .addAction(0, "停止", stop)
+                .addAction(0, getString(R.string.w14_stop), stop)
                 .build()
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification,
                 if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)

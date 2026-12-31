@@ -1,6 +1,4 @@
 package com.android.purebilibili.feature.live
-
-import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
@@ -9,6 +7,10 @@ import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.AppTextButton
 import com.android.purebilibili.feature.download.DownloadManager
 import kotlinx.coroutines.launch
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.ui.AppStatusPillBus
+import com.android.purebilibili.core.ui.AppDialogAction
 
 @Composable
 internal fun LiveCoverSaveDialog(card: LiveRoomCardUiModel, onDismiss: () -> Unit) {
@@ -16,17 +18,17 @@ internal fun LiveCoverSaveDialog(card: LiveRoomCardUiModel, onDismiss: () -> Uni
     val scope = rememberCoroutineScope()
     AppAlertDialog(
         onDismissRequest = onDismiss,
-        title = { AppText("保存直播封面") },
+        title = { AppText(stringResource(R.string.w12_live_save_cover)) },
         text = { AppText(card.title) },
         confirmButton = {
-            AppTextButton(onClick = {
+            AppDialogAction(onClick = {
                 scope.launch {
                     val saved = DownloadManager.saveImageToGallery(context, card.coverUrl, card.title)
-                    Toast.makeText(context, if (saved) "封面已保存到相册" else "封面保存失败，请重试", Toast.LENGTH_SHORT).show()
+                    AppStatusPillBus.showOrToast(context, context.getString(if (saved) R.string.w12_live_cover_saved else R.string.w12_live_cover_save_failed))
                     onDismiss()
                 }
-            }) { AppText("保存") }
+            }) { AppText(stringResource(R.string.w12_save)) }
         },
-        dismissButton = { AppTextButton(onClick = onDismiss) { AppText("取消") } },
+        dismissButton = { AppDialogAction(onClick = onDismiss) { AppText(stringResource(R.string.w12_cancel)) } },
     )
 }

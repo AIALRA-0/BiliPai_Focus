@@ -12,22 +12,25 @@ import android.view.Gravity
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebSettings
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.android.purebilibili.core.network.NetworkModule
+import com.android.purebilibili.feature.web.WebViewProcessTimerBudget
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
-import org.json.JSONObject
 import java.io.IOException
 import java.security.KeyFactory
 import java.security.spec.X509EncodedKeySpec
 import javax.crypto.Cipher
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 /**
  * 极验验证管理器 (WebView 方案)
@@ -42,17 +45,10 @@ class CaptchaManager(private val activity: Activity) {
     private var webView: WebView? = null
     private var dialog: Dialog? = null
     private var geetestConfigCall: Call? = null
-    
-    /**
-     * 初始化并启动极验验证
-     * @param gt 极验 ID (从 B站 API 获取)
-     * @param challenge 极验 challenge (从 B站 API 获取)
-     * @param onSuccess 验证成功回调，返回 validate 和 seccode
-     * @param onFailed 验证失败回调
-     * @param onCancel 用户取消回调
-     */
+    private val timerOwner = Any()
+
     @SuppressLint("SetJavaScriptEnabled")
-    fun startCaptcha(
+    internal fun startCaptchaInCurrentProcess(
         gt: String,
         challenge: String,
         onSuccess: (validate: String, seccode: String, challenge: String) -> Unit,
@@ -60,6 +56,7 @@ class CaptchaManager(private val activity: Activity) {
         onCancel: () -> Unit = {}
     ) {
         try {
+            destroy()
             Logger.d(TAG, "Starting WebView captcha")
             val isDarkMode = (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
             hideKeyboard()
@@ -79,6 +76,15 @@ class CaptchaManager(private val activity: Activity) {
                 setBackgroundColor(Color.TRANSPARENT)
                 
                 webViewClient = object : WebViewClient() {
+                    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                        WebViewProcessTimerBudget.discard(timerOwner)
+                        releaseWebView(rendererGone = true)
+                        dialog?.dismiss()
+                        onFailed(localizedString(R.string.w15_web_render_err, "网页渲染已停止"))
+                        return true
+                    }
+
+
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         Logger.d(TAG, "Captcha page loaded")
@@ -100,7 +106,7 @@ class CaptchaManager(private val activity: Activity) {
                 )
             }
             
-            // 先显示加载页，再按 PiliPlus 的流程获取当前 gt 对应的动态配置。
+            // 先显示加载页，再获取当前验证会话对应的动态配置。
             val html = generateLoadingHtml(isDarkMode)
             webView?.loadDataWithBaseURL(
                 "https://www.bilibili.com",
@@ -114,7 +120,16 @@ class CaptchaManager(private val activity: Activity) {
                 requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
                 setContentView(requireNotNull(webView))
                 setCanceledOnTouchOutside(true)
-                setOnCancelListener { onCancel() }
+                setOnCancelListener {
+                    geetestConfigCall?.cancel()
+                    onCancel()
+                }
+                setOnDismissListener {
+                    geetestConfigCall?.cancel()
+                    geetestConfigCall = null
+                    releaseWebView()
+                    dialog = null
+                }
             }
             
             dialog?.show()
@@ -157,7 +172,7 @@ class CaptchaManager(private val activity: Activity) {
             
         } catch (e: Exception) {
             com.android.purebilibili.core.util.Logger.e(TAG, "Failed to start captcha", e)
-            onFailed("验证初始化失败: ${e.message}")
+            onFailed(localizedString(R.string.w14_cap_init_failed_fmt, "验证初始化失败: ${e.message}", e.message.orEmpty()))
         }
     }
     
@@ -190,9 +205,11 @@ class CaptchaManager(private val activity: Activity) {
             .also { call ->
                 call.enqueue(object : Callback {
                     override fun onFailure(call: Call, e: IOException) {
-                        if (call.isCanceled()) return
+                        if (call.isCanceled() || activity.isDestroyed) return
                         activity.runOnUiThread {
-                            if (webView != null) onFailed("验证配置加载失败: ${e.message}")
+                            if (!activity.isDestroyed && webView != null) {
+                                onFailed(localizedString(R.string.w14_cap_config_failed_fmt, "验证配置加载失败: ${e.message}", e.message.orEmpty()))
+                            }
                         }
                     }
 
@@ -207,32 +224,19 @@ class CaptchaManager(private val activity: Activity) {
                                 )
                             }
                         }
+                        if (activity.isDestroyed) return
                         activity.runOnUiThread {
-                            if (webView == null || call.isCanceled()) return@runOnUiThread
+                            if (activity.isDestroyed || webView == null || call.isCanceled()) return@runOnUiThread
                             result.onSuccess(onSuccess).onFailure { error ->
-                                onFailed("验证配置解析失败: ${error.message}")
+                                onFailed(
+                                    if (error is GeetestConfigRejectedException) error.message.orEmpty()
+                                    else localizedString(R.string.w14_cap_parse_failed_fmt, "验证配置解析失败: ${error.message}", error.message.orEmpty())
+                                )
                             }
                         }
                     }
                 })
             }
-    }
-
-    private fun parseGeetestConfig(raw: String, gt: String, challenge: String): String {
-        val payload = raw.trim().removePrefix("(").removeSuffix(")")
-        val root = JSONObject(payload)
-        check(root.optString("status") == "success") { root.optString("status", "unknown") }
-        val data = root.optJSONObject("data") ?: error("缺少 data")
-        return data.apply {
-            put("gt", gt)
-            put("challenge", challenge)
-            put("offline", false)
-            put("new_captcha", true)
-            put("product", "bind")
-            put("width", "100%")
-            put("https", true)
-            put("protocol", "https://")
-        }.toString()
     }
 
     private fun generateGeetestHtml(configJson: String, dark: Boolean): String {
@@ -326,11 +330,11 @@ class CaptchaManager(private val activity: Activity) {
 </head>
 <body>
     <div class="container">
-        <div class="title">请完成验证</div>
+        <div class="title">${localizedString(R.string.w14_cap_title, "请完成验证")}</div>
         <div id="captcha-container">
-            <div class="loading">加载中</div>
+            <div class="loading">${localizedString(R.string.w14_loading, "加载中")}</div>
         </div>
-        <div class="tip">点击图片上的文字完成验证</div>
+        <div class="tip">${localizedString(R.string.w14_cap_tip, "点击图片上的文字完成验证")}</div>
     </div>
 
     <script src="https://static.geetest.com/static/js/fullpage.0.0.0.js"></script>
@@ -350,11 +354,11 @@ class CaptchaManager(private val activity: Activity) {
                         result.geetest_challenge || geetestConfig.challenge
                     );
                 } else {
-                    window.Android.onCaptchaFailed("验证结果为空");
+                    window.Android.onCaptchaFailed("${localizedString(R.string.w14_cap_empty_res, "验证结果为空")}");
                 }
             })
             .onError(function(e) {
-                window.Android.onCaptchaFailed(e.msg || e.error_code || "验证失败");
+                window.Android.onCaptchaFailed(e.msg || e.error_code || "${localizedString(R.string.w14_cap_failed, "验证失败")}");
             })
             .onClose(function() {
                 window.Android.onCaptchaCancel();
@@ -375,17 +379,41 @@ class CaptchaManager(private val activity: Activity) {
         }
     }
     
-    /**
-     * 销毁资源
-     */
+    fun pause() { webView?.onPause() }
+
+    fun resume() { webView?.onResume() }
+
+    fun activateTimers() {
+        webView?.let { WebViewProcessTimerBudget.activate(timerOwner, it) }
+    }
+
+    fun deactivateTimers() {
+        WebViewProcessTimerBudget.deactivate(timerOwner)
+    }
+
     fun destroy() {
+        deactivateTimers()
         geetestConfigCall?.cancel()
         geetestConfigCall = null
         dialog?.dismiss()
-        webView?.destroy()
-        webView = null
         dialog = null
+        releaseWebView()
     }
+
+    private fun releaseWebView(rendererGone: Boolean = false) {
+        if (rendererGone) {
+            WebViewProcessTimerBudget.discard(timerOwner)
+        } else {
+            WebViewProcessTimerBudget.deactivate(timerOwner)
+        }
+        val view = webView ?: return
+        webView = null
+        runCatching { view.removeJavascriptInterface("Android") }
+        (view.parent as? ViewGroup)?.removeView(view)
+        if (!rendererGone) view.stopLoading()
+        view.destroy()
+    }
+
 }
 
 /**

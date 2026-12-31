@@ -1,5 +1,7 @@
 package com.android.purebilibili.feature.video.screen
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
+import com.android.purebilibili.core.ui.components.rememberContentImageDimFilter
 import com.android.purebilibili.core.util.rememberHapticFeedback
 import com.android.purebilibili.core.util.HapticType
 
@@ -58,7 +60,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ButtonDefaults
 import com.android.purebilibili.core.ui.components.AppIcon
@@ -106,8 +108,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.android.purebilibili.data.model.response.BgmInfo
 import com.android.purebilibili.data.model.CommentFraudStatus
-import com.android.purebilibili.data.repository.resolveCommentFraudLightMessage
-import com.android.purebilibili.data.repository.shouldShowCommentFraudResultDialog
 import androidx.core.view.WindowInsetsCompat
 import androidx.media3.common.Player
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -228,7 +228,6 @@ import com.android.purebilibili.core.ui.components.AppSurface
 import com.android.purebilibili.core.ui.components.AppTextButton
 import com.android.purebilibili.core.util.CardPositionManager
 import com.android.purebilibili.core.util.FormatUtils
-import coil3.compose.AsyncImage
 import dev.chrisbanes.haze.HazeState
 import com.android.purebilibili.core.ui.blur.hazeEffectCompat
 import dev.chrisbanes.haze.blur.materials.HazeMaterials
@@ -249,6 +248,9 @@ import com.android.purebilibili.feature.video.viewmodel.PlayerToastMessage
 import com.android.purebilibili.feature.video.viewmodel.PlayerToastPresentation
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+import com.android.purebilibili.core.ui.AppDialogAction
 
 @Composable
 internal fun VideoDetailFollowGroupDialog(
@@ -275,7 +277,7 @@ internal fun VideoDetailFollowGroupDialog(
         onDismissRequest = {
             if (!isSavingFollowGroups) viewModel.dismissFollowGroupDialog()
         },
-        title = { AppText("设置关注分组") },
+        title = { AppText(stringResource(R.string.w10v_follow_group_title)) },
         text = {
             if (isFollowGroupsLoading) {
                 Box(
@@ -295,7 +297,7 @@ internal fun VideoDetailFollowGroupDialog(
                 ) {
                     if (followGroupTags.isEmpty()) {
                         AppText(
-                            text = "暂无可用分组（不勾选即为默认分组）",
+                            text = stringResource(R.string.w10v_follow_group_empty),
                             color = AppContentColors.secondaryText(),
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -321,7 +323,7 @@ internal fun VideoDetailFollowGroupDialog(
                         }
                     }
                     AppText(
-                        text = "可多选，确定后覆盖原分组设置。",
+                        text = stringResource(R.string.w10v_follow_group_hint),
                         color = AppContentColors.secondaryText(),
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 8.dp)
@@ -330,7 +332,7 @@ internal fun VideoDetailFollowGroupDialog(
             }
         },
         confirmButton = {
-            AppButton(
+            AppDialogAction(
                 onClick = { viewModel.saveFollowGroupSelection() },
                 enabled = !isFollowGroupsLoading && !isSavingFollowGroups
             ) {
@@ -341,97 +343,34 @@ internal fun VideoDetailFollowGroupDialog(
                         color = AppContentColors.onAccent()
                     )
                 } else {
-                    AppText("确定")
+                    AppText(stringResource(R.string.w10v_confirm))
                 }
             }
         },
         dismissButton = {
-            AppTextButton(
+            AppDialogAction(
                 onClick = { viewModel.dismissFollowGroupDialog() },
                 enabled = !isSavingFollowGroups
             ) {
-                AppText("取消")
+                AppText(stringResource(R.string.w10v_cancel))
             }
         }
     )
 }
 
 @Composable
-internal fun VideoDetailPlaybackEndedDialog(
+internal fun VideoDetailCompletionKeepsakeHost(
     viewModel: VideoPlaybackViewModel,
-    player: Player
 ) {
-    val showPlaybackEndedDialog by viewModel.showPlaybackEndedDialog.collectAsStateWithLifecycle(
+    val completionKeepsakePrompt by viewModel.completionKeepsakePrompt.collectAsStateWithLifecycle(
         context = kotlin.coroutines.EmptyCoroutineContext
     )
-    if (!showPlaybackEndedDialog) return
-
-    val dialogLayout = remember {
-        com.android.purebilibili.core.ui.resolveAppContentDialogLayoutPolicy(maxWidthDp = 420)
-    }
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = { viewModel.dismissPlaybackEndedDialog() },
-        properties = com.android.purebilibili.core.ui.resolveAppContentDialogProperties(
-            usePlatformDefaultWidth = dialogLayout.usePlatformDefaultWidth,
-        ),
-    ) {
-        com.android.purebilibili.core.ui.ModalWindowBlurBehindEffect()
-        AppSurface(
-            modifier = Modifier.appContentDialogWidth(policy = dialogLayout),
-            shape = AppShapes.container(ContainerLevel.Dialog),
-            color = AppSurfaceTokens.surface(),
-            tonalElevation = 8.dp
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                AppText(
-                    text = "播放完成",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                AppText(
-                    text = "选择接下来的操作",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = AppContentColors.secondaryText()
-                )
-                AppButton(
-                    onClick = {
-                        viewModel.dismissPlaybackEndedDialog()
-                        player.seekTo(0)
-                        playPlayerFromUserAction(player)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        contentColor = AppContentColors.primaryText()
-                    )
-                ) {
-                    AppText("🔄 重播当前视频")
-                }
-                AppButton(
-                    onClick = {
-                        viewModel.dismissPlaybackEndedDialog()
-                        viewModel.playNextRecommended()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = resolveFilledButtonContainerColor(MaterialTheme.colorScheme),
-
-                        contentColor = resolveFilledButtonContentColor(MaterialTheme.colorScheme)
-                    )
-                ) {
-                    AppText("▶️ 播放下一个视频")
-                }
-                AppTextButton(
-                    onClick = { viewModel.dismissPlaybackEndedDialog() }
-                ) {
-                    AppText("暂不操作")
-                }
-            }
-        }
+    completionKeepsakePrompt?.let { keepsakePrompt ->
+        com.android.purebilibili.feature.personal.CompletionKeepsakeSheet(
+            prompt = keepsakePrompt,
+            onSave = viewModel::saveCompletionKeepsake,
+            onDismiss = viewModel::dismissCompletionKeepsake,
+        )
     }
 }
 
@@ -503,9 +442,9 @@ internal fun VideoDetailQualitySwitchFailureDialog(
                         ) {
                             AppText(
                                 if (playerDiagnosticLoggingEnabled) {
-                                    "关闭诊断日志"
+                                    stringResource(R.string.w10v_disable_diag_log)
                                 } else {
-                                    "开启诊断日志"
+                                    stringResource(R.string.w10v_enable_diag_log)
                                 }
                             )
                         }
@@ -524,7 +463,7 @@ internal fun VideoDetailQualitySwitchFailureDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             AppText(
-                                text = "仅提示一次",
+                                text = stringResource(R.string.w10v_prompt_once_only),
                                 modifier = Modifier.weight(1f),
                                 tapToCopyEnabled = false
                             )
@@ -542,18 +481,18 @@ internal fun VideoDetailQualitySwitchFailureDialog(
                     }
                 },
                 confirmButton = {
-                    AppTextButton(
+                    AppDialogAction(
                         onClick = {
                             com.android.purebilibili.core.util.LogCollector.exportAndShare(context)
                             dismissQualitySwitchFailureDialogAfterUserChoice()
                         }
                     ) {
-                        AppText("导出日志")
+                        AppText(stringResource(R.string.w10v_export_logs))
                     }
                 },
                 dismissButton = {
-                    AppTextButton(onClick = { dismissQualitySwitchFailureDialogAfterUserChoice() }) {
-                        AppText("关闭")
+                    AppDialogAction(onClick = { dismissQualitySwitchFailureDialogAfterUserChoice() }) {
+                        AppText(stringResource(R.string.w10v_close))
                     }
                 }
             )
@@ -609,7 +548,7 @@ internal fun VideoDetailDanmakuContextMenu(
                 )
             }
         } else {
-            viewModel.toast("视频已切换，请重新选择弹幕")
+            viewModel.toast(context.getString(R.string.w10v_video_switched_reselect_danmaku))
         }
     }
 
@@ -633,11 +572,12 @@ internal fun VideoDetailDanmakuContextMenu(
         canRecall = danmakuMenuState.isSelf,
         canBlockKeyword = danmakuMenuState.text.isNotBlank(),
         onBlockKeyword = {
+            val previousRules = activeDanmakuBlockRulesRaw
             val updatedRules = appendDanmakuKeywordBlockRule(
-                rawRules = activeDanmakuBlockRulesRaw,
+                rawRules = previousRules,
                 keyword = danmakuMenuState.text
             )
-            val changed = updatedRules != activeDanmakuBlockRulesRaw
+            val changed = updatedRules != previousRules
             sortPreferenceScope.launch {
                 com.android.purebilibili.core.store.SettingsManager.setDanmakuBlockRulesRaw(
                     context,
@@ -645,11 +585,30 @@ internal fun VideoDetailDanmakuContextMenu(
                     activeDanmakuScope
                 )
             }
-            viewModel.toast(
-                resolveDanmakuBlockActionFeedbackMessage(
-                    target = DanmakuBlockActionTarget.KEYWORD,
-                    changed = changed
-                )
+            val message = resolveDanmakuBlockActionFeedbackMessage(
+                target = DanmakuBlockActionTarget.KEYWORD,
+                changed = changed
+            )
+            com.android.purebilibili.core.ui.AppStatusPillBus.showOrToast(
+                context = context,
+                message = message,
+                action = if (changed) {
+                    com.android.purebilibili.core.ui.AppStatusPillAction("撤销") {
+                        sortPreferenceScope.launch {
+                            com.android.purebilibili.core.store.SettingsManager.setDanmakuBlockRulesRaw(
+                                context,
+                                previousRules,
+                                activeDanmakuScope
+                            )
+                            com.android.purebilibili.core.ui.AppStatusPillBus.showOrToast(
+                                context = context,
+                                message = "已撤销屏蔽词",
+                                replaceKey = "danmaku_block_keyword",
+                            )
+                        }
+                    }
+                } else null,
+                replaceKey = "danmaku_block_keyword",
             )
         },
         canBlockUser = danmakuMenuState.userHash.isNotBlank(),
@@ -700,38 +659,41 @@ internal fun ExternalPlaylistQueueSheet(
         ExternalPlaylistQueueSheetPresentation.INLINE_HAZE -> {
             val interactionSource = remember { MutableInteractionSource() }
             val useHazeEffect = shouldAllowRuntimeShaderBackedHazeEffect(Build.VERSION.SDK_INT)
-            AnimatedVisibility(
-                visible = visible,
-                enter = EnterTransition.None,
-                exit = ExitTransition.None,
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                Box(modifier = Modifier.fillMaxSize()) {
+            val scrimFadeSpec = AppMotionTokens.standardSpec<Float>()
+            val sheetEnterSlideSpec = AppMotionTokens.emphasizedSpec<androidx.compose.ui.unit.IntOffset>()
+            val sheetExitSlideSpec = AppMotionTokens.standardSpec<androidx.compose.ui.unit.IntOffset>()
+            Box(modifier = Modifier.fillMaxSize()) {
+                AnimatedVisibility(
+                    visible = visible,
+                    enter = if (motionEnabled) fadeIn(scrimFadeSpec) else EnterTransition.None,
+                    exit = if (motionEnabled) fadeOut(scrimFadeSpec) else ExitTransition.None,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .animateEnterExit(
-                                enter = if (motionEnabled) fadeIn(AppMotionTokens.standardSpec()) else EnterTransition.None,
-                                exit = if (motionEnabled) fadeOut(AppMotionTokens.standardSpec()) else ExitTransition.None,
-                            )
                             .background(Color.Black.copy(alpha = 0.18f))
                             .clickable(
                                 interactionSource = interactionSource,
                                 indication = null
                             ) { onDismiss() }
                     )
+                }
 
+                AnimatedVisibility(
+                    visible = visible,
+                    enter = if (motionEnabled) {
+                        slideInVertically(sheetEnterSlideSpec) { it } + fadeIn(scrimFadeSpec)
+                    } else EnterTransition.None,
+                    exit = if (motionEnabled) {
+                        slideOutVertically(sheetExitSlideSpec) { it } + fadeOut(scrimFadeSpec)
+                    } else ExitTransition.None,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth(),
+                ) {
                     AppSurface(
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .animateEnterExit(
-                                enter = if (motionEnabled) {
-                                    slideInVertically(AppMotionTokens.emphasizedSpec()) { it }
-                                } else EnterTransition.None,
-                                exit = if (motionEnabled) {
-                                    slideOutVertically(AppMotionTokens.standardSpec()) { it }
-                                } else ExitTransition.None,
-                            )
                             .fillMaxWidth()
                             .clip(sheetShape)
                             .then(
@@ -811,6 +773,7 @@ internal fun ExternalPlaylistQueueSheetContent(
     onVideoSelected: (Int, PlaylistItem) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     val selectionHaptic = rememberHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.MENUS)
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = currentIndex.coerceIn(0, playlist.lastIndex.coerceAtLeast(0)),
@@ -833,7 +796,7 @@ internal fun ExternalPlaylistQueueSheetContent(
             )
             Spacer(modifier = Modifier.weight(1f))
             AppText(
-                text = "${playlist.size}个视频",
+                text = stringResource(R.string.w10v_videos_count_compact_fmt, playlist.size),
                 color = AppContentColors.accent(),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium
@@ -842,7 +805,7 @@ internal fun ExternalPlaylistQueueSheetContent(
                 AppIconButton(onClick = onDismiss) {
                     AppIcon(
                         imageVector = rememberAppChevronDownIcon(),
-                        contentDescription = "收起${title}队列",
+                        contentDescription = stringResource(R.string.w10v_collapse_queue_fmt, title),
                     )
                 }
             }
@@ -909,7 +872,8 @@ internal fun ExternalPlaylistQueueSheetContent(
                             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
                     ) {
                         if (normalizedCoverUrl.isNotEmpty()) {
-                            AsyncImage(
+                            PageAwareAsyncImage(
+                                colorFilter = rememberContentImageDimFilter(),
                                 model = normalizedCoverUrl,
                                 contentDescription = item.title,
                                 contentScale = ContentScale.Crop,
@@ -921,7 +885,7 @@ internal fun ExternalPlaylistQueueSheetContent(
                                 contentAlignment = Alignment.Center
                             ) {
                                 AppText(
-                                    text = "无封面",
+                                    text = stringResource(R.string.w10v_no_cover),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = AppContentColors.secondaryText()
                                 )
@@ -955,7 +919,7 @@ internal fun ExternalPlaylistQueueSheetContent(
                         AppText(
                             text = listOfNotNull(
                                 item.owner.takeIf { it.isNotBlank() },
-                                item.publishedAt?.takeIf { it > 0L }?.let { FormatUtils.formatPublishTime(it) },
+                                item.publishedAt?.takeIf { it > 0L }?.let { com.android.purebilibili.core.util.LocalizedFormatUtils.formatPublishTime(lfmtContext, it) },
                             ).joinToString(" · "),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -963,9 +927,9 @@ internal fun ExternalPlaylistQueueSheetContent(
                             style = MaterialTheme.typography.bodySmall
                         )
                         val stats = listOfNotNull(
-                            item.playCount?.let { "${FormatUtils.formatStat(it)}播放" },
-                            item.commentCount?.let { "${FormatUtils.formatStat(it)}评论" },
-                            "正在播放".takeIf { selected },
+                            item.playCount?.let { stringResource(R.string.w10v_views_stat_fmt, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, it)) },
+                            item.commentCount?.let { stringResource(R.string.w10v_comments_stat_fmt, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, it)) },
+                            stringResource(R.string.w10v_playing_now).takeIf { selected },
                         ).joinToString(" · ")
                         if (stats.isNotBlank()) {
                             AppText(
@@ -980,7 +944,7 @@ internal fun ExternalPlaylistQueueSheetContent(
                     if (selected) {
                         AppIcon(
                             imageVector = rememberAppPlayIcon(),
-                            contentDescription = "当前播放",
+                            contentDescription = stringResource(R.string.w10v_current_playing_cd),
                             tint = AppContentColors.accent()
                         )
                     }
@@ -996,7 +960,7 @@ internal fun DetachedVideoCommentThreadHost(
     /** 横屏期间被隐藏过：恢复时跳过进场动画，直接显示原样。 */
     instantRestore: Boolean = false,
     successState: VideoPlaybackUiState.Success?,
-    commentState: CommentUiState,
+    commentStateHandle: State<CommentUiState>,
     commentViewModel: VideoCommentViewModel,
     forceInitialize: Boolean,
     viewModel: VideoPlaybackViewModel,
@@ -1005,7 +969,7 @@ internal fun DetachedVideoCommentThreadHost(
     onSearchKeywordClick: (String) -> Unit,
     onOpenBilibiliLink: ((String) -> Unit)?,
     screenHeightPx: Int,
-    topReservedPx: Int,
+    topReservedPx: State<Int>,
     onTimestampClick: (Long) -> Unit,
     onBackToTop: () -> Unit = {},
     onCoveredBlurProgressChange: ((Float) -> Unit)? = null,
@@ -1014,6 +978,13 @@ internal fun DetachedVideoCommentThreadHost(
     if (!visible) return
 
     val subReplyState by commentViewModel.subReplyState.collectAsStateWithLifecycle()
+    val commentSummary by remember(commentStateHandle) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            val state = commentStateHandle.value
+            state.upMid to state.replyCount
+        }
+    }
+    val (upMid, replyCount) = commentSummary
 
     VideoCommentSheetHost(
         instantRestore = instantRestore,
@@ -1026,8 +997,8 @@ internal fun DetachedVideoCommentThreadHost(
         onDismiss = { commentViewModel.closeSubReply() },
         commentViewModel = commentViewModel,
         aid = successState?.info?.aid ?: 0L,
-        upMid = commentState.upMid,
-        expectedReplyCount = commentState.replyCount,
+        upMid = upMid,
+        expectedReplyCount = replyCount,
         emoteMap = successState?.emoteMap ?: emptyMap(),
         onRootCommentClick = { viewModel.openRootCommentComposer() },
         onReplyClick = { replyItem ->
@@ -1039,8 +1010,24 @@ internal fun DetachedVideoCommentThreadHost(
         onVideoClick = onNavigateToRelatedVideo,
         onSearchKeywordClick = onSearchKeywordClick,
         onOpenBilibiliLink = onOpenBilibiliLink,
+        bpxVideoContextProvider = {
+            val info = (viewModel.uiState.value as? VideoPlaybackUiState.Success)?.info
+            if (info != null) {
+                com.android.purebilibili.core.plugin.bpx.BpxComposerVideoContext(
+                    bvid = info.bvid,
+                    aid = info.aid,
+                    cid = info.cid,
+                    title = info.title,
+                    desc = info.desc,
+                    ownerName = info.owner.name,
+                    ownerMid = info.owner.mid,
+                    durationSec = info.pages.firstOrNull { it.cid == info.cid }?.duration ?: 0L,
+                    url = if (info.bvid.isNotBlank()) "https://www.bilibili.com/video/${info.bvid}" else "",
+                )
+            } else null
+        },
         screenHeightPx = screenHeightPx,
-        topReservedPx = topReservedPx,
+        topReservedPx = topReservedPx.value,
         onTimestampClick = onTimestampClick,
         maxTimestampMs = successState?.videoDurationMs?.takeIf { it > 0L },
         onBackToTop = onBackToTop,

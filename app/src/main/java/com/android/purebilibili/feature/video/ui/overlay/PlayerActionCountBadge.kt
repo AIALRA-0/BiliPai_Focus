@@ -22,11 +22,15 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.purebilibili.core.store.FullscreenActionCount
 import com.android.purebilibili.core.store.FullscreenActionCountSettings
+import com.android.purebilibili.core.store.FullscreenTopBarItem
+import com.android.purebilibili.core.store.FullscreenTopBarSettings
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.util.FormatUtils
 
-internal val PlayerActionCountTopOverflow = 5.dp
-internal val PlayerActionCountEndOverflow = 2.dp
+internal val PlayerActionCountTopOverflow = 6.dp
+internal val PlayerActionCountStartOverflow = 4.dp
+internal val PlayerActionCountEndOverflow = 4.dp
+internal val PlayerActionCountBottomOverflow = 8.dp
 
 @Composable
 internal fun rememberVisibleFullscreenCounts(): Set<FullscreenActionCount> {
@@ -36,9 +40,18 @@ internal fun rememberVisibleFullscreenCounts(): Set<FullscreenActionCount> {
     return visible
 }
 
-internal fun formatPlayerActionCount(count: Long): String = FormatUtils.formatStat(count)
+@Composable
+internal fun rememberVisibleFullscreenTopBarItems(): Set<FullscreenTopBarItem> {
+    val context = LocalContext.current
+    val visible by remember(context) { FullscreenTopBarSettings.getVisibleItems(context) }
+        .collectAsStateWithLifecycle(initialValue = FullscreenTopBarSettings.defaultVisibleItems)
+    return visible
+}
 
-/** 播放器顶栏计数以图标右上角定位，不参与按钮测量；未知不显示，真实零值显示 0。 */
+internal fun formatPlayerActionCount(count: Long, context: android.content.Context? = null): String =
+    context?.let { com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(it, count) } ?: FormatUtils.formatStat(count)
+
+/** 播放器顶栏计数统一以按钮右上角定位，不参与按钮测量；未知不显示，真实零值显示 0。 */
 @Composable
 internal fun CountedPlayerAction(
     count: Long?,
@@ -64,19 +77,19 @@ internal fun CountedPlayerAction(
                     .matchParentSize()
                     .layout { measurable, constraints ->
                         val label = measurable.measure(Constraints(maxWidth = 44.dp.roundToPx()))
-                        val iconRight = (constraints.maxWidth + iconSize.roundToPx()) / 2
-                        val iconTop = (constraints.maxHeight - iconSize.roundToPx()) / 2
+                        val endOverflowPx = PlayerActionCountEndOverflow.roundToPx()
+                        val topOverflowPx = PlayerActionCountTopOverflow.roundToPx()
                         layout(constraints.maxWidth, constraints.maxHeight) {
-                            // 数字右缘与图标的偏移固定，按钮材质或计数位数不会改变锚点。
+                            // 统一锚定按钮右上角，按钮材质或计数位数变化不改变按钮本体尺寸。
                             label.placeRelative(
-                                x = iconRight + 8.dp.roundToPx() - label.width,
-                                y = iconTop - label.height / 2,
+                                x = (constraints.maxWidth + endOverflowPx - label.width).coerceAtLeast(0),
+                                y = -topOverflowPx + 1.dp.roundToPx(),
                             )
                         }
                     },
             ) {
                 AppText(
-                    text = formatPlayerActionCount(count),
+                    text = formatPlayerActionCount(count, androidx.compose.ui.platform.LocalContext.current),
                     color = Color.White,
                     fontSize = 10.sp,
                     lineHeight = 12.sp,

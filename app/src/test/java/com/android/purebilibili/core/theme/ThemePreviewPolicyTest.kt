@@ -179,10 +179,14 @@ class ThemePreviewPolicyTest {
     @Test
     fun savingSeedSynchronizesAdvancedControlColorButEditingRolesPreservesIt() {
         for (dark in listOf(false, true)) {
+            val base = createBiliPaiStyleColorScheme(
+                seed, dark, false, PaletteStyle.TonalSpot, ColorSpec.SpecVersion.SPEC_2025,
+            )
+            val syncedOverrides = syncThemeRoleControlAccent(overrides, formatMd3CustomColorHex(seed))
             val configuration = ThemePreviewConfiguration(roleOverrides = overrides, syncControlAccentToSeed = true)
             val preview = resolveThemePreviewPalette(seed, dark, PaletteStyle.TonalSpot,
                 ColorSpec.SpecVersion.SPEC_2025, Contrast.Default, SeedPaletteStyle.Standard, configuration)
-            assertEquals(seed, preview.material.primary)
+            assertEquals(applyThemeRoleOverrides(base, syncedOverrides, dark).primary, preview.material.primary)
             val swatch = resolveThemePresetPaletteSwatch(seed, dark, configuration = configuration)
             assertEquals(preview.material.primary, swatch.primary)
             assertEquals(preview.material.tertiary, swatch.tertiary)
@@ -190,7 +194,65 @@ class ThemePreviewPolicyTest {
             val rolePreview = resolveThemePreviewPalette(seed, dark, PaletteStyle.TonalSpot,
                 ColorSpec.SpecVersion.SPEC_2025, Contrast.Default, SeedPaletteStyle.Standard,
                 configuration.copy(syncControlAccentToSeed = false))
-            assertEquals(parseMd3CustomColorHex("#8800AA"), rolePreview.material.primary)
+            assertEquals(applyThemeRoleOverrides(base, overrides, dark).primary, rolePreview.material.primary)
+            assertNotEquals(preview.material.primary, rolePreview.material.primary)
+        }
+    }
+
+    @Test
+    fun standardCustomSeedStaysExactAcrossPaletteStylesWhileSeedPalettesGenerateDistinctRoles() {
+        val blue = Color(0xFF007AFF)
+        for (uiStyle in AppUiStyle.entries) {
+            for (dark in listOf(false, true)) {
+                val config = ThemePreviewConfiguration(
+                    uiStyle = uiStyle,
+                    source = Md3ColorSource.CUSTOM,
+                    liquidGlassEnabled = true,
+                )
+                val defaultPreview = resolveThemePreviewPalette(
+                    seed = blue,
+                    darkTheme = dark,
+                    style = PaletteStyle.TonalSpot,
+                    spec = ColorSpec.SpecVersion.SPEC_2025,
+                    contrast = Contrast.Default,
+                    seedStyle = SeedPaletteStyle.Standard,
+                    configuration = config,
+                )
+                val cmfPreview = resolveThemePreviewPalette(
+                    seed = blue,
+                    darkTheme = dark,
+                    style = PaletteStyle.Cmf(),
+                    spec = ColorSpec.SpecVersion.SPEC_2026,
+                    contrast = Contrast.High,
+                    seedStyle = SeedPaletteStyle.Standard,
+                    configuration = config,
+                )
+                val monochromePreview = resolveThemePreviewPalette(
+                    seed = blue,
+                    darkTheme = dark,
+                    style = PaletteStyle.TonalSpot,
+                    spec = ColorSpec.SpecVersion.SPEC_2025,
+                    contrast = Contrast.Default,
+                    seedStyle = SeedPaletteStyle.Monochrome,
+                    configuration = config,
+                )
+                val expressivePreview = resolveThemePreviewPalette(
+                    seed = blue,
+                    darkTheme = dark,
+                    style = PaletteStyle.TonalSpot,
+                    spec = ColorSpec.SpecVersion.SPEC_2025,
+                    contrast = Contrast.Default,
+                    seedStyle = SeedPaletteStyle.Expressive,
+                    configuration = config,
+                )
+                assertEquals(blue, defaultPreview.material.primary)
+                assertEquals(blue, defaultPreview.liquidAccent)
+                assertEquals(blue, cmfPreview.material.primary)
+                assertEquals(blue, cmfPreview.liquidAccent)
+                assertNotEquals(blue, monochromePreview.material.primary)
+                assertNotEquals(blue, expressivePreview.material.primary)
+                assertNotEquals(monochromePreview.material.primary, expressivePreview.material.primary)
+            }
         }
     }
 }

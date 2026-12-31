@@ -8,6 +8,7 @@ import com.android.purebilibili.core.ui.AppContentColors
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,7 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.ButtonDefaults
@@ -48,6 +49,8 @@ import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.AppTextButton
 import com.android.purebilibili.core.ui.motion.continuityTween
 import com.android.purebilibili.core.ui.AppSpacingTokens
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 @Composable
 fun EyeProtectionOverlay(
@@ -181,7 +184,7 @@ private fun RestReminderDialog(
                     .verticalScroll(rememberScrollState())
             ) {
                 AppText(
-                    text = "已使用 BiliPai 约 ${reminder.usageMinutes} 分钟",
+                    text = stringResource(R.string.w15_eye_used_fmt, reminder.usageMinutes),
                     style = MaterialTheme.typography.bodyMedium,
                     color = AppSurfaceTokens.onSurfaceVariantSummary(),
                     textAlign = TextAlign.Center
@@ -203,54 +206,46 @@ private fun RestReminderDialog(
             }
         },
         confirmButton = {
-            AppButton(
-                onClick = onRest,
-                colors = ButtonDefaults.buttonColors(containerColor = accent),
-                shape = AppShapes.container(ContainerLevel.Card),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                AppText("我已休息", fontWeight = FontWeight.Medium)
+            com.android.purebilibili.core.ui.AppDialogAction(onClick = onRest) {
+                AppText(stringResource(R.string.w15_eye_rested), fontWeight = FontWeight.Medium)
             }
         },
         dismissButton = {
             if (layoutPolicy.useCompactSecondaryActions) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AppTextButton(
+                    com.android.purebilibili.core.ui.AppDialogAction(
                         onClick = onSnooze,
                         modifier = Modifier.weight(1f)
                     ) {
-                        AppText("${snoozeMinutes} 分钟后再说")
+                        AppText(stringResource(R.string.w15_eye_snooze_fmt, snoozeMinutes))
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
-                    AppTextButton(
+                    com.android.purebilibili.core.ui.AppDialogAction(
                         onClick = onDismiss,
                         modifier = Modifier.weight(1f)
                     ) {
-                        AppText(
-                            "先继续看",
-                            color = AppSurfaceTokens.onSurfaceVariantActions()
-                        )
+                        AppText(stringResource(R.string.w15_eye_keep_watching))
                     }
                 }
             } else {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    AppTextButton(
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    com.android.purebilibili.core.ui.AppDialogAction(
                         onClick = onSnooze,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        AppText("${snoozeMinutes} 分钟后再说")
+                        AppText(stringResource(R.string.w15_eye_snooze_fmt, snoozeMinutes))
                     }
-                    AppTextButton(
+                    com.android.purebilibili.core.ui.AppDialogAction(
                         onClick = onDismiss,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        AppText(
-                            "先继续看",
-                            color = AppSurfaceTokens.onSurfaceVariantActions()
-                        )
+                        AppText(stringResource(R.string.w15_eye_keep_watching))
                     }
                 }
             }

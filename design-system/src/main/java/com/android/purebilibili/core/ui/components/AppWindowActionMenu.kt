@@ -1,35 +1,57 @@
 package com.android.purebilibili.core.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.android.purebilibili.core.theme.AppUiStyle
+import com.android.purebilibili.core.theme.LocalAppUiStyle
+import com.android.purebilibili.core.ui.AppSemanticIconFamily
 import com.android.purebilibili.core.ui.LocalAppThemeConfig
+import com.android.purebilibili.core.ui.LocalComponentMotionEnabled
+import com.android.purebilibili.core.ui.LocalSystemReduceMotion
+import com.android.purebilibili.core.ui.currentAppSemanticIconFamily
+import com.android.purebilibili.core.ui.rememberPlatformIcon
+import com.android.purebilibili.core.ui.rememberAppBackIcon
+import com.android.purebilibili.core.ui.rememberAppChevronForwardIcon
+import com.android.purebilibili.core.ui.motion.AppMotionTokens
 import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.window.WindowCascadingListPopup
 import top.yukonga.miuix.kmp.basic.DropdownEntry
-import com.android.purebilibili.core.theme.LocalAppUiStyle
-import com.android.purebilibili.core.theme.AppUiStyle
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.runtime.key
 import top.yukonga.miuix.kmp.window.WindowListPopup
 
 /**
  * An action exposed from a page-level overflow menu.
  *
  * [children] open a secondary level inside the same window popup (for example a sort order).
+ * Set [waitForGlassDismissal] to false to dispatch an action as soon as it is selected.
  */
 @Immutable
 data class AppWindowAction(
@@ -41,23 +63,22 @@ data class AppWindowAction(
     val enabled: Boolean = true,
     val selected: Boolean = false,
     val children: List<AppWindowAction> = emptyList(),
+    val waitForGlassDismissal: Boolean = true,
+    val iconContent: (@Composable (Modifier) -> Unit)? = null,
 )
 
-/** 玻璃菜单将分级选项放入同一个面板，避免切换子级时重新测量材质外壳。 */
-internal fun flattenGlassWindowActionGroups(groups: List<List<AppWindowAction>>): List<List<AppWindowAction>> {
-    fun appendAction(target: MutableList<AppWindowAction>, action: AppWindowAction) {
-        if (action.children.isEmpty()) {
-            target += action
-        } else {
-            target += AppWindowAction(label = action.label, icon = action.icon, iconTint = action.iconTint, enabled = false)
-            action.children.forEach { child ->
-                appendAction(target, if (action.enabled) child else child.copy(enabled = false))
-            }
-        }
+/** 解析当前层级的分组列表；进入子级时返回该子级列表并继承父级禁用状态。 */
+internal fun resolveCascadingWindowActionGroups(
+    groups: List<List<AppWindowAction>>,
+    parentActions: List<AppWindowAction>,
+): List<List<AppWindowAction>> {
+    val activeParent = parentActions.lastOrNull() ?: return groups.filter { it.isNotEmpty() }
+    val children = if (activeParent.enabled) {
+        activeParent.children
+    } else {
+        activeParent.children.map { it.copy(enabled = false) }
     }
-    return groups.mapNotNull { group ->
-        buildList { group.forEach { appendAction(this, it) } }.takeIf { it.isNotEmpty() }
-    }
+    return listOf(children).filter { it.isNotEmpty() }
 }
 
 /**
@@ -81,7 +102,11 @@ fun AppWindowActionMenu(
     sourceCapturedByParent: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    if (compact) {
+    // 原生窗口菜单统一使用菜单条目与级联布局；紧凑列表仅用于其他材质。
+    val glassMenuAvailable = appGlassMenuAvailable()
+    val nativeMenu = LocalAppUiStyle.current == AppUiStyle.MIUIX &&
+        LocalAppThemeConfig.current.nativeMiuixPopupsEnabled && !glassMenuAvailable
+    if (compact && !nativeMenu) {
         AppCompactWindowActionMenu(
             groups = groups,
             modifier = modifier,
@@ -95,14 +120,66 @@ fun AppWindowActionMenu(
         )
         return
     }
+    AppStandardWindowActionMenu(
+        groups = { groups },
+        hasActions = groups.any { it.isNotEmpty() },
+        nativeMenu = nativeMenu,
+        glassMenuAvailable = glassMenuAvailable,
+        modifier = modifier,
+        enabled = enabled,
+        onExpandedChange = onExpandedChange,
+        anchorModifier = anchorModifier,
+        onActionSource = onActionSource,
+        source = source,
+        sourceCapturedByParent = sourceCapturedByParent,
+        content = content,
+    )
+}
 
-    val glassSource = source ?: rememberAppGlassMenuSource()
+/** 在菜单展开时准备操作。按钮可用性由调用方提供，避免为判断空列表而提前读取。 */
+@Composable
+fun AppWindowActionMenu(
+    actionGroups: @Composable () -> List<List<AppWindowAction>>,
+    modifier: Modifier = Modifier,
+    hasActions: Boolean = true,
+    content: @Composable () -> Unit,
+) {
     val glassMenuAvailable = appGlassMenuAvailable()
-    if (glassMenuAvailable || LocalAppUiStyle.current != AppUiStyle.MIUIX || !LocalAppThemeConfig.current.nativeMiuixPopupsEnabled) {
+    AppStandardWindowActionMenu(
+        groups = actionGroups,
+        hasActions = hasActions,
+        nativeMenu = LocalAppUiStyle.current == AppUiStyle.MIUIX &&
+            LocalAppThemeConfig.current.nativeMiuixPopupsEnabled && !glassMenuAvailable,
+        glassMenuAvailable = glassMenuAvailable,
+        modifier = modifier,
+        enabled = hasActions,
+        content = content,
+    )
+}
+
+@Composable
+private fun AppStandardWindowActionMenu(
+    groups: @Composable () -> List<List<AppWindowAction>>,
+    hasActions: Boolean,
+    nativeMenu: Boolean,
+    glassMenuAvailable: Boolean,
+    modifier: Modifier,
+    enabled: Boolean,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
+    anchorModifier: Modifier = Modifier,
+    onActionSource: ((AppGlassMenuSource) -> Unit)? = null,
+    source: AppGlassMenuSource? = null,
+    sourceCapturedByParent: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    if (!nativeMenu) {
+        val glassSource = source ?: rememberAppGlassMenuSource()
         var expanded by remember { mutableStateOf(false) }
         var parentActions by remember { mutableStateOf(emptyList<AppWindowAction>()) }
-        val visibleGroups = if (glassMenuAvailable) flattenGlassWindowActionGroups(groups)
-            else parentActions.lastOrNull()?.let { listOf(it.children) } ?: groups.filter { it.isNotEmpty() }
+        val menuScrollState = rememberScrollState()
+        LaunchedEffect(parentActions) {
+            if (expanded) menuScrollState.scrollTo(0)
+        }
         Box(modifier = modifier) {
             AppIconButton(
                 modifier = anchorModifier.appGlassMenuSource(glassSource, enabled = enabled, captureSurface = !sourceCapturedByParent, onOpen = {
@@ -120,63 +197,42 @@ fun AppWindowActionMenu(
             AppDropdownMenu(
                 glassSource = glassSource,
                 expanded = expanded,
+                scrollState = menuScrollState,
+                canNavigateBack = { parentActions.isNotEmpty() },
+                onNavigateBack = {
+                    if (parentActions.isNotEmpty()) parentActions = parentActions.dropLast(1)
+                },
                 onDismissRequest = {
                     parentActions = emptyList()
                     expanded = false
                     onExpandedChange?.invoke(false)
                 },
             ) {
-                if (parentActions.isNotEmpty()) {
-                    AppDropdownMenuItem(
-                        text = { AppText("返回") },
-                        dismissOnClick = false,
-                        onClick = { parentActions = parentActions.dropLast(1) },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    )
-                }
-                visibleGroups.forEachIndexed { groupIndex, actions ->
-                    if (groupIndex > 0) {
-                        AppHorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp))
-                    }
-                    actions.forEach { action ->
-                        AppDropdownMenuItem(
-                            text = { AppText(action.label) },
-                            leadingIcon = action.icon?.let { icon ->
-                                {
-                                    if (action.iconTint == null) {
-                                        AppIcon(icon, contentDescription = null)
-                                    } else {
-                                        AppIcon(icon, contentDescription = null, tint = action.iconTint)
-                                    }
-                                }
-                            },
-                            trailingIcon = when {
-                                action.children.isNotEmpty() -> { { AppText("›") } }
-                                action.selected -> { { AppText("✓") } }
-                                else -> null
-                            },
-                            enabled = action.enabled,
-                            selected = action.selected,
-                            dismissOnClick = action.children.isEmpty(),
-                            onClick = {
-                                if (action.children.isNotEmpty()) {
-                                    parentActions = parentActions + action
-                                } else {
-                                    expanded = false
-                                    onExpandedChange?.invoke(false)
-                                    if (glassSource.isAvailable) onActionSource?.invoke(glassSource)
-                                    action.onClick?.invoke()
-                                }
-                            },
-                        )
-                    }
-                }
+                val allGroups = groups()
+                AppCascadingActionMenuBody(
+                    groups = allGroups,
+                    parentActions = parentActions,
+                    compact = false,
+                    scrollable = false,
+                    glassMenuAvailable = glassMenuAvailable,
+                    onPopLevel = {
+                        if (parentActions.isNotEmpty()) parentActions = parentActions.dropLast(1)
+                    },
+                    onPushLevel = { action -> parentActions = parentActions + action },
+                    onLeafAction = { action ->
+                        expanded = false
+                        onExpandedChange?.invoke(false)
+                        if (glassSource.isAvailable) onActionSource?.invoke(glassSource)
+                        action.onClick?.invoke()
+                    },
+                )
             }
         }
         return
     }
 
     var expanded by remember { mutableStateOf(false) }
+    var popupMounted by remember { mutableStateOf(false) }
     fun dismiss() {
         if (expanded) {
             expanded = false
@@ -186,24 +242,37 @@ fun AppWindowActionMenu(
     Box(modifier = modifier) {
         AppIconButton(
             modifier = anchorModifier,
-            enabled = enabled && groups.any { it.isNotEmpty() },
-            onClick = { expanded = true; onExpandedChange?.invoke(true) },
-        ) { content() }
-        WindowCascadingListPopup(
-            show = expanded,
-            entries = groups.filter { it.isNotEmpty() }.map { actions ->
-                DropdownEntry(items = actions.map { action ->
-                    action.toDropdownItem { selected ->
-                        if (expanded) {
-                            dismiss()
-                            selected.onClick?.invoke()
-                        }
-                    }
-                })
+            enabled = enabled && hasActions,
+            onClick = {
+                popupMounted = true
+                expanded = true
+                onExpandedChange?.invoke(true)
             },
-            alignment = PopupPositionProvider.Align.End,
-            onDismissRequest = ::dismiss,
-        )
+        ) { content() }
+        if (popupMounted) {
+            val selectNativeAction = appValueChangeWithFeedback<AppWindowAction>(
+                scene = com.android.purebilibili.core.ui.AppHapticScene.MENUS,
+                onValueChange = { action ->
+                    if (expanded) {
+                        dismiss()
+                        action.onClick?.invoke()
+                    }
+                },
+            )
+            val actionGroups = groups()
+            val entries = remember(actionGroups, selectNativeAction) {
+                actionGroups.filter { it.isNotEmpty() }.map { actions ->
+                    DropdownEntry(items = actions.map { it.toDropdownItem(selectNativeAction) })
+                }
+            }
+            WindowCascadingListPopup(
+                show = expanded,
+                entries = entries,
+                alignment = PopupPositionProvider.Align.End,
+                onDismissRequest = ::dismiss,
+                onDismissFinished = { if (!expanded) popupMounted = false },
+            )
+        }
     }
 }
 
@@ -223,8 +292,10 @@ private fun AppCompactWindowActionMenu(
     val glassMenuAvailable = appGlassMenuAvailable()
     var expanded by remember { mutableStateOf(false) }
     var parentActions by remember { mutableStateOf(emptyList<AppWindowAction>()) }
-    val visibleGroups = if (glassMenuAvailable) flattenGlassWindowActionGroups(groups)
-        else parentActions.lastOrNull()?.let { listOf(it.children) } ?: groups.filter { it.isNotEmpty() }
+    val menuScrollState = rememberScrollState()
+    LaunchedEffect(parentActions) {
+        if (expanded) menuScrollState.scrollTo(0)
+    }
     fun dismiss() {
         if (expanded) {
             expanded = false
@@ -233,64 +304,26 @@ private fun AppCompactWindowActionMenu(
         }
     }
     val menuContent: @Composable (Boolean) -> Unit = { scrollable ->
-        key(parentActions) {
-            AppCompactMenuColumn(scrollable = scrollable) {
-                if (parentActions.isNotEmpty()) {
-                    AppCompactMenuItem(
-                        text = "返回",
-                        dismissOnClick = false,
-                        onClick = { parentActions = parentActions.dropLast(1) },
-                        leadingIcon = {
-                            AppIcon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
-                        },
-                    )
+        AppCascadingActionMenuBody(
+            groups = groups,
+            parentActions = parentActions,
+            compact = true,
+            scrollable = scrollable,
+            glassMenuAvailable = glassMenuAvailable,
+            onPopLevel = {
+                if (parentActions.isNotEmpty()) parentActions = parentActions.dropLast(1)
+            },
+            onPushLevel = { action ->
+                if (expanded && action.enabled) parentActions = parentActions + action
+            },
+            onLeafAction = { action ->
+                if (expanded && action.enabled) {
+                    dismiss()
+                    if (glassSource.isAvailable) onActionSource?.invoke(glassSource)
+                    action.onClick?.invoke()
                 }
-                visibleGroups.forEachIndexed { groupIndex, actions ->
-                    if (groupIndex > 0) {
-                        AppHorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                        )
-                    }
-                    actions.forEach { action ->
-                        AppCompactMenuItem(
-                            text = action.label,
-                            summary = action.summary,
-                            selected = action.selected,
-                            dismissOnClick = action.children.isEmpty(),
-                            enabled = action.enabled,
-                            leadingIcon = action.icon?.let { icon ->
-                                {
-                                    if (action.iconTint == null || !action.enabled) {
-                                        AppIcon(icon, contentDescription = null)
-                                    } else {
-                                        AppIcon(icon, contentDescription = null, tint = action.iconTint)
-                                    }
-                                }
-                            },
-                            trailingIcon = if (action.children.isNotEmpty()) {
-                                {
-                                    AppIcon(
-                                        Icons.AutoMirrored.Filled.ArrowForward,
-                                        contentDescription = null,
-                                    )
-                                }
-                            } else null,
-                            onClick = {
-                                if (expanded && action.enabled) {
-                                    if (action.children.isNotEmpty()) {
-                                        parentActions = parentActions + action
-                                    } else {
-                                        dismiss()
-                                        if (glassSource.isAvailable) onActionSource?.invoke(glassSource)
-                                        action.onClick?.invoke()
-                                    }
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-        }
+            },
+        )
     }
     Box(modifier = modifier) {
         AppIconButton(
@@ -307,7 +340,7 @@ private fun AppCompactWindowActionMenu(
             },
         ) { content() }
         if (LocalAppUiStyle.current == AppUiStyle.MIUIX &&
-            LocalAppThemeConfig.current.nativeMiuixPopupsEnabled && !appGlassMenuAvailable()
+            LocalAppThemeConfig.current.nativeMiuixPopupsEnabled && !glassMenuAvailable
         ) {
             WindowListPopup(
                 show = expanded,
@@ -319,10 +352,167 @@ private fun AppCompactWindowActionMenu(
             AppDropdownMenu(
                 glassSource = glassSource,
                 expanded = expanded,
+                scrollState = menuScrollState,
+                canNavigateBack = { parentActions.isNotEmpty() },
+                onNavigateBack = {
+                    if (parentActions.isNotEmpty()) parentActions = parentActions.dropLast(1)
+                },
                 onDismissRequest = ::dismiss,
             ) { menuContent(false) }
         }
     }
+}
+
+@Composable
+private fun AppCascadingActionMenuBody(
+    groups: List<List<AppWindowAction>>,
+    parentActions: List<AppWindowAction>,
+    compact: Boolean,
+    scrollable: Boolean,
+    glassMenuAvailable: Boolean,
+    onPopLevel: () -> Unit,
+    onPushLevel: (AppWindowAction) -> Unit,
+    onLeafAction: (AppWindowAction) -> Unit,
+) {
+    val levelContent: @Composable (List<AppWindowAction>) -> Unit = { levelStack ->
+        val visibleGroups = resolveCascadingWindowActionGroups(groups, levelStack)
+        if (compact) {
+            AppCompactMenuColumn(scrollable = scrollable) {
+                if (levelStack.isNotEmpty()) {
+                    AppCompactMenuItem(
+                        text = androidx.compose.ui.res.stringResource(com.android.purebilibili.designsystem.R.string.ds_action_back),
+                        dismissOnClick = false,
+                        onClick = onPopLevel,
+                        leadingIcon = {
+                            AppIcon(rememberAppBackIcon(), contentDescription = null)
+                        },
+                    )
+                }
+                visibleGroups.forEachIndexed { groupIndex, actions ->
+                    if (groupIndex > 0) {
+                        AppHorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        )
+                    }
+                    actions.forEach { action ->
+                        AppCompactMenuItem(
+                            text = action.label,
+                            summary = action.summary,
+                            selected = action.selected,
+                            dismissOnClick = action.children.isEmpty() && action.waitForGlassDismissal,
+                            enabled = action.enabled,
+                            leadingIcon = action.iconContent?.let { content -> { content(Modifier) } } ?: action.icon?.let { icon ->
+                                {
+                                    if (action.iconTint == null || !action.enabled) {
+                                        AppIcon(rememberPlatformIcon(icon), contentDescription = null)
+                                    } else {
+                                        AppIcon(
+                                            rememberPlatformIcon(icon),
+                                            contentDescription = null,
+                                            tint = action.iconTint,
+                                        )
+                                    }
+                                }
+                            },
+                            trailingIcon = if (action.children.isNotEmpty()) {
+                                {
+                                    AppIcon(
+                                        if (currentAppSemanticIconFamily() == AppSemanticIconFamily.MIUIX) {
+                                            rememberAppChevronForwardIcon()
+                                        } else {
+                                            Icons.AutoMirrored.Filled.ArrowForward
+                                        },
+                                        contentDescription = null,
+                                    )
+                                }
+                            } else null,
+                            onClick = {
+                                if (action.enabled) {
+                                    if (action.children.isNotEmpty()) onPushLevel(action) else onLeafAction(action)
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        } else {
+            Column {
+                if (levelStack.isNotEmpty()) {
+                    AppDropdownMenuItem(
+                        text = { AppText(androidx.compose.ui.res.stringResource(com.android.purebilibili.designsystem.R.string.ds_action_back)) },
+                        leadingIcon = {
+                            AppIcon(rememberAppBackIcon(), contentDescription = null)
+                        },
+                        dismissOnClick = false,
+                        onClick = onPopLevel,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    )
+                }
+                visibleGroups.forEachIndexed { groupIndex, actions ->
+                    if (groupIndex > 0) {
+                        AppHorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp))
+                    }
+                    actions.forEach { action ->
+                        AppDropdownMenuItem(
+                            text = { AppText(action.label) },
+                            leadingIcon = action.iconContent?.let { content -> { content(Modifier) } } ?: action.icon?.let { icon ->
+                                {
+                                    if (action.iconTint == null) {
+                                        AppIcon(rememberPlatformIcon(icon), contentDescription = null)
+                                    } else {
+                                        AppIcon(
+                                            rememberPlatformIcon(icon),
+                                            contentDescription = null,
+                                            tint = action.iconTint,
+                                        )
+                                    }
+                                }
+                            },
+                            trailingIcon = when {
+                                action.children.isNotEmpty() -> { { AppText("›") } }
+                                action.selected -> { { AppText("✓") } }
+                                else -> null
+                            },
+                            enabled = action.enabled,
+                            selected = action.selected,
+                            dismissOnClick = action.children.isEmpty() && action.waitForGlassDismissal,
+                            onClick = {
+                                if (action.children.isNotEmpty()) onPushLevel(action) else onLeafAction(action)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+    if (glassMenuAvailable) {
+        // 玻璃宿主按目标层级的尺寸变形。切换时卸载旧层级及其命中项，避免两层内容同时绘制。
+        key(parentActions) { levelContent(parentActions) }
+        return
+    }
+
+    val reduceMotion = LocalSystemReduceMotion.current || !LocalComponentMotionEnabled.current
+    val cascadingSizeSpec = AppMotionTokens.standardSpec<IntSize>()
+    AnimatedContent(
+        targetState = parentActions,
+        transitionSpec = {
+            val sizeTransform = if (reduceMotion) {
+                SizeTransform(clip = false) { _, _ -> snap() }
+            } else {
+                SizeTransform(clip = false) { _, _ -> cascadingSizeSpec }
+            }
+            if (reduceMotion) {
+                EnterTransition.None togetherWith ExitTransition.None using sizeTransform
+            } else if (targetState.size >= initialState.size) {
+                (slideInHorizontally { it / 3 } + fadeIn()) togetherWith
+                    (slideOutHorizontally { -it / 4 } + fadeOut()) using sizeTransform
+            } else {
+                (slideInHorizontally { -it / 3 } + fadeIn()) togetherWith
+                    (slideOutHorizontally { it / 4 } + fadeOut()) using sizeTransform
+            }
+        },
+        label = "AppWindowActionCascadingMenu",
+    ) { levelStack -> levelContent(levelStack) }
 }
 
 private fun AppWindowAction.toDropdownItem(onSelected: (AppWindowAction) -> Unit): DropdownItem = DropdownItem(
@@ -330,7 +520,7 @@ private fun AppWindowAction.toDropdownItem(onSelected: (AppWindowAction) -> Unit
     enabled = enabled,
     selected = selected,
     onClick = { onSelected(this) },
-    icon = icon?.let { imageVector ->
+    icon = iconContent ?: icon?.let { imageVector ->
         { modifier ->
             if (iconTint == null) {
                 AppIcon(

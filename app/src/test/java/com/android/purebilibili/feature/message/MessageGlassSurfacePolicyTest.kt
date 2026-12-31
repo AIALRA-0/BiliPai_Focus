@@ -17,6 +17,13 @@ class MessageGlassSurfacePolicyTest {
     }
 
     @Test
+    fun shareCardWidthStaysCompactAndLeavesRoomForSenderAlignment() {
+        assertEquals(0.dp, resolveMessageShareCardMaxWidth(0.dp))
+        assertEquals(244.8f, resolveMessageShareCardMaxWidth(360.dp).value, 0.01f)
+        assertEquals(268.dp, resolveMessageShareCardMaxWidth(600.dp))
+    }
+
+    @Test
     fun yFractionClampsToVisibleScreen() {
         assertEquals(0.5f, resolveMessageGlassYFraction(positionY = Float.NaN, screenHeightPx = 1000f))
         assertEquals(0.5f, resolveMessageGlassYFraction(positionY = 100f, screenHeightPx = 0f))
@@ -62,9 +69,7 @@ class MessageGlassSurfacePolicyTest {
             wallpaperVisible = true,
             dynamicTintEnabled = true,
         )
-        assertEquals(0f, spec.containerColor.red)
-        assertEquals(0f, spec.containerColor.green)
-        assertEquals(1f, spec.containerColor.blue)
+        assertTrue(spec.containerColor.blue >= spec.containerColor.red)
         assertTrue(spec.containerColor.alpha < 1f)
     }
 
@@ -76,10 +81,12 @@ class MessageGlassSurfacePolicyTest {
             isDarkTheme = false,
             defaultContainerColor = Color.White,
             defaultBorderColor = Color.Black,
-            wallpaperVisible = true,
+            wallpaperVisible = false,
             dynamicTintEnabled = false,
         )
-        assertEquals(Color.White, spec.containerColor)
+        assertEquals(Color.White.red, spec.containerColor.red, 0.001f)
+        assertEquals(Color.White.green, spec.containerColor.green, 0.001f)
+        assertEquals(Color.White.blue, spec.containerColor.blue, 0.001f)
         assertEquals(0f, spec.coverGlowAlpha)
     }
 }

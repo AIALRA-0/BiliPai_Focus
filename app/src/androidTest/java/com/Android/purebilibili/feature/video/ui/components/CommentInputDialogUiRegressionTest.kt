@@ -1,17 +1,31 @@
 package com.android.purebilibili.feature.video.ui.components
 
+import android.widget.EditText
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.matcher.RootMatchers.isDialog
+import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
+import com.android.purebilibili.core.ui.AppThemeConfig
+import com.android.purebilibili.core.ui.LocalAppThemeConfig
+import com.android.purebilibili.data.model.response.MentionSearchUser
+import com.android.purebilibili.feature.video.viewmodel.CommentMention
 import com.android.purebilibili.data.model.response.EmoteItem
 import com.android.purebilibili.data.model.response.EmotePackage
 import com.android.purebilibili.feature.video.viewmodel.CommentComposerDraft
 import com.android.purebilibili.feature.video.viewmodel.CommentComposerDraftState
 import kotlin.math.abs
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -21,6 +35,99 @@ import org.junit.runner.RunWith
 class CommentInputDialogUiRegressionTest {
     @get:Rule
     val composeRule = createComposeRule()
+
+    @Test
+    fun openingComposer_showsKeyboardWithoutTappingEditor() {
+        val visible = mutableStateOf(false)
+        composeRule.setContent {
+            MaterialTheme {
+                androidx.compose.material3.Button(onClick = { visible.value = true }) {
+                    androidx.compose.material3.Text("写评论")
+                }
+                CommentInputDialog(
+                    visible = visible.value,
+                    draftKey = "auto-keyboard",
+                    onDismiss = { visible.value = false },
+                    onSend = { _, _, _ -> },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("写评论").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            var keyboardVisible = false
+            onView(isAssignableFrom(EditText::class.java)).inRoot(isDialog()).check { view, error ->
+                if (error != null) throw error
+                keyboardVisible = view.hasFocus() &&
+                    ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+            }
+            keyboardVisible
+        }
+        composeRule.onNodeWithTag("comment_composer_input").assertIsFocused()
+    }
+
+    @Test
+    fun sendUsesLatestTextAndCurrentTargetAfterSwitchingToReply() {
+        val target = mutableStateOf("root")
+        val sent = mutableListOf<Triple<String, String, Boolean>>()
+        val publish = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+            .targetContext.getString(com.android.purebilibili.R.string.w10v_publish)
+        composeRule.setContent {
+            val key = target.value
+            MaterialTheme {
+                CommentInputDialog(
+                    visible = true,
+                    draftKey = key,
+                    replyToName = if (key == "root") null else "甲",
+                    initialSyncToDynamic = true,
+                    showSyncToDynamic = key == "root",
+                    onDismiss = {},
+                    onSend = { text, _, sync -> sent.add(Triple(key, text, sync)) },
+                )
+            }
+        }
+        val editor = composeRule.onNodeWithTag("comment_composer_input")
+        composeRule.onNodeWithText(publish).assertIsNotEnabled()
+        editor.performTextReplacement("初稿")
+        editor.performTextReplacement("  评论正文  ")
+        composeRule.onNodeWithText(publish).performTouchInput { click() }
+        composeRule.runOnIdle {
+            assertEquals(Triple("root", "评论正文", true), sent.single())
+            target.value = "reply"
+        }
+        editor.assertTextEquals("")
+        editor.performTextReplacement("回复正文")
+        composeRule.onNodeWithText(publish).performTouchInput { click() }
+        composeRule.runOnIdle {
+            assertEquals(2, sent.size)
+            assertEquals(Triple("reply", "回复正文", false), sent.last())
+        }
+    }
+
+    @Test
+    fun selectingUser_keepsUidUntilMentionIsEdited() {
+        var mentions = emptyList<CommentMention>()
+        composeRule.setContent {
+            MaterialTheme {
+                CommentInputDialog(
+                    visible = true,
+                    draftKey = "mention",
+                    onDismiss = {},
+                    onSend = { _, _, _ -> },
+                    mentionUsers = listOf(MentionSearchUser(uid = 42L, name = "小明")),
+                    onDraftChange = { _, _, _, selected -> mentions = selected },
+                )
+            }
+        }
+        val input = composeRule.onNodeWithTag("comment_composer_input")
+        input.performTextReplacement("@小")
+        composeRule.onNodeWithText("小明").performClick()
+        composeRule.onNodeWithText("插入 @（1）").performClick()
+        input.assertTextEquals("@小明 ")
+        composeRule.runOnIdle { assertEquals(listOf(CommentMention(0, "小明", 42L)), mentions) }
+        input.performTextReplacement("@小明同学 ")
+        composeRule.runOnIdle { assertTrue(mentions.isEmpty()) }
+    }
 
     @Test
     fun replySessions_restoreTheirOwnDraftAndClearOnlyThePublishedReply() {
@@ -35,11 +142,12 @@ class CommentInputDialogUiRegressionTest {
                     visible = true,
                     draftKey = "$replyRpid:${session.sessionId}",
                     initialText = draft.text,
+                    initialMentions = draft.mentions,
                     initialImageUris = draft.imageUris,
                     initialSyncToDynamic = draft.syncToDynamic,
-                    onDraftChange = { text, images, sync ->
+                    onDraftChange = { text, images, sync, mentions ->
                         drafts.value = drafts.value.update(
-                            session.sessionId, replyRpid, CommentComposerDraft(text, images, sync)
+                            session.sessionId, replyRpid, CommentComposerDraft(text, images, sync, mentions)
                         )
                     },
                     onDismiss = {},
@@ -188,6 +296,51 @@ class CommentInputDialogUiRegressionTest {
         composeRule.onNodeWithText("小黄脸").performTouchInput { click() }
         assertChooserMode()
         composeRule.onNodeWithContentDescription("[doge]").assertIsDisplayed()
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 33)
+    fun glassEmoteRail_dragsSelectedCapsuleAndScrollsFromAnUnselectedTab() {
+        val packs = listOf(
+            emotePackage(1L, "小黄脸", listOf("[doge]")),
+            emotePackage(2L, "小电视", listOf("[tv_doge]")),
+        ) + List(16) { index ->
+            emotePackage(100L + index, "年度表情${index + 1}", listOf("[emote_$index]"))
+        }
+        composeRule.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(
+                    LocalAppThemeConfig provides AppThemeConfig(liquidGlassEnabled = true),
+                ) {
+                    CommentInputDialog(
+                        visible = true,
+                        draftKey = "glass-emote-scroll",
+                        emotePackages = packs,
+                        onDismiss = {},
+                        onSend = { _, _, _ -> },
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithContentDescription("表情").performTouchInput { click() }
+        val rail = composeRule.onNode(
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange) and
+                hasAnyAncestor(hasTestTag("comment_emote_panel")),
+            useUnmergedTree = true,
+        )
+        val railOrigin = rail.fetchSemanticsNode().boundsInRoot.topLeft
+        val first = composeRule.onNodeWithText("小黄脸").fetchSemanticsNode().boundsInRoot.center - railOrigin
+        val second = composeRule.onNodeWithText("小电视").fetchSemanticsNode().boundsInRoot.center - railOrigin
+        rail.performTouchInput { swipe(first, second, durationMillis = 500) }
+        composeRule.onNodeWithContentDescription("[tv_doge]").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("[doge]").assertDoesNotExist()
+
+        val unselected = composeRule.onNodeWithText("小黄脸").fetchSemanticsNode().boundsInRoot.center -
+            rail.fetchSemanticsNode().boundsInRoot.topLeft
+        rail.performTouchInput { swipe(unselected, Offset(2f, unselected.y), durationMillis = 500) }
+        val scrollAxis = rail.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange]
+        assertTrue(scrollAxis.value() > 0f)
+        composeRule.onNodeWithContentDescription("[tv_doge]").assertIsDisplayed()
     }
 
     @Test

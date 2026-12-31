@@ -1,7 +1,8 @@
 package com.android.purebilibili.feature.settings.webdav
 
 import java.net.URLDecoder
-import java.net.URI
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.LocalDateTime
@@ -10,7 +11,10 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.util.Locale
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
+private val SNAPSHOT_NAME = Regex("""bilipai-backup-[0-9]{8}-[0-9]{6}\.zip""")
 private val RESPONSE_BLOCK_REGEX = Regex(
     pattern = "<[^>]*:?response[^>]*>(.*?)</[^>]*:?response>",
     options = setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
@@ -19,10 +23,24 @@ private val RFC_1123_FORMATTER: DateTimeFormatter = DateTimeFormatter.RFC_1123_D
 private val FILE_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US)
 
 internal const val DEFAULT_WEBDAV_REMOTE_DIR = "/BiliPai/backups"
+internal const val DEFAULT_WEBDAV_MAX_REMOTE_BACKUPS = 7
+internal val WEBDAV_RETENTION_PRESETS = listOf(5, 7, 15, 30, 0)
+
+internal fun selectWebDavBackupsToPrune(
+    entries: List<WebDavBackupEntry>,
+    maxRetained: Int,
+): List<WebDavBackupEntry> {
+    if (maxRetained <= 0 || entries.size <= maxRetained) return emptyList()
+    return entries
+        .sortedWith(
+            compareByDescending<WebDavBackupEntry> { it.lastModifiedEpochMs }
+                .thenByDescending { it.fileName }
+        )
+        .drop(maxRetained)
+}
 
 data class WebDavBackupEntry(
     val fileName: String,
-    val href: String,
     val sizeBytes: Long,
     val lastModifiedEpochMs: Long
 )
@@ -62,9 +80,9 @@ internal fun resolveWebDavDirectoryProbeError(
     probeStatus: Int,
     url: String,
 ): String = when (probeStatus) {
-    401 -> "WebDAV 认证失败(401),请检查用户名/密码: $url"
-    403 -> "WebDAV 无权限访问该目录(403): $url"
-    else -> "无法访问 WebDAV 目录: HTTP $probeStatus ($url)"
+    401 -> localizedString(R.string.w16a_wd_401_fmt, "WebDAV 认证失败(401),请检查用户名/密码: $url", url)
+    403 -> localizedString(R.string.w16a_wd_403_fmt, "WebDAV 无权限访问该目录(403): $url", url)
+    else -> localizedString(R.string.w16a_wd_http_dir_fmt, "无法访问 WebDAV 目录: HTTP $probeStatus ($url)", probeStatus, url)
 }
 
 internal fun buildWebDavPropfindBody(): String {
@@ -91,7 +109,7 @@ internal fun normalizeWebDavRemoteDir(raw: String): String {
         .replace('\\', '/')
         .split('/')
         .map { it.trim() }
-        .filter { it.isNotEmpty() }
+        .filter { it.isNotEmpty() && it != "." && it != ".." }
 
     if (parts.isEmpty()) return DEFAULT_WEBDAV_REMOTE_DIR
     return "/" + parts.joinToString("/")
@@ -110,7 +128,7 @@ internal fun parseWebDavBackupEntries(xml: String): List<WebDavBackupEntry> {
             val href = extractXmlTagValue(block, "href") ?: return@mapNotNull null
             val decodedHref = decodeXml(href)
             val fileName = extractFileNameFromHref(decodedHref) ?: return@mapNotNull null
-            if (!fileName.endsWith(".zip", ignoreCase = true)) return@mapNotNull null
+            if (!SNAPSHOT_NAME.matches(fileName)) return@mapNotNull null
 
             val size = extractXmlTagValue(block, "getcontentlength")
                 ?.trim()
@@ -123,11 +141,11 @@ internal fun parseWebDavBackupEntries(xml: String): List<WebDavBackupEntry> {
 
             WebDavBackupEntry(
                 fileName = fileName,
-                href = decodedHref,
                 sizeBytes = size,
                 lastModifiedEpochMs = lastModifiedMs
             )
         }
+        .distinctBy { it.fileName }
         .sortedWith(compareByDescending<WebDavBackupEntry> { it.lastModifiedEpochMs }
             .thenByDescending { it.fileName })
         .toList()
@@ -138,19 +156,19 @@ internal fun selectLatestWebDavBackup(entries: List<WebDavBackupEntry>): WebDavB
         .maxWithOrNull(compareBy<WebDavBackupEntry> { it.lastModifiedEpochMs }.thenBy { it.fileName })
 }
 
-internal fun resolveWebDavDownloadUrl(baseUrl: String, hrefOrPath: String): String {
-    val candidate = hrefOrPath.trim()
-    if (candidate.startsWith("http://") || candidate.startsWith("https://")) {
-        return candidate
-    }
+// 远端列表只提供快照文件名，读写均使用本次配置的同一目录。
+internal fun webDavSnapshotUrl(config: WebDavBackupConfig, fileName: String): String {
+    require(SNAPSHOT_NAME.matches(fileName))
+    val directory = normalizeWebDavRemoteDir(config.remoteDir).removePrefix("/")
+    return normalizeWebDavBaseUrl(config.baseUrl).toHttpUrl().newBuilder()
+        .addPathSegments(directory)
+        .addPathSegment(fileName)
+        .build().toString()
+}
 
-    val normalizedBase = normalizeWebDavBaseUrl(baseUrl)
-    if (candidate.startsWith("/")) {
-        val baseUri = URI(normalizedBase)
-        val origin = "${baseUri.scheme}://${baseUri.authority}"
-        return origin + candidate
-    }
-    return "$normalizedBase/$candidate"
+internal fun validWebDavBaseUrl(raw: String): Boolean {
+    val url = raw.trim().toHttpUrlOrNull() ?: return false
+    return url.username.isEmpty() && url.password.isEmpty() && url.query == null && url.fragment == null
 }
 
 private fun extractXmlTagValue(block: String, localTagName: String): String? {
@@ -165,7 +183,7 @@ private fun extractXmlTagValue(block: String, localTagName: String): String? {
 private fun extractFileNameFromHref(href: String): String? {
     val normalized = href.trim()
     if (normalized.endsWith("/")) return null
-    val segment = normalized.substringAfterLast('/', missingDelimiterValue = "")
+    val segment = normalized.substringAfterLast('/')
     if (segment.isBlank()) return null
     return runCatching {
         URLDecoder.decode(segment, StandardCharsets.UTF_8.name())

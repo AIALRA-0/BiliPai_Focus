@@ -2,6 +2,8 @@ package com.android.purebilibili.data.model.response
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import com.android.purebilibili.data.core.R
+import com.android.purebilibili.core.util.coreDataLocalizedString
 
 /**
  * 播放器信息 API 响应
@@ -39,8 +41,13 @@ data class PlayerInfoData(
     val dmMask: DanmakuMaskInfo? = null,
     val interaction: PlayerInteractionInfo? = null,
     @SerialName("bgm_info")
-    val bgmInfo: BgmInfo? = null
+    val bgmInfo: BgmInfo? = null,
+    @SerialName("vibrate_url")
+    val vibrateUrl: String? = null
 ) {
+    val vibrationFileUrl: String?
+        get() = vibrateUrl?.trim()?.takeIf { it.isNotEmpty() }
+
     /** 上次观看属于其他分 P 或字段缺失时，当前分 P 的进度仍未知。 */
     fun resumePositionMs(cid: Long): Long? =
         lastPlayTime?.takeIf { lastPlayCid == cid }?.coerceAtLeast(0L)
@@ -78,8 +85,14 @@ data class BgmInfo(
     val jumpUrl: String = "",
     val actor: String = "",
     @SerialName("cover_url")
-    val coverUrl: String = ""
-)
+    val coverUrl: String = "",
+    val cover: String = "",
+    @SerialName("mv_cover")
+    val mvCover: String = ""
+) {
+    val resolvedCoverUrl: String
+        get() = coverUrl.ifBlank { cover }.ifBlank { mvCover }
+}
 
 @Serializable
 data class BgmMultipleMusicResponse(
@@ -138,7 +151,7 @@ data class BgmDetailData(
 )
 
 @Serializable
-data class BgmArtist(val mid: Long = 0, val name: String = "", val face: String = "", val identity: String = "演唱者")
+data class BgmArtist(val mid: Long = 0, val name: String = "", val face: String = "", val identity: String = coreDataLocalizedString(R.string.cd_singer, "演唱者"))
 
 @Serializable
 data class BgmHotSongHeat(

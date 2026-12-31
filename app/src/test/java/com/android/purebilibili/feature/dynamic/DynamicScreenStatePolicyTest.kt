@@ -23,19 +23,20 @@ class DynamicScreenStatePolicyTest {
 
 
     @Test
-    fun `all video and article categories expose author filters in horizontal mode`() {
-        for (tab in listOf(0, 1, 3)) {
-            assertTrue(shouldShowDynamicUpPanel(selectedTab = tab))
-            assertTrue(shouldShowDynamicHorizontalUserList(isHorizontalMode = true, selectedTab = tab))
-            assertFalse(shouldShowDynamicHorizontalUserList(isHorizontalMode = false, selectedTab = tab))
-        }
+    fun `selecting an author from pgc opens all dynamics with that author`() {
+        val targetTab = resolveDynamicAuthorSelectionTab(2)
+        val selectedUid = resolveDynamicSelectedUserIdAfterClick(null, 42L)
+        assertEquals(0, targetTab)
+        assertEquals(42L, selectedUid)
+        assertTrue(shouldUseSelectedUserDynamicFeed(targetTab, selectedUid))
+        assertFalse(shouldUseSelectedUserDynamicFeed(2, selectedUid))
     }
 
     @Test
-    fun `pgc never exposes an author panel`() {
-        assertFalse(shouldShowDynamicUpPanel(selectedTab = 2))
-        assertFalse(shouldShowDynamicHorizontalUserList(isHorizontalMode = true, selectedTab = 2))
-        assertFalse(shouldShowDynamicHorizontalUserList(isHorizontalMode = false, selectedTab = 2))
+    fun `author selection preserves all video and article categories`() {
+        for (tab in listOf(0, 1, 3)) {
+            assertEquals(tab, resolveDynamicAuthorSelectionTab(tab))
+        }
     }
 
     @Test
@@ -196,6 +197,31 @@ class DynamicScreenStatePolicyTest {
                 allowAutomaticLoadMore = true,
                 isLoading = false,
                 hasMore = true,
+            )
+        )
+    }
+
+    @Test
+    fun `author category searches the next page before any result is visible`() {
+        assertTrue(
+            shouldLoadMoreDynamicFeed(
+                furthestVisibleItemIndex = 1,
+                totalItemsCount = 7,
+                allowAutomaticLoadMore = true,
+                isLoading = false,
+                hasMore = true,
+                isSelectedUserFeedEmpty = true,
+            )
+        )
+        assertFalse(
+            shouldLoadMoreDynamicFeed(
+                furthestVisibleItemIndex = 1,
+                totalItemsCount = 7,
+                allowAutomaticLoadMore = true,
+                isLoading = false,
+                hasMore = true,
+                error = "请求超时",
+                isSelectedUserFeedEmpty = true,
             )
         )
     }
@@ -378,7 +404,9 @@ class DynamicScreenStatePolicyTest {
         val panel = resolveDynamicUpPanelUsers(
             users = users,
             selfUid = 22L,
-            selfFace = "https://i0.hdslb.com/bfs/face/current.jpg"
+            selfFace = "https://i0.hdslb.com/bfs/face/current.jpg",
+            hiddenUserIds = emptySet(),
+            showHidden = false,
         )
 
         assertEquals(listOf(DYNAMIC_UP_PANEL_ALL_UID, 22L, 11L), panel.map { it.uid })
@@ -389,6 +417,90 @@ class DynamicScreenStatePolicyTest {
         assertTrue(isDynamicUpPanelItemSelected(selectedUserId = null, itemUid = -1L))
         assertTrue(isDynamicUpPanelItemSelected(selectedUserId = 11L, itemUid = 11L))
         assertFalse(isDynamicUpPanelItemSelected(selectedUserId = 11L, itemUid = -1L))
+    }
+
+    @Test
+    fun `self has a hide action but only ordinary authors can be pinned`() {
+        val all = resolveDynamicUpPanelMenu(DYNAMIC_UP_PANEL_ALL_UID, selfUid = 22L)
+        val self = resolveDynamicUpPanelMenu(22L, selfUid = 22L)
+        val author = resolveDynamicUpPanelMenu(11L, selfUid = 22L)
+
+        assertFalse(all.canHide)
+        assertFalse(all.canPin)
+        assertTrue(self.canHide)
+        assertFalse(self.canPin)
+        assertTrue(author.canHide)
+        assertTrue(author.canPin)
+    }
+
+    @Test
+    fun `hidden self stays out of the panel even when the feed contains self`() {
+        val author = SidebarUser(uid = 11L, name = "A", face = "a", isPinned = true)
+        val duplicate = SidebarUser(uid = 22L, name = "me", face = "old-me")
+        fun panel(hidden: Set<Long>, showHidden: Boolean) = resolveDynamicUpPanelUsers(
+            users = listOf(author, duplicate),
+            selfUid = 22L,
+            selfFace = "current",
+            hiddenUserIds = hidden,
+            showHidden = showHidden,
+        )
+
+        val hidden = panel(setOf(22L), showHidden = false)
+        assertEquals(listOf(DYNAMIC_UP_PANEL_ALL_UID, 11L), hidden.map { it.uid })
+        assertEquals(author, hidden.last())
+
+        val revealed = panel(setOf(22L), showHidden = true)
+        assertEquals(listOf(DYNAMIC_UP_PANEL_ALL_UID, 22L, 11L), revealed.map { it.uid })
+        assertTrue(revealed[1].isHidden)
+        assertEquals("current", revealed[1].face)
+
+        val restored = panel(emptySet(), showHidden = false)
+        assertEquals(listOf(DYNAMIC_UP_PANEL_ALL_UID, 22L, 11L), restored.map { it.uid })
+        assertFalse(restored[1].isHidden)
+    }
+
+    @Test
+    fun `self visibility works without any followings and guests never get a self shortcut`() {
+        fun panel(uid: Long, showHidden: Boolean) = resolveDynamicUpPanelUsers(
+            users = emptyList(),
+            selfUid = uid,
+            selfFace = "",
+            hiddenUserIds = setOf(22L),
+            showHidden = showHidden,
+        ).map { it.uid }
+
+        assertEquals(listOf(DYNAMIC_UP_PANEL_ALL_UID), panel(22L, showHidden = false))
+        assertEquals(listOf(DYNAMIC_UP_PANEL_ALL_UID, 22L), panel(22L, showHidden = true))
+        assertEquals(listOf(DYNAMIC_UP_PANEL_ALL_UID, 11L), panel(11L, showHidden = false))
+        assertEquals(listOf(DYNAMIC_UP_PANEL_ALL_UID), panel(0L, showHidden = true))
+    }
+
+    @Test
+    fun `disabling showSelf hides self cleanly without counting toward hidden toggle`() {
+        val author = SidebarUser(uid = 11L, name = "A", face = "a")
+
+        val hiddenOff = resolveDynamicUpPanelUsers(
+            users = listOf(author),
+            selfUid = 22L,
+            selfFace = "current",
+            hiddenUserIds = emptySet(),
+            showHidden = false,
+            showSelf = false,
+        )
+        val hiddenOn = resolveDynamicUpPanelUsers(
+            users = listOf(author),
+            selfUid = 22L,
+            selfFace = "current",
+            hiddenUserIds = setOf(22L),
+            showHidden = true,
+            showSelf = false,
+        )
+
+        assertEquals(listOf(DYNAMIC_UP_PANEL_ALL_UID, 11L), hiddenOff.map { it.uid })
+        assertEquals(listOf(DYNAMIC_UP_PANEL_ALL_UID, 11L), hiddenOn.map { it.uid })
+        assertEquals(0, resolveDynamicUpPanelHiddenCount(setOf(22L), selfUid = 22L, showSelf = false))
+        assertEquals(1, resolveDynamicUpPanelHiddenCount(setOf(22L, 33L), selfUid = 22L, showSelf = false))
+        assertEquals(1, resolveDynamicUpPanelHiddenCount(setOf(22L), selfUid = 22L, showSelf = true))
     }
 
     @Test
@@ -876,7 +988,15 @@ class DynamicScreenStatePolicyTest {
             SidebarUser(uid = 999L, name = "装机猿PC问答3", face = "face_fake", lastActiveTs = 9999L)
         )
         val liveUsers = listOf(
-            SidebarUser(uid = 102L, name = "关注UP 2", face = "face2", isLive = true, lastActiveTs = 6000L)
+            SidebarUser(
+                uid = 102L,
+                name = "关注UP 2",
+                face = "face2",
+                isLive = true,
+                lastActiveTs = 6000L,
+                liveRoomId = 9527L,
+                liveRoomTitle = "直播标题",
+            )
         )
 
         val merged = resolveMergedFollowedUsers(
@@ -895,6 +1015,8 @@ class DynamicScreenStatePolicyTest {
         val user102 = merged.first { it.uid == 102L }
         assertTrue(user102.isLive)
         assertEquals(6000L, user102.lastActiveTs)
+        assertEquals(9527L, user102.liveRoomId)
+        assertEquals("直播标题", user102.liveRoomTitle)
     }
 
     @Test
@@ -915,7 +1037,334 @@ class DynamicScreenStatePolicyTest {
         val names = merged.map { it.name }
         assertEquals(listOf("相同UP", "另一个UP"), names)
     }
+
+    @Test
+    fun `sortDynamicFollowedUsers applies all four sort modes and respects pin and hidden flags`() {
+        val users = listOf(
+            SidebarUser(uid = 1L, name = "Delta", face = "", isLive = false, lastActiveTs = 100L),
+            SidebarUser(uid = 2L, name = "Bravo", face = "", isLive = true, lastActiveTs = 50L),
+            SidebarUser(uid = 3L, name = "Alpha", face = "", isLive = false, lastActiveTs = 0L),
+            SidebarUser(uid = 4L, name = "Charlie", face = "", isLive = false, lastActiveTs = 200L),
+            SidebarUser(uid = 5L, name = "Echo", face = "", isLive = false, lastActiveTs = 300L),
+        )
+        val pinned = setOf(1L)
+        val hidden = setOf(5L)
+        val updated = setOf(3L)
+
+        // 有更新优先: 置顶(1) -> 直播(2) -> 未读红点(3) -> 最近活跃(4)
+        assertEquals(
+            listOf(1L, 2L, 3L, 4L),
+            sortDynamicFollowedUsers(
+                users = users,
+                pinnedUserIds = pinned,
+                hiddenUserIds = hidden,
+                showHidden = false,
+                sortUpdateMids = updated,
+                sortMode = com.android.purebilibili.core.store.home.DynamicUpListSortMode.UPDATES_FIRST,
+            ).map { it.uid },
+        )
+
+        // 最近活跃: 置顶(1) -> 直播(2) -> 最近活跃(4) -> 名称/无活跃(3)
+        assertEquals(
+            listOf(1L, 2L, 4L, 3L),
+            sortDynamicFollowedUsers(
+                users = users,
+                pinnedUserIds = pinned,
+                hiddenUserIds = hidden,
+                showHidden = false,
+                sortUpdateMids = updated,
+                sortMode = com.android.purebilibili.core.store.home.DynamicUpListSortMode.RECENT_ACTIVE,
+            ).map { it.uid },
+        )
+
+        // 仅未读优先: 置顶(1) -> 未读红点(3) -> 最近活跃(4) -> 直播不提权(2)
+        assertEquals(
+            listOf(1L, 3L, 4L, 2L),
+            sortDynamicFollowedUsers(
+                users = users,
+                pinnedUserIds = pinned,
+                hiddenUserIds = hidden,
+                showHidden = false,
+                sortUpdateMids = updated,
+                sortMode = com.android.purebilibili.core.store.home.DynamicUpListSortMode.UPDATES_ONLY_PRIORITY,
+            ).map { it.uid },
+        )
+
+        // 按名称: 置顶(1) -> Alpha(3) -> Bravo(2) -> Charlie(4)
+        assertEquals(
+            listOf(1L, 3L, 2L, 4L),
+            sortDynamicFollowedUsers(
+                users = users,
+                pinnedUserIds = pinned,
+                hiddenUserIds = hidden,
+                showHidden = false,
+                sortUpdateMids = updated,
+                sortMode = com.android.purebilibili.core.store.home.DynamicUpListSortMode.NAME_ASC,
+            ).map { it.uid },
+        )
+    }
+
+    @Test
+    fun reconcileDynamicUplistUpdateMids_hidesSessionDismissedAndPrunesClearedServerEntries() {
+        // 已点过的 UP(101) 服务端仍返回未读时继续隐藏；服务端已清零的 UP(202) 从已读集回收。
+        val (visible1, retained1) = reconcileDynamicUplistUpdateMids(
+            serverUpdates = mapOf(101L to true, 102L to true, 202L to false),
+            dismissedMids = setOf(101L, 202L),
+        )
+        assertEquals(setOf(102L), visible1)
+        assertEquals(setOf(101L), retained1)
+
+        // 当 202 后续再发新动态时，由于此前已回收，应重新显示红点。
+        val (visible2, retained2) = reconcileDynamicUplistUpdateMids(
+            serverUpdates = mapOf(101L to true, 202L to true),
+            dismissedMids = retained1,
+        )
+        assertEquals(setOf(202L), visible2)
+        assertEquals(setOf(101L), retained2)
+    }
+
+    @Test
+    fun `pinned posts and earlier pages cannot replace the newest post per author`() {
+        val state = DynamicUiState(
+            userItems = listOf(
+                buildDynamicItem("900", 11L, 10L),
+                buildDynamicItem("100", 11L, 100L),
+                buildDynamicItem("80", 11L, 80L),
+            ).toImmutableList(),
+            items = listOf(
+                buildDynamicItem("99", 11L, 99L),
+                buildDynamicItem("110", 22L, 110L),
+                buildDynamicItem("", 22L, 111L),
+            ).toImmutableList(),
+        )
+        val latest = state.latestDynamicPosts(setOf(11L, 22L))
+        assertEquals(DynamicPostMark("100", 100L), latest[11L])
+        assertEquals(DynamicPostMark("110", 110L), latest[22L])
+        assertEquals(setOf(11L), state.latestDynamicPosts(setOf(11L)).keys)
+    }
+
+    @Test
+    fun `read progress includes newer items in another timeline tab`() {
+        val state = updateDynamicTimelinePage(DynamicUiState(), "video") {
+            it.copy(items = listOf(buildDynamicItem("110", 11L, 110L)).toImmutableList())
+        }.copy(userItems = listOf(buildDynamicItem("100", 11L, 100L)).toImmutableList())
+        assertEquals(DynamicPostMark("110", 110L), state.latestDynamicPosts(setOf(11L))[11L])
+    }
+
+    @Test
+    fun `only a strictly newer post can reopen a dismissed dot on refresh`() {
+        fun visible(latest: DynamicPostMark, selected: Long? = null) = reconcileDynamicUplistUpdateMids(
+            serverUpdates = mapOf(11L to true, 22L to true),
+            dismissedMids = setOf(11L),
+            seenPosts = mapOf(11L to DynamicPostMark("100", 100L)),
+            latestPosts = mapOf(11L to latest),
+            selectedUserId = selected,
+        ).first
+        assertEquals(setOf(22L), visible(DynamicPostMark("100", 100L)))
+        assertEquals(setOf(22L), visible(DynamicPostMark("100", 120L)))
+        assertEquals(setOf(22L), visible(DynamicPostMark("900", 50L)))
+        assertEquals(setOf(22L), visible(DynamicPostMark("99", 0L)))
+        assertEquals(setOf(22L), visible(DynamicPostMark("unknown", 0L)))
+        assertEquals(setOf(11L, 22L), visible(DynamicPostMark("101", 100L)))
+        assertEquals(setOf(11L, 22L), visible(DynamicPostMark("101", 0L)))
+        assertEquals(setOf(11L, 22L), visible(DynamicPostMark("90", 101L)))
+        assertEquals(setOf(22L), visible(DynamicPostMark("101", 101L), selected = 11L))
+    }
+
+    @Test
+    fun `temporarily missing author does not clear a local dismissal`() {
+        val (_, retained) = reconcileDynamicUplistUpdateMids(
+            serverUpdates = mapOf(22L to true),
+            dismissedMids = setOf(11L),
+        )
+        assertEquals(setOf(11L), retained)
+        val (visible, _) = reconcileDynamicUplistUpdateMids(
+            serverUpdates = mapOf(11L to true, 22L to true),
+            dismissedMids = retained,
+        )
+        assertEquals(setOf(22L), visible)
+    }
+
+    @Test
+    fun `stale server flags cannot revive a seen post or hide a newer one`() {
+        val (visible, _) = reconcileDynamicUplistUpdateMids(
+            serverUpdates = mapOf(11L to true),
+            dismissedMids = setOf(22L),
+            seenPosts = mapOf(11L to DynamicPostMark("100", 100L), 22L to DynamicPostMark("200", 200L)),
+            latestPosts = mapOf(11L to DynamicPostMark("100", 100L), 22L to DynamicPostMark("201", 201L)),
+        )
+        assertEquals(setOf(22L), visible)
+    }
+
+    @Test
+    fun `disabling up update red dot hides all badges while keeping updates intact for re-enabling`() {
+        val updates = setOf(11L, 22L, 33L)
+        assertEquals(emptySet(), resolveDisplayedDynamicUplistUpdateMids(updates, redDotVisible = false))
+        assertEquals(updates, resolveDisplayedDynamicUplistUpdateMids(updates, redDotVisible = true))
+    }
+
+    @Test
+    fun `seen posts round trip through the persisted string set`() {
+        val seen = mapOf(
+            11L to DynamicPostMark("100", 100L),
+            22L to DynamicPostMark("201", 200L),
+        )
+        val encoded = encodeDynamicUplistSeenPosts(seen)
+        assertEquals(setOf("11:100:100", "22:201:200"), encoded)
+        assertEquals(seen, decodeDynamicUplistSeenPosts(encoded))
+        assertTrue(decodeDynamicUplistSeenPosts(null).isEmpty())
+        assertTrue(decodeDynamicUplistSeenPosts(emptySet()).isEmpty())
+    }
+
+    @Test
+    fun `seen post decoding drops malformed entries and keeps the newest per author`() {
+        val decoded = decodeDynamicUplistSeenPosts(setOf(
+            "11:100:100",
+            "11:101:100",   // same second, larger id wins
+            "22:200:abc",   // bad timestamp
+            "xx:200:200",   // bad mid
+            "33:300",       // missing field
+            "44::200",      // empty id
+            "55:500:500:extra",
+            "-1:600:600",
+        ))
+        assertEquals(mapOf(11L to DynamicPostMark("101", 100L)), decoded)
+    }
+
+    @Test
+    fun `seen post encoding skips unusable marks and clamps negative timestamps`() {
+        val encoded = encodeDynamicUplistSeenPosts(mapOf(
+            0L to DynamicPostMark("1", 1L),
+            11L to DynamicPostMark("", 1L),
+            22L to DynamicPostMark("a:b", 1L),
+            33L to DynamicPostMark("300", -5L),
+        ))
+        assertEquals(setOf("33:300:0"), encoded)
+    }
+
+    @Test
+    fun `persisted seen post suppresses a stale server update flag after restart`() {
+        // 模拟重启：dismissed 为空，仅靠持久化的 seenPosts 压住服务端仍返回的 has_update=true。
+        val (visible, retained) = reconcileDynamicUplistUpdateMids(
+            serverUpdates = mapOf(11L to true, 22L to true),
+            dismissedMids = emptySet(),
+            seenPosts = mapOf(
+                11L to DynamicPostMark("100", 100L),  // 已读到 100，当前最新也是 100 → 不亮
+                22L to DynamicPostMark("200", 200L),  // 已读到 200，当前最新是 201 → 重新亮
+            ),
+            latestPosts = mapOf(
+                11L to DynamicPostMark("100", 100L),
+                22L to DynamicPostMark("201", 201L),
+            ),
+        )
+        assertEquals(setOf(22L), visible)
+        assertTrue(retained.isEmpty())
+    }
+
+    @Test
+    fun `missing latest post keeps persisted seen author suppressed`() {
+        // 冷启动时时间线/作者页尚未恢复，已读作者不应因 latestPosts 为空重新亮红点；未读作者不受影响。
+        val (visible, retained) = reconcileDynamicUplistUpdateMids(
+            serverUpdates = mapOf(11L to true, 22L to true),
+            dismissedMids = emptySet(),
+            seenPosts = mapOf(11L to DynamicPostMark("100", 100L)),
+            latestPosts = emptyMap(),
+        )
+        assertEquals(setOf(22L), visible)
+        assertTrue(retained.isEmpty())
+    }
+
+    @Test
+    fun `clearing a dot removes the author from the updates first sort group`() {
+        val users = listOf(
+            buildSidebarUser(11L, name = "a", lastActiveTs = 10L),
+            buildSidebarUser(22L, name = "b", lastActiveTs = 20L),
+            buildSidebarUser(33L, name = "c", lastActiveTs = 30L),
+        )
+        val before = sortDynamicFollowedUsers(
+            users = users,
+            pinnedUserIds = emptySet(),
+            hiddenUserIds = emptySet(),
+            showHidden = true,
+            sortUpdateMids = setOf(11L),
+            sortMode = com.android.purebilibili.core.store.home.DynamicUpListSortMode.UPDATES_FIRST,
+        ).map { it.uid }
+        assertEquals(listOf(11L, 33L, 22L), before)
+
+        val after = sortDynamicFollowedUsers(
+            users = users,
+            pinnedUserIds = emptySet(),
+            hiddenUserIds = emptySet(),
+            showHidden = true,
+            sortUpdateMids = emptySet(),
+            sortMode = com.android.purebilibili.core.store.home.DynamicUpListSortMode.UPDATES_FIRST,
+        ).map { it.uid }
+        assertEquals(listOf(33L, 22L, 11L), after)
+    }
+
+    @Test
+    fun `clearing red dot keeps avatar order unless red dot sink is enabled`() {
+        val users = listOf(
+            buildSidebarUser(11L, name = "a", lastActiveTs = 10L),
+            buildSidebarUser(22L, name = "b", lastActiveTs = 20L),
+            buildSidebarUser(33L, name = "c", lastActiveTs = 30L),
+        )
+        val initialAnchors = setOf(11L, 22L)
+        val anchorsKeep = resolveSortAnchorUpdateMidsAfterClear(
+            currentAnchors = initialAnchors,
+            clearedMid = 11L,
+            sinkOnClear = false,
+        )
+        val orderKeep = sortDynamicFollowedUsers(
+            users = users,
+            pinnedUserIds = emptySet(),
+            hiddenUserIds = emptySet(),
+            showHidden = true,
+            sortUpdateMids = anchorsKeep,
+            sortMode = com.android.purebilibili.core.store.home.DynamicUpListSortMode.UPDATES_FIRST,
+        ).map { it.uid }
+        assertEquals(listOf(22L, 11L, 33L), orderKeep)
+
+        val anchorsSink = resolveSortAnchorUpdateMidsAfterClear(
+            currentAnchors = initialAnchors,
+            clearedMid = 11L,
+            sinkOnClear = true,
+        )
+        val orderSink = sortDynamicFollowedUsers(
+            users = users,
+            pinnedUserIds = emptySet(),
+            hiddenUserIds = emptySet(),
+            showHidden = true,
+            sortUpdateMids = anchorsSink,
+            sortMode = com.android.purebilibili.core.store.home.DynamicUpListSortMode.UPDATES_FIRST,
+        ).map { it.uid }
+        assertEquals(listOf(22L, 33L, 11L), orderSink)
+    }
+
+    @Test
+    fun `seen post cap keeps the newest authors only`() {
+        val seen = (1L..(DYNAMIC_UPLIST_SEEN_POSTS_MAX + 10)).associateWith { mid ->
+            DynamicPostMark(mid.toString(), mid * 10L)
+        }
+        val decoded = decodeDynamicUplistSeenPosts(encodeDynamicUplistSeenPosts(seen))
+        assertEquals(DYNAMIC_UPLIST_SEEN_POSTS_MAX, decoded.size)
+        assertFalse(1L in decoded)
+        assertTrue(DYNAMIC_UPLIST_SEEN_POSTS_MAX + 10L in decoded)
+    }
 }
+
+private fun buildSidebarUser(
+    uid: Long,
+    name: String,
+    lastActiveTs: Long,
+    isLive: Boolean = false,
+) = SidebarUser(
+    uid = uid,
+    name = name,
+    face = "",
+    isLive = isLive,
+    lastActiveTs = lastActiveTs,
+)
 
 private fun buildDynamicItem(
     id: String,

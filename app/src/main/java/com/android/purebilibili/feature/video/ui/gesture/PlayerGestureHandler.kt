@@ -7,7 +7,13 @@ import android.media.AudioManager
 import android.provider.Settings
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,7 +29,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -71,9 +79,8 @@ class PlayerGestureState(
     var dragDelta by mutableFloatStateOf(0f)
     var seekPreviewPosition by mutableLongStateOf(0L)
     var currentBrightness by mutableFloatStateOf(
-        try {
-            Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f
-        } catch (e: Exception) { 0.5f }
+        com.android.purebilibili.core.util.SystemBrightnessController
+            .readSystemBrightnessFraction(context)
     )
     
     /**
@@ -299,7 +306,9 @@ suspend fun PointerInputScope.detectPlayerTapGestures(
     doubleTapSlopPx: Float,
     captureSingleTap: (Offset) -> com.android.purebilibili.danmaku.engine.DanmakuClickCapture? = { null },
     onLongPress: ((Offset) -> Unit)? = null,
+    onLongPressDrag: ((position: Offset, delta: Offset) -> Unit)? = null,
     onPressEnd: () -> Unit = {},
+    detectDoubleTap: Boolean = true,
 ) {
     val doubleTapSlopSquared = doubleTapSlopPx * doubleTapSlopPx
     val danmakuSlopSquared = (2.dp.toPx()).let { it * it }
@@ -328,8 +337,19 @@ suspend fun PointerInputScope.detectPlayerTapGestures(
                         if (onLongPress != null) {
                             onLongPress(down.position)
                             // The speed gesture owns this press until every finger is released.
+                            var trackedPointerId = down.id
                             do {
                                 val event = awaitPointerEvent()
+                                if (onLongPressDrag != null) {
+                                    val activeChange = event.changes.firstOrNull { it.id == trackedPointerId && it.pressed }
+                                        ?: event.changes.firstOrNull { it.pressed }?.also { trackedPointerId = it.id }
+                                    if (activeChange != null) {
+                                        val delta = activeChange.positionChange()
+                                        if (delta != Offset.Zero) {
+                                            onLongPressDrag(activeChange.position, delta)
+                                        }
+                                    }
+                                }
                                 event.changes.forEach { it.consume() }
                             } while (event.changes.any { it.pressed })
                         } else {
@@ -339,6 +359,11 @@ suspend fun PointerInputScope.detectPlayerTapGestures(
                     return@awaitEachGesture
                 }
                 up.consume()
+                if (!detectDoubleTap) {
+                    captured?.invoke() ?: onTap(up.position)
+                    confirmed = true
+                    return@awaitEachGesture
+                }
                 val secondDown = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) {
                     val minUptime = up.uptimeMillis + viewConfiguration.doubleTapMinTimeMillis
                     var candidate = awaitFirstDown()
@@ -392,6 +417,158 @@ private suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.wai
         if (!change.pressed) return change
         if (awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final)
                 .changes.any { it.isConsumed }) return null
+    }
+}
+
+/**
+ * Detects drag gestures while gating on the initial pointer-down coordinate rather than the
+ * post-slop drag coordinate. Fast swipes from system gesture edges (such as repeated bottom
+ * swipes in fullscreen when the system gesture bar is hidden) can move past the edge exclusion
+ * zone before touch slop is crossed; checking the initial down position rejects them without
+ * consuming pointer movement.
+ */
+internal suspend fun PointerInputScope.detectEdgeSafeDragGestures(
+    shouldIgnoreStart: (Offset) -> Boolean = { false },
+    onDragStart: (Offset) -> Unit = {},
+    onDragEnd: () -> Unit = {},
+    onDragCancel: () -> Unit = {},
+    onDrag: (change: PointerInputChange, dragAmount: Offset) -> Unit,
+) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        if (shouldIgnoreStart(down.position)) {
+            return@awaitEachGesture
+        }
+        var drag: PointerInputChange?
+        var overSlop = Offset.Zero
+        do {
+            drag = awaitTouchSlopOrCancellation(down.id) { change, over ->
+                change.consume()
+                overSlop = over
+            }
+        } while (drag != null && !drag.isConsumed)
+        if (drag != null) {
+            var completed = false
+            onDragStart(down.position)
+            try {
+                onDrag(drag, overSlop)
+                if (
+                    drag(drag.id) {
+                        onDrag(it, it.positionChange())
+                        it.consume()
+                    }
+                ) {
+                    completed = true
+                    onDragEnd()
+                } else {
+                    completed = true
+                    onDragCancel()
+                }
+            } finally {
+                if (!completed) {
+                    onDragCancel()
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Horizontal-only variant of [detectEdgeSafeDragGestures] that gates on the initial down position
+ * without interfering with vertical scroll/pager containers (such as PortraitVideoPager).
+ */
+internal suspend fun PointerInputScope.detectEdgeSafeHorizontalDragGestures(
+    shouldIgnoreStart: (Offset) -> Boolean = { false },
+    onDragStart: (Offset) -> Unit = {},
+    onDragEnd: () -> Unit = {},
+    onDragCancel: () -> Unit = {},
+    onHorizontalDrag: (change: PointerInputChange, dragAmount: Float) -> Unit,
+) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        if (shouldIgnoreStart(down.position)) {
+            return@awaitEachGesture
+        }
+        var drag: PointerInputChange?
+        var overSlop = 0f
+        do {
+            drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                change.consume()
+                overSlop = over
+            }
+        } while (drag != null && !drag.isConsumed)
+        if (drag != null) {
+            var completed = false
+            onDragStart(down.position)
+            try {
+                onHorizontalDrag(drag, overSlop)
+                if (
+                    horizontalDrag(drag.id) {
+                        onHorizontalDrag(it, it.positionChange().x)
+                        it.consume()
+                    }
+                ) {
+                    completed = true
+                    onDragEnd()
+                } else {
+                    completed = true
+                    onDragCancel()
+                }
+            } finally {
+                if (!completed) {
+                    onDragCancel()
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Vertical-only variant of [detectEdgeSafeDragGestures] that gates on the initial down position.
+ */
+internal suspend fun PointerInputScope.detectEdgeSafeVerticalDragGestures(
+    shouldIgnoreStart: (Offset) -> Boolean = { false },
+    onDragStart: (Offset) -> Unit = {},
+    onDragEnd: () -> Unit = {},
+    onDragCancel: () -> Unit = {},
+    onVerticalDrag: (change: PointerInputChange, dragAmount: Float) -> Unit,
+) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        if (shouldIgnoreStart(down.position)) {
+            return@awaitEachGesture
+        }
+        var drag: PointerInputChange?
+        var overSlop = 0f
+        do {
+            drag = awaitVerticalTouchSlopOrCancellation(down.id) { change, over ->
+                change.consume()
+                overSlop = over
+            }
+        } while (drag != null && !drag.isConsumed)
+        if (drag != null) {
+            var completed = false
+            onDragStart(down.position)
+            try {
+                onVerticalDrag(drag, overSlop)
+                if (
+                    verticalDrag(drag.id) {
+                        onVerticalDrag(it, it.positionChange().y)
+                        it.consume()
+                    }
+                ) {
+                    completed = true
+                    onDragEnd()
+                } else {
+                    completed = true
+                    onDragCancel()
+                }
+            } finally {
+                if (!completed) {
+                    onDragCancel()
+                }
+            }
+        }
     }
 }
 

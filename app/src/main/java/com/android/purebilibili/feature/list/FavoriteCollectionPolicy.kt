@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.list
 
+import com.android.purebilibili.navigation3.BiliPaiNavKey
 import com.android.purebilibili.data.model.response.FavFolder
 import com.android.purebilibili.data.model.response.FavFolderSource
 import com.android.purebilibili.data.model.response.FavoriteData
@@ -9,6 +10,8 @@ import java.io.IOException
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 data class FavoriteCollectionRoute(
     val type: String,
@@ -17,6 +20,16 @@ data class FavoriteCollectionRoute(
     val title: String,
     val ownerName: String = "",
     val sharedElementTransition: Boolean = false
+)
+
+internal fun FavoriteCollectionRoute.toDetailKey() = BiliPaiNavKey.SeasonSeriesDetail(
+    type = type, id = id, mid = mid, title = title, ownerName = ownerName,
+    sharedElementTransition = sharedElementTransition,
+)
+
+internal fun favoriteFolderDetailKey(folder: FavFolder) = BiliPaiNavKey.SeasonSeriesDetail(
+    type = "favorite", id = resolveFavoriteFolderMediaId(folder), mid = folder.mid,
+    title = folder.title, ownerName = folder.upper?.name.orEmpty(),
 )
 
 internal fun resolveFavoriteCollectionSharedElementId(
@@ -68,7 +81,7 @@ internal fun mergeFavoriteFoldersForDisplay(
 
 internal fun resolveFavoriteFolderTabLabel(folder: FavFolder): String {
     return if (folder.source == FavFolderSource.SUBSCRIBED) {
-        "${folder.title} · 订阅"
+        localizedString(R.string.w13_fav_sub_suffix_fmt, "${folder.title} · 订阅", folder.title)
     } else {
         folder.title
     }
@@ -179,7 +192,7 @@ internal fun resolveFavoriteFolderItems(
     resources: List<FavoriteData>?
 ): Result<List<VideoItem>> {
     if (resources == null && expectedItemCount > 0) {
-        return Result.failure(IllegalStateException("收藏夹内容响应不完整，请稍后重试"))
+        return Result.failure(IllegalStateException(localizedString(R.string.w13_fav_incomplete_resp, "收藏夹内容响应不完整，请稍后重试")))
     }
     return Result.success(resources.orEmpty().map { it.toVideoItem() })
 }
@@ -191,7 +204,7 @@ internal suspend fun <T> requestFavoriteFolderWithRetry(
     request: suspend () -> Result<T>
 ): Result<T> {
     require(maxAttempts > 0)
-    var lastFailure: Throwable = IllegalStateException("收藏夹请求未执行")
+    var lastFailure: Throwable = IllegalStateException(localizedString(R.string.w13_fav_not_executed, "收藏夹请求未执行"))
     repeat(maxAttempts) { attempt ->
         val result = runCatching { request() }
             .fold(
@@ -227,10 +240,10 @@ internal fun shouldRetryFavoriteFolderRequest(throwable: Throwable): Boolean {
 
 internal fun resolveFavoriteErrorMessage(throwable: Throwable): String {
     if (isFavoriteRiskControlError(throwable)) {
-        return "请求被风控，请稍后重试"
+        return localizedString(R.string.w13_risk_controlled, "请求被风控，请稍后重试")
     }
     return throwable.message?.takeIf(String::isNotBlank)
-        ?: "加载收藏夹失败，请稍后重试"
+        ?: localizedString(R.string.w13_fav_load_failed_retry, "加载收藏夹失败，请稍后重试")
 }
 
 internal fun isFavoriteRiskControlError(throwable: Throwable): Boolean {

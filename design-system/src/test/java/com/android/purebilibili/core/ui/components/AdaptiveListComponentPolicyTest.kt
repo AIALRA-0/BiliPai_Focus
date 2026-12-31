@@ -34,16 +34,6 @@ class AdaptiveListComponentPolicyTest {
 
 
     @Test
-    fun `miuix style should use compact list row spacing`() {
-        val spec = resolveAdaptiveListRowVisualSpec(AppUiStyle.MIUIX)
-
-        assertEquals(16, spec.insideHorizontalPaddingDp)
-        assertEquals(12, spec.insideVerticalPaddingDp)
-        assertEquals(14, spec.trailingIconSizeDp)
-        assertEquals(6, spec.trailingSpacingDp)
-    }
-
-    @Test
     fun `material3 style should use compact app authored list row spacing`() {
         val spec = resolveAdaptiveListRowVisualSpec(AppUiStyle.MATERIAL3)
 
@@ -349,7 +339,7 @@ class AdaptiveListComponentPolicyTest {
         )
 
         assertEquals(
-            colorScheme.surfaceContainer.copy(alpha = 0.62f),
+            colorScheme.surfaceContainer.copy(alpha = 0.84f),
             resolveAdaptiveGroupContainerColor(
                 uiStyle = AppUiStyle.MIUIX,
                 colorScheme = colorScheme,
@@ -422,26 +412,49 @@ class AdaptiveListComponentPolicyTest {
             java.io.File("../app/src/main/java/com/android/purebilibili/feature/settings/screen/SettingsSearchScreen.kt"),
             java.io.File("src/main/java/com/android/purebilibili/feature/settings/screen/SettingsSearchScreen.kt"),
         ).first { it.exists() }.readText()
+        val scaffold = listOf(
+            java.io.File("app/src/main/java/com/android/purebilibili/feature/settings/ui/SettingsPageScaffold.kt"),
+            java.io.File("../app/src/main/java/com/android/purebilibili/feature/settings/ui/SettingsPageScaffold.kt"),
+            java.io.File("src/main/java/com/android/purebilibili/feature/settings/ui/SettingsPageScaffold.kt"),
+        ).first { it.exists() }.readText()
         assertTrue(source.contains("scrollHost = SettingsPageScrollHost.External"))
-        assertTrue(source.contains("header = {"))
+        assertTrue(source.contains("header = inlineSearchHeader.takeUnless { pinGlassSearch }"))
+        assertTrue(source.contains("glassSearchHeader = searchHeader.takeIf { pinGlassSearch }"))
         assertTrue(source.contains("SettingsSearchBarSection("))
-        val headerIndex = source.indexOf("header = {")
-        val scrollIndex = source.indexOf(".verticalScroll(", headerIndex)
-        assertTrue(headerIndex >= 0)
-        assertTrue(scrollIndex > headerIndex)
+        val externalHostIndex = scaffold.indexOf("SettingsPageScrollHost.External -> {")
+        val headerIndex = scaffold.indexOf("if (header != null)", externalHostIndex)
+        val contentAreaIndex = scaffold.indexOf(".weight(1f, fill = true)", headerIndex)
+        val contentIndex = scaffold.indexOf("content()", contentAreaIndex)
+        assertTrue(externalHostIndex >= 0)
+        assertTrue(headerIndex > externalHostIndex)
+        assertTrue(contentAreaIndex > headerIndex)
+        assertTrue(contentIndex > contentAreaIndex)
+        assertTrue(scaffold.contains("if (glassSearchHeader != null)"))
+        assertTrue(scaffold.contains("SettingsPinnedChromeLayout("))
+        assertTrue(scaffold.contains("glassSearchHeader(backdrop)"))
     }
 
     @Test
-    fun `settings search bar delegates style rendering to neutral field`() {
+    fun `settings search bar delegates style rendering to shared liquid aware field`() {
         val source = listOf(
             java.io.File("app/src/main/java/com/android/purebilibili/feature/settings/screen/SettingsSearchUi.kt"),
             java.io.File("../app/src/main/java/com/android/purebilibili/feature/settings/screen/SettingsSearchUi.kt"),
             java.io.File("src/main/java/com/android/purebilibili/feature/settings/screen/SettingsSearchUi.kt"),
         ).first { it.exists() }.readText()
+        val sharedField = listOf(
+            java.io.File("app/src/main/java/com/android/purebilibili/core/ui/components/AppLiquidAwareSearchField.kt"),
+            java.io.File("../app/src/main/java/com/android/purebilibili/core/ui/components/AppLiquidAwareSearchField.kt"),
+            java.io.File("src/main/java/com/android/purebilibili/core/ui/components/AppLiquidAwareSearchField.kt"),
+        ).first { it.exists() }.readText()
         assertTrue(source.contains("fun SettingsSearchBarSection"))
-        assertTrue(source.contains("AppSearchField("))
+        assertTrue(source.contains("AppLiquidAwareSearchTopBarField("))
         assertFalse(source.contains("BasicTextField("))
         assertFalse(source.contains("AdaptiveSearchFieldRenderer("))
+        val topBarField = sharedField.substringAfter("internal fun AppLiquidAwareSearchTopBarField(")
+            .substringBefore("@Composable\nprivate fun AppSearchFieldDock(")
+        assertTrue(topBarField.contains("if (liquidChromeActive)"))
+        assertTrue(topBarField.contains("BasicTextField("))
+        assertTrue(topBarField.contains("AppCompactSearchInputField("))
     }
 
     @Test
@@ -479,5 +492,41 @@ class AdaptiveListComponentPolicyTest {
         assertTrue(renderer.contains("AppCompactInputField("))
         assertTrue(renderer.contains("autoFocusEnabled = autoFocusEnabled"))
         assertFalse(renderer.contains("OutlinedTextField("))
+    }
+
+    @Test
+    fun `trailing preference value max width scales down proportionally on narrow rows`() {
+        assertEquals(
+            126,
+            resolveAdaptivePreferenceValueMaxWidthPx(
+                availableWidthPx = 300,
+                defaultMaxWidthPx = 200,
+                shortValueWidthPx = 48,
+            ),
+        )
+        assertEquals(
+            200,
+            resolveAdaptivePreferenceValueMaxWidthPx(
+                availableWidthPx = 900,
+                defaultMaxWidthPx = 200,
+                shortValueWidthPx = 48,
+            ),
+        )
+        assertEquals(
+            48,
+            resolveAdaptivePreferenceValueMaxWidthPx(
+                availableWidthPx = 64,
+                defaultMaxWidthPx = 200,
+                shortValueWidthPx = 48,
+            ),
+        )
+        assertEquals(
+            32,
+            resolveAdaptivePreferenceValueMaxWidthPx(
+                availableWidthPx = 32,
+                defaultMaxWidthPx = 200,
+                shortValueWidthPx = 48,
+            ),
+        )
     }
 }

@@ -6,14 +6,35 @@ import androidx.compose.ui.graphics.Color
 import com.android.purebilibili.core.store.HomeCardInfoGlassMode
 import com.android.purebilibili.core.store.HomeWallpaperEffectMode
 import com.android.purebilibili.core.store.HomeWallpaperEffectScope
+import com.android.purebilibili.core.store.MAX_HOME_WALLPAPER_BLUR_DP
+import com.android.purebilibili.core.store.MAX_HOME_WALLPAPER_DIM_PERCENT
+import com.android.purebilibili.core.store.UNSET_HOME_WALLPAPER_BLUR_DP
+import com.android.purebilibili.core.store.UNSET_HOME_WALLPAPER_DIM_PERCENT
+import com.android.purebilibili.core.store.sanitizeHomeWallpaperCustomBlurDp
+import com.android.purebilibili.core.store.sanitizeHomeWallpaperDimPercent
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.transition.VideoCardTransitionBackgroundPhase
+import com.android.purebilibili.navigation3.BiliPaiNavKey
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
-private const val HOME_WALLPAPER_HOME_ROUTE_BASE = "home"
 private const val HOME_WALLPAPER_MAIN_HOST_ROUTE = "main_host"
-private const val HOME_WALLPAPER_CHAT_ROUTE_BASE = "chat"
+private const val DYNAMIC_WALLPAPER_LOW_BUDGET_MIN_BLUR_DP = 10f
+
+/** 页面在壁纸体系中的归属域；新增 [BiliPaiNavKey] 时由编译器强制归类。 */
+internal enum class WallpaperPageZone {
+    /** 首页：壁纸主展示面。 */
+    HOME,
+    /** 浏览、发现、个人列表与消息流：卡片/列表结构，延续首页壁纸连贯性。 */
+    BROWSING,
+    /** 正文阅读与条目详情仅在全局档位启用。 */
+    DETAIL,
+    /** 自带头图/个人装扮壁纸页（我的、UP 主空间）：避免与首页壁纸上下拼接冲突。 */
+    OWNED_HEADER,
+    /** 设置页、沉浸播放与独立画布始终使用各自的背景。 */
+    EXCLUDED,
+}
 
 /**
  * 底栏宿主的当前路由是 `main_host`，真正的首页/动态等 tab 在 [mainHostTabRoute]。
@@ -31,18 +52,89 @@ internal fun resolveGlobalHomeWallpaperRoute(
     return normalized
 }
 
-// Explicit opt-in keeps players, web content and destinations with their own artwork opaque.
-private val GLOBAL_WALLPAPER_PAGE_ROUTES = setOf(
-    "home", "dynamic", "profile", "settings", "settings_category", "settings_search",
-    "appearance_settings", "home_settings", "icon_settings", "animation_settings",
-    "playback_settings", "permission_settings", "space_privacy_settings", "login_activity_settings", "message_notification_settings",
-    "plugins_settings", "bottom_bar_settings", "settings_share", "webdav_backup", "tips_settings",
-    "history", "history_search", "favorite", "favorite_subscribed", "favorite_search",
-    "liked_videos", "watch_later", "watch_later_search", "following", "download_list",
-    "live_list", "live_search", "live_area", "live_area_detail", "live_following",
-    "inbox", "message", "chat", "partition", "search", "search_trending", "topic",
+private val WALLPAPER_BROWSING_ROUTES = setOf(
+    "dynamic", "subscriptions",
+    "search", "search_trending", "topic",
+    "history", "history_search", "personal_recap", "personal_recap_ups",
+    "favorite", "favorite_subscribed", "favorite_search",
+    "liked_videos", "watch_later", "watch_later_search",
+    "following", "fans", "download_list",
+    "live_list", "live_search", "live_area", "live_area_detail",
+    "live_following", "live_match", "match_info",
+    "inbox", "message", "chat",
+    "partition", "category",
     "bangumi", "weekly_series", "season_series_detail",
+    "space_web_videos", "upower_rank", "member_guard",
+    "js_plugin",
 )
+
+private val WALLPAPER_DETAIL_ROUTES = setOf(
+    "article", "article_collection", "dynamic_detail", "comment_detail",
+    "bangumi_review", "bgm_detail", "music",
+    "account_ledger", "aicu",
+)
+
+private val WALLPAPER_OWNED_HEADER_ROUTES = setOf(
+    "profile", "space",
+)
+
+internal fun resolveWallpaperPageZone(
+    key: BiliPaiNavKey?,
+    mainHostTabKey: BiliPaiNavKey? = null,
+): WallpaperPageZone {
+    val resolvedKey = if (key == BiliPaiNavKey.MainHost) mainHostTabKey else key
+    return resolvedKey?.wallpaperZone ?: WallpaperPageZone.EXCLUDED
+}
+
+internal fun resolveWallpaperPageZone(
+    currentRoute: String?,
+    mainHostTabRoute: String? = null,
+): WallpaperPageZone {
+    val route = resolveGlobalHomeWallpaperRoute(
+        currentRoute = currentRoute,
+        mainHostTabRoute = mainHostTabRoute,
+    ) ?: return WallpaperPageZone.EXCLUDED
+    if (route == "bangumi/play" || route.startsWith("bangumi/play/")) {
+        return WallpaperPageZone.EXCLUDED
+    }
+    if (route.startsWith("bangumi/")) {
+        return WallpaperPageZone.DETAIL
+    }
+    return when (route.substringBefore('/')) {
+        "home" -> WallpaperPageZone.HOME
+        in WALLPAPER_BROWSING_ROUTES -> WallpaperPageZone.BROWSING
+        in WALLPAPER_DETAIL_ROUTES -> WallpaperPageZone.DETAIL
+        in WALLPAPER_OWNED_HEADER_ROUTES -> WallpaperPageZone.OWNED_HEADER
+        else -> WallpaperPageZone.EXCLUDED
+    }
+}
+
+internal fun shouldRenderGlobalHomeWallpaperForZone(
+    effectScope: HomeWallpaperEffectScope,
+    zone: WallpaperPageZone,
+): Boolean {
+    return when (effectScope) {
+        HomeWallpaperEffectScope.HOME_ONLY -> false
+        HomeWallpaperEffectScope.BROWSING -> zone == WallpaperPageZone.HOME ||
+            zone == WallpaperPageZone.BROWSING
+        HomeWallpaperEffectScope.GLOBAL -> zone == WallpaperPageZone.HOME ||
+            zone == WallpaperPageZone.BROWSING ||
+            zone == WallpaperPageZone.DETAIL
+    }
+}
+
+/** Whether a typed destination uses the shared root wallpaper under [effectScope]. */
+internal fun shouldRenderGlobalHomeWallpaperBackdrop(
+    effectScope: HomeWallpaperEffectScope,
+    key: BiliPaiNavKey?,
+    mainHostTabKey: BiliPaiNavKey? = null,
+): Boolean {
+    if (!effectScope.usesRootWallpaper) return false
+    return shouldRenderGlobalHomeWallpaperForZone(
+        effectScope = effectScope,
+        zone = resolveWallpaperPageZone(key = key, mainHostTabKey = mainHostTabKey),
+    )
+}
 
 /** Whether a destination uses the shared wallpaper rather than its own media background. */
 internal fun shouldRenderGlobalHomeWallpaperBackdrop(
@@ -50,15 +142,30 @@ internal fun shouldRenderGlobalHomeWallpaperBackdrop(
     currentRoute: String?,
     mainHostTabRoute: String? = null,
 ): Boolean {
-    if (effectScope != HomeWallpaperEffectScope.GLOBAL) return false
-    val route = resolveGlobalHomeWallpaperRoute(
-        currentRoute = currentRoute,
-        mainHostTabRoute = mainHostTabRoute,
+    if (!effectScope.usesRootWallpaper) return false
+    return shouldRenderGlobalHomeWallpaperForZone(
+        effectScope = effectScope,
+        zone = resolveWallpaperPageZone(
+            currentRoute = currentRoute,
+            mainHostTabRoute = mainHostTabRoute,
+        ),
     )
-    if (route.isNullOrBlank()) return false
-    // bangumi/play is a player even though bangumi itself is a catalog page.
-    if (route == "bangumi/play" || route.startsWith("bangumi/play/")) return false
-    return route.substringBefore('/') in GLOBAL_WALLPAPER_PAGE_ROUTES
+}
+
+/**
+ * 静态壁纸不受低模糊预算剥离（列表滚动不会逐帧重绘静态底图）；
+ * 动态壁纸在低预算下折半并保留下限，绝不退化为 0dp 原图。
+ */
+internal fun resolveEffectiveHomeWallpaperBlurRadiusDp(
+    requestedBlurRadiusDp: Float,
+    isStaticWallpaper: Boolean,
+    lowBlurBudgetForced: Boolean,
+): Float {
+    if (!requestedBlurRadiusDp.isFinite() || requestedBlurRadiusDp <= 0f) return 0f
+    if (isStaticWallpaper || !lowBlurBudgetForced) return requestedBlurRadiusDp
+    return (requestedBlurRadiusDp * 0.5f)
+        .coerceAtLeast(DYNAMIC_WALLPAPER_LOW_BUDGET_MIN_BLUR_DP)
+        .coerceAtMost(requestedBlurRadiusDp)
 }
 
 /**
@@ -84,6 +191,17 @@ internal fun shouldApplyVideoCardDepthToGlobalHomeWallpaper(
 internal fun shouldExposeGlobalHomeWallpaperChrome(
     effectScope: HomeWallpaperEffectScope,
     hasWallpaperUri: Boolean,
+    key: BiliPaiNavKey?,
+    mainHostTabKey: BiliPaiNavKey? = null,
+): Boolean = shouldRenderGlobalHomeWallpaperBackdrop(
+    effectScope = effectScope,
+    key = key,
+    mainHostTabKey = mainHostTabKey,
+) && hasWallpaperUri
+
+internal fun shouldExposeGlobalHomeWallpaperChrome(
+    effectScope: HomeWallpaperEffectScope,
+    hasWallpaperUri: Boolean,
     currentRoute: String?,
     mainHostTabRoute: String? = null,
 ): Boolean = shouldRenderGlobalHomeWallpaperBackdrop(
@@ -96,18 +214,12 @@ private fun normalizeHomeWallpaperRoute(route: String?): String? {
     return route?.trim()?.takeIf { it.isNotBlank() }?.substringBefore("?")
 }
 
-/** Dynamic home/chat already own a media renderer; the root must not start another player. */
+/** 静态底图可继续供退出页回放；动态素材只在使用壁纸的路由之间保留同一实例。 */
 internal fun shouldRenderRootHomeWallpaperMedia(
-    wallpaperVisible: Boolean,
+    globalWallpaperEnabled: Boolean,
     isStaticWallpaper: Boolean,
-    currentRoute: String?,
-    mainHostTabRoute: String? = null,
-): Boolean {
-    if (!wallpaperVisible) return false
-    if (isStaticWallpaper) return true
-    val route = resolveGlobalHomeWallpaperRoute(currentRoute, mainHostTabRoute)?.substringBefore('/')
-    return route != HOME_WALLPAPER_HOME_ROUTE_BASE && route != HOME_WALLPAPER_CHAT_ROUTE_BASE
-}
+    activeRouteUsesWallpaper: Boolean,
+): Boolean = globalWallpaperEnabled && (isStaticWallpaper || activeRouteUsesWallpaper)
 
 data class HomeGlassChromeStyle(
     val containerAlpha: Float,
@@ -190,7 +302,7 @@ internal fun resolveHomeCardWallpaperSurfaceMode(
         return HomeCardWallpaperSurfaceMode.STANDARD
     }
     if (
-        frostedGlassEnabled &&
+        (frostedGlassEnabled || dynamicTintEnabled) &&
             wallpaperIsStatic &&
             backdropReady &&
             blurEnabled &&
@@ -241,18 +353,21 @@ internal fun resolveHomeGlassPillStyle(
     emphasized: Boolean
 ): HomeGlassPillStyle {
     return when {
-        !blurEnabled -> HomeGlassPillStyle(
-            containerAlpha = if (emphasized) 0.92f else 0.88f,
-            borderAlpha = 0.12f,
-            highlightAlpha = if (emphasized) 0.12f else 0.08f,
-            contentAlpha = 0.96f
-        )
-
+        // 液态玻璃开关优先于模糊开关：悬浮胶囊不接真实 backdrop 采样（见
+        // HomeOverlayPillButton 的 MIUI 爆栈约束），玻璃开启时无论模糊开关
+        // 如何都用玻璃半透明 + 白描边，避免「玻璃开 + 模糊关」时退化成实心。
         glassEnabled -> HomeGlassPillStyle(
             containerAlpha = if (emphasized) 0.28f else 0.24f,
             borderAlpha = 0.16f,
             highlightAlpha = if (emphasized) 0.20f else 0.16f,
             contentAlpha = 1f
+        )
+
+        !blurEnabled -> HomeGlassPillStyle(
+            containerAlpha = if (emphasized) 0.92f else 0.88f,
+            borderAlpha = 0.12f,
+            highlightAlpha = if (emphasized) 0.12f else 0.08f,
+            contentAlpha = 0.96f
         )
 
         else -> HomeGlassPillStyle(
@@ -290,7 +405,9 @@ internal fun resolveHomeWallpaperBackdropAppearance(
     effectMode: HomeWallpaperEffectMode = HomeWallpaperEffectMode.SOFT_BLUR,
     isDarkTheme: Boolean,
     isDataSaverActive: Boolean,
-    globalWallpaper: Boolean = false
+    globalWallpaper: Boolean = false,
+    customBlurRadiusDp: Float = UNSET_HOME_WALLPAPER_BLUR_DP,
+    customDimPercent: Int = UNSET_HOME_WALLPAPER_DIM_PERCENT,
 ): HomeWallpaperBackdropAppearance {
     if (!hasWallpaper || effectMode == HomeWallpaperEffectMode.OFF) {
         return HomeWallpaperBackdropAppearance(
@@ -303,6 +420,94 @@ internal fun resolveHomeWallpaperBackdropAppearance(
         )
     }
 
+    val sanitizedBlur = sanitizeHomeWallpaperCustomBlurDp(customBlurRadiusDp)
+    val sanitizedDim = sanitizeHomeWallpaperDimPercent(customDimPercent)
+    val preset = resolvePresetHomeWallpaperBackdropAppearance(
+        effectMode = effectMode,
+        isDarkTheme = isDarkTheme,
+        isDataSaverActive = isDataSaverActive,
+        globalWallpaper = globalWallpaper,
+    )
+    val withBlur = if (sanitizedBlur >= 0f) {
+        val original = resolvePresetHomeWallpaperBackdropAppearance(
+            effectMode = HomeWallpaperEffectMode.ORIGINAL,
+            isDarkTheme = isDarkTheme,
+            isDataSaverActive = isDataSaverActive,
+            globalWallpaper = globalWallpaper,
+        )
+        val soft = resolvePresetHomeWallpaperBackdropAppearance(
+            effectMode = HomeWallpaperEffectMode.SOFT_BLUR,
+            isDarkTheme = isDarkTheme,
+            isDataSaverActive = isDataSaverActive,
+            globalWallpaper = globalWallpaper,
+        )
+        val strong = resolvePresetHomeWallpaperBackdropAppearance(
+            effectMode = HomeWallpaperEffectMode.STRONG_BLUR,
+            isDarkTheme = isDarkTheme,
+            isDataSaverActive = isDataSaverActive,
+            globalWallpaper = globalWallpaper,
+        )
+        val maxAllowedBlur = when {
+            isDataSaverActive && globalWallpaper -> 8f
+            isDataSaverActive -> 18f
+            else -> MAX_HOME_WALLPAPER_BLUR_DP
+        }
+        val effectiveBlur = sanitizedBlur.coerceIn(0f, maxAllowedBlur)
+        val softAnchor = soft.blurRadiusDp.coerceAtLeast(1f)
+        val strongAnchor = strong.blurRadiusDp.coerceAtLeast(softAnchor + 1f)
+        val interpolated = when {
+            effectiveBlur <= softAnchor -> lerpBackdropAppearance(original, soft, effectiveBlur / softAnchor)
+            else -> lerpBackdropAppearance(
+                soft,
+                strong,
+                ((effectiveBlur - softAnchor) / (strongAnchor - softAnchor)).coerceIn(0f, 1f),
+            )
+        }
+        interpolated.copy(blurRadiusDp = effectiveBlur)
+    } else {
+        preset
+    }
+
+    return if (sanitizedDim >= 0) {
+        val dim = sanitizedDim.coerceIn(0, MAX_HOME_WALLPAPER_DIM_PERCENT) / 100f
+        withBlur.copy(
+            baseBackgroundAlpha = (dim * 0.85f).coerceIn(0f, 0.85f),
+            scrimAlpha = (dim * if (isDarkTheme) 0.65f else 0.35f).coerceIn(0f, 0.65f),
+            bottomScrimAlpha = (dim * if (isDarkTheme) 0.80f else 0.50f).coerceIn(0f, 0.80f),
+        )
+    } else {
+        withBlur
+    }
+}
+
+internal fun estimateHomeWallpaperDimPercent(appearance: HomeWallpaperBackdropAppearance): Int =
+    ((appearance.baseBackgroundAlpha / 0.85f) * 100f)
+        .roundToInt()
+        .coerceIn(0, MAX_HOME_WALLPAPER_DIM_PERCENT)
+
+private fun lerpBackdropAppearance(
+    start: HomeWallpaperBackdropAppearance,
+    end: HomeWallpaperBackdropAppearance,
+    fraction: Float,
+): HomeWallpaperBackdropAppearance {
+    val t = fraction.coerceIn(0f, 1f)
+    fun lerp(a: Float, b: Float): Float = a + (b - a) * t
+    return HomeWallpaperBackdropAppearance(
+        visible = true,
+        baseBackgroundAlpha = lerp(start.baseBackgroundAlpha, end.baseBackgroundAlpha),
+        detailAlpha = lerp(start.detailAlpha, end.detailAlpha),
+        scrimAlpha = lerp(start.scrimAlpha, end.scrimAlpha),
+        bottomScrimAlpha = lerp(start.bottomScrimAlpha, end.bottomScrimAlpha),
+        blurRadiusDp = lerp(start.blurRadiusDp, end.blurRadiusDp),
+    )
+}
+
+private fun resolvePresetHomeWallpaperBackdropAppearance(
+    effectMode: HomeWallpaperEffectMode,
+    isDarkTheme: Boolean,
+    isDataSaverActive: Boolean,
+    globalWallpaper: Boolean,
+): HomeWallpaperBackdropAppearance {
     if (globalWallpaper) {
         if (isDataSaverActive) {
             return HomeWallpaperBackdropAppearance(
@@ -548,29 +753,6 @@ internal fun rememberHomeGlassChromeColors(
         resolveHomeGlassChromeStyle(
             glassEnabled = glassEnabled,
             blurEnabled = blurEnabled
-        )
-    }
-    return remember(style, baseColor) {
-        HomeGlassResolvedColors(
-            containerColor = baseColor.copy(alpha = style.containerAlpha),
-            borderColor = Color.White.copy(alpha = style.borderAlpha),
-            highlightColor = Color.White.copy(alpha = style.highlightAlpha)
-        )
-    }
-}
-
-@Composable
-internal fun rememberHomeGlassPillColors(
-    glassEnabled: Boolean,
-    blurEnabled: Boolean,
-    emphasized: Boolean,
-    baseColor: Color
-): HomeGlassResolvedColors {
-    val style = remember(glassEnabled, blurEnabled, emphasized) {
-        resolveHomeGlassPillStyle(
-            glassEnabled = glassEnabled,
-            blurEnabled = blurEnabled,
-            emphasized = emphasized
         )
     }
     return remember(style, baseColor) {

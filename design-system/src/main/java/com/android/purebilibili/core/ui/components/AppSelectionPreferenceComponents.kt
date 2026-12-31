@@ -13,14 +13,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -29,34 +31,49 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import com.android.purebilibili.core.ui.appDialogBackMotion
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.theme.LocalAppUiStyle
+import com.android.purebilibili.core.ui.AdaptiveAlertDialog
 import com.android.purebilibili.core.ui.AppContentColors
+import com.android.purebilibili.core.ui.AppContentDialogLayoutPolicy
+import com.android.purebilibili.core.ui.AppDialogAction
+import com.android.purebilibili.core.ui.AppDialogBackState
+import com.android.purebilibili.core.ui.AppDialogPredictiveBackHandler
+import com.android.purebilibili.core.ui.AppPopupStatusPillHost
 import com.android.purebilibili.core.ui.AppPopupSurface
 import com.android.purebilibili.core.ui.AppPopupSurfaceType
+import com.android.purebilibili.core.ui.AppSemanticIconFamily
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.ContainerLevel
-import com.android.purebilibili.core.ui.LocalAppPopupSurfaceRenderer
+import com.android.purebilibili.core.ui.LocalAppPopupWindowHostRenderer
 import com.android.purebilibili.core.ui.LocalAppThemeConfig
+import com.android.purebilibili.core.ui.ModalWindowBlurBehindEffect
 import com.android.purebilibili.core.ui.appContentDialogWidth
+import com.android.purebilibili.core.ui.appDialogBackMotion
+import com.android.purebilibili.core.ui.currentAppSemanticIconFamily
+import com.android.purebilibili.core.ui.rememberAppPhosphorIconOrNull
 import com.android.purebilibili.core.ui.resolveAppContentDialogLayoutPolicy
 import com.android.purebilibili.core.ui.resolveAppContentDialogProperties
 import kotlin.math.round
 import top.yukonga.miuix.kmp.basic.DropdownItem
+import com.android.purebilibili.core.ui.toCachedImageVector
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.CallOutMenu
+import top.yukonga.miuix.kmp.icon.symbol.Ok as NativeCheck
+import top.yukonga.miuix.kmp.symbol.SymbolWeights
 import top.yukonga.miuix.kmp.preference.WindowSpinnerPreference
 
 enum class AppSingleChoicePresentation(val storageValue: String) {
@@ -95,6 +112,8 @@ data class AppSingleChoicePopupRequest(
     val onSourceVisibilityChange: (Boolean) -> Unit = {},
     val carriedPress: AppSingleChoicePopupPress? = null,
     val menu: AppGlassMenuRequest? = null,
+    /** 菜单定位沿用打开时的快照，文字形变跟随列表中的控件。 */
+    val liveControlBounds: State<androidx.compose.ui.geometry.Rect?>? = null,
 )
 
 /**
@@ -122,7 +141,7 @@ data class AppChoiceOption<T>(
 @Composable
 fun <T> AppSingleChoicePreference(
     title: String,
-    selectedValue: T,
+    selectedValue: T?,
     options: List<AppChoiceOption<T>>,
     onValueChange: (T) -> Unit,
     modifier: Modifier = Modifier,
@@ -131,10 +150,10 @@ fun <T> AppSingleChoicePreference(
     enabled: Boolean = true,
     iconTint: Color = AppContentColors.secondaryText(),
     dialogTitle: String = title,
+    leadingContent: (@Composable () -> Unit)? = null,
     /**
      * 可选的每项前导视觉（例如色彩风格的三色小样）。
-     * 提供后：下拉项把小样放在 leading 位置、选中勾移到 trailing 位置；
-     * 居中弹窗把小样排在名称之前；Miuix 窗口菜单沿用原生图标槽显示小样。
+     * 下拉菜单和居中弹窗均在名称前显示小样；Miuix 窗口菜单沿用原生图标槽。
      */
     optionLeading: (@Composable (T) -> Unit)? = null,
     presentation: AppSingleChoicePresentation = LocalAppSingleChoicePresentation.current,
@@ -147,9 +166,12 @@ fun <T> AppSingleChoicePreference(
         sameWindow && LocalAppThemeConfig.current.popupGlassEnabled
     }
     if (glassPresenter != null) {
-        var anchorBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+        // 仅持有 LayoutCoordinates 引用，滚动期不遍历坐标树也不回写快照状态；
+        // 仅在点击/按住打开弹窗或弹窗展示期间更新控制区边界。
+        val anchorCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
+        val controlCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
         val selectedLabel = options.firstOrNull { it.value == selectedValue }?.label
-        var controlBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+        val controlBounds = remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
         var sourceVisible by remember { mutableStateOf(true) }
         val controlLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
         val selectWithFeedback = appValueChangeWithFeedback<Any?> { value ->
@@ -159,6 +181,9 @@ fun <T> AppSingleChoicePreference(
             }
         }
         val presentChoice: (AppSingleChoicePopupPress?) -> Unit = { press ->
+            val currentAnchor = anchorCoords[0]?.takeIf { it.isAttached }?.boundsInWindow()
+            val currentControl = controlCoords[0]?.takeIf { it.isAttached }?.boundsInWindow(clipBounds = false)
+            controlBounds.value = currentControl
             @Suppress("UNCHECKED_CAST")
             glassPresenter.present(
                 request = AppSingleChoicePopupRequest(
@@ -166,9 +191,10 @@ fun <T> AppSingleChoicePreference(
                     carriedPress = press,
                     options = options as List<AppChoiceOption<Any>>,
                     selectedValue = selectedValue as Any?,
-                    anchorBoundsInWindow = anchorBounds,
+                    anchorBoundsInWindow = currentAnchor,
                     centered = presentation == AppSingleChoicePresentation.CENTERED_DIALOG,
-                    controlBoundsInWindow = controlBounds,
+                    controlBoundsInWindow = currentControl,
+                    liveControlBounds = controlBounds,
                     sourceLayer = controlLayer,
                     onSourceVisibilityChange = { visible -> sourceVisible = visible },
                     optionLeading = if (optionLeading != null) {
@@ -182,26 +208,37 @@ fun <T> AppSingleChoicePreference(
         }
         val pressModifier = rememberChoicePopupPressModifier(
             enabled = enabled && presentation == AppSingleChoicePresentation.WINDOW_POPUP,
-            toWindow = { local -> (controlBounds?.topLeft ?: androidx.compose.ui.geometry.Offset.Zero) + local },
+            toWindow = { local ->
+                val currentTopLeft = controlCoords[0]?.takeIf { it.isAttached }
+                    ?.boundsInWindow(clipBounds = false)?.topLeft
+                    ?: androidx.compose.ui.geometry.Offset.Zero
+                currentTopLeft + local
+            },
             onOpen = { presentChoice(it) },
         )
         Box(
             modifier = modifier
                 .alpha(if (enabled) 1f else 0.6f)
-                .onGloballyPositioned { anchorBounds = it.boundsInWindow() },
+                .onPlaced { anchorCoords[0] = it },
         ) {
             AppPreference(
                 icon = icon,
                 title = title,
                 subtitle = subtitle,
                 value = null,
+                leadingContent = leadingContent,
                 trailingContent = {
                     Row(
                         modifier = Modifier
                             .widthIn(max = 160.dp)
                             .heightIn(min = 32.dp)
                             .then(pressModifier)
-                            .onGloballyPositioned { controlBounds = it.boundsInWindow() }
+                            .onPlaced {
+                                controlCoords[0] = it
+                                if (!sourceVisible) {
+                                    controlBounds.value = it.boundsInWindow(clipBounds = false)
+                                }
+                            }
                             .drawWithContent {
                                 controlLayer.record { this@drawWithContent.drawContent() }
                                 if (sourceVisible) drawLayer(controlLayer)
@@ -221,8 +258,15 @@ fun <T> AppSingleChoicePreference(
                         )
                         if (enabled) {
                             Spacer(Modifier.width(6.dp))
-                            Icon(Icons.Default.UnfoldMore, contentDescription = null,
-                                tint = AppContentColors.secondaryText(), modifier = Modifier.size(16.dp))
+                            val phosphorUnfold = rememberAppPhosphorIconOrNull("UnfoldMore")
+                            val useMiuixIcons = phosphorUnfold == null && currentAppSemanticIconFamily() == AppSemanticIconFamily.MIUIX
+                            Icon(
+                                imageVector = phosphorUnfold
+                                    ?: if (useMiuixIcons) MiuixIcons.Symbol.CallOutMenu.toCachedImageVector(SymbolWeights.Light) else Icons.Default.UnfoldMore,
+                                contentDescription = null,
+                                tint = AppContentColors.secondaryText(),
+                                modifier = if (useMiuixIcons) Modifier.size(width = 10.dp, height = 16.dp) else Modifier.size(16.dp),
+                            )
                         }
                     }
                 },
@@ -243,7 +287,7 @@ fun <T> AppSingleChoicePreference(
     if (presentation == AppSingleChoicePresentation.WINDOW_POPUP &&
         LocalAppUiStyle.current == AppUiStyle.MIUIX
     ) {
-        val selectedIndex = options.indexOfFirst { it.value == selectedValue }.coerceAtLeast(0)
+        val selectedIndex = options.indexOfFirst { it.value == selectedValue }
         val dropdownItems = remember(options, optionLeading) {
             options.map { option ->
                 DropdownItem(
@@ -264,7 +308,7 @@ fun <T> AppSingleChoicePreference(
                 summary = subtitle,
                 enabled = enabled,
                 modifier = modifier.alpha(if (enabled) 1f else 0.6f),
-                startAction = icon?.let { imageVector ->
+                startAction = leadingContent ?: icon?.let { imageVector ->
                     {
                         if (useColorfulPreferenceIcons() || com.android.purebilibili.core.ui.rememberResolvedAppIconStyle() == com.android.purebilibili.core.ui.AppIconStyle.THEME_CONTAINER) {
                             AppPreferenceLeadingIcon(title = title, imageVector = imageVector)
@@ -305,6 +349,7 @@ fun <T> AppSingleChoicePreference(
             title = title,
             subtitle = subtitle,
             value = selectedLabel,
+            leadingContent = leadingContent,
             onClick = when {
                 !enabled -> null
                 useWindowMenu -> ({ menuExpanded = true })
@@ -338,33 +383,27 @@ fun <T> AppSingleChoicePreference(
                                         }
                                     }
                                 },
-                                leadingIcon = when {
-                                    optionLeading != null -> {
-                                        { optionLeading(option.value) }
-                                    }
-                                    selected -> {
-                                        {
-                                            Icon(
-                                                imageVector = Icons.Default.Check,
-                                                contentDescription = null,
-                                                tint = AppContentColors.link(),
-                                            )
-                                        }
-                                    }
-                                    else -> null
+                                leadingIcon = if (optionLeading != null) {
+                                    { optionLeading(option.value) }
+                                } else {
+                                    null
                                 },
-                                // 小样占用 leading 后，选中态改由 trailing 的勾表达，避免信息丢失。
-                                trailingIcon = if (optionLeading != null && selected) {
+                                trailingIcon = if (selected) {
                                     {
+                                        val phosphorCheck = rememberAppPhosphorIconOrNull("Check")
+                                        val useMiuixIcons = phosphorCheck == null && currentAppSemanticIconFamily() == AppSemanticIconFamily.MIUIX
                                         Icon(
-                                            imageVector = Icons.Default.Check,
+                                            imageVector = phosphorCheck
+                                                ?: if (useMiuixIcons) MiuixIcons.Symbol.NativeCheck.toCachedImageVector() else Icons.Default.Check,
                                             contentDescription = null,
                                             tint = AppContentColors.link(),
+                                            modifier = if (useMiuixIcons || phosphorCheck != null) Modifier.size(20.dp) else Modifier,
                                         )
                                     }
                                 } else {
                                     null
                                 },
+                                selected = selected,
                                 onClick = {
                                     menuExpanded = false
                                     if (shouldDispatchAppChoiceSelection(selectedValue, option.value)) {
@@ -401,7 +440,7 @@ fun <T> AppSingleChoicePreference(
 @Composable
 fun <T> AppSingleChoiceDialog(
     title: String,
-    selectedValue: T,
+    selectedValue: T?,
     options: List<AppChoiceOption<T>>,
     onValueSelected: (T) -> Unit,
     onDismissRequest: () -> Unit,
@@ -415,67 +454,63 @@ fun <T> AppSingleChoiceDialog(
     // 在“系统深色 + 应用手动浅色”时从窗口配置重新跟随系统。
     val dialogContentColor = AppContentColors.primaryText()
     val dialogSecondaryContentColor = AppContentColors.secondaryText()
-    Dialog(
-        onDismissRequest = onDismissRequest,
-        properties = resolveAppContentDialogProperties(
-            usePlatformDefaultWidth = layoutPolicy.usePlatformDefaultWidth,
-        ),
-    ) {
-        val back = remember { com.android.purebilibili.core.ui.AppDialogBackState() }
-        com.android.purebilibili.core.ui.AppDialogPredictiveBackHandler(back, onBackCompleted = onDismissRequest)
-        com.android.purebilibili.core.ui.ModalWindowBlurBehindEffect(progress = { 1f - back.progress })
-        AppPopupSurface(
-            type = AppPopupSurfaceType.DIALOG,
-            modifier = modifier
-                .appDialogBackMotion(state = back) { back.progress }
+    val choices: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            options.forEach { option ->
+                AppSingleChoiceRow(
+                    selected = option.value == selectedValue,
+                    onClick = { onValueSelected(option.value) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    optionLeading?.invoke(option.value)
+                    Column(modifier = Modifier.weight(1f)) {
+                        AppText(
+                            text = option.label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = dialogContentColor,
+                        )
+                        option.description?.let { description ->
+                            Spacer(modifier = Modifier.height(2.dp))
+                            AppText(
+                                text = description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = dialogSecondaryContentColor,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 同窗玻璃单选由设置宿主处理。已有玻璃窗口的回退继续使用原来的表面与排版。
+    if (LocalAppThemeConfig.current.popupGlassEnabled && LocalAppPopupWindowHostRenderer.current != null) {
+        PreferenceGlassDialog(
+            onDismissRequest = onDismissRequest,
+            layoutPolicy = layoutPolicy,
+            modifier = modifier,
+            surfaceModifier = Modifier
                 .appContentDialogWidth(policy = layoutPolicy, wrapHeight = false)
                 .heightIn(max = maxDialogHeight),
-            shape = AppShapes.container(ContainerLevel.Dialog),
-            // 层级用更高一档容器色表达，不用 tonalElevation：elevation 会把
-            // surfaceTint 混进容器色，自定义亮种子下弹窗会被染成过饱和色。
-            containerColor = AppSurfaceTokens.surfaceContainerHigh(),
         ) {
-            Column(modifier = Modifier.padding(vertical = 12.dp)) {
+            Column(Modifier.padding(vertical = 12.dp)) {
                 AppText(
                     text = title,
                     style = MaterialTheme.typography.headlineSmall,
                     color = dialogContentColor,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
                 )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    options.forEach { option ->
-                        val selected = option.value == selectedValue
-                        AppSingleChoiceRow(
-                            selected = selected,
-                            onClick = { onValueSelected(option.value) },
-                            modifier = Modifier
-                                .fillMaxWidth(),
-                        ) {
-                            optionLeading?.let { leading -> leading(option.value) }
-                            Column(modifier = Modifier.weight(1f)) {
-                                AppText(
-                                    text = option.label,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = dialogContentColor,
-                                )
-                                option.description?.let { description ->
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    AppText(
-                                        text = description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = dialogSecondaryContentColor,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                choices()
             }
         }
+    } else {
+        NativePreferenceDialog(
+            title = title,
+            onDismissRequest = onDismissRequest,
+            layoutPolicy = layoutPolicy,
+            modifier = modifier.heightIn(max = maxDialogHeight),
+            content = choices,
+        )
     }
 }
 
@@ -524,30 +559,6 @@ fun AppSliderDialogPreference(
     }
 }
 
-/**
- * 滑块确认弹窗尺寸策略（委托统一内容 Dialog 策略）。
- *
- * 按钮区必须用内容尺寸按钮，不可复用 iOS Alert 的 [com.android.purebilibili.core.ui.AppDialogAction]
- * （会 fillMaxSize 撑满父级）。
- */
-@Immutable
-data class AppSliderDialogLayoutPolicy(
-    val usePlatformDefaultWidth: Boolean,
-    val horizontalPaddingDp: Int,
-    val minWidthDp: Int,
-    val maxWidthDp: Int,
-)
-
-fun resolveAppSliderDialogLayoutPolicy(): AppSliderDialogLayoutPolicy {
-    val base = resolveAppContentDialogLayoutPolicy(maxWidthDp = 420)
-    return AppSliderDialogLayoutPolicy(
-        usePlatformDefaultWidth = base.usePlatformDefaultWidth,
-        horizontalPaddingDp = base.horizontalPaddingDp,
-        minWidthDp = base.minWidthDp,
-        maxWidthDp = base.maxWidthDp,
-    )
-}
-
 @Composable
 fun AppSliderDialog(
     title: String,
@@ -562,77 +573,124 @@ fun AppSliderDialog(
     var draftValue by remember(value, valueRange, steps) {
         mutableFloatStateOf(resolveAppSliderDialogValue(value, valueRange, steps))
     }
-    val layoutPolicy = remember { resolveAppSliderDialogLayoutPolicy() }
-
-    Dialog(
-        onDismissRequest = onDismissRequest,
-        properties = resolveAppContentDialogProperties(
-            usePlatformDefaultWidth = layoutPolicy.usePlatformDefaultWidth,
-        ),
-    ) {
-        val back = remember { com.android.purebilibili.core.ui.AppDialogBackState() }
-        com.android.purebilibili.core.ui.AppDialogPredictiveBackHandler(back, onBackCompleted = onDismissRequest)
-        com.android.purebilibili.core.ui.ModalWindowBlurBehindEffect(progress = { 1f - back.progress })
-        AppPopupSurface(
-            type = AppPopupSurfaceType.DIALOG,
-            modifier = modifier.appDialogBackMotion(state = back) { back.progress }.appContentDialogWidth(
-                policy = resolveAppContentDialogLayoutPolicy(
-                    maxWidthDp = layoutPolicy.maxWidthDp,
-                    minWidthDp = layoutPolicy.minWidthDp,
-                    horizontalPaddingDp = layoutPolicy.horizontalPaddingDp,
-                ),
-            ),
-            shape = AppShapes.container(ContainerLevel.Dialog),
-            // 与 AppSingleChoiceDialog 一致：容器色表达层级，不用 tonalElevation tint。
-            containerColor = AppSurfaceTokens.surfaceContainerHigh(),
+    val resolvedDraftValue = resolveAppSliderDialogValue(draftValue, valueRange, steps)
+    val layoutPolicy = remember { resolveAppContentDialogLayoutPolicy() }
+    val confirm = { onConfirm(resolvedDraftValue) }
+    val slider: @Composable () -> Unit = {
+        Column {
+            AppText(
+                text = valueFormatter(resolvedDraftValue),
+                style = MaterialTheme.typography.titleMedium,
+                color = AppContentColors.link(),
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            AppSlider(
+                value = draftValue,
+                onValueChange = { draftValue = it },
+                valueRange = valueRange,
+                steps = steps,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+    if (LocalAppThemeConfig.current.popupGlassEnabled && LocalAppPopupWindowHostRenderer.current != null) {
+        PreferenceGlassDialog(
+            onDismissRequest = onDismissRequest,
+            layoutPolicy = layoutPolicy,
+            modifier = modifier,
+            surfaceModifier = Modifier.appContentDialogWidth(policy = layoutPolicy),
         ) {
-            Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp)) {
+            Column(Modifier.padding(horizontal = 24.dp, vertical = 20.dp)) {
                 AppText(
                     text = title,
                     style = MaterialTheme.typography.headlineSmall,
                     color = AppContentColors.primaryText(),
                 )
                 Spacer(modifier = Modifier.height(18.dp))
-                AppText(
-                    text = valueFormatter(draftValue),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = AppContentColors.link(),
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                AppSlider(
-                    value = draftValue,
-                    onValueChange = { draftValue = it },
-                    valueRange = valueRange,
-                    steps = steps,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                slider()
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // 内容尺寸按钮：避免 AppDialogAction 在 iOS 预设下 fillMaxSize 把弹窗撑满屏高
-                    AppTextButton(onClick = onDismissRequest) {
-                        AppText("取消")
-                    }
+                    AppTextButton(onClick = onDismissRequest) { AppText(androidx.compose.ui.res.stringResource(com.android.purebilibili.designsystem.R.string.ds_action_cancel)) }
                     Spacer(modifier = Modifier.width(8.dp))
-                    AppTextButton(
-                        onClick = {
-                            onConfirm(resolveAppSliderDialogValue(draftValue, valueRange, steps))
-                        },
-                    ) {
-                        AppText("确定")
-                    }
+                    AppTextButton(onClick = confirm) { AppText(androidx.compose.ui.res.stringResource(com.android.purebilibili.designsystem.R.string.ds_action_confirm)) }
                 }
             }
+        }
+    } else {
+        NativePreferenceDialog(
+            title = title,
+            onDismissRequest = onDismissRequest,
+            layoutPolicy = layoutPolicy,
+            modifier = modifier,
+            confirmButton = { AppDialogAction(onClick = confirm) { AppText(androidx.compose.ui.res.stringResource(com.android.purebilibili.designsystem.R.string.ds_action_confirm)) } },
+            dismissButton = { AppDialogAction(onClick = onDismissRequest) { AppText(androidx.compose.ui.res.stringResource(com.android.purebilibili.designsystem.R.string.ds_action_cancel)) } },
+        ) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) { slider() }
         }
     }
 }
 
+@Composable
+private fun NativePreferenceDialog(
+    title: String,
+    onDismissRequest: () -> Unit,
+    layoutPolicy: AppContentDialogLayoutPolicy,
+    modifier: Modifier = Modifier,
+    confirmButton: (@Composable () -> Unit)? = null,
+    dismissButton: (@Composable () -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    val config = LocalAppThemeConfig.current
+    // 弹窗玻璃关闭或当前窗口无法提供玻璃宿主时，容器与控件均按所选主题渲染。
+    CompositionLocalProvider(LocalAppThemeConfig provides config.copy(popupGlassEnabled = false)) {
+        AdaptiveAlertDialog(
+            onDismissRequest = onDismissRequest,
+            modifier = modifier.widthIn(max = layoutPolicy.maxWidthDp.dp),
+            title = { AppText(title) },
+            text = content,
+            confirmButton = confirmButton,
+            dismissButton = dismissButton,
+            contentLayout = layoutPolicy,
+            keepCenteredInMiuix = true,
+        )
+    }
+}
+
+@Composable
+private fun PreferenceGlassDialog(
+    onDismissRequest: () -> Unit,
+    layoutPolicy: AppContentDialogLayoutPolicy,
+    modifier: Modifier,
+    surfaceModifier: Modifier,
+    content: @Composable () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = resolveAppContentDialogProperties(
+            usePlatformDefaultWidth = layoutPolicy.usePlatformDefaultWidth,
+        ),
+    ) {
+        val back = remember { AppDialogBackState() }
+        AppDialogPredictiveBackHandler(back, onBackCompleted = onDismissRequest)
+        ModalWindowBlurBehindEffect(progress = { 1f - back.progress })
+        AppPopupStatusPillHost()
+        AppPopupSurface(
+            type = AppPopupSurfaceType.DIALOG,
+            modifier = modifier.appDialogBackMotion(state = back) { back.progress }.then(surfaceModifier),
+            shape = AppShapes.container(ContainerLevel.Dialog),
+            containerColor = AppSurfaceTokens.surfaceContainerHigh(),
+            content = content,
+        )
+    }
+}
+
 fun <T> shouldDispatchAppChoiceSelection(
-    selectedValue: T,
+    selectedValue: T?,
     requestedValue: T,
 ): Boolean = selectedValue != requestedValue
 
@@ -649,6 +707,14 @@ fun resolveAppSliderDialogValue(
     val intervalCount = steps.coerceAtLeast(0) + 1
     if (intervalCount <= 1) return clamped
 
-    val interval = (end - start) / intervalCount
-    return (start + round((clamped - start) / interval) * interval).coerceIn(start, end)
+    val startDouble = start.toDouble()
+    val spanDouble = end.toDouble() - startDouble
+    val tickIndex = round(((clamped.toDouble() - startDouble) / spanDouble) * intervalCount)
+        .toInt()
+        .coerceIn(0, intervalCount)
+    if (tickIndex == 0) return start
+    if (tickIndex == intervalCount) return end
+    return (startDouble + (spanDouble * tickIndex) / intervalCount)
+        .toFloat()
+        .coerceIn(start, end)
 }

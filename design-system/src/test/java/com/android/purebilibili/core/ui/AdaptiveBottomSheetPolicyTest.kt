@@ -87,7 +87,7 @@ class AdaptiveBottomSheetPolicyTest {
             uiStyle = AppUiStyle.MIUIX,
             miuixNonGlass = false,
         )
-        assertEquals(23, nonGlassVisual.cornerRadiusDp)
+        assertEquals(28, nonGlassVisual.cornerRadiusDp)
         assertEquals(22, glassVisual.cornerRadiusDp)
     }
 
@@ -153,5 +153,146 @@ class AdaptiveBottomSheetPolicyTest {
         assertTrue(shown.blurEnabled)
         assertFalse(shown.forceLowBlurBudget)
         assertEquals(1f, shown.surfaceAlphaMultiplier, 0.001f)
+    }
+
+    @Test
+    fun `sheet backdrop policy applies glass blur for both themes and subtle blur for non-glass miuix`() {
+        val glassMd3 = resolveAppSheetBackdropSpec(
+            uiStyle = AppUiStyle.MATERIAL3,
+            popupGlassEnabled = true,
+            sdkInt = 33,
+            backgroundBlurBehind = false,
+        )
+        assertTrue(glassMd3.blurBehind)
+        assertEquals(APP_SHEET_GLASS_BLUR_RADIUS_DP, glassMd3.blurRadiusDp)
+        assertTrue(glassMd3.useGlassPopupSurface)
+
+        val glassMiuix = resolveAppSheetBackdropSpec(
+            uiStyle = AppUiStyle.MIUIX,
+            popupGlassEnabled = true,
+            sdkInt = 33,
+            backgroundBlurBehind = false,
+        )
+        assertTrue(glassMiuix.blurBehind)
+        assertEquals(APP_SHEET_GLASS_BLUR_RADIUS_DP, glassMiuix.blurRadiusDp)
+        assertTrue(glassMiuix.useGlassPopupSurface)
+
+        val collectionTimedSlide = resolveAppSheetBackdropSpec(
+            uiStyle = AppUiStyle.MIUIX,
+            popupGlassEnabled = true,
+            sdkInt = 33,
+            backgroundBlurBehind = false,
+            useTimedSlideMotion = true,
+        )
+        assertFalse(collectionTimedSlide.blurBehind)
+        assertTrue(collectionTimedSlide.useGlassPopupSurface)
+
+        val pureMiuix = resolveAppSheetBackdropSpec(
+            uiStyle = AppUiStyle.MIUIX,
+            popupGlassEnabled = false,
+            sdkInt = 33,
+            backgroundBlurBehind = false,
+        )
+        assertTrue(pureMiuix.blurBehind)
+        assertEquals(APP_SHEET_MIUIX_SUBTLE_BLUR_RADIUS_DP, pureMiuix.blurRadiusDp)
+        assertFalse(pureMiuix.useGlassPopupSurface)
+
+        val pureMd3 = resolveAppSheetBackdropSpec(
+            uiStyle = AppUiStyle.MATERIAL3,
+            popupGlassEnabled = false,
+            sdkInt = 33,
+            backgroundBlurBehind = false,
+        )
+        assertFalse(pureMd3.blurBehind)
+        assertEquals(0f, pureMd3.blurRadiusDp)
+        assertFalse(pureMd3.useGlassPopupSurface)
+
+        val forceSharp = resolveAppSheetBackdropSpec(
+            uiStyle = AppUiStyle.MIUIX,
+            popupGlassEnabled = true,
+            sdkInt = 33,
+            backgroundBlurBehind = true,
+            backdropPolicy = AppSheetBackdropPolicy.FORCE_SHARP,
+        )
+        assertFalse(forceSharp.blurBehind)
+        assertEquals(0f, forceSharp.blurRadiusDp)
+    }
+
+    @Test
+    fun `sheet backdrop depth keeps MD3 non-glass pure static while recessing glass and Miuix sheets`() {
+        val md3Static = resolveModalSheetDepthSpec(
+            uiStyle = AppUiStyle.MATERIAL3,
+            liquidGlassEnabled = false,
+            presentation = AppModalPresentation.BottomSheet,
+            reducedMotion = false,
+        )
+        assertFalse(md3Static.enabled)
+        assertEquals(1f, md3Static.minScale)
+
+        val glassSheet = resolveModalSheetDepthSpec(
+            uiStyle = AppUiStyle.MATERIAL3,
+            liquidGlassEnabled = true,
+            presentation = AppModalPresentation.BottomSheet,
+            reducedMotion = false,
+        )
+        assertTrue(glassSheet.enabled)
+        assertEquals(0.945f, glassSheet.minScale)
+
+        val miuixSheet = resolveModalSheetDepthSpec(
+            uiStyle = AppUiStyle.MIUIX,
+            liquidGlassEnabled = false,
+            presentation = AppModalPresentation.BottomSheet,
+            reducedMotion = false,
+        )
+        assertTrue(miuixSheet.enabled)
+        assertEquals(0.96f, miuixSheet.minScale)
+
+        assertFalse(
+            resolveModalSheetDepthSpec(
+                uiStyle = AppUiStyle.MIUIX,
+                liquidGlassEnabled = true,
+                presentation = AppModalPresentation.CenteredDialog,
+                reducedMotion = false,
+            ).enabled,
+        )
+        assertFalse(
+            resolveModalSheetDepthSpec(
+                uiStyle = AppUiStyle.MIUIX,
+                liquidGlassEnabled = true,
+                presentation = AppModalPresentation.BottomSheet,
+                reducedMotion = true,
+            ).enabled,
+        )
+        assertFalse(
+            resolveModalSheetDepthSpec(
+                uiStyle = AppUiStyle.MIUIX,
+                liquidGlassEnabled = true,
+                presentation = AppModalPresentation.BottomSheet,
+                reducedMotion = false,
+                isMultiWindow = true,
+            ).enabled,
+        )
+        assertFalse(
+            resolveModalSheetDepthSpec(
+                uiStyle = AppUiStyle.MIUIX,
+                liquidGlassEnabled = true,
+                presentation = AppModalPresentation.BottomSheet,
+                reducedMotion = false,
+                enabled = false,
+            ).enabled,
+        )
+    }
+
+    @Test
+    fun modalSheetDepthProgress_skipsCompactSheetsAndRampsForTallSheets() {
+        // 收藏夹、分享、操作菜单等中低高度弹窗不收缩底层页面
+        assertEquals(0f, resolveModalSheetDepthProgress(visibleHeightPx = 300f, sheetHeightPx = 300f, windowHeightPx = 1000f))
+        assertEquals(0f, resolveModalSheetDepthProgress(visibleHeightPx = 650f, sheetHeightPx = 650f, windowHeightPx = 1000f))
+
+        // 接近全屏弹窗在 68%~82% 区间平滑过渡，>= 82% 达到满额并随可见高度联动
+        val midRamp = resolveModalSheetDepthProgress(visibleHeightPx = 750f, sheetHeightPx = 750f, windowHeightPx = 1000f)
+        assertTrue(midRamp > 0f && midRamp < 1f)
+        assertEquals(1f, resolveModalSheetDepthProgress(visibleHeightPx = 850f, sheetHeightPx = 850f, windowHeightPx = 1000f))
+        assertEquals(0.5f, resolveModalSheetDepthProgress(visibleHeightPx = 425f, sheetHeightPx = 850f, windowHeightPx = 1000f), 0.001f)
     }
 }

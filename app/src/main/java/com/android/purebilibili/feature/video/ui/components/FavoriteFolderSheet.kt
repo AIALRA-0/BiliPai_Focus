@@ -1,24 +1,30 @@
 package com.android.purebilibili.feature.video.ui.components
 
-import com.android.purebilibili.core.ui.components.AppGlassMenu
-import com.android.purebilibili.core.ui.components.AppGlassMenuPlacement
+import com.android.purebilibili.app.rememberStatusBarLazyListState
+
 import com.android.purebilibili.core.ui.components.AppGlassMenuSource
 import com.android.purebilibili.core.ui.AppContentColors
+import com.android.purebilibili.core.ui.AppHapticScene
+import com.android.purebilibili.core.ui.components.AppHorizontalDivider
 import com.android.purebilibili.core.ui.components.AppText
+import com.android.purebilibili.core.ui.components.appActionWithFeedback
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.android.purebilibili.core.ui.AppAlertDialog
 import com.android.purebilibili.core.ui.AppModalPresentation
 import android.content.res.Configuration
@@ -31,6 +37,9 @@ import com.android.purebilibili.core.ui.components.AppCheckbox
 import com.android.purebilibili.core.ui.components.AppCircularProgressIndicator
 import com.android.purebilibili.core.ui.components.AppOutlinedTextField
 import com.android.purebilibili.core.ui.components.AppTextButton
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+import com.android.purebilibili.core.ui.AppDialogAction
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -46,9 +55,10 @@ fun FavoriteFolderSheet(
     source: AppGlassMenuSource? = LocalFavoriteFolderMenuAnchor.current?.source,
     onCreateFolder: (String, String, Boolean) -> Unit = { _, _, _ -> }
 ) {
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredSource = source
     var showCreateDialog by remember { mutableStateOf(false) }
     val configuration = LocalConfiguration.current
-    val glass = com.android.purebilibili.core.ui.components.appGlassMenuAvailable()
     val sidePanel = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE &&
         configuration.screenWidthDp >= 600
     val maxSheetHeight = (configuration.screenHeightDp.dp * 0.72f)
@@ -65,66 +75,48 @@ fun FavoriteFolderSheet(
         )
     }
 
-    val body: @Composable () -> Unit = {
+    AppModalBottomSheet(
+        modifier = modifier,
+        onDismissRequest = { if (!isSaving) onDismissRequest() },
+        containerColor = MaterialTheme.colorScheme.surface,
+        presentationOverride = if (sidePanel) AppModalPresentation.SideSheet else null,
+        dragHandle = if (sidePanel) null else ({ BottomSheetDefaults.DragHandle() }),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (sidePanel) Modifier.fillMaxHeight() else Modifier.heightIn(max = maxSheetHeight))
+                .then(if (sidePanel) Modifier.fillMaxHeight() else Modifier.heightIn(max = maxSheetHeight)),
         ) {
-            // Title row keeps 新建 on the end without covering the subtitle.
-            // The subtitle is a separate full-width line under the title row.
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(horizontal = 20.dp)
+                    .padding(top = if (sidePanel) 12.dp else 2.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (sidePanel) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        AppText(
-                            "添加到收藏夹",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        )
-                        AppTextButton(onClick = { showCreateDialog = true }) { AppText("新建") }
-                        AppTextButton(onClick = onDismissRequest, enabled = !isSaving) { AppText("关闭") }
-                    }
-                } else Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 40.dp),
-                    contentAlignment = Alignment.Center
-                ) {
+                Column(modifier = Modifier.weight(1f)) {
                     AppText(
-                        text = "添加到收藏夹",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        // Reserve end space so a longer title cannot run under 新建.
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 56.dp),
-                        textAlign = TextAlign.Center,
-                        maxLines = 1
+                        text = stringResource(R.string.w10v_add_to_fav_folder),
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    AppTextButton(
-                        onClick = { showCreateDialog = true },
-                        modifier = Modifier.align(Alignment.CenterEnd),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        AppText("新建")
+                    if (!sidePanel) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        AppText(
+                            text = stringResource(R.string.w10v_select_multiple_folders),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AppContentColors.secondaryText(),
+                        )
                     }
                 }
-                if (!sidePanel) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    AppText(
-                        text = "可选择多个收藏夹",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AppContentColors.secondaryText(),
-                        modifier = Modifier.fillMaxWidth(),
-                        textAlign = TextAlign.Center
-                    )
+                AppTextButton(
+                    onClick = { showCreateDialog = true },
+                    enabled = !isSaving,
+                ) { AppText(stringResource(R.string.w10v_new_folder)) }
+                if (sidePanel) {
+                    AppTextButton(onClick = onDismissRequest, enabled = !isSaving) { AppText(stringResource(R.string.w10v_close)) }
                 }
             }
 
@@ -132,8 +124,8 @@ fun FavoriteFolderSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(if (sidePanel) Modifier.weight(1f) else Modifier.height(120.dp)),
-                        contentAlignment = Alignment.Center
+                        .then(if (sidePanel) Modifier.weight(1f) else Modifier.height(140.dp)),
+                    contentAlignment = Alignment.Center,
                 ) {
                     AdaptiveLoadingIndicator()
                 }
@@ -141,85 +133,65 @@ fun FavoriteFolderSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(if (sidePanel) Modifier.weight(1f) else Modifier.height(120.dp)),
-                    contentAlignment = Alignment.Center
+                        .then(if (sidePanel) Modifier.weight(1f) else Modifier.heightIn(min = 140.dp)),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    AppText("暂无收藏夹", color = AppContentColors.secondaryText())
+                    com.android.purebilibili.core.ui.components.AppEmptyState(
+                        title = stringResource(R.string.w10v_no_fav_folders),
+                        presentation = com.android.purebilibili.core.ui.components.AppContentStatePresentation.INLINE,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             } else {
                 LazyColumn(
-                    contentPadding = PaddingValues(vertical = 8.dp),
-                    modifier = Modifier.weight(1f, fill = sidePanel)
+                    state = rememberStatusBarLazyListState(overlay = true),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.weight(1f, fill = sidePanel),
                 ) {
                     items(folders, key = { resolveFavoriteFolderMediaId(it) }) { folder ->
                         FavoriteFolderItem(
                             folder = folder,
                             selected = selectedFolderIds.contains(resolveFavoriteFolderMediaId(folder)),
-                            onClick = { onFolderToggle(folder) }
+                            onClick = { onFolderToggle(folder) },
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            AppHorizontalDivider(
+                modifier = Modifier.padding(top = 6.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    // 同窗玻璃宿主已处理系统栏，原生弹层保留原有底部 inset。
-                    .then(if (glass) Modifier else Modifier.navigationBarsPadding())
-                    .padding(top = 8.dp, bottom = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 AppText(
-                    text = "已选择 ${selectedFolderIds.size} 个收藏夹",
+                    text = stringResource(R.string.w10v_selected_folders_fmt, selectedFolderIds.size),
                     style = MaterialTheme.typography.bodyMedium,
                     color = AppContentColors.secondaryText(),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
                 )
                 AppButton(
                     onClick = onSaveClick,
-                    enabled = !isLoading && !isSaving
+                    enabled = !isLoading && !isSaving,
                 ) {
                     if (isSaving) {
                         AppCircularProgressIndicator(
                             modifier = Modifier.size(14.dp),
                             strokeWidth = 2.dp,
-                            color = AppContentColors.onAccent()
+                            color = AppContentColors.onAccent(),
                         )
                     } else {
-                        AppText("保存")
+                        AppText(stringResource(R.string.w10v_save))
                     }
                 }
             }
         }
-    }
-    // 液态玻璃显式选择同窗锚点形变；关闭玻璃继续使用原生底部／侧边弹层。
-    if (AppGlassMenu(
-            expanded = true,
-            modifier = modifier,
-            onDismissRequest = onDismissRequest,
-            title = "添加到收藏夹",
-            placement = if (source?.isAvailable == true) AppGlassMenuPlacement.ANCHOR_END
-                else AppGlassMenuPlacement.CENTER,
-            source = source,
-            minWidth = 0.dp,
-            maxWidth = if (sidePanel) 360.dp else 420.dp,
-            maxHeight = if (sidePanel) (configuration.screenHeightDp - 32).coerceAtLeast(1).dp
-                else maxSheetHeight,
-            interactiveContent = true,
-            showScrollbar = false,
-            useAvailableHeight = true,
-            content = body,
-        )) return
-    AppModalBottomSheet(
-        modifier = modifier,
-        onDismissRequest = onDismissRequest,
-        containerColor = MaterialTheme.colorScheme.surface,
-        presentationOverride = if (sidePanel) AppModalPresentation.SideSheet else null,
-        dragHandle = if (sidePanel) null else ({ BottomSheetDefaults.DragHandle() }),
-    ) {
-        body()
     }
 }
 
@@ -234,13 +206,13 @@ fun CreateFolderDialog(
 
     AppAlertDialog(
         onDismissRequest = onDismiss,
-        title = { AppText("新建收藏夹") },
+        title = { AppText(stringResource(R.string.w10v_create_fav_folder)) },
         text = {
             Column {
                 AppOutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { AppText("标题") },
+                    label = { AppText(stringResource(R.string.w10v_title)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -248,7 +220,7 @@ fun CreateFolderDialog(
                 AppOutlinedTextField(
                     value = intro,
                     onValueChange = { intro = it },
-                    label = { AppText("简介 (选填)") },
+                    label = { AppText(stringResource(R.string.w10v_intro_optional)) },
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -259,12 +231,12 @@ fun CreateFolderDialog(
                         checked = isPrivate,
                         onCheckedChange = { isPrivate = it }
                     )
-                    AppText("设为私密")
+                    AppText(stringResource(R.string.w10v_set_private))
                 }
             }
         },
         confirmButton = {
-            AppButton(
+            AppDialogAction(
                 onClick = {
                     if (title.isNotBlank()) {
                         onConfirm(title, intro, isPrivate)
@@ -272,12 +244,12 @@ fun CreateFolderDialog(
                 },
                 enabled = title.isNotBlank()
             ) {
-                AppText("创建")
+                AppText(stringResource(R.string.w10v_create))
             }
         },
         dismissButton = {
-            AppTextButton(onClick = onDismiss) {
-                AppText("取消")
+            AppDialogAction(onClick = onDismiss) {
+                AppText(stringResource(R.string.w10v_cancel))
             }
         }
     )
@@ -289,29 +261,37 @@ fun FavoriteFolderItem(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val toggleWithHaptic = appActionWithFeedback(AppHapticScene.VIDEO_ACTIONS, onClick)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+                else Color.Transparent,
+            )
+            .clickable(onClick = toggleWithHaptic)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
             AppText(
                 text = folder.title,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
-                color = AppContentColors.primaryText()
+                color = AppContentColors.primaryText(),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Spacer(modifier = Modifier.height(2.dp))
             AppText(
-                text = "${folder.media_count}个内容",
+                text = stringResource(R.string.w10v_folder_media_count_fmt, folder.media_count),
                 style = MaterialTheme.typography.bodySmall,
                 color = AppContentColors.secondaryText()
             )
         }
         AppCheckbox(
             checked = selected,
-            onCheckedChange = { onClick() }
+            onCheckedChange = { toggleWithHaptic() }
         )
     }
 }

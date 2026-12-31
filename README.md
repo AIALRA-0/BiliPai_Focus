@@ -1,16 +1,8 @@
 <div align="center">
 <h1>BiliPai Focus</h1>
-<p>BiliPai Focus 是基于 BiliPai 的第三方 Android 客户端，供你浏览和播放哔哩哔哩内容，并单独调整关注过滤、相关推荐与历史记录入口</p>
-<p><a href="README.en.md">English</a> · <a href="https://github.com/AIALRA-0/BiliPai_Focus/releases/tag/v0.7.9-beta.9.focus.3">Focus 0.7.9-beta.9.focus.3 版本页</a> · <a href="CHANGELOG.md">更新记录</a> · <a href="https://github.com/jay3-yy/BiliPai">上游 BiliPai</a></p>
-<p>当前源码版本：<code>0.7.9-beta.9.focus.3</code> / Android 应用升级序号 <code>versionCode 393</code> · 上游基线：<code>0.7.9-beta.9</code>（beta）· 发布状态与安装包以版本页为准</p>
-</div>
-
-<div align="center">
-
-<img src="docs/images/readme/home-api31-light.png" alt="Android API 31 浅色主题首页展示搜索入口、推荐和关注标签、公开视频卡片与底部导航；页面未登录，只显示公开视频" width="320">
-
-图 1.1 Android API 31 浅色主题首页：打开应用后可以未登录浏览公开视频，画面展示推荐列表和主要导航
-
+<p>BiliPai Focus 是基于 BiliPai 的第三方 Android 客户端，供你浏览和播放哔哩哔哩内容，并按关注分组筛选视频和动态</p>
+<p><a href="README.en.md">English</a> · <a href="https://github.com/AIALRA-0/BiliPai_Focus/releases/latest">Focus 最新稳定版 版本页</a> · <a href="CHANGELOG.md">更新记录</a> · <a href="https://github.com/jay3-yy/BiliPai">上游 BiliPai</a></p>
+<p>当前源码版本：<code>0.16.1.focus.1</code> / Android 应用升级序号 <code>versionCode 394</code> · 上游基线：<code>0.16.1</code> · 发布状态与安装包以版本页为准</p>
 </div>
 
 ## 1 这个项目能做什么
@@ -25,15 +17,17 @@ Focus 专属的内容控制见下文
 
 ## 2 这个版本目前处于什么状态
 
-当前源码记录的 Focus 版本为 `0.7.9-beta.9.focus.3`，Android 应用升级序号 `versionCode` 为 `393`，上游基础版本是 `0.7.9-beta.9`
+当前源码记录的 Focus 版本为 `0.16.1.focus.1`，Android 应用升级序号 `versionCode` 为 `394`，上游基础版本是 `0.16.1`
 
-源码已同步到上游 `main` 的 `199164c0b` 提交；版本名保留上游版本号，并追加 Focus 渠道序号
+源码已同步到上游 `main` 的 `5c77d2098` 提交；版本名保留上游版本号，并追加 Focus 渠道序号
 
 Focus Release 页面会显示该版本的发布状态与安装包；只有页面列出对应的 Focus APK 后，才能从该页面下载安装
 
 版本号规则和 Focus 稳定更新渠道说明见[版本规范](docs/wiki/VERSIONING.md)
 
-“稳定更新渠道”指 Focus 自己的分发渠道；上游基础版本仍是 beta，不代表上游稳定版
+Focus 的稳定更新渠道只分发本项目签名的安装包
+
+上游 BiliPai 与 Focus 分别发布，不能互相覆盖安装
 
 ## 3 我怎样安装这个版本
 
@@ -45,7 +39,7 @@ Focus Release 页面会显示该版本的发布状态与安装包；只有页面
 
 收藏或追番等账号功能可能需要登录，高清画质也取决于账号权限
 
-- 第一步，打开 [Focus 0.7.9-beta.9.focus.3 Release 页面](https://github.com/AIALRA-0/BiliPai_Focus/releases/tag/v0.7.9-beta.9.focus.3)，阅读发布说明
+- 第一步，打开 [Focus 最新稳定版 Release 页面](https://github.com/AIALRA-0/BiliPai_Focus/releases/latest)，阅读发布说明
   只有页面列出对应的 Focus APK 后，才下载并安装；如果还没有安装包，请等 CI 发布该版本资产
 - 第二步，在 Android 设备上下载并打开 APK；如果系统询问，请允许当前来源安装应用
 - 第三步，打开应用后，你可以先浏览公开内容；使用需要账号权限的功能时，应用会提示登录
@@ -59,37 +53,20 @@ Focus Release 页面会显示该版本的发布状态与安装包；只有页面
 
 ## 4 Focus 增加了哪些内容控制
 
-设置首页中的“Focus 专属”页面保留本分支独有的三项控制：
-
-<div align="center">
-
-<img src="docs/images/readme/settings-api31-light.png" alt="Android API 31 浅色主题设置首页展示外观、播放、首页、导航、隐私、插件和 Focus 专属入口" width="320">
-
-图 4.1 Android API 31 浅色主题设置页：从设置首页可以进入 Focus 专属控制
-
-</div>
+从设置首页打开「Focus 专属」，或直接搜索「关注分组」，就能找到以下两项控制
 
 - 关闭关注过滤后，系统仍保留关注分组及其归属，但首页关注流和动态页不再按分组隐藏内容
-- 视频相关推荐：控制视频详情页中的相关推荐与更多推荐区块
 - 历史清空入口：控制观看历史页是否显示一键清空操作
 
-<div align="center">
+在播放设置里可以开关相关推荐
 
-<img src="docs/images/readme/focus-api31-light.png" alt="Android API 31 浅色主题 Focus 专属页面展示关注过滤、显示相关推荐和显示一键清空三个开关，截图中三个开关均已开启" width="320">
+升级后应用优先读取这里的选择
 
-图 4.2 Android API 31 浅色主题 Focus 专属页：进入该页面后可以看到关注过滤、相关推荐和历史清空入口三个控制
+如果你还没设置过，应用会沿用旧版 Focus 的选择
 
-</div>
+新用户默认关闭相关推荐
 
-<div align="center">
-
-<img src="docs/images/readme/focus-api36-dark.png" alt="Android API 36 暗色主题 Focus 专属页面展示同一组三个开关；截图中关注过滤和历史清空入口已开启，相关推荐已关闭" width="320">
-
-图 4.3 Android API 36 暗色主题下的 Focus 专属页显示相关推荐开关关闭，其余两项开启
-
-</div>
-
-首页标签的显示和排序现在由上游导航设置统一管理
+首页标签的显示和排序由导航设置统一管理
 
 旧版 Focus 用户升级时，应用会根据原来实际显示的标签迁移设置并保留顺序
 
@@ -110,42 +87,19 @@ Focus Release 页面会显示该版本的发布状态与安装包；只有页面
 
 桌面小组件与 Android Auto 的使用说明见[系统媒体指南](docs/wiki/SYSTEM_MEDIA.md)；完整更新记录见 [CHANGELOG.md](CHANGELOG.md)
 
-## 6 beta.9 同步带来了哪些变化
+## 6 这次同步带来了哪些变化
 
-当前源码以 `0.7.9-beta.9` 为上游基础，基线是上游 `main` 提交 `199164c0b`
+本次从上游 0.7.9-beta.9 同步至 0.16.1
 
-上游 beta.9 带来以下可见变化：
+播放器会按音视频轨道处理播放地址失效，平板和折叠屏按可用空间调整视频详情布局
 
-- 半屏与横屏全屏来回切换时，播放器会保留已经显示的弹幕和时间线，避免重新刷新
-- 中央播放或暂停按钮可以统一关闭，默认位置移到左下角；玻璃时间胶囊也与相邻按钮保持同高
-- 返回首页时的视频卡片过渡得到修正，折叠播放器恢复“更多”菜单入口
-- 手机和平板视频详情页从骨架占位切换到正文时更连贯；统计、发布时间、在线人数和 AI／笔记入口也调整了布局，减少窄屏拥挤；MD3 标签改用原生组件
-- 顶栏模糊、玻璃弹窗和标签高光做了调整；关闭女仆动效后，点赞特效也会关闭
+设置助手支持多种模型服务，使用前请核对服务提供方和要发送的内容
 
-Focus 在本次同步中还修复了起播恢复：
+各版更新见[更新记录](CHANGELOG.md)
 
-- 预加载后会保留备用线路状态；如果首帧超过原有 10 秒门槛仍未出现且存在备用线路，播放器会尝试恢复
-- 起播时所有线路都返回 HTTP 错误后，页面会保留失败原因和重试按钮；点击重试会重新开始一次有界线路尝试
+[上游 0.16.1 的项目说明](https://github.com/jay3-yy/BiliPai/blob/5c77d2098dd3f70d63f562e14323c0d2667a2a33/README.md)介绍了完整功能和插件生态，也保留了贡献指引与致谢
 
-### 6.1 beta.8 同步带来了哪些变化
-
-- 根评论不可读时，从“回复我的”、消息或外链进入会加载目标回复所在的对话列表，并保留部分结果提示、分页和下拉重试
-- 网格列数分别记住窄屏、宽屏竖屏和宽屏横屏设置，并按当前窗口比例切换；首页、搜索、个人列表、UP 主空间和插件内容页都使用这项设置
-- 顶栏模糊方案减少重复采样；部分隐藏的骨架与装饰动画会停止运行，并遵守减少动态效果设置
-
-### 6.2 beta.7 历史更新
-
-旧版 Focus 以 `0.7.9-beta.7` 为上游基础，版本名为 `0.7.9-beta.7.focus.1`，`versionCode 390`
-
-详情见 [Focus 0.7.9-beta.7 Release 页面](https://github.com/AIALRA-0/BiliPai_Focus/releases/tag/v0.7.9-beta.7.focus.1)
-
-当时的主要变化如下：
-
-- 横屏全屏新增“返回时显示评论”选项；打开后，第一次按返回键会打开评论，再按一次才返回上一级，并保持横屏
-- 小店商品、专栏、动态详情、UP 主搜索和直播分区等页面补齐了从来源卡片进入详情的系统转场
-- Focus 修复了备用线路计时器：普通视频不会因计时器重置而提前切换线路，播放确实报错时仍可尝试备用线路
-
-完整版本记录见 [CHANGELOG.md](CHANGELOG.md)
+下载 Focus 请使用本页顶部的版本入口
 
 ## 7 插件可以做什么，导入前要检查什么
 
@@ -165,7 +119,7 @@ Focus 在本次同步中还修复了起播恢复：
 
 ## 8 我怎样从源码构建
 
-本项目使用仓库自带的 Gradle Wrapper、JDK 21 和 Android SDK 37
+本项目使用仓库自带的 Gradle Wrapper、JDK 21 和 Android SDK 37.2
 
 Android Studio 与本机 SDK 还需要支持构建脚本中声明的 Android Gradle Plugin 和 SDK 版本
 
@@ -177,7 +131,7 @@ GitHub Packages 上的 Miuix 依赖要求身份验证，即使软件包公开也
 
 Windows PowerShell 可使用 `.\gradlew.bat :app:compileDebugKotlin`
 
-<pre><code># 在 JDK 21 和 Android SDK 37 环境中，从仓库根目录运行
+<pre><code># 在 JDK 21 和 Android SDK 37.2 环境中，从仓库根目录运行
 git clone https://github.com/AIALRA-0/BiliPai_Focus.git
 cd BiliPai_Focus
 ./gradlew :app:compileDebugKotlin</code></pre>

@@ -1,5 +1,17 @@
 package com.android.purebilibili.feature.home
 
+import com.android.purebilibili.core.util.WindowWidthSizeClass
+import com.android.purebilibili.R
+
+internal const val COMPACT_HOME_TOP_TAB_LIMIT = 5
+
+internal fun resolveHomeTopTabLimit(widthClass: WindowWidthSizeClass, availableTabCount: Int): Int =
+    if (widthClass == WindowWidthSizeClass.Compact) {
+        availableTabCount.coerceAtMost(COMPACT_HOME_TOP_TAB_LIMIT)
+    } else {
+        availableTabCount
+    }
+
 const val HOME_TOP_PARTITION_TAB_ID = "PARTITION"
 const val HOME_TOP_SUBSCRIPTION_TAB_ID = "SUBSCRIPTIONS"
 
@@ -105,6 +117,37 @@ fun resolveHomeTopTabEntries(
     return ordered.toList().ifEmpty { DEFAULT_HOME_TOP_ENTRIES }
 }
 
+internal fun resolveHomeTopTabsForWindow(
+    customOrderIds: List<String>,
+    visibleIds: Set<String>,
+    subscriptionsEnabled: Boolean,
+    widthClass: WindowWidthSizeClass,
+): List<HomeTopTabEntry> {
+    val configuredEntries = resolveHomeTopTabEntries(customOrderIds, visibleIds)
+    val tabs = ensureSubscriptionHomeTab(
+        entries = configuredEntries,
+        feedsEnabled = subscriptionsEnabled,
+        visibleIds = visibleIds,
+    )
+    val configuredTabLimit = resolveHomeTopTabLimit(widthClass, configuredEntries.size)
+    // 保留旧版默认配置自动附加的订阅入口。手动启用的标签遵循窗口上限。
+    val automaticSubscriptionCount = (tabs.size - configuredEntries.size).coerceAtLeast(0)
+    return tabs.take(configuredTabLimit + automaticSubscriptionCount)
+        .ifEmpty { listOf(HomeTopTabEntry.Category(HomeCategory.FOLLOW)) }
+}
+
+internal fun canToggleHomeTopTab(
+    id: String,
+    selected: Set<String>,
+    limit: Int,
+    subscriptionsEnabled: Boolean,
+): Boolean {
+    val available = if (subscriptionsEnabled) selected else selected - HOME_TOP_SUBSCRIPTION_TAB_ID
+    if (id in selected) return selected.size > 1 && (id !in available || available.size > 1)
+    if (id == HOME_TOP_SUBSCRIPTION_TAB_ID && !subscriptionsEnabled) return false
+    return available.size < limit
+}
+
 fun resolveHomeTopCategories(
     customOrderIds: List<String>? = null,
     visibleIds: Set<String>? = null
@@ -178,13 +221,9 @@ fun resolveHomeTopTabEntryOrNull(
 fun resolveHomeTopTabEntryKey(
     entries: List<HomeTopTabEntry>,
     index: Int
-): Int {
-    return when (val entry = resolveHomeTopTabEntryOrNull(entries, index)) {
-        is HomeTopTabEntry.Category -> entry.category.ordinal
-        HomeTopTabEntry.Partition -> HomeCategory.entries.size
-        HomeTopTabEntry.Subscriptions -> HomeCategory.entries.size + 1
-        null -> HomeCategory.entries.size + index + 2
-    }
+): String {
+    // 与 Pager 的数字页码区分，避免恢复时将页码误认作另一标签的键。
+    return resolveHomeTopTabEntryOrNull(entries, index)?.id ?: "missing_home_tab_$index"
 }
 
 fun ensureSubscriptionHomeTab(
@@ -209,7 +248,7 @@ fun ensureSubscriptionHomeTab(
 fun resolveHomeTopTabEntryLabel(entry: HomeTopTabEntry): String {
     return when (entry) {
         is HomeTopTabEntry.Category -> entry.category.label
-        HomeTopTabEntry.Partition -> "分区"
-        HomeTopTabEntry.Subscriptions -> "订阅"
+        HomeTopTabEntry.Partition -> w11HomeStr(R.string.w11_tab_partition, "分区")
+        HomeTopTabEntry.Subscriptions -> w11HomeStr(R.string.w11_tab_subscriptions, "订阅")
     }
 }

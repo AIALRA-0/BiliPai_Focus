@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "hardCeilingInsns": 10000,
+  "baselineTrackThresholdInsns": 8000,
+  "methods": {
+    "feature.video.screen.VideoDetailScreenStateHolderKt.VideoDetailScreenStateHolder": 9922,
+    "feature.video.ui.pager.PortraitVideoPagerKt.PortraitVideoPager": 9906,
+    "feature.video.ui.section.VideoPlayerSectionKt.VideoPlayerSectionContent": 9906,
+    "feature.list.CommonListScreenKt.CommonListScreen": 9896,
+    "navigation.AppNavigationKt.AppNavigation$lambda$92": 9857,
+    "feature.live.LivePlayerScreenKt.LiveRoomScreen": 9315,
+    "feature.bangumi.BangumiPlayerScreenKt.BangumiPlayerScreen": 9187,
+    "feature.video.viewmodel.VideoPlaybackViewModel$loadVideo$4.invokeSuspend": 9094,
+    "feature.home.HomeScreenKt.HomeScreen": 9018,
+    "feature.settings.highlights.UpdateHighlightPolicyKt.getUpdateHighlightCatalog": 8986,
+    "feature.download.OfflineVideoPlayerScreenKt.OfflineVideoPlayerScreen": 8850,
+    "feature.settings.SettingsAdditionalDirectoryKt.getAdditionalSettingsDirectory": 8782,
+    "feature.video.ui.overlay.VideoPlayerOverlayKt.VideoPlayerOverlayContent": 8781,
+    "feature.video.ui.pager.PortraitVideoPagerKt.VideoPageItem": 8324
+  }
+}

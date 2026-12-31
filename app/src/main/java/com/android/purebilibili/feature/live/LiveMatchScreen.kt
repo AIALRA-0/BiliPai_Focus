@@ -1,16 +1,20 @@
 package com.android.purebilibili.feature.live
 
+import com.android.purebilibili.app.StatusBarScrollableContent
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import com.android.purebilibili.core.ui.LocalAppThemeConfig
@@ -30,20 +34,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil3.compose.AsyncImage
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.AppTopBar
 import com.android.purebilibili.core.ui.ImmersiveAppScaffold
+import com.android.purebilibili.core.theme.AppUiStyle
+import com.android.purebilibili.core.theme.LocalAppUiStyle
 import com.android.purebilibili.core.ui.components.*
 import com.android.purebilibili.data.model.response.LiveMatchContest
 import com.android.purebilibili.data.model.response.LiveMatchTeam
+import com.android.purebilibili.navigation3.BiliPaiNavKey
+import com.android.purebilibili.navigation3.NavigationControlMotionGroup
+import com.android.purebilibili.navigation3.rememberSystemWindowControlNeighborModifier
+import com.android.purebilibili.navigation3.rememberSystemWindowNavigationControl
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import top.yukonga.miuix.kmp.basic.ButtonDefaults as MiuixButtonDefaults
 import com.android.purebilibili.core.ui.components.AppLazyVerticalGrid as LazyVerticalGrid
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 @Composable
 fun LiveMatchScreen(
@@ -115,6 +127,7 @@ private fun LiveMatchContent(
         )
     }
     val gridState = rememberLazyGridState()
+    StatusBarScrollableContent(gridState)
     LaunchedEffect(state.gameId, state.date) { gridState.scrollToItem(0) }
     ImmersiveAppScaffold(
         modifier = modifier,
@@ -122,18 +135,18 @@ private fun LiveMatchContent(
         topBar = {
             Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
                 AppTopBar(
-                    title = "游戏赛事",
+                    title = stringResource(R.string.w12_match_title),
                     navigationIcon = {
                         AppIconButton(onClick = onBack) {
-                            AppIcon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
+                            AppIcon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = stringResource(R.string.w12_back))
                         }
                     },
                     actions = {
                         AppIconButton(onClick = onEsportsHomeClick) {
-                            AppIcon(Icons.Outlined.Public, contentDescription = "官方赛事主页")
+                            AppIcon(Icons.Outlined.Public, contentDescription = stringResource(R.string.w12_match_official_home))
                         }
                         AppIconButton(onClick = onRefresh, enabled = !state.loading) {
-                            AppIcon(Icons.Outlined.Refresh, contentDescription = "刷新赛程与分类")
+                            AppIcon(Icons.Outlined.Refresh, contentDescription = stringResource(R.string.w12_match_refresh_schedule))
                         }
                     },
                 )
@@ -142,7 +155,7 @@ private fun LiveMatchContent(
                     LocalAppThemeConfig provides LocalAppThemeConfig.current.copy(liquidGlassEnabled = false, popupGlassEnabled = false, playerGlassEnabled = false),
                 ) {
                     AppNativeTabRow(
-                        options = listOf(AppSegmentOption(0, "全部")) + state.games.map { AppSegmentOption(it.id, it.name) },
+                        options = listOf(AppSegmentOption(0, stringResource(R.string.w12_all))) + state.games.map { AppSegmentOption(it.id, it.name) },
                         selectedValue = state.gameId,
                         onSelectionChange = onSelectGame,
                         scrollable = true,
@@ -158,17 +171,17 @@ private fun LiveMatchContent(
                             if (state.seasonsError != null) onRetrySeasons() else seasonMenu = true
                         }) {
                             AppText(when {
-                                state.seasonsLoading -> "加载赛季…"
-                                state.seasonsError != null -> "赛季列表加载失败，点击重试"
-                                else -> "选择赛季与查看排名"
+                                state.seasonsLoading -> stringResource(R.string.w12_match_loading_seasons)
+                                state.seasonsError != null -> stringResource(R.string.w12_match_seasons_retry)
+                                else -> stringResource(R.string.w12_match_select_season_rank)
                             })
                         }
                         AppDropdownMenu(expanded = seasonMenu, onDismissRequest = { seasonMenu = false }) {
                             if (state.seasons.isEmpty()) {
-                                AppDropdownMenuItem(text = { AppText("暂无可用赛季") }, enabled = false, onClick = {})
+                                AppDropdownMenuItem(text = { AppText(stringResource(R.string.w12_match_no_seasons)) }, enabled = false, onClick = {})
                             }
                             state.seasons.forEach { season ->
-                                AppDropdownMenuItem(text = { AppText(season.title.ifBlank { "赛季 ${season.id}" }) }, onClick = {
+                                AppDropdownMenuItem(text = { AppText(season.title.ifBlank { stringResource(R.string.w12_match_season_id_fmt, season.id) }) }, onClick = {
                                     seasonMenu = false
                                     selectedSeasonId = season.id
                                 })
@@ -178,8 +191,8 @@ private fun LiveMatchContent(
                 }
                 if (state.gamesError != null) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        AppText("分类加载失败，可继续查看全部赛程", modifier = Modifier.weight(1f), color = AppContentColors.secondaryText())
-                        AppTextButton(onClick = onRefresh) { AppText("重试") }
+                        AppText(stringResource(R.string.w12_match_category_load_fallback), modifier = Modifier.weight(1f), color = AppContentColors.secondaryText())
+                        AppTextButton(onClick = onRefresh) { AppText(stringResource(R.string.w12_retry)) }
                     }
                 }
                 Row(
@@ -187,18 +200,18 @@ private fun LiveMatchContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AppIconButton(onClick = { onSelectDate(state.date.minusDays(1)) }) {
-                        AppIcon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, contentDescription = "前一天")
+                        AppIcon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, contentDescription = stringResource(R.string.w12_match_prev_day))
                     }
                     AppText(
-                        state.date.format(DateTimeFormatter.ofPattern("MM月dd日 E", Locale.SIMPLIFIED_CHINESE)),
+                        state.date.format(LIVE_MATCH_DATE_FORMATTER),
                         modifier = Modifier.weight(1f),
                         textAlign = TextAlign.Center,
                     )
                     AppTextButton(onClick = { onSelectDate(LocalDate.now()) }, enabled = state.date != LocalDate.now()) {
-                        AppText("今天")
+                        AppText(stringResource(R.string.w12_today))
                     }
                     AppIconButton(onClick = { onSelectDate(state.date.plusDays(1)) }) {
-                        AppIcon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = "后一天")
+                        AppIcon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = stringResource(R.string.w12_match_next_day))
                     }
                 }
             }
@@ -221,8 +234,8 @@ private fun LiveMatchContent(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                 ) {
-                    AppText(state.error ?: "当天暂无赛程", color = AppContentColors.secondaryText())
-                    AppButton(onClick = onRefresh) { AppText(if (state.error != null) "重试" else "刷新赛程") }
+                    AppText(state.error ?: stringResource(R.string.w12_match_no_contests_today), color = AppContentColors.secondaryText())
+                    AppButton(onClick = onRefresh) { AppText(stringResource(if (state.error != null) R.string.w12_retry else R.string.w12_match_refresh_contests)) }
                 }
                 else -> LazyVerticalGrid(
                     columns = GridCells.Adaptive(300.dp),
@@ -237,7 +250,7 @@ private fun LiveMatchContent(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(state.contests, key = { it.id }) { contest ->
+                    items(state.contests, key = { it.id }, contentType = { "match_card" }) { contest ->
                         LiveMatchCard(
                             contest = contest,
                             modifier = Modifier.fillMaxWidth(),
@@ -245,6 +258,7 @@ private fun LiveMatchContent(
                             onVideoClick = onVideoClick,
                             onSeasonClick = { selectedSeasonId = it },
                             onGradesClick = { selectedGradeContest = it },
+                            systemWindowTransitions = true,
                         )
                     }
                     item(span = { GridItemSpan(maxLineSpan) }) {
@@ -252,7 +266,7 @@ private fun LiveMatchContent(
                             state.error?.let { AppText(it, color = AppSurfaceTokens.error()) }
                             if (state.loadingMore) AppCircularProgressIndicator()
                             else if (state.hasMore) AppTextButton(onClick = onLoadMore) {
-                                AppText(if (state.error != null) "重试加载更多" else "加载更多")
+                                AppText(stringResource(if (state.error != null) R.string.w12_match_retry_load_more else R.string.w12_load_more))
                             }
                         }
                     }
@@ -261,6 +275,11 @@ private fun LiveMatchContent(
         }
     }
 }
+
+private val LIVE_MATCH_DATE_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MM月dd日 E", Locale.SIMPLIFIED_CHINESE)
+private val LIVE_MATCH_TIME_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("HH:mm")
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -271,15 +290,17 @@ internal fun LiveMatchCard(
     onVideoClick: (String) -> Unit,
     onSeasonClick: ((Long) -> Unit)? = null,
     onGradesClick: ((Long) -> Unit)? = null,
+    // 赛季弹层点播后立即关闭，只有留在原页的赛程卡能承接返回。
+    systemWindowTransitions: Boolean = false,
 ) {
     val title = listOfNotNull(contest.season?.title?.takeIf { it.isNotBlank() }, contest.stage.takeIf { it.isNotBlank() }).joinToString(" · ")
     val playbackBvid = liveMatchPlaybackBvid(contest.playback)
     AppCard(modifier = modifier) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            AppText(title.ifBlank { "游戏赛事" }, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            AppText(title.ifBlank { stringResource(R.string.w12_match_title) }, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             val seasonId = contest.season?.id ?: 0L
             if (seasonId > 0L && onSeasonClick != null) {
-                AppTextButton(onClick = { onSeasonClick(seasonId) }) { AppText("赛季详情与排名") }
+                AppTextButton(onClick = { onSeasonClick(seasonId) }) { AppText(stringResource(R.string.w12_match_season_detail_rank)) }
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 LiveMatchTeamContent(contest.home, Modifier.weight(1f))
@@ -289,23 +310,52 @@ internal fun LiveMatchCard(
                     }
                     AppText(if (contest.status in 2..3) knownScores ?: "— : —" else "VS", style = MaterialTheme.typography.titleLarge)
                     AppText(
-                        when (contest.status) { 1 -> "未开始"; 2 -> "进行中"; 3 -> "已结束"; else -> "待确认" },
+                        stringResource(when (contest.status) { 1 -> R.string.w12_match_status_not_started; 2 -> R.string.w12_match_status_live; 3 -> R.string.w12_match_status_ended; else -> R.string.w12_match_status_tbd }),
                         color = if (contest.status == 2) AppSurfaceTokens.primary() else AppContentColors.secondaryText(),
                     )
                 }
                 LiveMatchTeamContent(contest.away, Modifier.weight(1f))
             }
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                AppText(
-                    if (contest.startTime > 0) Instant.ofEpochSecond(contest.startTime).atZone(ZoneId.systemDefault())
-                        .format(DateTimeFormatter.ofPattern("HH:mm")) else "时间待定",
-                    modifier = Modifier.align(Alignment.CenterVertically),
-                    color = AppContentColors.secondaryText(),
-                )
-                if (onGradesClick != null && contest.status in 2..3) AppTextButton(onClick = { onGradesClick(contest.id) }) { AppText("评分") }
-                if (playbackBvid != null) AppTextButton(onClick = { onVideoClick(playbackBvid) }) { AppText("看回放") }
-                if (contest.liveRoom > 0) AppTextButton(onClick = { onLiveClick(contest.liveRoom, title, "") }) {
-                    AppText(if (contest.status == 2) "观看直播" else "直播间")
+            NavigationControlMotionGroup {
+                val sourceShape = if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
+                    RoundedCornerShape(MiuixButtonDefaults.CornerRadius)
+                } else {
+                    ButtonDefaults.textShape
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    AppText(
+                        if (contest.startTime > 0) Instant.ofEpochSecond(contest.startTime).atZone(ZoneId.systemDefault())
+                            .format(LIVE_MATCH_TIME_FORMATTER) else stringResource(R.string.w12_match_time_tbd),
+                        modifier = Modifier.align(Alignment.CenterVertically),
+                        color = AppContentColors.secondaryText(),
+                    )
+                    if (onGradesClick != null && contest.status in 2..3) {
+                        AppTextButton(
+                            onClick = { onGradesClick(contest.id) },
+                            modifier = if (systemWindowTransitions) rememberSystemWindowControlNeighborModifier() else Modifier,
+                        ) { AppText(stringResource(R.string.w12_match_rate_btn)) }
+                    }
+                    if (playbackBvid != null) {
+                        val replay = rememberSystemWindowNavigationControl(
+                            BiliPaiNavKey.VideoDetail(bvid = playbackBvid).takeIf { systemWindowTransitions },
+                            sourceShape,
+                        ) { onVideoClick(playbackBvid) }
+                        AppTextButton(onClick = replay.onClick, modifier = replay.modifier) { AppText(stringResource(R.string.w12_match_watch_replay)) }
+                    }
+                    if (contest.liveRoom > 0) {
+                        val target = BiliPaiNavKey.Live(roomId = contest.liveRoom.toString(), title = title)
+                        val live = rememberSystemWindowNavigationControl(
+                            target.takeIf { systemWindowTransitions },
+                            sourceShape,
+                        ) { onLiveClick(contest.liveRoom, title, "") }
+                        AppTextButton(onClick = live.onClick, modifier = live.modifier) {
+                            AppText(stringResource(if (contest.status == 2) R.string.w12_match_watch_live else R.string.w12_live_room))
+                        }
+                    }
                 }
             }
         }
@@ -316,12 +366,12 @@ internal fun LiveMatchCard(
 private fun LiveMatchTeamContent(team: LiveMatchTeam?, modifier: Modifier = Modifier) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val icon = team?.icon.orEmpty()
-        if (icon.isNotBlank()) AsyncImage(
+        if (icon.isNotBlank()) PageAwareAsyncImage(
             model = liveMatchImageUrl(icon),
             contentDescription = null,
             contentScale = ContentScale.Fit,
             modifier = Modifier.size(40.dp),
         ) else Spacer(Modifier.size(40.dp))
-        AppText(team?.name?.ifBlank { "待定" } ?: "待定", maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        AppText(team?.name?.ifBlank { stringResource(R.string.w12_match_tbd) } ?: stringResource(R.string.w12_match_tbd), maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
     }
 }

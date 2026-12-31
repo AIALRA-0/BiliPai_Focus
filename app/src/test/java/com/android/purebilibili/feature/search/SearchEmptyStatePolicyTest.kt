@@ -5,6 +5,21 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class SearchEmptyStatePolicyTest {
+    @Test
+    fun externalSearchRequiresEmptyVideoResultsAndEncodesTheWholeQuery() {
+        val reason = SearchEmptyStateReason.NO_RESULTS
+        assertEquals(null, externalVideoSearchUrl(SearchEmptyStateReason.FILTERED_OUT, SearchType.ALL, "词"))
+        assertEquals(null, externalVideoSearchUrl(reason, SearchType.UP, "词"))
+        assertEquals(null, externalVideoSearchUrl(reason, SearchType.VIDEO, " "))
+        val url = requireNotNull(externalVideoSearchUrl(reason, SearchType.VIDEO, "猫 &狗+#"))
+        val uri = java.net.URI(url)
+        assertEquals("www.bing.com", uri.host)
+        assertEquals(null, uri.fragment)
+        assertEquals(1, uri.rawQuery.split('&').size)
+        assertEquals("site:www.bilibili.com/video/ 猫 &狗+#",
+            java.net.URLDecoder.decode(uri.rawQuery.removePrefix("q="), "UTF-8"))
+    }
+
 
     @Test
     fun `resolveSearchEmptyStateReason returns no results when server list is empty`() {
@@ -80,6 +95,42 @@ class SearchEmptyStatePolicyTest {
             resolveSearchEmptyStateCopy(
                 reason = SearchEmptyStateReason.NO_RESULTS,
                 searchType = SearchType.ARTICLE
+            )
+        )
+    }
+
+    @Test
+    fun `resolveSearchEmptyPrimaryAction prefers resetting filters when video filters are active`() {
+        assertEquals(
+            SearchEmptyPrimaryAction.RESET_FILTERS,
+            resolveSearchEmptyPrimaryAction(
+                reason = SearchEmptyStateReason.NO_RESULTS,
+                searchType = SearchType.VIDEO,
+                hasActiveVideoFilters = true,
+            )
+        )
+        assertEquals(
+            SearchEmptyPrimaryAction.RESET_FILTERS,
+            resolveSearchEmptyPrimaryAction(
+                reason = SearchEmptyStateReason.FILTERED_OUT,
+                searchType = SearchType.ALL,
+                hasActiveVideoFilters = true,
+            )
+        )
+        assertEquals(
+            SearchEmptyPrimaryAction.RETRY_SEARCH,
+            resolveSearchEmptyPrimaryAction(
+                reason = SearchEmptyStateReason.NO_RESULTS,
+                searchType = SearchType.VIDEO,
+                hasActiveVideoFilters = false,
+            )
+        )
+        assertEquals(
+            SearchEmptyPrimaryAction.RETRY_SEARCH,
+            resolveSearchEmptyPrimaryAction(
+                reason = SearchEmptyStateReason.NO_RESULTS,
+                searchType = SearchType.UP,
+                hasActiveVideoFilters = true,
             )
         )
     }

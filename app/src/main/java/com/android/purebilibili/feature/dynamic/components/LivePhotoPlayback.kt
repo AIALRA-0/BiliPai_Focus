@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -30,13 +31,13 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.datasource.DefaultHttpDataSource
+import com.android.purebilibili.core.player.withDynamicScheduling
+import com.android.purebilibili.feature.video.state.withCompactPreviewLoadControl
 import androidx.media3.ui.PlayerView
 import com.android.purebilibili.R
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.AppTextButton
-import com.android.purebilibili.core.ui.AppSpacingTokens
-import com.android.purebilibili.feature.dynamic.DynamicStatusPalette
+import androidx.compose.ui.res.stringResource
 
 internal fun normalizeLivePhotoVideoUrl(value: String?): String? {
     val url = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -68,15 +69,15 @@ internal fun LivePhotoPlayback(
     var hasFrame by remember(videoUrl) { mutableStateOf(false) }
     var failed by remember(videoUrl) { mutableStateOf(false) }
     val player = remember(context, videoUrl) {
-        val http = DefaultHttpDataSource.Factory()
-            .setUserAgent(BROWSER_USER_AGENT)
-            .setDefaultRequestProperties(
-                mapOf(
-                    "Referer" to "https://www.bilibili.com/",
-                    "User-Agent" to BROWSER_USER_AGENT
-                )
+        val http = com.android.purebilibili.core.player.PlaybackHttpDataSourceFactory.create(
+            headers = mapOf(
+                "Referer" to "https://www.bilibili.com/",
+                "User-Agent" to BROWSER_USER_AGENT
             )
+        )
         ExoPlayer.Builder(context)
+            .withCompactPreviewLoadControl()
+            .withDynamicScheduling()
             .setMediaSourceFactory(DefaultMediaSourceFactory(http))
             .build().apply {
                 volume = if (isMuted) 0f else 1f
@@ -168,9 +169,9 @@ internal fun LivePhotoPlayback(
                     player.prepare()
                     player.play()
                 },
-                modifier = Modifier.align(Alignment.BottomStart).padding(AppSpacingTokens.Large),
+                modifier = Modifier.align(Alignment.BottomStart).padding(16.dp),
             ) {
-                AppText("实况加载失败 · 点击重试", color = DynamicStatusPalette.MediaContent)
+                AppText(stringResource(R.string.w11_live_load_failed_tap_retry), color = Color.White)
             }
         }
     }

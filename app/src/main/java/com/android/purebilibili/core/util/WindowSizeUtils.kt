@@ -6,6 +6,7 @@ import android.os.Build
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.res.Configuration
+import android.hardware.display.DisplayManager
 import android.hardware.input.InputManager
 import android.view.InputDevice
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +20,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalMediaQueryApi
+import androidx.compose.ui.UiMediaScope
+import androidx.compose.ui.mediaQuery
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
@@ -26,7 +30,9 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
+import com.android.purebilibili.core.ui.AppContentWidthTokens
 import androidx.window.layout.WindowMetrics
+import kotlin.math.abs
 import kotlin.math.min
 
 /**
@@ -92,21 +98,6 @@ internal fun resolveWindowWidthSizeClass(
         androidx.window.core.layout.WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND
     ) -> WindowWidthSizeClass.Medium
     else -> WindowWidthSizeClass.Compact
-}
-
-/**
- * Reconciles WindowManager's adaptive class with the width from the current Activity
- * Configuration. On API 31, the adaptive class can briefly describe the previous activity/window
- * after returning from video playback; the current configuration is the source of truth when the
- * two classifications disagree.
- */
-internal fun resolveWindowWidthSizeClass(
-    adaptiveSizeClass: androidx.window.core.layout.WindowSizeClass,
-    currentWindowWidthDp: Dp,
-): WindowWidthSizeClass {
-    val adaptiveClass = resolveWindowWidthSizeClass(adaptiveSizeClass)
-    val configurationClass = resolveWindowWidthSizeClass(currentWindowWidthDp)
-    return if (adaptiveClass == configurationClass) adaptiveClass else configurationClass
 }
 
 internal fun resolveWindowHeightSizeClass(
@@ -213,6 +204,7 @@ data class AppWindowAdaptiveInfo(
     ),
     val precisePointerConnected: Boolean = false,
     val hardwareKeyboardConnected: Boolean = false,
+    val gamepadConnected: Boolean = false,
 ) {
     val posture: AppFoldPosture
         get() = foldingFeature.posture
@@ -242,14 +234,14 @@ val LocalAppWindowAdaptiveInfo = compositionLocalOf {
  * Returns true only while the current activity is on a foldable's fully opened inner display.
  *
  * A window's width cannot distinguish an unfolded foldable from a tablet (or a large phone), and
- * it also changes while the activity rotates. WindowManager's folding posture is therefore the
- * only input used for foldable-specific orientation behavior.
+ * it also changes while the activity rotates. A flat posture requires a reported folding feature.
  */
 @Composable
 fun rememberIsFlatFoldable(): Boolean {
     return LocalAppWindowAdaptiveInfo.current.posture == AppFoldPosture.Flat
 }
 
+@OptIn(ExperimentalMediaQueryApi::class)
 @Composable
 fun rememberAppWindowAdaptiveInfo(
     windowSizeClass: WindowSizeClass,
@@ -257,51 +249,88 @@ fun rememberAppWindowAdaptiveInfo(
 ): AppWindowAdaptiveInfo {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    val foldingFeatureInfo = remember(windowPosture) {
-        windowPosture.toAppFoldingFeatureInfo()
+    val mediaPosture = mediaQuery { this.windowPosture }
+    val foldingFeatureInfo = remember(windowPosture, mediaPosture) {
+        windowPosture.toAppFoldingFeatureInfo(mediaPosture)
     }
     val activity = remember(context) { context.findHostActivity() }
+    val displayRotation by produceState(
+        initialValue = activity.resolveCurrentDisplayRotation(),
+        key1 = activity,
+    ) {
+        val hostActivity = activity ?: return@produceState
+        val displayManager = hostActivity.getSystemService(DisplayManager::class.java)
+            ?: return@produceState
+        fun refresh() {
+            value = hostActivity.resolveCurrentDisplayRotation()
+        }
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+
+            override fun onDisplayRemoved(displayId: Int) = Unit
+
+            override fun onDisplayChanged(displayId: Int) {
+                val activeDisplayId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    hostActivity.display?.displayId
+                } else {
+                    @Suppress("DEPRECATION")
+                    hostActivity.windowManager.defaultDisplay?.displayId
+                }
+                if (activeDisplayId == null || activeDisplayId == displayId) {
+                    refresh()
+                }
+            }
+        }
+        refresh()
+        displayManager.registerDisplayListener(listener, null)
+        awaitDispose { displayManager.unregisterDisplayListener(listener) }
+    }
     val displayContext = remember(
         activity,
+        displayRotation,
         configuration.screenWidthDp,
         configuration.screenHeightDp,
+        configuration.smallestScreenWidthDp,
         configuration.orientation,
         foldingFeatureInfo,
     ) {
         activity?.resolveAppDisplayContext(
             configuration = configuration,
             hasCurrentFoldingFeature = foldingFeatureInfo.posture != AppFoldPosture.None,
+            foldPosture = foldingFeatureInfo.posture,
         ) ?: resolveAppDisplayContext(
             AppDisplayContextInput(
                 currentWindowWidthDp = configuration.screenWidthDp,
                 currentWindowHeightDp = configuration.screenHeightDp,
+                smallestScreenWidthDp = configuration.smallestScreenWidthDp,
                 configurationOrientation = configuration.orientation,
                 hasCurrentFoldingFeature = foldingFeatureInfo.posture != AppFoldPosture.None,
+                foldPosture = foldingFeatureInfo.posture,
             )
         )
     }
-    val precisePointerConnected by produceState(
-        initialValue = context.hasPrecisePointer(),
+    val inputConnectionState by produceState(
+        initialValue = context.hasPrecisePointer() to
+            com.android.purebilibili.core.input.gamepad.GamepadControlEngine.hasConnectedGamepad(context),
         key1 = context,
     ) {
         val inputManager = context.getSystemService(InputManager::class.java)
             ?: return@produceState
+        fun refresh() {
+            value = context.hasPrecisePointer() to
+                com.android.purebilibili.core.input.gamepad.GamepadControlEngine.hasConnectedGamepad(context)
+        }
         val listener = object : InputManager.InputDeviceListener {
-            override fun onInputDeviceAdded(deviceId: Int) {
-                value = context.hasPrecisePointer()
-            }
+            override fun onInputDeviceAdded(deviceId: Int) = refresh()
 
-            override fun onInputDeviceRemoved(deviceId: Int) {
-                value = context.hasPrecisePointer()
-            }
+            override fun onInputDeviceRemoved(deviceId: Int) = refresh()
 
-            override fun onInputDeviceChanged(deviceId: Int) {
-                value = context.hasPrecisePointer()
-            }
+            override fun onInputDeviceChanged(deviceId: Int) = refresh()
         }
         inputManager.registerInputDeviceListener(listener, null)
         awaitDispose { inputManager.unregisterInputDeviceListener(listener) }
     }
+    val (precisePointerConnected, gamepadConnected) = inputConnectionState
     val hardwareKeyboardConnected = configuration.keyboard != Configuration.KEYBOARD_NOKEYS
     val adaptiveInfo = remember(
         windowSizeClass,
@@ -309,6 +338,7 @@ fun rememberAppWindowAdaptiveInfo(
         displayContext,
         precisePointerConnected,
         hardwareKeyboardConnected,
+        gamepadConnected,
     ) {
         AppWindowAdaptiveInfo(
             windowSizeClass = windowSizeClass,
@@ -316,6 +346,7 @@ fun rememberAppWindowAdaptiveInfo(
             displayContext = displayContext,
             precisePointerConnected = precisePointerConnected,
             hardwareKeyboardConnected = hardwareKeyboardConnected,
+            gamepadConnected = gamepadConnected,
         )
     }
     val strategySnapshot = remember(adaptiveInfo) {
@@ -333,7 +364,19 @@ private tailrec fun Context.findHostActivity(): Activity? = when (this) {
     else -> null
 }
 
-private fun androidx.compose.material3.adaptive.Posture.toAppFoldingFeatureInfo(): AppFoldingFeatureInfo {
+@Suppress("DEPRECATION")
+private fun Activity?.resolveCurrentDisplayRotation(): Int? {
+    val host = this ?: return null
+    return runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) host.display?.rotation
+        else host.windowManager.defaultDisplay?.rotation
+    }.getOrNull()
+}
+
+@OptIn(ExperimentalMediaQueryApi::class)
+private fun androidx.compose.material3.adaptive.Posture.toAppFoldingFeatureInfo(
+    mediaPosture: UiMediaScope.WindowPosture,
+): AppFoldingFeatureInfo {
     val hinges = hingeList.map { hinge ->
         AppHingeFeature(
             orientation = if (hinge.isVertical) {
@@ -352,9 +395,29 @@ private fun androidx.compose.material3.adaptive.Posture.toAppFoldingFeatureInfo(
             isFlat = hinge.isFlat,
         )
     }
-    val primary = selectPrimaryHingeFeature(hinges) ?: return AppFoldingFeatureInfo()
+    val halfOpenedHinges = hinges.filterNot { hinge -> hinge.isFlat }
+    val queriedOrientation = when {
+        mediaPosture.isTabletop -> AppHingeOrientation.Horizontal
+        mediaPosture.folds.any { fold ->
+            fold.state == UiMediaScope.FoldState.HalfOpened &&
+                fold.orientation == UiMediaScope.FoldOrientation.Vertical
+        } -> AppHingeOrientation.Vertical
+        else -> AppHingeOrientation.None
+    }
+    // The two APIs collect window layout independently. Use the reported geometry while the
+    // posture query is catching up, so a half-open window is never treated as fully unfolded.
+    val postureHinge = halfOpenedHinges.firstOrNull { hinge -> hinge.orientation == queriedOrientation }
+        ?: halfOpenedHinges.firstOrNull { hinge -> hinge.orientation == AppHingeOrientation.Horizontal }
+        ?: halfOpenedHinges.firstOrNull()
+    val primary = postureHinge ?: selectPrimaryHingeFeature(hinges)
+        ?: return AppFoldingFeatureInfo()
+    val posture = when (postureHinge?.orientation) {
+        AppHingeOrientation.Horizontal -> AppFoldPosture.Tabletop
+        AppHingeOrientation.Vertical -> AppFoldPosture.Book
+        else -> AppFoldPosture.Flat
+    }
     return AppFoldingFeatureInfo(
-        posture = resolveAppFoldPosture(isTabletop = isTabletop, hinges = hinges),
+        posture = posture,
         hingeOrientation = primary.orientation,
         hingeBounds = primary.bounds,
         isSeparating = hinges.any { hinge -> hinge.isSeparating },
@@ -363,17 +426,38 @@ private fun androidx.compose.material3.adaptive.Posture.toAppFoldingFeatureInfo(
     )
 }
 
+internal fun isPrecisePointerSource(sources: Int): Boolean {
+    return (sources and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE ||
+        (sources and InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE ||
+        (sources and InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD ||
+        (sources and InputDevice.SOURCE_STYLUS) == InputDevice.SOURCE_STYLUS ||
+        (sources and InputDevice.SOURCE_BLUETOOTH_STYLUS) == InputDevice.SOURCE_BLUETOOTH_STYLUS
+}
+
 private fun Context.hasPrecisePointer(): Boolean {
     val inputManager = getSystemService(InputManager::class.java) ?: return false
     return inputManager.inputDeviceIds.any { deviceId ->
         val device = inputManager.getInputDevice(deviceId) ?: return@any false
         val deviceEnabled = Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1 || device.isEnabled
-        deviceEnabled && (
-            device.supportsSource(InputDevice.SOURCE_MOUSE) ||
-                device.supportsSource(InputDevice.SOURCE_MOUSE_RELATIVE) ||
-                device.supportsSource(InputDevice.SOURCE_TOUCHPAD)
-            )
+        deviceEnabled && isPrecisePointerSource(device.sources)
     }
+}
+
+internal fun resolveScaledWindowSizeClasses(
+    densityMultiplier: Float,
+    metricsWidthDp: Float,
+    metricsHeightDp: Float,
+    adaptiveWindowSizeClass: androidx.window.core.layout.WindowSizeClass,
+): Pair<WindowWidthSizeClass, WindowHeightSizeClass> {
+    val safeMultiplier = densityMultiplier.takeIf { it.isFinite() && it > 0f } ?: 1f
+    if (!metricsWidthDp.isFinite() || !metricsHeightDp.isFinite() ||
+        metricsWidthDp <= 0f || metricsHeightDp <= 0f
+    ) {
+        return resolveWindowWidthSizeClass(adaptiveWindowSizeClass) to
+            resolveWindowHeightSizeClass(adaptiveWindowSizeClass)
+    }
+    return resolveWindowWidthSizeClass((metricsWidthDp / safeMultiplier).dp) to
+        resolveWindowHeightSizeClass((metricsHeightDp / safeMultiplier).dp)
 }
 
 /**
@@ -387,15 +471,21 @@ fun calculateWindowSizeClass(
     adaptiveWindowSizeClass: androidx.window.core.layout.WindowSizeClass,
 ): WindowSizeClass {
     val configuration = LocalConfiguration.current
-    val widthDp = (configuration.screenWidthDp / densityMultiplier).dp
-    val heightDp = (configuration.screenHeightDp / densityMultiplier).dp
+    val safeMultiplier = densityMultiplier.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val (widthDp, heightDp) = resolveWindowDimensions(
+        metrics.widthDp, metrics.heightDp, configuration.screenWidthDp, configuration.screenHeightDp, safeMultiplier,
+    )
     val currentDisplayMaximumMetrics = maximumMetrics ?: metrics
     val deviceWidthSizeClass = resolveStableDeviceWidthSizeClass(
         min(currentDisplayMaximumMetrics.widthDp, currentDisplayMaximumMetrics.heightDp).toInt()
     )
     
-    val widthSizeClass = resolveWindowWidthSizeClass(adaptiveWindowSizeClass, widthDp)
-    val heightSizeClass = resolveWindowHeightSizeClass(adaptiveWindowSizeClass)
+    val (widthSizeClass, heightSizeClass) = resolveScaledWindowSizeClasses(
+        densityMultiplier = safeMultiplier,
+        metricsWidthDp = metrics.widthDp,
+        metricsHeightDp = metrics.heightDp,
+        adaptiveWindowSizeClass = adaptiveWindowSizeClass,
+    )
     
     return remember(widthDp, heightDp, widthSizeClass, heightSizeClass, deviceWidthSizeClass) {
         WindowSizeClass(
@@ -412,7 +502,7 @@ fun calculateWindowSizeClass(
  * 📐 单列信息流（列表/会话/搜索结果）在大屏上的内容上限。
  * 各列表页通过 [responsiveContentWidth] 套用，避免平板横屏整行拉伸。
  */
-fun resolveSingleColumnFeedMaxWidth(): Dp = 840.dp
+fun resolveSingleColumnFeedMaxWidth(): Dp = AppContentWidthTokens.SingleColumnFeedMaxWidth
 
 /**
  * 📐 响应式值选择器
@@ -455,9 +545,22 @@ fun rememberAdaptiveGridColumns(
 ): Int {
     val windowSizeClass = LocalWindowSizeClass.current
     return remember(windowSizeClass.widthDp, minColumnWidth, maxColumns) {
-        val columns = (windowSizeClass.widthDp / minColumnWidth).toInt()
-        columns.coerceIn(1, maxColumns)
+        resolveAdaptiveGridColumns(
+            widthDp = windowSizeClass.widthDp,
+            minColumnWidth = minColumnWidth,
+            maxColumns = maxColumns,
+        )
     }
+}
+
+/** 按最小列宽推导列数，供 [rememberAdaptiveGridColumns] 与矩阵测试共用。 */
+fun resolveAdaptiveGridColumns(
+    widthDp: Dp,
+    minColumnWidth: Dp,
+    maxColumns: Int,
+): Int {
+    val columns = (widthDp / minColumnWidth).toInt()
+    return columns.coerceIn(1, maxColumns)
 }
 
 /**
@@ -583,7 +686,7 @@ internal fun TextUnit.scaledIfSpecified(scale: Float): TextUnit {
  * @param centerContent 是否居中显示
  */
 fun Modifier.responsiveContentWidth(
-    maxWidth: Dp = 800.dp,
+    maxWidth: Dp = AppContentWidthTokens.SingleColumnFeedMaxWidth,
     centerContent: Boolean = true
 ): Modifier {
     val alignment = if (centerContent) {
@@ -680,4 +783,18 @@ fun rememberImageGridColumns(imageCount: Int): Int {
             }
         }
     }
+}
+
+/** Numeric dimensions and breakpoint decisions must use the same window and display scale. */
+internal fun resolveWindowDimensions(
+    width: Float,
+    height: Float,
+    fallbackWidth: Int,
+    fallbackHeight: Int,
+    densityMultiplier: Float,
+): Pair<Dp, Dp> {
+    val valid = width.isFinite() && height.isFinite() && width > 0f && height > 0f
+    val w = if (valid) width else fallbackWidth.toFloat()
+    val h = if (valid) height else fallbackHeight.toFloat()
+    return (w / densityMultiplier).dp to (h / densityMultiplier).dp
 }

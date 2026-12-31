@@ -15,6 +15,7 @@
  */
 package com.bytedance.danmaku.render.engine.data
 
+import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.UiThread
 import com.bytedance.danmaku.render.engine.render.sortOnlyIfOutOfOrder
@@ -26,6 +27,15 @@ import kotlin.math.max
 import com.bytedance.danmaku.render.engine.utils.LAYER_TYPE_MASK
 import java.util.function.LongSupplier
 
+private fun isMainThreadOrNoAndroidLooper(): Boolean {
+    val mainLooper = try {
+        Looper.getMainLooper()
+    } catch (_: Throwable) {
+        null
+    } ?: return true
+    return Looper.myLooper() === mainLooper
+}
+
 /**
  * Created by dss886 on 2018/11/6.
  * DataManager is the timeline controller for the danmakus
@@ -33,6 +43,7 @@ import java.util.function.LongSupplier
 class DataManager(
     private val mConfig: DanmakuConfig,
     private val clockMs: () -> Long = { SystemClock.uptimeMillis() },
+    private val canQueryPositionProviderOnCurrentThread: () -> Boolean = ::isMainThreadOrNoAndroidLooper,
 ) {
     constructor(controller: DanmakuController) : this(controller.config)
 
@@ -52,19 +63,51 @@ class DataManager(
     private var mMaskIndex = 0
     private val timeOrder = compareBy(DanmakuData::showAtTime)
 
+    private data class PlaybackAnchor(
+        val playTimeMs: Long,
+        val wallTimeMs: Long,
+        val epoch: Long,
+    )
+
+    @Volatile
     private var mIsPlaying = false
     private var mCurrentIndex = 0
     private var mStartPlayTime = 0L
     private var mStartTimestamp = 0L
     private var mCurrentPlayTime = 0L
     private var mPlaySpeed = mConfig.common.playSpeed
+    @Volatile
     private var mPositionProvider: LongSupplier? = null
+    @Volatile
+    private var mAnchorEpoch: Long = 0L
+    @Volatile
+    private var mPendingAnchor: PlaybackAnchor? = null
+
+    fun hasPlaybackPositionProvider(): Boolean = mPositionProvider != null
+
+    /**
+     * 仅在主线程触发：无锁采样外部播放器位置锚点，供后台弹幕渲染线程在下一帧
+     * 消费并平滑外推时间轴，避免渲染线程持锁绘制时阻塞主线程。
+     */
+    @UiThread
+    fun refreshPlaybackAnchorFromProvider() {
+        val provider = mPositionProvider ?: return
+        if (!mIsPlaying || !canQueryPositionProviderOnCurrentThread()) return
+        val epoch = mAnchorEpoch
+        val anchored = provider.asLong.coerceAtLeast(0L)
+        val sampledAt = clockMs()
+        if (mIsPlaying && mAnchorEpoch == epoch) {
+            mPendingAnchor = PlaybackAnchor(anchored, sampledAt, epoch)
+        }
+    }
 
     @UiThread
     fun setPlaybackPositionProvider(provider: LongSupplier?) {
         if (mPositionProvider === provider) return
         // Preserve the last authoritative position when an owner detaches.
         queryPlayTime()
+        mAnchorEpoch++
+        mPendingAnchor = null
         mPositionProvider = provider
         mStartPlayTime = mCurrentPlayTime
         mStartTimestamp = clockMs()
@@ -72,6 +115,8 @@ class DataManager(
 
     @UiThread
     fun setData(dataList: List<DanmakuData>) {
+        // A replacement timeline owns replay, including any locally cached sends.
+        mFakeList.clear()
         mList.clear()
         mMasks.clear()
         for (item in dataList) {
@@ -124,6 +169,8 @@ class DataManager(
     /** Explicit seeks reset both cursors; soft sync never replays consumed ordinary items. */
     @UiThread
     fun seekTo(playTime: Long) {
+        mAnchorEpoch++
+        mPendingAnchor = null
         mStartPlayTime = max(0, playTime)
         mCurrentPlayTime = mStartPlayTime
         mStartTimestamp = clockMs()
@@ -160,6 +207,9 @@ class DataManager(
     }
 
     @UiThread
+    internal fun getFakeData(): List<DanmakuData> = mFakeList
+
+    @UiThread
     fun onPlay(playTime: Long) {
         mIsPlaying = true
         seekTo(playTime)
@@ -171,6 +221,8 @@ class DataManager(
      */
     @UiThread
     fun synchronizePlayTime(playTime: Long) {
+        mAnchorEpoch++
+        mPendingAnchor = null
         val safePlayTime = max(0, playTime)
         mStartPlayTime = safePlayTime
         mStartTimestamp = clockMs()
@@ -186,23 +238,40 @@ class DataManager(
         // the previous speed, even when the blank renderer has not drawn for seconds.
         if (mIsPlaying) {
             val provider = mPositionProvider
-            mCurrentPlayTime = if (provider != null) provider.asLong.coerceAtLeast(0L) else playTimeAt(now)
+            mCurrentPlayTime = if (provider != null && canQueryPositionProviderOnCurrentThread()) {
+                provider.asLong.coerceAtLeast(0L)
+            } else {
+                playTimeAt(now)
+            }
         }
         mStartPlayTime = mCurrentPlayTime
         mStartTimestamp = now
         mPlaySpeed = mConfig.common.playSpeed
     }
 
-    @UiThread
     fun queryPlayTime(): Long {
         if (!mIsPlaying) {
             return mCurrentPlayTime
         }
+        val now = clockMs()
         val provider = mPositionProvider
-        mCurrentPlayTime = if (provider != null) {
-            provider.asLong.coerceAtLeast(0L)
+        mCurrentPlayTime = if (provider != null && canQueryPositionProviderOnCurrentThread()) {
+            mPendingAnchor = null
+            val anchored = provider.asLong.coerceAtLeast(0L)
+            // 主线程每次读取播放器位置时同步刷新锚点，后台渲染线程则基于该锚点平滑外推。
+            mStartPlayTime = anchored
+            mStartTimestamp = now
+            anchored
         } else {
-            playTimeAt(clockMs())
+            val anchor = mPendingAnchor
+            if (anchor != null) {
+                mPendingAnchor = null
+                if (anchor.epoch == mAnchorEpoch) {
+                    mStartPlayTime = anchor.playTimeMs
+                    mStartTimestamp = anchor.wallTimeMs
+                }
+            }
+            playTimeAt(now)
         }
         return mCurrentPlayTime
     }
@@ -262,11 +331,15 @@ class DataManager(
     @UiThread
     fun onPause() {
         queryPlayTime()
+        mAnchorEpoch++
+        mPendingAnchor = null
         mIsPlaying = false
     }
 
     @UiThread
     fun onStop() {
+        mAnchorEpoch++
+        mPendingAnchor = null
         mIsPlaying = false
         mList.clear()
         mMasks.clear()

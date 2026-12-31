@@ -199,6 +199,27 @@ class FloatingBottomBarGeometryTest {
     }
 
     @Test
+    fun `viewport drag clamp keeps capsule inside trimmed endpoints`() {
+        val tabWidth = 100f
+        val indicatorWidth = 80f
+        val scroll = 200f
+        val viewport = 308f
+        val padding = 4f
+        val leading = 20f
+        val trailing = 32f
+        fun viewportLeft(position: Float): Float {
+            val visual = resolveFloatingDockViewportIndicatorPosition(
+                position, tabWidth, 8, indicatorWidth, scroll, viewport, padding,
+                shellLeadingInsetPx = leading,
+                shellTrailingInsetPx = trailing,
+            )
+            return padding + resolveFloatingDockIndicatorOffsetPx(visual, tabWidth, 8, indicatorWidth) - scroll
+        }
+        assertEquals(padding + leading, viewportLeft(0f), 0.001f)
+        assertEquals(viewport - padding - trailing, viewportLeft(7f) + indicatorWidth, 0.001f)
+    }
+
+    @Test
     fun `chromatic gap stays outside the track at each indicator size`() {
         for ((indicatorHeight, shellHeight, pressedHeight) in listOf(
             Triple(56f, 64f, 78f),
@@ -279,7 +300,7 @@ class FloatingBottomBarGeometryTest {
             assertEquals(minOf(30f, shell - 6f), height, 0.001f)
             assertTrue(slot / height >= 1.6f)
         }
-        assertEquals(36f, resolveFloatingDockIndicatorHeightDp(
+        assertEquals(30f, resolveFloatingDockIndicatorHeightDp(
             30f, 48f, FloatingBottomBarGeometryMode.Segmented, 40f,
         ), 0.001f)
         // Dock 模式也留静止边距（56dp 壳 → 56 × 4/64 = 3.5dp/侧 → 49dp 指示器）。
@@ -658,7 +679,7 @@ class FloatingBottomBarGeometryTest {
     fun `narrow fitted indicator still grows beyond the dock while dragging`() {
         val fittedHeight = resolveFloatingDockIndicatorHeightDp(
             requestedHeightDp = 39f,
-            tabWidthDp = 30f,
+            tabWidthDp = 36f,
         )
         val geometry = com.android.purebilibili.core.ui.resolveMatchedLiquidIndicatorGeometry(
             dockHeightDp = 44f,
@@ -706,6 +727,206 @@ class FloatingBottomBarGeometryTest {
         assertEquals(0f, resolveFloatingDockScrollableShellInsetPx(100f, 60f, 40f))
         assertEquals(0f, resolveFloatingDockScrollableShellInsetPx(100f, 100f, 0f))
         assertEquals(0f, resolveFloatingDockScrollableShellInsetPx(100f, 160f, 0f))
+    }
+
+    @Test
+    fun `scrollable glass label clip follows concentric shell capsule in both dynamic-length modes`() {
+        val dynamicLeading = resolveFloatingDockScrollLabelClipBounds(
+            contentWidthPx = 260f,
+            rowHeightPx = 40f,
+            shellHeightPx = 40f,
+            viewportWidthPx = 165f,
+            scrollOffsetPx = 0f,
+            leadingInsetPx = 16f,
+            trailingInsetPx = 0f,
+            borderInsetPx = 4f,
+            isLtr = true,
+        )
+        assertEquals(20f, dynamicLeading.leftPx, 0.001f)
+        assertEquals(161f, dynamicLeading.rightPx, 0.001f)
+        assertEquals(4f, dynamicLeading.topPx, 0.001f)
+        assertEquals(36f, dynamicLeading.bottomPx, 0.001f)
+        assertEquals(16f, dynamicLeading.cornerRadiusPx, 0.001f)
+
+        // Captured label row is shorter than shellHeight; clip remains centered on the same 32px inner capsule.
+        val capturedRow = resolveFloatingDockScrollLabelClipBounds(
+            contentWidthPx = 260f,
+            rowHeightPx = 35f,
+            shellHeightPx = 40f,
+            viewportWidthPx = 165f,
+            scrollOffsetPx = 0f,
+            leadingInsetPx = 16f,
+            trailingInsetPx = 0f,
+            borderInsetPx = 4f,
+            isLtr = true,
+        )
+        assertEquals(1.5f, capturedRow.topPx, 0.001f)
+        assertEquals(33.5f, capturedRow.bottomPx, 0.001f)
+        assertEquals(16f, capturedRow.cornerRadiusPx, 0.001f)
+
+        // Dynamic length disabled: no shell end insets, still clips inside the 4px concentric rim.
+        val fixedLength = resolveFloatingDockScrollLabelClipBounds(
+            contentWidthPx = 260f,
+            rowHeightPx = 40f,
+            shellHeightPx = 40f,
+            viewportWidthPx = 165f,
+            scrollOffsetPx = 30f,
+            leadingInsetPx = 0f,
+            trailingInsetPx = 0f,
+            borderInsetPx = 4f,
+            isLtr = true,
+        )
+        assertEquals(34f, fixedLength.leftPx, 0.001f)
+        assertEquals(191f, fixedLength.rightPx, 0.001f)
+        assertEquals(16f, fixedLength.cornerRadiusPx, 0.001f)
+
+        // RTL mirrors scroll origin and swaps leading/trailing end insets.
+        val rtlBounds = resolveFloatingDockScrollLabelClipBounds(
+            contentWidthPx = 260f,
+            rowHeightPx = 40f,
+            shellHeightPx = 40f,
+            viewportWidthPx = 165f,
+            scrollOffsetPx = 0f,
+            leadingInsetPx = 16f,
+            trailingInsetPx = 0f,
+            borderInsetPx = 4f,
+            isLtr = false,
+        )
+        assertEquals(99f, rtlBounds.leftPx, 0.001f)
+        assertEquals(240f, rtlBounds.rightPx, 0.001f)
+    }
+
+    @Test
+    fun `scroll end bloom overflow permits resting edge bloom and tapers to zero when scrolled`() {
+        assertEquals(18f, resolveFloatingDockScrollEndBloomOverflowPx(0f, 18f), 0.001f)
+        assertEquals(8f, resolveFloatingDockScrollEndBloomOverflowPx(10f, 18f), 0.001f)
+        assertEquals(0f, resolveFloatingDockScrollEndBloomOverflowPx(18f, 18f), 0.001f)
+        assertEquals(0f, resolveFloatingDockScrollEndBloomOverflowPx(64f, 18f), 0.001f)
+    }
+
+    @Test
+    fun `scroll edge fade width is zero at content edge and ramps smoothly to cap`() {
+        assertEquals(0f, resolveFloatingDockScrollEdgeFadeWidthPx(0f, 16f), 0.001f)
+        assertEquals(6f, resolveFloatingDockScrollEdgeFadeWidthPx(6f, 16f), 0.001f)
+        assertEquals(16f, resolveFloatingDockScrollEdgeFadeWidthPx(16f, 16f), 0.001f)
+        assertEquals(16f, resolveFloatingDockScrollEdgeFadeWidthPx(48f, 16f), 0.001f)
+    }
+
+    @Test
+    fun `scroll indicator viewport geometry stays untouched inside bounds and collapses cleanly at edge`() {
+        // 1. Inside bounds: untouched.
+        val inside = resolveFloatingDockScrollIndicatorViewportGeometry(
+            contentWidthPx = 400f,
+            viewportWidthPx = 200f,
+            scrollOffsetPx = 40f,
+            leadingInsetPx = 0f,
+            trailingInsetPx = 0f,
+            borderInsetPx = 4f,
+            leadingBloomAllowancePx = 0f,
+            trailingBloomAllowancePx = 0f,
+            indicatorStartPx = 80f,
+            indicatorBaseWidthPx = 60f,
+            indicatorHeightPx = 32f,
+            requestedScaleX = 1.1f,
+            requestedScaleY = 1.15f,
+            isLtr = true,
+        )
+        assertEquals(60f, inside.widthPx, 0.001f)
+        assertEquals(0f, inside.translationShiftPx, 0.001f)
+        assertEquals(1.1f, inside.scaleX, 0.001f)
+        assertEquals(1.15f, inside.scaleY, 0.001f)
+        assertEquals(1f, inside.opticalFactor, 0.001f)
+        assertEquals(1f, inside.alpha, 0.001f)
+
+        // 2. Partially crossing right viewport bound (scroll=40, boundRight=236):
+        // indicator raw range is [190..260] (center 225, scaled width 72 -> [189..261]).
+        // Visual bounds after clamping must stay strictly within [44..236].
+        val rightEdge = resolveFloatingDockScrollIndicatorViewportGeometry(
+            contentWidthPx = 400f,
+            viewportWidthPx = 200f,
+            scrollOffsetPx = 40f,
+            leadingInsetPx = 0f,
+            trailingInsetPx = 0f,
+            borderInsetPx = 4f,
+            leadingBloomAllowancePx = 0f,
+            trailingBloomAllowancePx = 0f,
+            indicatorStartPx = 195f,
+            indicatorBaseWidthPx = 60f,
+            indicatorHeightPx = 32f,
+            requestedScaleX = 1.2f,
+            requestedScaleY = 1.2f,
+            isLtr = true,
+        )
+        val renderedLeft = 195f + rightEdge.translationShiftPx - (rightEdge.widthPx * (rightEdge.scaleX - 1f)) / 2f
+        val renderedRight = renderedLeft + rightEdge.widthPx * rightEdge.scaleX
+        assertTrue(renderedLeft >= 44f - 0.01f)
+        assertEquals(236f, renderedRight, 0.01f)
+        assertTrue(rightEdge.widthPx < 60f)
+        assertTrue(rightEdge.scaleX < 1.2f)
+        assertTrue(rightEdge.opticalFactor in 0f..1f)
+
+        // 3. Almost scrolled out (< round drop threshold): shrinks vertically and fades smoothly.
+        val nearlyGone = resolveFloatingDockScrollIndicatorViewportGeometry(
+            contentWidthPx = 400f,
+            viewportWidthPx = 200f,
+            scrollOffsetPx = 40f,
+            leadingInsetPx = 0f,
+            trailingInsetPx = 0f,
+            borderInsetPx = 4f,
+            leadingBloomAllowancePx = 0f,
+            trailingBloomAllowancePx = 0f,
+            indicatorStartPx = 224f,
+            indicatorBaseWidthPx = 60f,
+            indicatorHeightPx = 32f,
+            requestedScaleX = 1f,
+            requestedScaleY = 1f,
+            isLtr = true,
+        )
+        assertTrue(nearlyGone.scaleY < 1f)
+        assertTrue(nearlyGone.alpha in 0.01f..0.99f)
+
+        // 4. Completely outside viewport: fully dissolved.
+        val gone = resolveFloatingDockScrollIndicatorViewportGeometry(
+            contentWidthPx = 400f,
+            viewportWidthPx = 200f,
+            scrollOffsetPx = 40f,
+            leadingInsetPx = 0f,
+            trailingInsetPx = 0f,
+            borderInsetPx = 4f,
+            leadingBloomAllowancePx = 0f,
+            trailingBloomAllowancePx = 0f,
+            indicatorStartPx = 260f,
+            indicatorBaseWidthPx = 60f,
+            indicatorHeightPx = 32f,
+            requestedScaleX = 1f,
+            requestedScaleY = 1f,
+            isLtr = true,
+        )
+        assertEquals(0f, gone.widthPx, 0.001f)
+        assertEquals(0f, gone.alpha, 0.001f)
+        assertEquals(0f, gone.opticalFactor, 0.001f)
+
+        // 5. RTL mirrors bounds and keeps visual right edge aligned to boundRight.
+        val rtlClamped = resolveFloatingDockScrollIndicatorViewportGeometry(
+            contentWidthPx = 400f,
+            viewportWidthPx = 200f,
+            scrollOffsetPx = 40f,
+            leadingInsetPx = 0f,
+            trailingInsetPx = 0f,
+            borderInsetPx = 4f,
+            leadingBloomAllowancePx = 0f,
+            trailingBloomAllowancePx = 0f,
+            indicatorStartPx = 135f,
+            indicatorBaseWidthPx = 60f,
+            indicatorHeightPx = 32f,
+            requestedScaleX = 1f,
+            requestedScaleY = 1f,
+            isLtr = false,
+        )
+        // RTL viewportStart = 400 - 200 - 40 = 160 -> boundLeft = 164, boundRight = 356.
+        // Raw indicator is [135..195], clamped to [164..195] (width 31).
+        assertEquals(31f, rtlClamped.widthPx, 0.01f)
+        assertEquals(0f, rtlClamped.translationShiftPx, 0.01f)
     }
 
 }

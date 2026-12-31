@@ -4,6 +4,11 @@ name: QualityChecks
 on:
   pull_request:
   workflow_call:
+    inputs:
+      source_ref:
+        description: 'Git ref to test when this workflow is called by another workflow.'
+        required: false
+        type: string
   workflow_dispatch:
 
 permissions:
@@ -11,8 +16,8 @@ permissions:
   packages: read
 
 env:
-  # GitHub runner 有 4 核；本地仍走 gradle.properties 的既有调优。
-  CI_GRADLE_MAX_WORKERS: "4"
+  # 大型 app 编译需要给 Gradle 和 Kotlin daemon 留出内存；本地仍走 gradle.properties 的既有调优。
+  CI_GRADLE_MAX_WORKERS: "2"
 
 concurrency:
   group: quality-${{ github.workflow }}-${{ github.ref }}
@@ -25,6 +30,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
       - name: Set up Java
         uses: actions/setup-java@v5
         with:
@@ -58,6 +65,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
       - name: Set up Java
         uses: actions/setup-java@v5
         with:
@@ -87,6 +96,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
       - name: Set up Java
         uses: actions/setup-java@v5
         with:

@@ -6,7 +6,7 @@ android {
     namespace = "androidx.media3.decoder.ffmpeg"
     compileSdk {
         version = release(37) {
-            minorApiLevel = 0
+            minorApiLevel = 2
         }
     }
 
@@ -27,7 +27,7 @@ android {
 }
 
 dependencies {
-    val media3Version = "1.11.1"
+    val media3Version = "1.11.2"
 
     api("androidx.media3:media3-decoder:$media3Version")
     implementation("androidx.media3:media3-exoplayer:$media3Version")

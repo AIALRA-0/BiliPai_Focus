@@ -8,6 +8,8 @@ import kotlinx.serialization.descriptors.buildClassSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.*
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 /**
  * 🎯 JSON 规则插件数据模型
@@ -68,7 +70,7 @@ object ConditionSerializer : KSerializer<Condition> {
     
     override fun deserialize(decoder: Decoder): Condition {
         val jsonDecoder = decoder as? JsonDecoder
-            ?: throw IllegalStateException("只支持 JSON 解码")
+            ?: throw IllegalStateException(localizedString(R.string.w17_json_decode_only, "只支持 JSON 解码"))
         val jsonElement = jsonDecoder.decodeJsonElement()
         
         return parseCondition(jsonElement)
@@ -76,7 +78,7 @@ object ConditionSerializer : KSerializer<Condition> {
     
     override fun serialize(encoder: Encoder, value: Condition) {
         val jsonEncoder = encoder as? JsonEncoder
-            ?: throw IllegalStateException("只支持 JSON 编码")
+            ?: throw IllegalStateException(localizedString(R.string.w17_json_encode_only, "只支持 JSON 编码"))
         
         val jsonElement = when (value) {
             is Condition.Simple -> buildJsonObject {
@@ -104,33 +106,33 @@ object ConditionSerializer : KSerializer<Condition> {
     
     private fun parseCondition(element: JsonElement): Condition {
         if (element !is JsonObject) {
-            throw IllegalArgumentException("条件必须是 JSON 对象")
+            throw IllegalArgumentException(localizedString(R.string.w17_rule_obj_req, "条件必须是 JSON 对象"))
         }
         
         return when {
             // AND 条件
             "and" in element -> {
                 val conditions = element["and"]?.jsonArray?.map { parseCondition(it) }
-                    ?: throw IllegalArgumentException("and 必须是数组")
+                    ?: throw IllegalArgumentException(localizedString(R.string.w17_rule_and_array, "and 必须是数组"))
                 Condition.And(conditions)
             }
             // OR 条件
             "or" in element -> {
                 val conditions = element["or"]?.jsonArray?.map { parseCondition(it) }
-                    ?: throw IllegalArgumentException("or 必须是数组")
+                    ?: throw IllegalArgumentException(localizedString(R.string.w17_rule_or_array, "or 必须是数组"))
                 Condition.Or(conditions)
             }
             // 简单条件
             "field" in element -> {
                 val field = element["field"]?.jsonPrimitive?.content
-                    ?: throw IllegalArgumentException("field 必须是字符串")
+                    ?: throw IllegalArgumentException(localizedString(R.string.w17_rule_field_str, "field 必须是字符串"))
                 val op = element["op"]?.jsonPrimitive?.content
-                    ?: throw IllegalArgumentException("op 必须是字符串")
+                    ?: throw IllegalArgumentException(localizedString(R.string.w17_rule_op_str, "op 必须是字符串"))
                 val value = element["value"]
-                    ?: throw IllegalArgumentException("value 不能为空")
+                    ?: throw IllegalArgumentException(localizedString(R.string.w17_rule_val_empty, "value 不能为空"))
                 Condition.Simple(field, op, value)
             }
-            else -> throw IllegalArgumentException("无法识别的条件格式: $element")
+            else -> throw IllegalArgumentException(localizedString(R.string.w17_rule_unknown_cond_fmt, "无法识别的条件格式: $element", element.toString()))
         }
     }
     
@@ -172,8 +174,12 @@ data class Rule(
     //  新格式：复合条件
     val condition: Condition? = null,
     
-    val action: String,       // 动作: hide, highlight
-    val style: HighlightStyle? = null  // 仅 highlight 时使用
+    val action: String,       // 动作: hide, highlight, fold, badge, rewriteTitle
+    val style: HighlightStyle? = null,  // 仅 highlight 时使用
+    val pattern: String? = null,        // rewriteTitle 匹配正则
+    val replacement: String? = null,    // rewriteTitle 替换文本
+    val text: String? = null,           // badge 标签文本
+    val groupLabel: String? = null      // fold 分组说明
 ) {
     /**
      * 获取统一的条件对象（兼容新旧格式）
@@ -219,6 +225,9 @@ object RuleOperator {
 object RuleAction {
     const val HIDE = "hide"
     const val HIGHLIGHT = "highlight"
+    const val FOLD = "fold"
+    const val BADGE = "badge"
+    const val REWRITE_TITLE = "rewriteTitle"
 }
 
 

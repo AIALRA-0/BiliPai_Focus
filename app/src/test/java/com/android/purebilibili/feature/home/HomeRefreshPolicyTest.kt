@@ -3,6 +3,7 @@ package com.android.purebilibili.feature.home
 import com.android.purebilibili.data.model.response.VideoItem
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -96,7 +97,7 @@ class HomeRefreshPolicyTest {
     }
 
     @Test
-    fun mergeHomeRecommendIncrementalRefreshVideos_promotesFreshApiOrderAheadOfOldTail() {
+    fun prepareHomeFeedMerge_incrementalRefreshAddsFreshVideosAheadOfRetainedList() = runBlocking {
         val existing = listOf(
             VideoItem(bvid = "BV_OLD_TOP"),
             VideoItem(bvid = "BV_PROMOTED"),
@@ -108,54 +109,65 @@ class HomeRefreshPolicyTest {
             VideoItem(bvid = "BV_OLD_TOP")
         )
 
-        val result = mergeHomeRecommendIncrementalRefreshVideos(
-            existing = existing,
-            incoming = incoming
-        ) { it.bvid }
+        val result = prepareHomeFeedMerge(
+            currentVideos = existing,
+            responseVideos = incoming,
+            isLoadMore = false,
+            isIncrementalRefresh = true,
+            keySelector = { it.bvid },
+        )
 
         assertEquals(
-            listOf("BV_PROMOTED", "BV_NEW", "BV_OLD_TOP", "BV_OLD_TAIL"),
-            result.videos.map { it.bvid }
+            listOf("BV_NEW", "BV_OLD_TOP", "BV_PROMOTED", "BV_OLD_TAIL"),
+            result.videos.map { it.bvid },
         )
-        assertEquals(2, result.topSegmentCount)
+        assertEquals(1, result.addedCount)
     }
 
     @Test
-    fun mergeHomeRecommendIncrementalRefreshVideos_keepsExistingWhenRefreshReturnsNoVisibleItems() {
+    fun prepareHomeFeedMerge_incrementalRefreshKeepsExistingWhenNoNewVideosArrive() = runBlocking {
         val existing = listOf(
             VideoItem(bvid = "BV_OLD_TOP"),
             VideoItem(bvid = "BV_OLD_TAIL")
         )
 
-        val result = mergeHomeRecommendIncrementalRefreshVideos(
-            existing = existing,
-            incoming = emptyList()
-        ) { it.bvid }
+        val result = prepareHomeFeedMerge(
+            currentVideos = existing,
+            responseVideos = emptyList(),
+            isLoadMore = false,
+            isIncrementalRefresh = true,
+            keySelector = { it.bvid },
+        )
 
         assertEquals(listOf("BV_OLD_TOP", "BV_OLD_TAIL"), result.videos.map { it.bvid })
-        assertEquals(0, result.topSegmentCount)
+        assertEquals(0, result.addedCount)
     }
 
     @Test
-    fun resolveHomeRecommendSeenBvidsForRequest_deduplicatesOnlyLoadMoreAgainstExistingList() {
+    fun incomingSelectionExcludesCurrentVideosOnlyForLoadMore() {
         val existing = listOf(
             VideoItem(bvid = "BV_OLD_TOP"),
             VideoItem(bvid = "BV_LOADED_MORE")
         )
+        val response = existing + VideoItem(bvid = "BV_NEW")
 
         assertEquals(
-            emptySet(),
-            resolveHomeRecommendSeenBvidsForRequest(
-                isLoadMore = false,
-                existingVideos = existing
-            )
+            listOf("BV_NEW"),
+            selectHomeFeedIncomingVideos(
+                responseVideos = response,
+                currentVideos = existing,
+                isLoadMore = true,
+                isIncrementalRefresh = false,
+            ).map { it.bvid },
         )
         assertEquals(
-            setOf("BV_OLD_TOP", "BV_LOADED_MORE"),
-            resolveHomeRecommendSeenBvidsForRequest(
-                isLoadMore = true,
-                existingVideos = existing
-            )
+            listOf("BV_OLD_TOP", "BV_LOADED_MORE", "BV_NEW"),
+            selectHomeFeedIncomingVideos(
+                responseVideos = response,
+                currentVideos = existing,
+                isLoadMore = false,
+                isIncrementalRefresh = false,
+            ).map { it.bvid },
         )
     }
 
@@ -377,35 +389,29 @@ class HomeRefreshPolicyTest {
                 validVideoCount = 8
             )
         )
-        assertEquals(
-            10,
-            resolveRecommendFeedCursorAfterSuccess(
+        assertTrue(
+            shouldAdvanceRecommendFeedRequestIndex(
                 category = HomeCategory.RECOMMEND,
                 isLoadMore = true,
-                currentRefreshIndex = 9,
-                lastSuccessfulRequestIndex = 10,
-                validVideoCount = 8
-            )
+                isManualRefresh = false,
+                validVideoCount = 8,
+            ),
         )
-        assertEquals(
-            9,
-            resolveRecommendFeedCursorAfterSuccess(
+        assertFalse(
+            shouldAdvanceRecommendFeedRequestIndex(
                 category = HomeCategory.RECOMMEND,
-                isLoadMore = false,
-                currentRefreshIndex = 9,
-                lastSuccessfulRequestIndex = 2,
-                validVideoCount = 0
-            )
+                isLoadMore = true,
+                isManualRefresh = false,
+                validVideoCount = 0,
+            ),
         )
-        assertEquals(
-            9,
-            resolveRecommendFeedCursorAfterSuccess(
+        assertFalse(
+            shouldAdvanceRecommendFeedRequestIndex(
                 category = HomeCategory.POPULAR,
                 isLoadMore = false,
-                currentRefreshIndex = 9,
-                lastSuccessfulRequestIndex = 2,
-                validVideoCount = 8
-            )
+                isManualRefresh = true,
+                validVideoCount = 8,
+            ),
         )
     }
 
@@ -545,45 +551,21 @@ class HomeRefreshPolicyTest {
         )
     }
     @Test
-    fun resolveRecommendFeedCursorAfterSuccess_resetsOnRefreshAndAdvancesOnLoadMore() {
+    fun resolveRecommendFeedRequestIndex_resetsOnRefreshAndAdvancesOnLoadMore() {
         assertEquals(
-            2,
-            resolveRecommendFeedCursorAfterSuccess(
-                category = HomeCategory.RECOMMEND,
+            0,
+            resolveRecommendFeedRequestIndex(
                 isLoadMore = false,
+                isManualRefresh = true,
                 currentRefreshIndex = 9,
-                lastSuccessfulRequestIndex = 2,
-                validVideoCount = 8,
             ),
         )
         assertEquals(
             10,
-            resolveRecommendFeedCursorAfterSuccess(
-                category = HomeCategory.RECOMMEND,
+            resolveRecommendFeedRequestIndex(
                 isLoadMore = true,
+                isManualRefresh = false,
                 currentRefreshIndex = 9,
-                lastSuccessfulRequestIndex = 10,
-                validVideoCount = 8,
-            ),
-        )
-        assertEquals(
-            9,
-            resolveRecommendFeedCursorAfterSuccess(
-                category = HomeCategory.RECOMMEND,
-                isLoadMore = false,
-                currentRefreshIndex = 9,
-                lastSuccessfulRequestIndex = 2,
-                validVideoCount = 0,
-            ),
-        )
-        assertEquals(
-            9,
-            resolveRecommendFeedCursorAfterSuccess(
-                category = HomeCategory.POPULAR,
-                isLoadMore = false,
-                currentRefreshIndex = 9,
-                lastSuccessfulRequestIndex = 2,
-                validVideoCount = 8,
             ),
         )
     }
@@ -636,5 +618,176 @@ class HomeRefreshPolicyTest {
         )
         // 半透明是刻意的：让模糊壁纸背景透出，与毛玻璃卡片观感一致。
         assertTrue(color.alpha < 1f)
+    }
+
+    @Test
+    fun foregroundReturnOnVideoDetailDoesNotScheduleHomeRefresh() {
+        assertFalse(
+            shouldMarkPendingForegroundAutoRefresh(
+                homeFeedActivated = true,
+                homeRouteActive = false,
+                enteredBackgroundAtElapsedMs = 1_000L,
+                nowElapsedMs = 1_000L + HOME_BACKGROUND_AUTO_REFRESH_TIMEOUT_MS,
+            )
+        )
+    }
+
+    @Test
+    fun foregroundRefreshUsesTheDisplayedFeedTab() {
+        assertEquals(
+            HomeCategory.POPULAR,
+            resolveForegroundAutoRefreshCategory(HomeTopTabEntry.Category(HomeCategory.POPULAR)),
+        )
+        assertEquals(null, resolveForegroundAutoRefreshCategory(HomeTopTabEntry.Subscriptions))
+        assertEquals(null, resolveForegroundAutoRefreshCategory(HomeTopTabEntry.Partition))
+        assertEquals(null, resolveForegroundAutoRefreshCategory(HomeTopTabEntry.Category(HomeCategory.ANIME)))
+        assertEquals(null, resolveForegroundAutoRefreshCategory(HomeTopTabEntry.Category(HomeCategory.LIVE)))
+    }
+
+    @Test
+    fun foregroundRefreshKeepsNextAppendPageAfterRefreshingFirstPage() {
+        val pageIndex = resolvePagedFeedPageIndexAfterFetch(
+            isLoadMore = false,
+            isManualRefresh = false,
+            advanceOnManualRefresh = true,
+            pageToFetch = 1,
+            incomingCount = 3,
+            previousPageIndex = 4,
+            preserveLoadedPages = true,
+        )
+        assertEquals(5, resolvePagedFeedPageToFetch(true, false, pageIndex, true))
+    }
+
+    @Test
+    fun shouldMarkPendingForegroundAutoRefresh_requiresActivatedFeedAndElapsedTimeout() {
+        assertFalse(
+            shouldMarkPendingForegroundAutoRefresh(
+                homeFeedActivated = false,
+                homeRouteActive = true,
+                enteredBackgroundAtElapsedMs = 1_000L,
+                nowElapsedMs = 1_000L + HOME_BACKGROUND_AUTO_REFRESH_TIMEOUT_MS,
+            )
+        )
+        assertFalse(
+            shouldMarkPendingForegroundAutoRefresh(
+                homeFeedActivated = true,
+                homeRouteActive = true,
+                enteredBackgroundAtElapsedMs = null,
+                nowElapsedMs = 1_000L + HOME_BACKGROUND_AUTO_REFRESH_TIMEOUT_MS,
+            )
+        )
+        assertFalse(
+            shouldMarkPendingForegroundAutoRefresh(
+                homeFeedActivated = true,
+                homeRouteActive = true,
+                enteredBackgroundAtElapsedMs = 1_000L,
+                nowElapsedMs = 1_000L + HOME_BACKGROUND_AUTO_REFRESH_TIMEOUT_MS - 1L,
+            )
+        )
+        assertTrue(
+            shouldMarkPendingForegroundAutoRefresh(
+                homeFeedActivated = true,
+                homeRouteActive = true,
+                enteredBackgroundAtElapsedMs = 1_000L,
+                nowElapsedMs = 1_000L + HOME_BACKGROUND_AUTO_REFRESH_TIMEOUT_MS,
+            )
+        )
+        assertFalse(
+            shouldMarkPendingForegroundAutoRefresh(
+                homeFeedActivated = true,
+                homeRouteActive = true,
+                enteredBackgroundAtElapsedMs = 1_000L,
+                nowElapsedMs = 1_000L + 60 * 60 * 1_000L,
+                timeoutMs = com.android.purebilibili.core.store.resolveHomeBackgroundAutoRefreshTimeoutMs(0),
+            )
+        )
+        assertTrue(
+            shouldMarkPendingForegroundAutoRefresh(
+                homeFeedActivated = true,
+                homeRouteActive = true,
+                enteredBackgroundAtElapsedMs = 1_000L,
+                nowElapsedMs = 1_000L + 15 * 60 * 1_000L,
+                timeoutMs = com.android.purebilibili.core.store.resolveHomeBackgroundAutoRefreshTimeoutMs(15),
+            )
+        )
+    }
+
+    @Test
+    fun shouldConsumePendingForegroundAutoRefresh_respectsWindowVisibilityReturnAndLoadingState() {
+        assertTrue(
+            shouldConsumePendingForegroundAutoRefresh(
+                pendingDeadlineElapsedMs = 10_000L,
+                nowElapsedMs = 9_500L,
+                homeFeedActivated = true,
+                isTopLevelActive = true,
+                pageOnScreen = true,
+                homeFeedWorkAllowed = true,
+                isReturningFromVideoDetail = false,
+                videoCardReturnGestureInProgress = false,
+                category = HomeCategory.RECOMMEND,
+                isLoading = false,
+                isRefreshing = false,
+            )
+        )
+        assertFalse(
+            shouldConsumePendingForegroundAutoRefresh(
+                pendingDeadlineElapsedMs = 10_000L,
+                nowElapsedMs = 10_001L,
+                homeFeedActivated = true,
+                isTopLevelActive = true,
+                pageOnScreen = true,
+                homeFeedWorkAllowed = true,
+                isReturningFromVideoDetail = false,
+                videoCardReturnGestureInProgress = false,
+                category = HomeCategory.RECOMMEND,
+                isLoading = false,
+                isRefreshing = false,
+            )
+        )
+        assertFalse(
+            shouldConsumePendingForegroundAutoRefresh(
+                pendingDeadlineElapsedMs = 10_000L,
+                nowElapsedMs = 9_500L,
+                homeFeedActivated = true,
+                isTopLevelActive = true,
+                pageOnScreen = true,
+                homeFeedWorkAllowed = true,
+                isReturningFromVideoDetail = true,
+                videoCardReturnGestureInProgress = false,
+                category = HomeCategory.RECOMMEND,
+                isLoading = false,
+                isRefreshing = false,
+            )
+        )
+        assertFalse(
+            shouldConsumePendingForegroundAutoRefresh(
+                pendingDeadlineElapsedMs = 10_000L,
+                nowElapsedMs = 9_500L,
+                homeFeedActivated = true,
+                isTopLevelActive = true,
+                pageOnScreen = true,
+                homeFeedWorkAllowed = true,
+                isReturningFromVideoDetail = false,
+                videoCardReturnGestureInProgress = false,
+                category = HomeCategory.LIVE,
+                isLoading = false,
+                isRefreshing = false,
+            )
+        )
+        assertFalse(
+            shouldConsumePendingForegroundAutoRefresh(
+                pendingDeadlineElapsedMs = 10_000L,
+                nowElapsedMs = 9_500L,
+                homeFeedActivated = true,
+                isTopLevelActive = true,
+                pageOnScreen = true,
+                homeFeedWorkAllowed = true,
+                isReturningFromVideoDetail = false,
+                videoCardReturnGestureInProgress = false,
+                category = HomeCategory.RECOMMEND,
+                isLoading = true,
+                isRefreshing = false,
+            )
+        )
     }
 }

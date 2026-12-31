@@ -155,7 +155,7 @@ class BiliSubtitlePolicyTest {
         assertEquals(2, tracks.size)
         assertEquals("official", tracks.first().idStr)
         assertEquals(
-            "2|official|zh-Hans|https://aisubtitle.hdslb.com/bfs/subtitle/official.json",
+            "official|zh-Hans|aisubtitle.hdslb.com/bfs/subtitle/official.json",
             tracks.first().trackKey
         )
     }
@@ -550,19 +550,22 @@ class BiliSubtitlePolicyTest {
     }
 
     @Test
-    fun resolveSubtitleDisplayModeByAutoPreference_withoutAiKeepsWhenDefaultTrackIsNonAi() {
-        val mode = resolveSubtitleDisplayModeByAutoPreference(
-            preference = SubtitleAutoPreference.WITHOUT_AI,
-            hasPrimaryTrack = true,
-            hasSecondaryTrack = false,
-            primaryTrackLikelyAi = false,
-            secondaryTrackLikelyAi = false,
-            isMuted = false,
-            primaryTrackLanguage = "zh-Hans",
-            secondaryTrackLanguage = "en-US"
-        )
+    fun resolveSubtitleDisplayModeByAutoPreference_withoutAiUsesOnlyTheNonAiTrack() {
+        fun displayMode(primaryAi: Boolean, secondaryAi: Boolean) =
+            resolveSubtitleDisplayModeByAutoPreference(
+                preference = SubtitleAutoPreference.WITHOUT_AI,
+                hasPrimaryTrack = true,
+                hasSecondaryTrack = true,
+                primaryTrackLikelyAi = primaryAi,
+                secondaryTrackLikelyAi = secondaryAi,
+                isMuted = false,
+                primaryTrackLanguage = "zh-Hans",
+                secondaryTrackLanguage = "en-US",
+            )
 
-        assertEquals(SubtitleDisplayMode.PRIMARY_ONLY, mode)
+        assertEquals(SubtitleDisplayMode.PRIMARY_ONLY, displayMode(primaryAi = false, secondaryAi = true))
+        assertEquals(SubtitleDisplayMode.SECONDARY_ONLY, displayMode(primaryAi = true, secondaryAi = false))
+        assertEquals(SubtitleDisplayMode.PRIMARY_ONLY, displayMode(primaryAi = false, secondaryAi = false))
     }
 
     @Test
@@ -684,4 +687,13 @@ class BiliSubtitlePolicyTest {
         assertTrue(availability.primarySelectable)
         assertTrue(availability.secondarySelectable)
     }
+    @Test
+    fun `track identity survives signed url refresh and distinguishes paths`() {
+        val original = buildSubtitleTrackKey(42L, "42", "zh", "https://aisubtitle.hdslb.com/bfs/subtitle/a.json?token=old")
+        val refreshed = buildSubtitleTrackKey(42L, "42", "zh", "https://aisubtitle.hdslb.com/bfs/subtitle/a.json?token=new")
+        val other = buildSubtitleTrackKey(42L, "42", "zh", "https://aisubtitle.hdslb.com/bfs/subtitle/b.json?token=old")
+        kotlin.test.assertEquals(original, refreshed)
+        kotlin.test.assertNotEquals(original, other)
+    }
+
 }

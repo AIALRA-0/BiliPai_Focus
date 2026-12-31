@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -19,6 +19,8 @@ import androidx.compose.ui.unit.dp
 import com.android.purebilibili.core.ui.AppModalBottomSheet
 import com.android.purebilibili.core.ui.components.AppPreference
 import com.android.purebilibili.core.ui.components.PlaybackSpeedOptionsPreferenceControl
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 /** All materials use a compact entry; only the editor expands the full option list. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -34,9 +36,9 @@ internal fun PlaybackSpeedOptionsMenuPreference(
     Box(modifier = modifier) {
         AppPreference(
             icon = com.android.purebilibili.feature.settings.rememberSettingsSemanticIcon(com.android.purebilibili.feature.settings.SettingsIconRole.PLAYBACK_SPEED),
-            title = "播放器倍速列表",
-            subtitle = "管理播放器菜单、双指调速和默认速度的可选倍速",
-            value = "${options.size} 项",
+            title = stringResource(R.string.w8s_speed_list_title),
+            subtitle = stringResource(R.string.w16b_spd_menu_sub),
+            value = stringResource(R.string.w16b_count_opts_fmt, options.size),
             onClick = { editorVisible = true },
         )
     }

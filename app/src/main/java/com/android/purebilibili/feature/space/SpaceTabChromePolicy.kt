@@ -4,6 +4,8 @@ import com.android.purebilibili.data.model.response.VideoSortOrder
 import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.ui.AppChromeSizeTokens
 import kotlin.math.roundToInt
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 internal data class SpaceSegmentedTabChromeSpec(
     val selectedIndex: Int,
@@ -85,18 +87,15 @@ internal fun resolveSpaceSecondarySwitchChromeSpec(
     selectedId: String,
     @Suppress("UNUSED_PARAMETER") uiStyle: AppUiStyle = AppUiStyle.MIUIX,
 ): SpaceSegmentedTabChromeSpec {
-    val itemWidthDp = resolveSpaceContributionTabItemWidthDpFromTitles(items.map { it.title })
-    // 页面列表已经提供左右边距，二级标签不再额外缩窄横向滚动视口。
-    val horizontalPaddingDp = 0
     return SpaceSegmentedTabChromeSpec(
         selectedIndex = items.indexOfFirst { it.id == selectedId }.coerceAtLeast(0),
-        heightDp = AppChromeSizeTokens.BottomBarMatchedSegmentedControlHeightDp,
-        indicatorHeightDp = AppChromeSizeTokens.BottomBarMatchedSegmentedIndicatorHeightDp,
-        horizontalPaddingDp = horizontalPaddingDp,
-        itemWidthDp = itemWidthDp,
-        scrollable = items.size > 3,
-        liquidGlassEffectsEnabled = true,
-        dragSelectionEnabled = items.size > 1
+        heightDp = AppChromeSizeTokens.MinimumTouchTarget.value.toInt(),
+        indicatorHeightDp = 30,
+        horizontalPaddingDp = SPACE_SEGMENTED_TAB_HORIZONTAL_PADDING_DP,
+        itemWidthDp = null,
+        scrollable = items.isNotEmpty(),
+        liquidGlassEffectsEnabled = false,
+        dragSelectionEnabled = false
     )
 }
 
@@ -140,10 +139,10 @@ internal fun resolveSpaceContributionCollapsedTabWidthDp(title: String, widthDp:
 
 internal fun resolveSpaceVideoSortCompactLabel(order: VideoSortOrder): String {
     return when (order) {
-        VideoSortOrder.PUBDATE -> "最新"
-        VideoSortOrder.OLDEST_PUBDATE -> "最早"
-        VideoSortOrder.CLICK -> "播放"
-        VideoSortOrder.STOW -> "收藏"
+        VideoSortOrder.PUBDATE -> localizedString(R.string.w14_latest, "最新")
+        VideoSortOrder.OLDEST_PUBDATE -> localizedString(R.string.w14_spc_sort_oldest, "最早")
+        VideoSortOrder.CLICK -> localizedString(R.string.w14_spc_sort_play, "播放")
+        VideoSortOrder.STOW -> localizedString(R.string.w14_tab_favorites, "收藏")
     }
 }
 

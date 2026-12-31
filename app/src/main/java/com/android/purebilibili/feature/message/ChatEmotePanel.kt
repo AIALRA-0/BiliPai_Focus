@@ -8,10 +8,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import com.android.purebilibili.core.ui.components.*
 import com.android.purebilibili.core.ui.components.AppLazyVerticalGrid as LazyVerticalGrid
 import com.android.purebilibili.data.model.response.EmotePackage
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 /** 固定面板高度，网格按可用宽度调整；选择后保留面板以便连续输入。 */
 @Composable
@@ -29,16 +30,28 @@ internal fun ChatEmotePanel(
     AppSurface(modifier.height(panelHeight)) {
         Column(Modifier.fillMaxSize()) {
             when {
-                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AppText("加载表情中…") }
-                error != null -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                    AppText(error)
-                    AppTextButton(onClick = onRetry) { AppText("重试") }
+                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    AppCircularProgressIndicator()
                 }
-                packages.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AppText("暂无可用表情") }
+                error != null -> AppErrorState(
+                    title = stringResource(R.string.w14_msg_emote_load_failed),
+                    message = error,
+                    presentation = AppContentStatePresentation.INLINE,
+                    primaryAction = AppContentStateAction(stringResource(R.string.w14_retry), onRetry),
+                    modifier = Modifier.fillMaxSize(),
+                )
+                packages.isEmpty() -> AppEmptyState(
+                    title = stringResource(R.string.w14_msg_no_emotes),
+                    presentation = AppContentStatePresentation.INLINE,
+                    modifier = Modifier.fillMaxSize(),
+                )
                 else -> {
+                    val tabOptions = remember(packages) {
+                        packages.map { AppSegmentOption(it.id, it.text) }
+                    }
                     AppThemeAdaptiveTabRow(
                         role = AppTabRowRole.SECONDARY,
-                        options = packages.map { AppSegmentOption(it.id, it.text) },
+                        options = tabOptions,
                         selectedValue = selected?.id ?: 0L,
                         onSelectionChange = { selectedId = it },
                         scrollable = true,
@@ -48,7 +61,7 @@ internal fun ChatEmotePanel(
                     )
                     LazyVerticalGrid(columns = GridCells.Adaptive(44.dp), modifier = Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(8.dp)) {
                         items(selected?.emote.orEmpty(), key = { it.id }) { emote ->
-                            AsyncImage(emote.url, emote.text, Modifier.aspectRatio(1f).clickable { onChoose(emote.text) }.padding(8.dp))
+                            PageAwareAsyncImage(emote.url, emote.text, Modifier.aspectRatio(1f).clickable { onChoose(emote.text) }.padding(8.dp))
                         }
                     }
                 }

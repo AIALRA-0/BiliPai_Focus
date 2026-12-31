@@ -10,6 +10,10 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- 📸 Android 14+ 系统截屏回调（仅触发应用内带水印分享浮层，无需存储权限） -->
+    <uses-permission android:name="android.permission.DETECT_SCREEN_CAPTURE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
@@ -21,6 +25,11 @@
     <uses-permission 
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
+    <!-- 🎵 本地音乐扫描权限（仅在用户主动启用本地音乐扫描时于运行时申请，不上传本地文件） -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
     <!-- 📺 DLNA 投屏所需网络权限 -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
@@ -29,12 +38,10 @@
     <uses-permission
         android:name="android.permission.ACCESS_LOCAL_NETWORK"
         tools:targetApi="37" />
-    <!-- Android 12+ 本地网络发现需要的权限 -->
-    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" 
+    <!-- Android 13+ 本地网络发现需要的权限 -->
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation"
-        tools:targetApi="s" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+        tools:targetApi="tiramisu" />
     <uses-feature
         android:name="android.hardware.touchscreen"
         android:required="false" />
@@ -65,6 +72,12 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.APP_BROWSER" />
         </intent>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+        <intent>
+            <action android:name="org.unifiedpush.android.distributor.REGISTER" />
+        </intent>
     </queries>
 
     <application
@@ -83,6 +96,18 @@
         android:enableOnBackInvokedCallback="true"
         tools:targetApi="31">
         <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />
+        <!-- 已内置折叠屏与平板自适应多栏布局，声明禁止系统强行覆盖平行视窗，避免外内屏切屏误入兼容多窗口并丢失折痕信息。 -->
+        <property
+            android:name="android.window.PROPERTY_ACTIVITY_EMBEDDING_ALLOW_SYSTEM_OVERRIDE"
+            android:value="false" />
+        <!-- 播放使用随应用分发的 Cronet，关闭可能改用系统网络引擎的实验配置。 -->
+        <service
+            android:name="android.net.http.MetaDataHolder"
+            android:enabled="false"
+            android:exported="false"
+            tools:ignore="MissingClass">
+            <meta-data android:name="android.net.http.ReadHttpFlags" android:value="false" />
+        </service>
         <receiver android:name=".feature.widget.PlaybackWidgetProvider" android:exported="false"
             android:label="@string/playback_widget_name">
             <intent-filter>
@@ -90,16 +115,52 @@
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/playback_widget_info" />
         </receiver>
+        <receiver android:name=".feature.widget.KeepsakeMoodWidgetProvider" android:exported="false"
+            android:label="@string/keepsake_widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/keepsake_mood_widget_info" />
+        </receiver>
+        <receiver android:name=".feature.widget.WatchLaterBangumiWidgetProvider" android:exported="false"
+            android:label="@string/watchlater_bangumi_widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/watchlater_bangumi_widget_info" />
+        </receiver>
 
 
-        <!-- Collection starts only after the stored app preference is applied. SDK initialization
-             remains automatic so Crashlytics can retain the original uncaught exception handler. -->
+        <!-- Collection starts only after the stored app preference is applied.
+             FirebaseInitProvider is removed below so Firebase/GMS stay off the cold-start critical path. -->
         <meta-data
             android:name="firebase_analytics_collection_enabled"
             android:value="false" />
         <meta-data
             android:name="firebase_crashlytics_collection_enabled"
             android:value="false" />
+        <meta-data
+            android:name="firebase_messaging_auto_init_enabled"
+            android:value="false" />
+
+        <receiver
+            android:name=".core.push.unifiedpush.BiliPaiUnifiedPushReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.connector.NEW_ENDPOINT" />
+                <action android:name="org.unifiedpush.android.connector.MESSAGE" />
+                <action android:name="org.unifiedpush.android.connector.UNREGISTERED" />
+                <action android:name="org.unifiedpush.android.connector.REGISTRATION_FAILED" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name=".core.push.fcm.BiliPaiFirebaseMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
 
         <meta-data
             android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
@@ -110,6 +171,45 @@
             android:exported="false"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
 
+        <provider
+            android:name=".feature.web.WebHostBridgeProvider"
+            android:authorities="${applicationId}.web-host"
+            android:exported="false" />
+
+        <activity
+            android:name=".feature.login.CaptchaWebActivity"
+            android:process=":web"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <activity
+            android:name=".feature.web.IsolatedWebBrowserActivity"
+            android:process=":web"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
+        <activity
+            android:name=".feature.web.IsolatedWebSheetActivity"
+            android:process=":web"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+            android:theme="@style/Theme.BiliPai.Web.Sheet" />
+
+        <activity
+            android:name=".feature.web.PublicWebFallbackActivity"
+            android:process=":web_public"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
+        <!-- Explicit component entry for gesture tools, regardless of their launch action. -->
+        <activity
+            android:name=".feature.search.SearchActivity"
+            android:exported="true"
+            android:label="@string/common_search"
+            android:theme="@android:style/Theme.NoDisplay" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -117,7 +217,7 @@
             android:launchMode="singleTask"
             android:resizeableActivity="true"
             android:theme="@style/Theme.PureBiliBili"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|mcc|mnc|colorMode|density|smallestScreenSize|uiMode|fontScale|layoutDirection"
             android:windowSoftInputMode="adjustResize"
             android:supportsPictureInPicture="true">
             <!-- 🔗 Deep Link: Video (/video/) -->
@@ -173,6 +273,23 @@
                 <data android:scheme="http" android:host="m.bilibili.com" />
             </intent-filter>
             
+            <!-- Bilibili search and music detail links -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="search.bilibili.com" />
+                <data android:scheme="http" android:host="search.bilibili.com" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="music.bilibili.com" android:path="/h5/music-detail" />
+                <data android:scheme="http" android:host="music.bilibili.com" android:path="/h5/music-detail" />
+            </intent-filter>
+
             <!-- 🔗 Deep Link: b23.tv 短链接 -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
@@ -198,11 +315,28 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
             
-            <!-- 🚀 App Shortcuts Deep Links -->
+            <!-- 🚀 App Shortcuts & Offline Extension Deep Links -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="bilipai" />
+            </intent-filter>
+
+            <!-- 🤖 AI Provider Import Deep Links (CC Switch / Magpie 兼容) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="ccswitch" />
+                <data android:scheme="magpie" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="usemagpie.ai" android:pathPrefix="/import" />
+                <data android:scheme="http" android:host="usemagpie.ai" android:pathPrefix="/import" />
             </intent-filter>
 
             <!-- 🔌 Plugin Install Links -->
@@ -223,6 +357,22 @@
                 <data android:scheme="http" android:host="plugins.bilipai.app" android:pathPrefix="/plugin/install" />
                 <data android:scheme="http" android:host="plugins.bilipai.app" android:pathPrefix="/plugins/install" />
             </intent-filter>
+
+            <!-- 🎨 .bpskin Theme Skin File Open -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.bpskin" />
+                <data android:scheme="file" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.bpskin" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" android:host="*" android:pathPattern=".*\\.bpskin" />
+                <data android:scheme="file" android:host="*" android:pathPattern=".*\\.bpskin" />
+            </intent-filter>
         </activity>
 
         <activity
@@ -232,7 +382,7 @@
             android:icon="@mipmap/ic_launcher_blue_snow_maid"
             android:roundIcon="@mipmap/ic_launcher_blue_snow_maid_round"
             android:theme="@style/Theme.PureBiliBili.Splash.BlueSnowMaid"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
             android:supportsPictureInPicture="true" />
 
         <activity
@@ -242,7 +392,7 @@
             android:icon="@mipmap/ic_launcher_blue_snow_maid_announcement"
             android:roundIcon="@mipmap/ic_launcher_blue_snow_maid_announcement_round"
             android:theme="@style/Theme.PureBiliBili.Splash.BlueSnowMaidAnnouncement"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
             android:supportsPictureInPicture="true" />
 
         <activity
@@ -252,7 +402,7 @@
             android:icon="@mipmap/ic_launcher_blue_snow_maid_announcement_light"
             android:roundIcon="@mipmap/ic_launcher_blue_snow_maid_announcement_light_round"
             android:theme="@style/Theme.PureBiliBili.Splash.BlueSnowMaidAnnouncementLight"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
             android:supportsPictureInPicture="true" />
 
         <activity
@@ -262,7 +412,7 @@
             android:icon="@mipmap/ic_launcher_blue_snow_maid_announcement_dark"
             android:roundIcon="@mipmap/ic_launcher_blue_snow_maid_announcement_dark_round"
             android:theme="@style/Theme.PureBiliBili.Splash.BlueSnowMaidAnnouncementDark"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
             android:supportsPictureInPicture="true" />
 
         <activity
@@ -272,7 +422,7 @@
             android:icon="@mipmap/ic_launcher_blue_snow_maid_front"
             android:roundIcon="@mipmap/ic_launcher_blue_snow_maid_front_round"
             android:theme="@style/Theme.PureBiliBili.Splash.BlueSnowMaidFront"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
             android:supportsPictureInPicture="true" />
 
         <activity
@@ -282,7 +432,7 @@
             android:icon="@mipmap/ic_launcher_blue_snow_maid_light"
             android:roundIcon="@mipmap/ic_launcher_blue_snow_maid_light_round"
             android:theme="@style/Theme.PureBiliBili.Splash.BlueSnowMaidLight"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
             android:supportsPictureInPicture="true" />
 
         <activity
@@ -292,7 +442,7 @@
             android:icon="@mipmap/ic_launcher_blue_snow_maid_dark"
             android:roundIcon="@mipmap/ic_launcher_blue_snow_maid_dark_round"
             android:theme="@style/Theme.PureBiliBili.Splash.BlueSnowMaidDark"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
             android:supportsPictureInPicture="true" />
 
         <activity
@@ -302,7 +452,7 @@
             android:icon="@mipmap/ic_launcher_blue_snow_maid_front_light"
             android:roundIcon="@mipmap/ic_launcher_blue_snow_maid_front_light_round"
             android:theme="@style/Theme.PureBiliBili.Splash.BlueSnowMaidFrontLight"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
             android:supportsPictureInPicture="true" />
 
         <activity
@@ -312,7 +462,7 @@
             android:icon="@mipmap/ic_launcher_blue_snow_maid_front_dark"
             android:roundIcon="@mipmap/ic_launcher_blue_snow_maid_front_dark_round"
             android:theme="@style/Theme.PureBiliBili.Splash.BlueSnowMaidFrontDark"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
             android:supportsPictureInPicture="true" />
 
         <activity
@@ -322,7 +472,7 @@
             android:icon="@mipmap/ic_launcher_3d"
             android:roundIcon="@mipmap/ic_launcher_3d_round"
             android:theme="@style/Theme.PureBiliBili.Splash.Icon3D"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
             android:supportsPictureInPicture="true" />
 
         <activity
@@ -332,7 +482,7 @@
             android:icon="@mipmap/ic_launcher_3d_light"
             android:roundIcon="@mipmap/ic_launcher_3d_light_round"
             android:theme="@style/Theme.PureBiliBili.Splash.Icon3DLight"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
             android:supportsPictureInPicture="true" />
 
         <activity
@@ -342,7 +492,7 @@
             android:icon="@mipmap/ic_launcher_3d_dark"
             android:roundIcon="@mipmap/ic_launcher_3d_dark_round"
             android:theme="@style/Theme.PureBiliBili.Splash.Icon3DDark"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
             android:supportsPictureInPicture="true" />
 
         <activity
@@ -352,7 +502,7 @@
             android:icon="@mipmap/ic_launcher_bilipai"
             android:roundIcon="@mipmap/ic_launcher_bilipai_round"
             android:theme="@style/Theme.PureBiliBili.Splash.BiliPai"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
             android:supportsPictureInPicture="true" />
 
         <activity
@@ -362,7 +512,7 @@
             android:icon="@mipmap/ic_launcher_bilipai_pink"
             android:roundIcon="@mipmap/ic_launcher_bilipai_pink_round"
             android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiPink"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
             android:supportsPictureInPicture="true" />
 
         <activity
@@ -372,7 +522,7 @@
             android:icon="@mipmap/ic_launcher_bilipai_white"
             android:roundIcon="@mipmap/ic_launcher_bilipai_white_round"
             android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiWhite"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
             android:supportsPictureInPicture="true" />
 
         <activity
@@ -382,7 +532,7 @@
             android:icon="@mipmap/ic_launcher_bilipai_monet"
             android:roundIcon="@mipmap/ic_launcher_bilipai_monet_round"
             android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiMonet"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
             android:supportsPictureInPicture="true" />
 
         <activity
@@ -392,7 +542,7 @@
             android:icon="@mipmap/ic_launcher_3d"
             android:roundIcon="@mipmap/ic_launcher_3d_round"
             android:theme="@style/Theme.PureBiliBili.Splash.NoIcon"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|mnc|colorMode|density|smallestScreenSize|uiMode"
             android:supportsPictureInPicture="true" />
 
         <!-- 已退役图标 alias 保留一版升级兼容，统一回落到 3D 图标。 -->
@@ -440,9 +590,27 @@
             </intent-filter>
         </activity-alias>
 
-        <!-- 蓝雪女仆 Launcher（默认图标入口） -->
+        <!-- 蓝雪女仆 Launcher（旧默认入口，升级后由 V2 接管以避免旧 720 档用户覆盖安装无图标） -->
         <activity-alias
             android:name=".MainActivityAliasBlueSnowMaid"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_blue_snow_maid"
+            android:roundIcon="@mipmap/ic_launcher_blue_snow_maid_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivitySplashBlueSnowMaid">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <!-- 蓝雪女仆 Launcher（当前默认图标入口） -->
+        <activity-alias
+            android:name=".MainActivityAliasBlueSnowMaidV2"
             android:enabled="true"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_blue_snow_maid"
@@ -693,6 +861,49 @@
             android:roundIcon="@mipmap/ic_launcher_bilipai_white_round"
             android:label="@string/app_name"
             android:targetActivity=".MainActivitySplashBiliPaiWhite">
+            <intent-filter android:priority="1">
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 已退役的图标入口沿用普通 BiliPai 图标，启动后由图标同步切换至当前入口。 -->
+        <activity-alias
+            android:name=".MainActivityAliasBiliPaiViolet"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_bilipai"
+            android:roundIcon="@mipmap/ic_launcher_bilipai_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivitySplashBiliPai">
+            <intent-filter android:priority="1">
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasBiliPaiGreen"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_bilipai"
+            android:roundIcon="@mipmap/ic_launcher_bilipai_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivitySplashBiliPai">
+            <intent-filter android:priority="1">
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasBiliPaiInk"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_bilipai"
+            android:roundIcon="@mipmap/ic_launcher_bilipai_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivitySplashBiliPai">
             <intent-filter android:priority="1">
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -991,6 +1202,48 @@
         </activity-alias>
 
         <activity-alias
+            android:name=".MainActivityAliasBiliPaiVioletNoIcon"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_bilipai"
+            android:roundIcon="@mipmap/ic_launcher_bilipai_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter android:priority="1">
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasBiliPaiGreenNoIcon"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_bilipai"
+            android:roundIcon="@mipmap/ic_launcher_bilipai_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter android:priority="1">
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasBiliPaiInkNoIcon"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_bilipai"
+            android:roundIcon="@mipmap/ic_launcher_bilipai_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter android:priority="1">
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
             android:name=".MainActivityAliasBiliPaiMonetNoIcon"
             android:enabled="false"
             android:exported="true"
@@ -1094,7 +1347,16 @@
             android:name=".feature.video.VideoActivity"
             android:exported="true"
             android:resizeableActivity="true"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|uiMode"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboard|keyboardHidden|mcc|mnc|colorMode|uiMode|density|fontScale|layoutDirection"
+            android:supportsPictureInPicture="true"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.PureBiliBili.Main" />
+
+        <activity
+            android:name=".navigation.NavigationCardActivity"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboard|keyboardHidden|mcc|mnc|colorMode|uiMode|density|fontScale|layoutDirection"
             android:supportsPictureInPicture="true"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.PureBiliBili.Main" />
@@ -1132,14 +1394,84 @@
         </service>
 
         <service
+            android:name=".feature.tile.BackgroundAudioTileService"
+            android:process=":playback"
+            android:exported="true"
+            android:icon="@drawable/ms_headphones_24"
+            android:label="@string/qs_tile_audio_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+        </service>
+
+        <service
+            android:name=".feature.tile.IncognitoModeTileService"
+            android:exported="true"
+            android:icon="@drawable/ms_visibility_off_24"
+            android:label="@string/qs_tile_incognito_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+        </service>
+
+        <service
+            android:name=".feature.cast.BiliPaiMediaRoute2ProviderService"
+            android:exported="true"
+            android:label="@string/media_route2_provider_label"
+            android:permission="android.permission.BIND_MEDIA_ROUTE_PROVIDER_SERVICE">
+            <intent-filter>
+                <action android:name="android.media.MediaRoute2ProviderService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".feature.appfunctions.BiliPaiAppFunctionService"
+            android:exported="true"
+            android:label="@string/app_functions_description"
+            android:permission="android.permission.BIND_APP_FUNCTION_SERVICE"
+            tools:targetApi="36">
+            <property
+                android:name="android.app.appfunctions"
+                android:value="bilipai_app_functions.xml" />
+            <intent-filter>
+                <action android:name="android.app.appfunctions.AppFunctionService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".feature.wear.BiliPaiWearableListenerService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
+                <data
+                    android:scheme="wear"
+                    android:host="*"
+                    android:pathPrefix="/bilipai/wear" />
+            </intent-filter>
+        </service>
+
+        <service
             android:name=".feature.message.notification.MessageNotificationService"
             android:process=":message"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="用户主动开启的后台消息通知：持续检查私信、互动消息、关注更新与开播提醒" />
+                android:value="@string/w18_fgs_msg_notify_subtype" />
         </service>
+
+        <service
+            android:name=".core.plugin.web.WebSandboxService"
+            android:process=":plugins"
+            android:exported="false" />
         <receiver
             android:name=".feature.message.notification.MessageNotificationBootReceiver"
             android:exported="true">
@@ -1148,11 +1480,1052 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".core.store.AppLauncherIconUpgradeReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
 
+        <receiver
+            android:name=".core.notification.liveupdate.LiveUpdateActionReceiver"
+            android:exported="false" />
+
+        <!-- 延后至首帧可交互后的遥测或 FCM 推送路径再按需初始化 FirebaseApp，避免冷启动前加载 Firebase/GMS。 -->
+        <provider
+            android:name="com.google.firebase.provider.FirebaseInitProvider"
+            android:authorities="${applicationId}.firebaseinitprovider"
+            tools:node="remove" />
+
+        <!-- Baseline Profile 写入由 PureApplication 统一延后到后台低优先级执行，
+             禁用 androidx.startup 自动注册的 ProfileInstallerInitializer，避免更新后首启双重触发。 -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.profileinstaller.ProfileInstallerInitializer"
+                tools:node="remove" />
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                tools:node="remove" />
+        </provider>
+        <!-- BEGIN BILIPAI THEME ICON PALETTE -->
+        <activity android:name=".MainActivitySplashBiliPaiTheme000"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_000" android:roundIcon="@mipmap/ic_bilipai_theme_000"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme000" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme001"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_001" android:roundIcon="@mipmap/ic_bilipai_theme_001"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme001" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme002"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_002" android:roundIcon="@mipmap/ic_bilipai_theme_002"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme002" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme003"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_003" android:roundIcon="@mipmap/ic_bilipai_theme_003"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme003" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme004"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_004" android:roundIcon="@mipmap/ic_bilipai_theme_004"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme004" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme005"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_005" android:roundIcon="@mipmap/ic_bilipai_theme_005"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme005" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme006"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_006" android:roundIcon="@mipmap/ic_bilipai_theme_006"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme006" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme007"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_007" android:roundIcon="@mipmap/ic_bilipai_theme_007"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme007" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme008"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_008" android:roundIcon="@mipmap/ic_bilipai_theme_008"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme008" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme009"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_009" android:roundIcon="@mipmap/ic_bilipai_theme_009"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme009" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme010"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_010" android:roundIcon="@mipmap/ic_bilipai_theme_010"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme010" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme011"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_011" android:roundIcon="@mipmap/ic_bilipai_theme_011"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme011" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme012"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_012" android:roundIcon="@mipmap/ic_bilipai_theme_012"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme012" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme013"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_013" android:roundIcon="@mipmap/ic_bilipai_theme_013"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme013" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme014"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_014" android:roundIcon="@mipmap/ic_bilipai_theme_014"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme014" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme015"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_015" android:roundIcon="@mipmap/ic_bilipai_theme_015"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme015" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme016"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_016" android:roundIcon="@mipmap/ic_bilipai_theme_016"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme016" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme017"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_017" android:roundIcon="@mipmap/ic_bilipai_theme_017"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme017" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme018"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_018" android:roundIcon="@mipmap/ic_bilipai_theme_018"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme018" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme019"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_019" android:roundIcon="@mipmap/ic_bilipai_theme_019"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme019" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme020"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_020" android:roundIcon="@mipmap/ic_bilipai_theme_020"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme020" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme021"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_021" android:roundIcon="@mipmap/ic_bilipai_theme_021"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme021" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme022"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_022" android:roundIcon="@mipmap/ic_bilipai_theme_022"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme022" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme023"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_023" android:roundIcon="@mipmap/ic_bilipai_theme_023"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme023" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme024"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_024" android:roundIcon="@mipmap/ic_bilipai_theme_024"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme024" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme025"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_025" android:roundIcon="@mipmap/ic_bilipai_theme_025"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme025" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme026"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_026" android:roundIcon="@mipmap/ic_bilipai_theme_026"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme026" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme027"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_027" android:roundIcon="@mipmap/ic_bilipai_theme_027"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme027" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme028"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_028" android:roundIcon="@mipmap/ic_bilipai_theme_028"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme028" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme029"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_029" android:roundIcon="@mipmap/ic_bilipai_theme_029"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme029" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme030"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_030" android:roundIcon="@mipmap/ic_bilipai_theme_030"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme030" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme031"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_031" android:roundIcon="@mipmap/ic_bilipai_theme_031"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme031" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme032"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_032" android:roundIcon="@mipmap/ic_bilipai_theme_032"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme032" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme033"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_033" android:roundIcon="@mipmap/ic_bilipai_theme_033"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme033" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme034"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_034" android:roundIcon="@mipmap/ic_bilipai_theme_034"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme034" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme035"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_035" android:roundIcon="@mipmap/ic_bilipai_theme_035"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme035" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme036"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_036" android:roundIcon="@mipmap/ic_bilipai_theme_036"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme036" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme037"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_037" android:roundIcon="@mipmap/ic_bilipai_theme_037"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme037" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme038"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_038" android:roundIcon="@mipmap/ic_bilipai_theme_038"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme038" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme039"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_039" android:roundIcon="@mipmap/ic_bilipai_theme_039"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme039" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme040"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_040" android:roundIcon="@mipmap/ic_bilipai_theme_040"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme040" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme041"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_041" android:roundIcon="@mipmap/ic_bilipai_theme_041"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme041" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme042"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_042" android:roundIcon="@mipmap/ic_bilipai_theme_042"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme042" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme043"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_043" android:roundIcon="@mipmap/ic_bilipai_theme_043"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme043" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme044"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_044" android:roundIcon="@mipmap/ic_bilipai_theme_044"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme044" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme045"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_045" android:roundIcon="@mipmap/ic_bilipai_theme_045"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme045" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme046"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_046" android:roundIcon="@mipmap/ic_bilipai_theme_046"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme046" />
+
+        <activity android:name=".MainActivitySplashBiliPaiTheme047"
+            android:exported="false" android:enabled="true"
+            android:icon="@mipmap/ic_bilipai_theme_047" android:roundIcon="@mipmap/ic_bilipai_theme_047"
+            android:theme="@style/Theme.PureBiliBili.Splash.BiliPaiTheme047" />
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme000"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_000" android:roundIcon="@mipmap/ic_bilipai_theme_000"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme000">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme000NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_000" android:roundIcon="@mipmap/ic_bilipai_theme_000"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme001"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_001" android:roundIcon="@mipmap/ic_bilipai_theme_001"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme001">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme001NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_001" android:roundIcon="@mipmap/ic_bilipai_theme_001"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme002"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_002" android:roundIcon="@mipmap/ic_bilipai_theme_002"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme002">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme002NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_002" android:roundIcon="@mipmap/ic_bilipai_theme_002"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme003"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_003" android:roundIcon="@mipmap/ic_bilipai_theme_003"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme003">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme003NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_003" android:roundIcon="@mipmap/ic_bilipai_theme_003"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme004"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_004" android:roundIcon="@mipmap/ic_bilipai_theme_004"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme004">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme004NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_004" android:roundIcon="@mipmap/ic_bilipai_theme_004"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme005"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_005" android:roundIcon="@mipmap/ic_bilipai_theme_005"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme005">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme005NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_005" android:roundIcon="@mipmap/ic_bilipai_theme_005"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme006"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_006" android:roundIcon="@mipmap/ic_bilipai_theme_006"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme006">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme006NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_006" android:roundIcon="@mipmap/ic_bilipai_theme_006"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme007"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_007" android:roundIcon="@mipmap/ic_bilipai_theme_007"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme007">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme007NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_007" android:roundIcon="@mipmap/ic_bilipai_theme_007"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme008"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_008" android:roundIcon="@mipmap/ic_bilipai_theme_008"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme008">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme008NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_008" android:roundIcon="@mipmap/ic_bilipai_theme_008"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme009"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_009" android:roundIcon="@mipmap/ic_bilipai_theme_009"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme009">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme009NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_009" android:roundIcon="@mipmap/ic_bilipai_theme_009"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme010"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_010" android:roundIcon="@mipmap/ic_bilipai_theme_010"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme010">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme010NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_010" android:roundIcon="@mipmap/ic_bilipai_theme_010"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme011"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_011" android:roundIcon="@mipmap/ic_bilipai_theme_011"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme011">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme011NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_011" android:roundIcon="@mipmap/ic_bilipai_theme_011"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme012"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_012" android:roundIcon="@mipmap/ic_bilipai_theme_012"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme012">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme012NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_012" android:roundIcon="@mipmap/ic_bilipai_theme_012"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme013"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_013" android:roundIcon="@mipmap/ic_bilipai_theme_013"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme013">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme013NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_013" android:roundIcon="@mipmap/ic_bilipai_theme_013"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme014"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_014" android:roundIcon="@mipmap/ic_bilipai_theme_014"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme014">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme014NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_014" android:roundIcon="@mipmap/ic_bilipai_theme_014"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme015"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_015" android:roundIcon="@mipmap/ic_bilipai_theme_015"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme015">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme015NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_015" android:roundIcon="@mipmap/ic_bilipai_theme_015"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme016"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_016" android:roundIcon="@mipmap/ic_bilipai_theme_016"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme016">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme016NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_016" android:roundIcon="@mipmap/ic_bilipai_theme_016"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme017"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_017" android:roundIcon="@mipmap/ic_bilipai_theme_017"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme017">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme017NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_017" android:roundIcon="@mipmap/ic_bilipai_theme_017"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme018"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_018" android:roundIcon="@mipmap/ic_bilipai_theme_018"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme018">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme018NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_018" android:roundIcon="@mipmap/ic_bilipai_theme_018"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme019"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_019" android:roundIcon="@mipmap/ic_bilipai_theme_019"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme019">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme019NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_019" android:roundIcon="@mipmap/ic_bilipai_theme_019"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme020"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_020" android:roundIcon="@mipmap/ic_bilipai_theme_020"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme020">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme020NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_020" android:roundIcon="@mipmap/ic_bilipai_theme_020"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme021"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_021" android:roundIcon="@mipmap/ic_bilipai_theme_021"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme021">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme021NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_021" android:roundIcon="@mipmap/ic_bilipai_theme_021"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme022"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_022" android:roundIcon="@mipmap/ic_bilipai_theme_022"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme022">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme022NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_022" android:roundIcon="@mipmap/ic_bilipai_theme_022"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme023"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_023" android:roundIcon="@mipmap/ic_bilipai_theme_023"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme023">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme023NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_023" android:roundIcon="@mipmap/ic_bilipai_theme_023"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme024"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_024" android:roundIcon="@mipmap/ic_bilipai_theme_024"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme024">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme024NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_024" android:roundIcon="@mipmap/ic_bilipai_theme_024"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme025"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_025" android:roundIcon="@mipmap/ic_bilipai_theme_025"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme025">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme025NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_025" android:roundIcon="@mipmap/ic_bilipai_theme_025"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme026"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_026" android:roundIcon="@mipmap/ic_bilipai_theme_026"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme026">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme026NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_026" android:roundIcon="@mipmap/ic_bilipai_theme_026"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme027"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_027" android:roundIcon="@mipmap/ic_bilipai_theme_027"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme027">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme027NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_027" android:roundIcon="@mipmap/ic_bilipai_theme_027"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme028"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_028" android:roundIcon="@mipmap/ic_bilipai_theme_028"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme028">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme028NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_028" android:roundIcon="@mipmap/ic_bilipai_theme_028"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme029"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_029" android:roundIcon="@mipmap/ic_bilipai_theme_029"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme029">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme029NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_029" android:roundIcon="@mipmap/ic_bilipai_theme_029"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme030"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_030" android:roundIcon="@mipmap/ic_bilipai_theme_030"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme030">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme030NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_030" android:roundIcon="@mipmap/ic_bilipai_theme_030"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme031"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_031" android:roundIcon="@mipmap/ic_bilipai_theme_031"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme031">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme031NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_031" android:roundIcon="@mipmap/ic_bilipai_theme_031"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme032"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_032" android:roundIcon="@mipmap/ic_bilipai_theme_032"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme032">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme032NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_032" android:roundIcon="@mipmap/ic_bilipai_theme_032"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme033"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_033" android:roundIcon="@mipmap/ic_bilipai_theme_033"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme033">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme033NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_033" android:roundIcon="@mipmap/ic_bilipai_theme_033"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme034"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_034" android:roundIcon="@mipmap/ic_bilipai_theme_034"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme034">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme034NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_034" android:roundIcon="@mipmap/ic_bilipai_theme_034"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme035"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_035" android:roundIcon="@mipmap/ic_bilipai_theme_035"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme035">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme035NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_035" android:roundIcon="@mipmap/ic_bilipai_theme_035"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme036"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_036" android:roundIcon="@mipmap/ic_bilipai_theme_036"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme036">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme036NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_036" android:roundIcon="@mipmap/ic_bilipai_theme_036"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme037"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_037" android:roundIcon="@mipmap/ic_bilipai_theme_037"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme037">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme037NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_037" android:roundIcon="@mipmap/ic_bilipai_theme_037"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme038"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_038" android:roundIcon="@mipmap/ic_bilipai_theme_038"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme038">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme038NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_038" android:roundIcon="@mipmap/ic_bilipai_theme_038"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme039"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_039" android:roundIcon="@mipmap/ic_bilipai_theme_039"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme039">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme039NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_039" android:roundIcon="@mipmap/ic_bilipai_theme_039"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme040"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_040" android:roundIcon="@mipmap/ic_bilipai_theme_040"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme040">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme040NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_040" android:roundIcon="@mipmap/ic_bilipai_theme_040"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme041"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_041" android:roundIcon="@mipmap/ic_bilipai_theme_041"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme041">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme041NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_041" android:roundIcon="@mipmap/ic_bilipai_theme_041"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme042"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_042" android:roundIcon="@mipmap/ic_bilipai_theme_042"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme042">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme042NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_042" android:roundIcon="@mipmap/ic_bilipai_theme_042"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme043"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_043" android:roundIcon="@mipmap/ic_bilipai_theme_043"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme043">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme043NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_043" android:roundIcon="@mipmap/ic_bilipai_theme_043"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme044"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_044" android:roundIcon="@mipmap/ic_bilipai_theme_044"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme044">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme044NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_044" android:roundIcon="@mipmap/ic_bilipai_theme_044"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme045"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_045" android:roundIcon="@mipmap/ic_bilipai_theme_045"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme045">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme045NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_045" android:roundIcon="@mipmap/ic_bilipai_theme_045"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme046"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_046" android:roundIcon="@mipmap/ic_bilipai_theme_046"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme046">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme046NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_046" android:roundIcon="@mipmap/ic_bilipai_theme_046"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme047"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_047" android:roundIcon="@mipmap/ic_bilipai_theme_047"
+            android:targetActivity=".MainActivitySplashBiliPaiTheme047">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias android:name=".MainActivityAliasBiliPaiTheme047NoIcon"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_bilipai_theme_047" android:roundIcon="@mipmap/ic_bilipai_theme_047"
+            android:targetActivity=".MainActivitySplashNoIcon">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity-alias>
+        <!-- END BILIPAI THEME ICON PALETTE -->
     </application>
 
 </manifest>

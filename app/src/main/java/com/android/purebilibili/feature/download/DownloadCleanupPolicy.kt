@@ -18,17 +18,21 @@ internal fun resolveDownloadCleanupTargets(
     val filePaths = buildSet {
         add(stableDownloadCleanupPath(stableDirectoryPath, "${taskId}_video.m4s"))
         add(stableDownloadCleanupPath(stableDirectoryPath, "${taskId}_audio.m4s"))
+        add(stableDownloadCleanupPath(stableDirectoryPath, "${taskId}_audio_track.m4a"))
         add(stableDownloadCleanupPath(stableDirectoryPath, "${taskId}.$extension"))
         add(stableDownloadCleanupPath(stableDirectoryPath, "${taskId}_cover.jpg"))
         task.filePath?.takeIf { it.isNotBlank() }?.let(::add)
+        task.localAudioTrackPath?.takeIf { it.isNotBlank() }?.let(::add)
         task.localCoverPath?.takeIf { it.isNotBlank() }?.let(::add)
         task.localDanmakuMetadataPath?.takeIf { it.isNotBlank() }?.let(::add)
         task.localDanmakuSegmentPaths.filter { it.isNotBlank() }.forEach(::add)
+        task.localSubtitleManifestPath?.takeIf { it.isNotBlank() }?.let(::add)
+        task.localSubtitlePaths.filter { it.isNotBlank() }.forEach(::add)
         task.assets.mapNotNull { it.filePath?.takeIf(String::isNotBlank) }.forEach(::add)
         task.assets.mapNotNull { it.tempPath?.takeIf(String::isNotBlank) }.forEach(::add)
         directory.listFiles { file ->
             file.name.startsWith("${taskId}_") &&
-                (file.name.endsWith(".part") || file.name.contains(".part.chunk"))
+                (file.name.endsWith(".part") || file.name.endsWith(".source") || file.name.contains(".part.chunk"))
         }?.forEach { add(it.absolutePath) }
     }
     return DownloadCleanupTargets(

@@ -1,7 +1,9 @@
 package com.android.purebilibili.feature.video.ui.overlay
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Spacer
@@ -26,11 +28,13 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.sp
+import com.android.purebilibili.core.store.ChapterBarPosition
 import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.data.model.response.SponsorProgressMarker
@@ -39,6 +43,8 @@ import com.android.purebilibili.data.model.response.ViewPoint
 import com.android.purebilibili.feature.video.progress.PbpRidgeSample
 import com.android.purebilibili.feature.video.ui.components.ChapterListPanel
 import com.android.purebilibili.feature.video.ui.components.PlayerListPopupPlacement
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 /** Each consumer reads progress in its own restart scope, outside the control bar shell. */
 @Composable
@@ -59,16 +65,36 @@ internal fun PlayerControlProgressBar(
     currentChapterProvider: () -> String?,
     onChapterClick: () -> Unit,
     modifier: Modifier = Modifier,
+    abLoopPointAMs: Long? = null,
+    abLoopPointBMs: Long? = null,
     seekAreaHeight: Dp? = null,
     verticalHeightScale: Float = 1f,
+    horizontalSeekOnly: Boolean = false,
+    chapterBar: (@Composable BoxScope.() -> Unit)? = null,
+    fineScrubBottomOffsetDp: Dp = 0.dp,
+    onFineScrubbingChanged: (Boolean) -> Unit = {},
+    videoAspectRatio: Float? = null,
 ) {
-    val progress = progressProvider()
+    val duration by remember(progressProvider) {
+        derivedStateOf { progressProvider().duration }
+    }
+    val currentChapter by remember(currentChapterProvider) {
+        derivedStateOf { currentChapterProvider() }
+    }
+    val currentPositionProvider = remember(progressProvider) {
+        { progressProvider().current }
+    }
+    val bufferedPositionProvider = remember(progressProvider) {
+        { progressProvider().buffered }
+    }
     VideoProgressBar(
-        currentPosition = progress.current,
-        displayPositionMs = displayPositionProvider(),
+        currentPosition = 0L,
+        displayPositionMs = 0L,
         displayPositionProvider = displayPositionProvider,
-        duration = progress.duration,
-        bufferedPosition = progress.buffered,
+        currentPositionProvider = currentPositionProvider,
+        bufferedPositionProvider = bufferedPositionProvider,
+        duration = duration,
+        bufferedPosition = 0L,
         isSeekScrubbing = isSeekScrubbing,
         layoutPolicy = layoutPolicy,
         onSeek = onSeek,
@@ -80,11 +106,18 @@ internal fun PlayerControlProgressBar(
         viewPoints = viewPoints,
         sponsorMarkers = sponsorMarkers,
         pbpRidgeSamples = pbpRidgeSamples,
-        currentChapter = currentChapterProvider(),
+        abLoopPointAMs = abLoopPointAMs,
+        abLoopPointBMs = abLoopPointBMs,
+        currentChapter = currentChapter,
         onChapterClick = onChapterClick,
         modifier = modifier,
         seekAreaHeight = seekAreaHeight,
         verticalHeightScale = verticalHeightScale,
+        horizontalSeekOnly = horizontalSeekOnly,
+        chapterBar = chapterBar,
+        fineScrubBottomOffsetDp = fineScrubBottomOffsetDp,
+        onFineScrubbingChanged = onFineScrubbingChanged,
+        videoAspectRatio = videoAspectRatio,
     )
 }
 
@@ -95,18 +128,31 @@ internal fun PlayerControlViewPointSegments(
     onSeek: (Long) -> Unit,
     spacing: Dp,
     modifier: Modifier = Modifier,
+    positionProvider: (() -> Long)? = null,
     interactive: Boolean = true,
+    onChapterListClick: (() -> Unit)? = null,
+    isPlacedAtTop: Boolean = false,
+    onTogglePosition: (() -> Unit)? = null,
 ) {
     if (viewPoints.isEmpty()) return
-    val progress = progressProvider()
-    if (progress.duration <= 0L) return
+    val durationMs by remember(progressProvider) {
+        derivedStateOf { progressProvider().duration }
+    }
+    if (durationMs <= 0L) return
+    val fallbackPositionProvider = remember(progressProvider) {
+        { progressProvider().current }
+    }
     ViewPointSegmentBar(
         viewPoints = viewPoints,
-        durationMs = progress.duration,
-        currentPositionMs = progress.current,
+        durationMs = durationMs,
+        currentPositionMs = 0L,
+        positionProvider = positionProvider ?: fallbackPositionProvider,
         onSeek = onSeek,
         modifier = modifier,
         interactive = interactive,
+        onChapterListClick = onChapterListClick,
+        isPlacedAtTop = isPlacedAtTop,
+        onTogglePosition = onTogglePosition,
     )
     Spacer(modifier = Modifier.height(spacing))
 }
@@ -116,13 +162,14 @@ internal fun ProgressTimeText(
     positionProvider: () -> Long,
     durationProvider: () -> Long,
     modifier: Modifier = Modifier,
+    singleLine: Boolean = false,
 ) {
     val seconds by remember(positionProvider) { derivedStateOf { positionProvider() / 1000L } }
     val durationSeconds by remember(durationProvider) { derivedStateOf { durationProvider() / 1000L } }
     val duration = FormatUtils.formatDuration(durationSeconds.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
     val style = TextStyle(
-        fontSize = 10.sp,
-        lineHeight = 12.sp,
+        fontSize = if (singleLine) 11.sp else 10.sp,
+        lineHeight = if (singleLine) 16.sp else 12.sp,
         fontWeight = FontWeight.Medium,
         fontFamily = FontFamily.Default,
         fontFeatureSettings = "tnum",
@@ -130,8 +177,21 @@ internal fun ProgressTimeText(
     )
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val width = remember(duration, measurer, density) {
-        with(density) { measurer.measure(duration, style).size.width.toDp() }
+    val width = remember(duration, measurer, density, singleLine) {
+        val template = if (singleLine) "$duration / $duration" else duration
+        with(density) { measurer.measure(template, style).size.width.toDp() }
+    }
+    if (singleLine) {
+        AppText(
+            text = "${FormatUtils.formatDuration(seconds.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())} / $duration",
+            color = Color.White,
+            style = style,
+            modifier = modifier.width(width),
+            maxLines = 1,
+            softWrap = false,
+            tapToCopyEnabled = false,
+        )
+        return
     }
     Column(
         modifier = modifier.width(width),
@@ -155,10 +215,8 @@ internal fun OverlayPersistentProgressBar(
     progressProvider: () -> PlayerProgress,
     modifier: Modifier = Modifier,
 ) {
-    val progress = progressProvider()
     PersistentBottomProgressBar(
-        current = progress.current,
-        duration = progress.duration,
+        progressProvider = progressProvider,
         modifier = modifier,
     )
 }
@@ -175,6 +233,8 @@ internal fun OverlayChapterListPanel(
     playerBounds: IntRect? = null,
     showViewPoints: Boolean = true,
     onShowViewPointsChange: ((Boolean) -> Unit)? = null,
+    chapterBarPosition: ChapterBarPosition = ChapterBarPosition.BOTTOM,
+    onChapterBarPositionChange: ((ChapterBarPosition) -> Unit)? = null,
 ) {
     ChapterListPanel(
         viewPoints = viewPoints,
@@ -187,10 +247,12 @@ internal fun OverlayChapterListPanel(
         playerBounds = playerBounds,
         showViewPoints = showViewPoints,
         onShowViewPointsChange = onShowViewPointsChange,
+        chapterBarPosition = chapterBarPosition,
+        onChapterBarPositionChange = onChapterBarPositionChange,
     )
 }
 
-/** 常驻章节的可见条贴底，点击区域向上扩展；锁屏时仅展示。 */
+/** 常驻章节的可见条贴底（横屏全屏置顶），点击区域向画面内侧扩展；锁屏时仅展示。 */
 @Composable
 internal fun OverlayPersistentChapterBar(
     progressProvider: () -> PlayerProgress,
@@ -198,34 +260,43 @@ internal fun OverlayPersistentChapterBar(
     onChapterClick: () -> Unit,
     enabled: Boolean,
     modifier: Modifier = Modifier,
+    barModifier: Modifier = Modifier,
+    alignTop: Boolean = false,
     onHeightChanged: (Int) -> Unit = {},
 ) {
     val latestOnHeightChanged by rememberUpdatedState(onHeightChanged)
-    val progress = progressProvider()
-    if (viewPoints.isEmpty() || progress.duration <= 0L) return
+    val durationMs by remember(progressProvider) {
+        derivedStateOf { progressProvider().duration }
+    }
+    if (viewPoints.isEmpty() || durationMs <= 0L) return
+    val positionProvider = remember(progressProvider) {
+        { progressProvider().current }
+    }
     DisposableEffect(Unit) {
         onDispose { latestOnHeightChanged(0) }
     }
     Box(
         modifier = modifier
-            .onSizeChanged { latestOnHeightChanged(it.height) }
+            .onSizeChanged { latestOnHeightChanged(if (alignTop) 0 else it.height) }
             .fillMaxWidth()
             .clickable(
                 enabled = enabled,
                 role = Role.Button,
-                onClickLabel = "查看完整章节",
+                onClickLabel = stringResource(R.string.w9v_view_full_chapters),
                 onClick = onChapterClick,
             )
-            .heightIn(min = 40.dp),
-        // 保留点击高度，但可见章节条贴住底边，不在条下方留空。
-        contentAlignment = Alignment.BottomCenter,
+            .heightIn(min = if (alignTop) 36.dp else 36.dp),
+        // 保留点击高度，可见章节条紧贴外边缘，不留多余黑边。
+        contentAlignment = if (alignTop) Alignment.TopCenter else Alignment.BottomCenter,
     ) {
         ViewPointSegmentBar(
             viewPoints = viewPoints,
-            durationMs = progress.duration,
-            currentPositionMs = progress.current,
+            durationMs = durationMs,
+            currentPositionMs = 0L,
+            positionProvider = positionProvider,
             onSeek = {},
             interactive = false,
+            modifier = barModifier,
         )
     }
 }

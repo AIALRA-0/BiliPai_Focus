@@ -1,6 +1,7 @@
 // 文件路径: feature/video/ui/components/DanmakuSendDialog.kt
 package com.android.purebilibili.feature.video.ui.components
 
+import androidx.compose.foundation.text.handwriting.handwritingHandler
 import com.android.purebilibili.core.ui.AppContentColors
 
 import com.android.purebilibili.core.ui.components.AppColorPicker
@@ -10,10 +11,9 @@ import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppText
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
@@ -26,48 +26,30 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.android.purebilibili.core.ui.components.AppButton
 import com.android.purebilibili.core.ui.components.AppCheckbox
 import com.android.purebilibili.core.ui.components.AppCircularProgressIndicator
-import com.android.purebilibili.core.ui.components.AppFilterChip
 import com.android.purebilibili.core.ui.components.AppIconButton
 import com.android.purebilibili.core.ui.components.AppTextButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
-import kotlinx.coroutines.delay
-import com.android.purebilibili.core.ui.AppShapes
-import com.android.purebilibili.core.ui.ContainerLevel
-
-internal data class DanmakuSendDialogLayoutPolicy(
-    val fillMaxWidthFraction: Float,
-    val bottomAligned: Boolean,
-    val bottomLiftDp: Int
-)
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material.icons.outlined.TextFormat
+import androidx.compose.material.icons.outlined.Send
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+import androidx.compose.ui.platform.LocalContext
+import com.android.purebilibili.core.ui.AppDialogAction
 
 internal data class DanmakuSendSelectionState(
     val color: Int,
     val mode: Int,
     val fontSize: Int
 )
-
-internal fun resolveDanmakuSendDialogLayoutPolicy(): DanmakuSendDialogLayoutPolicy {
-    return DanmakuSendDialogLayoutPolicy(
-        fillMaxWidthFraction = 1f,
-        bottomAligned = true,
-        bottomLiftDp = 14
-    )
-}
-
-internal fun resolveDanmakuDialogBottomLiftDp(
-    defaultBottomLiftDp: Int,
-    imeBottomPx: Int
-): Int {
-    return if (imeBottomPx > 0) 0 else defaultBottomLiftDp
-}
 
 internal fun resolveDanmakuSendSelectionState(
     initialColor: Int,
@@ -82,7 +64,7 @@ internal fun resolveDanmakuSendSelectionState(
     val fallbackFontSize = 25.takeIf { it in fontSizeOptions } ?: fontSizeOptions.firstOrNull() ?: 25
     return DanmakuSendSelectionState(
         color = initialColor.takeIf {
-            it in colorOptions || it in 0..0xFFFFFF
+            it in colorOptions || it in 0..0xFFFFFF || it == DANMAKU_SEND_VIP_GRADUAL_COLOR
         } ?: fallbackColor,
         mode = initialMode.takeIf { it in modeOptions } ?: fallbackMode,
         fontSize = initialFontSize.takeIf { it in fontSizeOptions } ?: fallbackFontSize
@@ -107,31 +89,31 @@ fun DanmakuSendDialog(
     initialText: String = "",
     initialAttentionCommand: Boolean = false,
     attentionCommandAvailable: Boolean = true,
+    vipColorAvailable: Boolean = false,
     onDraftChange: (String, Boolean) -> Unit = { _, _ -> },
     onSelectionChange: (color: Int, mode: Int, fontSize: Int) -> Unit = { _, _, _ -> },
     topReservedSpace: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
-    var closeRequested by remember { mutableStateOf(false) }
     var nativeClosing by remember { mutableStateOf(false) }
     val latestVisible by rememberUpdatedState(visible)
     val latestDismiss by rememberUpdatedState(onDismiss)
     LaunchedEffect(visible) {
-        closeRequested = false
         nativeClosing = false
     }
-    val inputActive = visible && !closeRequested
+    val inputActive = visible
     com.android.purebilibili.core.ui.AppModalBottomSheet(
         visible = inputActive,
         onDismissStarted = { nativeClosing = true },
         onDismissRequest = { if (latestVisible) latestDismiss() },
         modifier = modifier.widthIn(max = 450.dp),
         presentationOverride = com.android.purebilibili.core.ui.AppModalPresentation.BottomSheet,
-        sheetSurfaceModifier = Modifier.imePadding().widthIn(max = 450.dp),
+        dragHandle = null,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+        sheetSurfaceModifier = Modifier.widthIn(max = 450.dp),
     ) {
         DanmakuSendDialogContent(
             visible = inputActive && !nativeClosing,
-            onDismiss = { closeRequested = true },
             onSend = { message, color, mode, size, attention ->
                 if (inputActive && !nativeClosing) onSend(message, color, mode, size, attention)
             },
@@ -142,6 +124,7 @@ fun DanmakuSendDialog(
             initialText = initialText,
             initialAttentionCommand = initialAttentionCommand,
             attentionCommandAvailable = attentionCommandAvailable,
+            vipColorAvailable = vipColorAvailable,
             onDraftChange = onDraftChange,
             onSelectionChange = onSelectionChange,
             topReservedSpace = topReservedSpace,
@@ -153,7 +136,6 @@ fun DanmakuSendDialog(
 @Composable
 internal fun DanmakuSendDialogContent(
     visible: Boolean,
-    onDismiss: () -> Unit,
     onSend: (message: String, color: Int, mode: Int, fontSize: Int, attentionCommand: Boolean) -> Unit,
     isSending: Boolean = false,
     initialColor: Int = 16777215,
@@ -162,54 +144,52 @@ internal fun DanmakuSendDialogContent(
     initialText: String = "",
     initialAttentionCommand: Boolean = false,
     attentionCommandAvailable: Boolean = true,
+    vipColorAvailable: Boolean = false,
     onDraftChange: (String, Boolean) -> Unit = { _, _ -> },
     onSelectionChange: (color: Int, mode: Int, fontSize: Int) -> Unit = { _, _, _ -> },
     topReservedSpace: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
-    val colorOptions = remember { danmakuSendColorOptions().map { it.value to it.label } }
-    val modeOptions = remember { danmakuSendModeOptions().map { it.value to it.label } }
-    val fontSizeOptions = remember { danmakuSendFontSizeOptions().map { it.value to it.label } }
-
-    // 状态
+    val lfmtSendCtx = LocalContext.current
+    val colorOptions = remember(lfmtSendCtx) { danmakuSendColorOptions(lfmtSendCtx) }
+    val modeOptions = remember(lfmtSendCtx) { danmakuSendModeOptions(lfmtSendCtx) }
+    val fontSizeOptions = remember(lfmtSendCtx) { danmakuSendFontSizeOptions(lfmtSendCtx) }
     var text by rememberSaveable { mutableStateOf(initialText) }
     var selectedColor by rememberSaveable { mutableIntStateOf(initialColor) }
     var selectedMode by rememberSaveable { mutableIntStateOf(initialMode) }
     var selectedFontSize by rememberSaveable { mutableIntStateOf(initialFontSize) }
     var attentionCommandChecked by rememberSaveable { mutableStateOf(initialAttentionCommand) }
-    var showSettings by remember { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showAdvancedOptions by rememberSaveable { mutableStateOf(false) }
     var showCustomColorPicker by remember { mutableStateOf(false) }
-    var lastCustomColor by remember { mutableIntStateOf(0x66CCFF) }
-
+    var lastKeyboardHeight by remember { mutableIntStateOf(0) }
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
-    androidx.compose.runtime.DisposableEffect(keyboardController, focusManager) {
+    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val keyboardHeight = (WindowInsets.ime.getBottom(density) - WindowInsets.navigationBars.getBottom(density))
+        .coerceAtLeast(0)
+    LaunchedEffect(keyboardHeight) {
+        if (keyboardHeight > 0) lastKeyboardHeight = keyboardHeight
+    }
+    DisposableEffect(keyboardController, focusManager) {
         onDispose {
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
         }
     }
 
-    // 重置状态
     var inputWasVisible by rememberSaveable { mutableStateOf(false) }
-    // 草稿和样式会随输入回流，只在开始新会话时初始化，避免反复重置焦点与设置面板。
-    LaunchedEffect(visible, showSettings, showCustomColorPicker) {
+    LaunchedEffect(visible) {
         if (!visible) {
             inputWasVisible = false
-            focusManager.clearFocus(force = true)
-            keyboardController?.hide()
-            return@LaunchedEffect
-        }
-        if (!inputWasVisible) {
+        } else if (!inputWasVisible) {
             inputWasVisible = true
             val selection = resolveDanmakuSendSelectionState(
-                initialColor = initialColor,
-                initialMode = initialMode,
-                initialFontSize = initialFontSize,
-                colorOptions = colorOptions.map { it.first },
-                modeOptions = modeOptions.map { it.first },
-                fontSizeOptions = fontSizeOptions.map { it.first }
+                if (initialColor == DANMAKU_SEND_VIP_GRADUAL_COLOR && !vipColorAvailable) 0xFFFFFF else initialColor,
+                initialMode, initialFontSize,
+                colorOptions.map { it.value }, modeOptions.map { it.value }, fontSizeOptions.map { it.value },
             )
             text = initialText
             selectedColor = selection.color
@@ -217,288 +197,209 @@ internal fun DanmakuSendDialogContent(
             selectedFontSize = selection.fontSize
             attentionCommandChecked = initialAttentionCommand
             showSettings = false
+            showAdvancedOptions = false
         }
-        if (showCustomColorPicker) {
+    }
+    LaunchedEffect(visible, showSettings, showCustomColorPicker, windowFocused, isSending) {
+        if (!visible || showSettings || showCustomColorPicker || isSending) {
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
-            return@LaunchedEffect
+        } else if (windowFocused) {
+            withFrameNanos { }
+            focusRequester.requestFocus()
+            keyboardController?.show()
         }
-        delay(100)
-        focusRequester.requestFocus()
-        keyboardController?.show()
     }
-
+    val latestSelectionChange by rememberUpdatedState(onSelectionChange)
     LaunchedEffect(selectedColor, selectedMode, selectedFontSize, visible) {
-        if (!visible) return@LaunchedEffect
-        onSelectionChange(selectedColor, selectedMode, selectedFontSize)
+        if (visible) latestSelectionChange(selectedColor, selectedMode, selectedFontSize)
     }
-
-
-
+    val sendMessage = {
+        if (visible && text.isNotBlank() && !isSending) {
+            onSend(text.trim(), selectedColor, selectedMode, selectedFontSize,
+                attentionCommandChecked && attentionCommandAvailable)
+        }
+    }
+    val availableHeight = (LocalConfiguration.current.screenHeightDp.dp - topReservedSpace)
+        .coerceAtLeast(1.dp)
+    val panelHeight = maxOf(
+        if (com.android.purebilibili.core.util.LocalWindowSizeClass.current.isTablet) 300.dp else 170.dp,
+        with(density) { lastKeyboardHeight.toDp() },
+    )
+    // 输入栏和样式面板共用布局；材质、文字和选中态由当前玻璃 / 原生主题提供。
     Column(
         modifier = modifier
-            .heightIn(max = (LocalConfiguration.current.screenHeightDp.dp - topReservedSpace).coerceAtLeast(1.dp))
-            .padding(20.dp)
+            .heightIn(max = availableHeight)
+            .then(if (showSettings) Modifier else Modifier.imePadding())
             .navigationBarsPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 输入和选项按剩余高度滚动；发送按钮独立固定，键盘展开后仍可操作。
-        Column(
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 标题栏
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AppText(
-                    text = "发送弹幕",
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                    color = AppContentColors.primaryText()
-                )
-
-                AppIconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    AppIcon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = "关闭",
-                        tint = AppContentColors.secondaryText(),
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-
-            // 输入框
-            com.android.purebilibili.core.ui.components.AppOutlinedTextField(
-                value = text,
-                onValueChange = {
-                    if (it.length <= 100) {
-                        text = it
-                        onDraftChange(it, attentionCommandChecked)
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().testTag("danmaku_compact_input"),
-                focusRequester = focusRequester,
-                enabled = visible && !isSending,
-                placeholderText = "发个友善的弹幕见证当下",
-                singleLine = true,
-                trailingIcon = {
-                    if (text.isNotBlank() && !isSending) {
-                        AppIconButton(onClick = {
-                            text = ""
-                            onDraftChange("", attentionCommandChecked)
-                        }) { AppIcon(Icons.Outlined.Close, contentDescription = "清空") }
-                    }
-                },
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Send),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = {
-                    if (visible && text.isNotBlank() && !isSending) {
-                        onSend(text.trim(), selectedColor, selectedMode, selectedFontSize, attentionCommandChecked)
-                    }
-                }),
-            )
-
-            // 字数统计
-            AppText(
-                text = "${text.length}/100",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (text.length > 90) {
-                    AppContentColors.error()
-                } else {
-                    AppContentColors.secondaryText()
-                },
-                modifier = Modifier.fillMaxWidth(),
-                textAlign = TextAlign.End
-            )
-
-            AppTextButton(
+            AppIconButton(
                 onClick = { showSettings = !showSettings },
-                modifier = Modifier.align(Alignment.End)
+                enabled = visible && !isSending,
+                modifier = Modifier.size(48.dp).testTag("danmaku_compact_style_toggle"),
             ) {
-                AppText(if (showSettings) "收起弹幕设置" else "颜色、位置与大小")
-            }
-
-            if (showSettings) {
-            // 颜色选择
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                AppText(
-                    text = "颜色",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                    color = AppContentColors.primaryText()
-                )
-
-                DanmakuColorOptions(
-                    selectedColor = selectedColor,
-                    onColorSelected = { selectedColor = it },
-                    onCustomColor = { showCustomColorPicker = true },
+                AppIcon(
+                    Icons.Outlined.TextFormat,
+                    contentDescription = stringResource(R.string.w9v_danmaku_style),
+                    tint = if (showSettings) AppContentColors.accent() else AppContentColors.secondaryText(),
                 )
             }
-
-            if (attentionCommandAvailable) Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(AppShapes.container(ContainerLevel.Card))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f))
-                    .clickable {
-                        attentionCommandChecked = !attentionCommandChecked
-                        onDraftChange(text, attentionCommandChecked)
-                    }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AppCheckbox(
-                    checked = attentionCommandChecked,
-                    onCheckedChange = {
-                        attentionCommandChecked = it
-                        onDraftChange(text, it)
-                    }
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    AppText(
-                        text = "内嵌关注按钮",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = AppContentColors.primaryText()
-                    )
-                    AppText(
-                        text = "发送一个视频内嵌关注按钮",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AppContentColors.secondaryText()
-                    )
-                }
-            }
-
-            // 位置和大小选择 - 垂直布局避免拥挤
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // 位置选择
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AppText(
-                        text = "位置",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                        color = AppContentColors.primaryText()
-                    )
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        modeOptions.forEach { (modeValue, label) ->
-                            val isSelected = selectedMode == modeValue
-                            AppFilterChip(
-                                selected = isSelected,
-                                onClick = { selectedMode = modeValue },
-                                label = {
-                                    AppText(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1
-                                    )
-                                }
-                            )
+            com.android.purebilibili.core.ui.ProvideAppHapticScene(com.android.purebilibili.core.ui.AppHapticScene.TEXT) {
+                androidx.compose.foundation.text.BasicTextField(
+                    value = text,
+                    onValueChange = {
+                        if (it.length <= 100) {
+                            text = it
+                            onDraftChange(it, attentionCommandChecked)
                         }
-                    }
-                }
-
-                // 大小选择
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AppText(
-                        text = "大小",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                        color = AppContentColors.primaryText()
-                    )
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        fontSizeOptions.forEach { (sizeValue, label) ->
-                            val isSelected = selectedFontSize == sizeValue
-                            AppFilterChip(
-                                selected = isSelected,
-                                onClick = { selectedFontSize = sizeValue },
-                                label = {
-                                    AppText(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1
-                                    )
+                    },
+                    modifier = Modifier.weight(1f)
+                        .padding(start = 12.dp)
+                        .heightIn(min = 48.dp)
+                        .testTag("danmaku_compact_input")
+                        .focusRequester(focusRequester)
+                        .handwritingHandler()
+                        .pointerInput(isSending) {
+                            if (!isSending) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    showSettings = false
                                 }
+                            }
+                        },
+                    enabled = visible && !isSending,
+                    readOnly = showSettings || showCustomColorPicker,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = AppContentColors.primaryText()),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(AppContentColors.accent()),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        imeAction = androidx.compose.ui.text.input.ImeAction.Send,
+                    ),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { sendMessage() }),
+                    decorationBox = { field ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (text.isEmpty()) AppText(
+                                stringResource(R.string.w9v_enter_danmaku_content),
+                                color = AppContentColors.secondaryText(),
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
                             )
+                            field()
                         }
-                    }
-                }
+                    },
+                )
             }
+            if (text.isNotEmpty() && !isSending) AppIconButton(
+                onClick = { text = ""; onDraftChange("", attentionCommandChecked) },
+                modifier = Modifier.size(36.dp),
+            ) { AppIcon(Icons.Outlined.Close, contentDescription = stringResource(R.string.w9v_clear)) }
+            AppIconButton(
+                onClick = sendMessage,
+                enabled = visible && text.isNotBlank() && !isSending,
+                modifier = Modifier.size(48.dp).testTag("danmaku_compact_send"),
+            ) {
+                if (isSending) AppCircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                else AppIcon(
+                    Icons.Outlined.Send,
+                    contentDescription = stringResource(R.string.w9v_send_danmaku),
+                    tint = if (text.isNotBlank()) AppContentColors.accent() else AppContentColors.secondaryText(),
+                )
             }
-
         }
-
-        // 发送按钮
-        AppButton(
-            onClick = {
-                if (visible && text.isNotBlank() && !isSending) {
-                    onSend(
-                        text.trim(),
-                        selectedColor,
-                        selectedMode,
-                        selectedFontSize,
-                        attentionCommandChecked && attentionCommandAvailable
+        if (showSettings) {
+            com.android.purebilibili.core.ui.components.AppHorizontalDivider()
+            Column(
+                modifier = Modifier.weight(1f, fill = false)
+                    .height(panelHeight)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .testTag("danmaku_compact_style_panel"),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                DanmakuCompactOptionRow(stringResource(R.string.w9v_danmaku_font_size)) {
+                    fontSizeOptions.forEach { option ->
+                        DanmakuCompactOption(option.label, selectedFontSize == option.value,
+                            onClick = { selectedFontSize = option.value })
+                    }
+                }
+                DanmakuCompactOptionRow(stringResource(R.string.w9v_danmaku_style)) {
+                    modeOptions.forEach { option ->
+                        DanmakuCompactOption(option.label, selectedMode == option.value,
+                            onClick = { selectedMode = option.value })
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    AppText(stringResource(R.string.w9v_danmaku_color), style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(top = 10.dp))
+                    DanmakuCompactColorGrid(
+                        selectedColor = selectedColor,
+                        onColorSelected = { selectedColor = it },
+                        onCustomColor = { showCustomColorPicker = true },
+                        vipColorAvailable = vipColorAvailable,
+                        modifier = Modifier.weight(1f),
                     )
                 }
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("danmaku_compact_send"),
-            enabled = visible && text.isNotBlank() && !isSending,
-            // 玻璃面板的主操作读取语义主题色，禁用态保持中性；原生按钮继续使用各自默认色板。
-            colors = if (com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled) {
-                androidx.compose.material3.ButtonDefaults.buttonColors(
-                    containerColor = AppContentColors.accent(),
-                    contentColor = AppContentColors.onAccent(),
-                    disabledContainerColor = AppContentColors.primaryText().copy(alpha = 0.12f),
-                    disabledContentColor = AppContentColors.primaryText().copy(alpha = 0.38f),
-                )
-            } else null,
-            shape = AppShapes.container(ContainerLevel.Card)
-        ) {
-            if (isSending) {
-                AppCircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
-                    strokeWidth = 2.dp,
-                    color = androidx.compose.material3.LocalContentColor.current
-                )
-            } else {
-                AppText(
-                    text = "发送",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium)
-                )
+                if (attentionCommandAvailable) {
+                    AppTextButton(onClick = { showAdvancedOptions = !showAdvancedOptions }) {
+                        AppText(stringResource(if (showAdvancedOptions) R.string.w9v_collapse_send_options else R.string.w9v_more_send_options))
+                    }
+                    if (showAdvancedOptions) Row(verticalAlignment = Alignment.CenterVertically) {
+                        AppCheckbox(
+                            checked = attentionCommandChecked,
+                            onCheckedChange = {
+                                attentionCommandChecked = it
+                                onDraftChange(text, it)
+                            },
+                        )
+                        AppText(stringResource(R.string.w9v_danmaku_follow_button))
+                    }
+                }
             }
         }
     }
-
     if (visible && showCustomColorPicker) {
         DanmakuCustomColorPickerDialog(
-            initialColor = lastCustomColor,
-            onConfirm = { picked ->
-                lastCustomColor = picked
-                selectedColor = picked
-                showCustomColorPicker = false
-            },
-            onDismiss = { showCustomColorPicker = false }
+            initialColor = if (selectedColor >= 0) selectedColor else 0x66CCFF,
+            onConfirm = { selectedColor = it; showCustomColorPicker = false },
+            onDismiss = { showCustomColorPicker = false },
         )
     }
 }
 
+@Composable
+private fun DanmakuCompactOptionRow(label: String, content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AppText(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(end = 11.dp))
+        content()
+    }
+}
+
+@Composable
+private fun RowScope.DanmakuCompactOption(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier.weight(1f)
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
+            .selectable(selected, role = androidx.compose.ui.semantics.Role.RadioButton, onClick = onClick)
+            .padding(vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        AppText(label, color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else AppContentColors.secondaryText(),
+            style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+    }
+}
+
 /**
- * 自定义弹幕颜色：Miuix HSV 取色器 / Material 原生滑杆，确认时保存 RGB。
+ * 自定义弹幕颜色：Miuix HSV 取色器 / Material 原生滑杆 + #RRGGBB 输入，确认时保存 RGB。
  */
 @Composable
 internal fun DanmakuCustomColorPickerDialog(
@@ -506,34 +407,63 @@ internal fun DanmakuCustomColorPickerDialog(
     onConfirm: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var pendingColor by remember(initialColor) { mutableStateOf(Color(initialColor or 0xFF000000.toInt())) }
+    val initialOpaque = initialColor or 0xFF000000.toInt()
+    var pendingColor by remember(initialOpaque) { mutableStateOf(Color(initialOpaque)) }
+    var hexInput by remember(initialOpaque) { mutableStateOf("#%06X".format(initialOpaque and 0xFFFFFF)) }
+    val parsedColorArgb = com.android.purebilibili.core.store.AudioLyricsSettingsStore.parseHexColorArgb(hexInput)
     val pickerRgb = pendingColor.toArgb() and 0xFFFFFF
 
     AppAlertDialog(
         onDismissRequest = onDismiss,
-        title = { AppText("自定义弹幕颜色") },
+        title = { AppText(stringResource(R.string.w9v_custom_danmaku_color_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 AppColorPicker(
                     color = pendingColor,
-                    onColorChanged = { pendingColor = it },
+                    onColorChanged = { picked ->
+                        pendingColor = picked
+                        hexInput = "#%06X".format(picked.toArgb() and 0xFFFFFF)
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                AppText(
-                    text = "#%06X".format(pickerRgb),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = AppContentColors.secondaryText()
+                com.android.purebilibili.core.ui.components.AppTextField(
+                    value = hexInput,
+                    onValueChange = { raw ->
+                        hexInput = raw
+                        com.android.purebilibili.core.store.AudioLyricsSettingsStore
+                            .parseHexColorArgb(raw)
+                            ?.let { pendingColor = Color(it.toInt()) }
+                    },
+                    label = stringResource(R.string.w9v_hex_color_label),
+                    placeholder = "#FFFFFF",
+                    singleLine = true,
+                    isError = parsedColorArgb == null,
+                    supportingText = if (parsedColorArgb == null) {
+                        { AppText(stringResource(R.string.w9v_hex_color_error), color = MaterialTheme.colorScheme.error) }
+                    } else null,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         },
         confirmButton = {
-            AppTextButton(onClick = { onConfirm(pickerRgb) }) {
-                AppText("确定")
+            AppDialogAction(
+                enabled = parsedColorArgb != null,
+                onClick = {
+                    val confirmedRgb = (parsedColorArgb?.toInt() ?: pickerRgb) and 0xFFFFFF
+                    onConfirm(confirmedRgb)
+                }
+            ) {
+                AppText(stringResource(R.string.w9v_confirm))
             }
         },
         dismissButton = {
-            AppTextButton(onClick = onDismiss) {
-                AppText("取消")
+            AppDialogAction(onClick = onDismiss) {
+                AppText(stringResource(R.string.w9v_cancel))
             }
         }
     )

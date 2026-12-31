@@ -29,15 +29,20 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import coil3.ImageLoader
 import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import coil3.imageLoader
 import com.android.purebilibili.data.model.response.DrawItem
 import com.android.purebilibili.core.ui.components.AppText
+import com.android.purebilibili.R
 
 /**
  *  图片九宫格V2（支持GIF + 点击预览）
@@ -56,8 +61,9 @@ fun DrawGridV2(
 
     val context = LocalContext.current
     val defaultImageLoader = context.imageLoader
-    // Plain map: bounds update while feed cards scroll and must not invalidate the grid.
-    val galleryRects = remember(items) { mutableMapOf<Int, Rect>() }
+    // Plain map of LayoutCoordinates: bounds are resolved lazily on click so scrolling
+    // never walks the coordinate tree on every frame.
+    val galleryCoords = remember(items) { mutableMapOf<Int, LayoutCoordinates>() }
     val totalCount = items.size  //  保存总图片数
     val displayCount = resolveDrawGridDisplayCount(
         totalImages = totalCount,
@@ -70,36 +76,54 @@ fun DrawGridV2(
     val gridSpacing = resolveDrawGridSpacingDp().dp
     val cornerRadius = resolveDrawGridCornerRadiusDp().dp
 
-    Box {
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val availableWidthPx = if (constraints.hasBoundedWidth) constraints.maxWidth else 0
         if (isSingleImage) {
             val singleItem = displayItems.first()
+            val widthFraction = resolveSingleImageWidthFraction(
+                width = singleItem.width,
+                height = singleItem.height
+            )
+            val aspectRatio = resolveSingleImageAspectRatio(
+                width = singleItem.width,
+                height = singleItem.height
+            )
+            val targetWidthPx = if (availableWidthPx > 0) {
+                (availableWidthPx * widthFraction).roundToInt().coerceAtLeast(1)
+            } else {
+                0
+            }
+            val targetHeightPx = if (targetWidthPx > 0) {
+                (targetWidthPx / aspectRatio).roundToInt().coerceAtLeast(1)
+            } else {
+                0
+            }
             DrawGridImage(
                 item = singleItem,
                 index = 0,
                 totalCount = totalCount,
                 displayCount = displayItems.size,
+                targetWidthPx = targetWidthPx,
+                targetHeightPx = targetHeightPx,
                 modifier = Modifier
-                    .fillMaxWidth(
-                        resolveSingleImageWidthFraction(
-                            width = singleItem.width,
-                            height = singleItem.height
-                        )
-                    )
-                    .aspectRatio(
-                        resolveSingleImageAspectRatio(
-                            width = singleItem.width,
-                            height = singleItem.height
-                        )
-                    ),
+                    .fillMaxWidth(widthFraction)
+                    .aspectRatio(aspectRatio),
                 gifImageLoader = gifImageLoader,
                 defaultImageLoader = defaultImageLoader,
                 cornerRadius = cornerRadius,
                 scaleMode = resolveDrawGridScaleMode(displayItems.size),
-                galleryRects = galleryRects,
+                galleryCoords = galleryCoords,
                 onImageClick = onImageClick,
                 onImagePreviewClick = onImagePreviewClick,
             )
         } else {
+            val spacingPx = with(density) { gridSpacing.roundToPx() }
+            val cellSizePx = if (availableWidthPx > 0) {
+                ((availableWidthPx - spacingPx * (columns - 1)).coerceAtLeast(1)) / columns
+            } else {
+                0
+            }
             var globalIndex = 0
             Column(verticalArrangement = Arrangement.spacedBy(gridSpacing)) {
                 displayItems.chunked(columns).forEach { row ->
@@ -114,6 +138,8 @@ fun DrawGridV2(
                                 index = currentIndex,
                                 totalCount = totalCount,
                                 displayCount = displayItems.size,
+                                targetWidthPx = cellSizePx,
+                                targetHeightPx = cellSizePx,
                                 modifier = Modifier
                                     .weight(1f)
                                     .aspectRatio(1f),
@@ -121,7 +147,7 @@ fun DrawGridV2(
                                 defaultImageLoader = defaultImageLoader,
                                 cornerRadius = cornerRadius,
                                 scaleMode = resolveDrawGridScaleMode(displayItems.size),
-                                galleryRects = galleryRects,
+                                galleryCoords = galleryCoords,
                                 onImageClick = onImageClick,
                                 onImagePreviewClick = onImagePreviewClick,
                             )
@@ -142,12 +168,14 @@ private fun DrawGridImage(
     index: Int,
     totalCount: Int,
     displayCount: Int,
+    targetWidthPx: Int,
+    targetHeightPx: Int,
     modifier: Modifier,
     gifImageLoader: ImageLoader,
     defaultImageLoader: ImageLoader,
     cornerRadius: androidx.compose.ui.unit.Dp,
     scaleMode: DrawGridScaleMode,
-    galleryRects: MutableMap<Int, Rect>,
+    galleryCoords: MutableMap<Int, LayoutCoordinates>,
     onImageClick: (Int, Rect?) -> Unit,
     onImagePreviewClick: ((Int, ImagePreviewSourceAnchor?) -> Unit)?,
 ) {
@@ -163,34 +191,41 @@ private fun DrawGridImage(
         }
     }
     val isGif = imageUrl.endsWith(".gif", ignoreCase = true)
-    // boundsInWindow changes on every scroll frame. Keep it outside snapshot state so
-    // measuring a waterfall item never back-writes into composition and reflows the grid.
-    val imageRectRef = remember { object { var value: Rect? = null } }
+    // 仅持有 LayoutCoordinates 引用，点击或校验隐藏时惰性计算 boundsInWindow()，
+    // 避免九宫格动态滚动时每帧逐图遍历坐标树。
+    val imageCoordsRef = remember { object { var value: LayoutCoordinates? = null } }
     // 预览打开期间隐藏原位卡片，回位落地后恢复。
     // 优先按图片 URL 身份匹配，几何判定仅作无身份键入口的回退，
     // 避免 Dialog 窗口/滚动容器坐标差异导致的"原图残留"。
-    val sourceHidden = isImagePreviewSourceHidden(imageRectRef.value, imageUrl)
+    val sourceHidden = isImagePreviewSourceHidden(sourceKey = imageUrl) {
+        imageCoordsRef.value?.takeIf { it.isAttached }?.boundsInWindow()
+    }
 
     Box(
         modifier = modifier
             .alpha(if (sourceHidden) 0f else 1f)
             .clip(RoundedCornerShape(cornerRadius))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .onGloballyPositioned { coordinates ->
-                imageRectRef.value = coordinates.boundsInWindow()
-                galleryRects[index] = imageRectRef.value!!
+            .onPlaced { coordinates ->
+                imageCoordsRef.value = coordinates
+                galleryCoords[index] = coordinates
             }
             .appActionClickable(
                 interactionSource = null,
                 indication = null,
                 enabled = !sourceHidden,
             ) {
-                val rect = imageRectRef.value
+                val rect = imageCoordsRef.value?.takeIf { it.isAttached }?.boundsInWindow()
+                val resolvedGalleryRects = buildMap(galleryCoords.size) {
+                    galleryCoords.forEach { (idx, coords) ->
+                        if (coords.isAttached) put(idx, coords.boundsInWindow())
+                    }
+                }
                 val anchor = rect?.let {
                     ImagePreviewSourceAnchor(
                         rect = it,
                         cornerRadiusDp = cornerRadius.value,
-                        galleryRects = galleryRects.toMap(),
+                        galleryRects = resolvedGalleryRects,
                         sourceKey = imageUrl,
                     )
                 }
@@ -203,16 +238,27 @@ private fun DrawGridImage(
         contentAlignment = Alignment.Center
     ) {
         if (imageUrl.isNotEmpty()) {
-            PageAwareAsyncImage(
-                model = coil3.request.ImageRequest.Builder(context)
+            val decodeSize = remember(displayCount, targetWidthPx, targetHeightPx) {
+                resolveDynamicGridDecodeSize(
+                    displayCount = displayCount,
+                    targetWidthPx = targetWidthPx,
+                    targetHeightPx = targetHeightPx,
+                )
+            }
+            val imageRequest = remember(context, imageUrl, decodeSize) {
+                coil3.request.ImageRequest.Builder(context)
                     .data(imageUrl)
                     // Reuse this exact source identity as the preview's placeholder key.
                     .memoryCacheKey(imageUrl)
-                    .httpHeaders(NetworkHeaders.Builder().set("Referer", "https://www.bilibili.com/").build())
+                    .size(decodeSize.widthPx, decodeSize.heightPx)
+                    .httpHeaders(DRAW_GRID_BILIBILI_REFERER_HEADERS)
                     // The Hero flight is the only transition; don't fade the source
                     // again if its list item is recreated while the preview is open.
                     .crossfade(false)
-                    .build(),
+                    .build()
+            }
+            PageAwareAsyncImage(
+                model = imageRequest,
                 imageLoader = if (isGif) gifImageLoader else defaultImageLoader,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
@@ -246,10 +292,10 @@ private fun DrawGridImage(
             }
         }
 
-        // 实况与长图徽标（Live 标记位于右上角）
+        // 实况与长图徽标
         val isLive = !item.live_url.isNullOrBlank()
         if (isLive) {
-            Box(
+            Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(AppSpacingTokens.ExtraSmall)
@@ -260,10 +306,13 @@ private fun DrawGridImage(
                     .padding(
                         horizontal = AppSpacingTokens.Small,
                         vertical = AppSpacingTokens.Micro
-                    )
+                    ),
+                horizontalArrangement = Arrangement.spacedBy(AppSpacingTokens.ExtraSmall),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                LivePhotoIcon(enabled = true, tint = MediaContrastPalette.Foreground)
                 AppText(
-                    "Live",
+                    stringResource(R.string.dynamic_live_photo_badge),
                     color = MediaContrastPalette.Foreground,
                     fontSize = MaterialTheme.typography.labelSmall.fontSize,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
@@ -286,7 +335,7 @@ private fun DrawGridImage(
                     )
             ) {
                 AppText(
-                    "长图",
+                    stringResource(R.string.w11_long_image),
                     color = MediaContrastPalette.Foreground,
                     fontSize = MaterialTheme.typography.labelSmall.fontSize
                 )
@@ -294,3 +343,6 @@ private fun DrawGridImage(
         }
     }
 }
+
+private val DRAW_GRID_BILIBILI_REFERER_HEADERS: NetworkHeaders =
+    NetworkHeaders.Builder().set("Referer", "https://www.bilibili.com/").build()

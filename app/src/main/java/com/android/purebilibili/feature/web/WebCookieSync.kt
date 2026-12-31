@@ -1,52 +1,91 @@
 package com.android.purebilibili.feature.web
 
+import android.content.Context
 import android.webkit.CookieManager
-import com.android.purebilibili.core.network.AccountCookieSession
-import com.android.purebilibili.core.network.AccountCookieStore
-import com.android.purebilibili.core.network.NetworkModule
+import android.webkit.WebView
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 
-/**
- * 内嵌 WebView 与 B 站 H5 页面共享登录态：把主账号 Cookie 写入系统 CookieManager。
- *
- * OkHttp 侧的 CookieJar 是独立内存态，WebView 读不到；不同步时 H5 一律按未登录渲染。
- * 未登录（主账号无 Cookie）时移除历史遗留的登录 Cookie，避免 WebView 残留过期账号。
- */
-internal fun syncBilibiliLoginCookies() {
-    val cookies = runCatching {
-        AccountCookieStore.read(
-            NetworkModule.appContext,
-            AccountCookieSession.main(),
-        )
-    }.getOrNull().orEmpty()
+private val cookieSyncLock = Mutex()
 
-    val manager = CookieManager.getInstance()
-    manager.setAcceptCookie(true)
-    val target = "https://www.bilibili.com"
-    if (cookies.isEmpty()) {
-        for (name in WEB_LOGIN_COOKIE_NAMES) {
-            manager.setCookie(target, "$name=; Domain=.bilibili.com; Path=/; Max-Age=0")
-        }
+internal fun resolveWebCookieManager(browser: WebView?): CookieManager =
+    if (browser != null && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+        WebViewCompat.getProfile(browser).cookieManager
     } else {
-        for ((name, value) in cookies) {
-            manager.setCookie(target, "$name=$value; Domain=.bilibili.com; Path=/")
+        CookieManager.getInstance()
+    }
+
+/** Resolve the current main account at page creation, including after an Activity is restored. */
+internal suspend fun syncBilibiliLoginCookies(context: Context, browser: WebView? = null) {
+    cookieSyncLock.withLock {
+        val cookiesBundle = withContext(Dispatchers.IO) {
+            requireNotNull(context.contentResolver.call(
+                WebHostBridgeProvider.uri(context),
+                WebHostBridgeProvider.READ_COOKIES,
+                null,
+                null,
+            ))
         }
-        // 上一次登录残留、本次未再下发的登录 Cookie 一并清掉。
-        for (name in WEB_LOGIN_COOKIE_NAMES) {
-            if (name !in cookies) {
-                manager.setCookie(target, "$name=; Domain=.bilibili.com; Path=/; Max-Age=0")
+        val cookieMap = buildMap<String, String?> {
+            for (name in cookiesBundle.keySet()) {
+                put(name, cookiesBundle.getString(name))
             }
         }
+        val entries = buildBilibiliWebCookieEntries(
+            cookies = cookieMap,
+            loginCookieNames = WEB_LOGIN_COOKIE_NAMES,
+        )
+        val manager = withContext(Dispatchers.Main) {
+            val resolvedManager = resolveWebCookieManager(browser)
+            resolvedManager.setAcceptCookie(true)
+            writeCookieEntriesAndAwait(resolvedManager, entries)
+            resolvedManager
+        }
+        withContext(Dispatchers.IO) {
+            manager.flush()
+        }
     }
-    manager.flush()
+}
+
+internal suspend fun writeCookiesAndAwait(manager: CookieManager, headers: List<String>): Boolean =
+    writeCookieEntriesAndAwait(
+        manager = manager,
+        entries = headers.map { header ->
+            BilibiliWebCookieEntry(targetUrl = BILIBILI_WEB_COOKIE_TARGET, header = header)
+        },
+    )
+
+internal suspend fun writeCookieEntriesAndAwait(
+    manager: CookieManager,
+    entries: List<BilibiliWebCookieEntry>,
+): Boolean {
+    if (entries.isEmpty()) return false
+    return withTimeoutOrNull(2_000L) {
+        coroutineScope {
+            entries.map { entry ->
+                async {
+                    suspendCancellableCoroutine<Boolean> { continuation ->
+                        manager.setCookie(entry.targetUrl, entry.header) { accepted ->
+                            if (continuation.isActive) continuation.resume(accepted)
+                        }
+                    }
+                }
+            }.awaitAll().all { it }
+        }
+    } ?: false
 }
 
 private val WEB_LOGIN_COOKIE_NAMES = setOf(
-    "SESSDATA",
-    "bili_jct",
-    "DedeUserID",
-    "DedeUserID__ckMd5",
-    "sid",
-    "ac_time_value",
-    "buvid3",
-    "buvid4",
+    "SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5", "sid",
+    "ac_time_value", "buvid3", "buvid4",
 )

@@ -2,7 +2,7 @@ plugins { id("com.android.library") }
 
 android {
     namespace = "com.android.purebilibili.player.core"
-    compileSdk { version = release(37) { minorApiLevel = 0 } }
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
     defaultConfig { minSdk = 26 }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
@@ -15,11 +15,17 @@ android {
 dependencies {
     api(project(":core-data"))
     implementation(project(":settings-core"))
-    api("androidx.media3:media3-exoplayer:1.11.1")
-    implementation("androidx.media3:media3-exoplayer-dash:1.11.1")
-    implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
-    implementation("androidx.media3:media3-datasource-okhttp:1.11.1")
-    api("androidx.media3:media3-session:1.11.1")
+    implementation(project(":dolby-ffmpeg-decoder"))
+    api("androidx.media3:media3-exoplayer:1.11.2")
+    implementation("androidx.media3:media3-exoplayer-dash:1.11.2")
+    implementation("androidx.media3:media3-exoplayer-hls:1.11.2")
+    implementation("androidx.media3:media3-datasource-okhttp:1.11.2")
+    implementation("androidx.media3:media3-datasource-cronet:1.11.2") {
+        exclude(group = "org.chromium.net", module = "cronet-api")
+        exclude(group = "com.google.android.gms", module = "play-services-cronet")
+    }
+    implementation("org.chromium.net:cronet-bundled:500.1.0")
+    api("androidx.media3:media3-session:1.11.2")
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
     testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine:5.10.2")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.10.2")

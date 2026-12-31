@@ -20,6 +20,10 @@ import com.android.purebilibili.core.ui.components.AppTextButton
 import com.android.purebilibili.data.model.CommentFraudStatus
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+import androidx.compose.ui.platform.LocalContext
+import com.android.purebilibili.core.ui.AppDialogAction
 
 /**
  * [新增] 评论反诈检测结果弹窗
@@ -29,44 +33,54 @@ import androidx.compose.material.icons.outlined.*
 fun CommentFraudResultDialog(
     status: CommentFraudStatus,
     onDismiss: () -> Unit,
-    onDeleteComment: (() -> Unit)? = null
+    onDeleteComment: (() -> Unit)? = null,
+    message: String? = null,
+    onAppeal: (() -> Unit)? = null,
+    dismissOnClickOutside: Boolean = true,
 ) {
-    val (icon, title, description, color) = remember(status) {
+    val lfmtFraudCtx = LocalContext.current
+    val (icon, title, description, color) = remember(status, lfmtFraudCtx) {
         when (status) {
             CommentFraudStatus.NORMAL -> FraudDialogInfo(
                 icon = Icons.Outlined.CheckCircle,
-                title = "评论正常",
-                description = "您的评论可以被其他用户正常看到。",
+                title = lfmtFraudCtx.getString(R.string.w10v_fraud_ok_title),
+                description = lfmtFraudCtx.getString(R.string.w10v_fraud_ok_desc),
                 color = FraudStatusColor.GREEN
             )
             CommentFraudStatus.SHADOW_BANNED -> FraudDialogInfo(
                 icon = Icons.Outlined.VisibilityOff,
-                title = "评论被 ShadowBan",
-                description = "您的评论仅自己可见，其他用户无法看到。这可能是因为评论内容触发了阿瓦隆风控系统。\n\n建议：删除此评论并修改内容后重新发送。",
+                title = lfmtFraudCtx.getString(R.string.w10v_fraud_self_only_title),
+                description = lfmtFraudCtx.getString(R.string.w10v_fraud_self_only_desc),
                 color = FraudStatusColor.RED
             )
             CommentFraudStatus.DELETED -> FraudDialogInfo(
                 icon = Icons.Outlined.Delete,
-                title = "评论被系统秒删",
-                description = "您的评论已被系统自动删除，包括您自己也无法看到。评论内容可能包含严格敏感词。",
+                title = lfmtFraudCtx.getString(R.string.w10v_fraud_invisible_title),
+                description = lfmtFraudCtx.getString(R.string.w10v_fraud_invisible_desc),
                 color = FraudStatusColor.RED
             )
             CommentFraudStatus.UNDER_REVIEW -> FraudDialogInfo(
                 icon = Icons.Outlined.Schedule,
-                title = "评论疑似审核中",
-                description = "您的评论可能正在等待审核，目前其他用户暂时无法看到。审核通过后将自动显示。",
+                title = lfmtFraudCtx.getString(R.string.w10v_fraud_reviewing_title),
+                description = lfmtFraudCtx.getString(R.string.w10v_fraud_reviewing_desc),
                 color = FraudStatusColor.ORANGE
             )
             CommentFraudStatus.INVISIBLE -> FraudDialogInfo(
                 icon = Icons.Outlined.Visibility,
-                title = "评论被前端隐藏",
-                description = "您的评论数据存在，但已被前端隐藏，其他用户看不到。这通常是因为被 UP 主拉黑或评论被标记为隐身。\n\n建议：删除此评论。",
+                title = lfmtFraudCtx.getString(R.string.w10v_fraud_hidden_title),
+                description = lfmtFraudCtx.getString(R.string.w10v_fraud_hidden_desc),
+                color = FraudStatusColor.ORANGE
+            )
+            CommentFraudStatus.NOT_FOUND -> FraudDialogInfo(
+                icon = Icons.Outlined.Schedule,
+                title = lfmtFraudCtx.getString(R.string.comment_check_not_found),
+                description = lfmtFraudCtx.getString(R.string.comment_check_not_found_desc),
                 color = FraudStatusColor.ORANGE
             )
             CommentFraudStatus.UNKNOWN -> FraudDialogInfo(
                 icon = Icons.Outlined.HelpOutline,
-                title = "检测结果未知",
-                description = "无法确定评论状态，可能是网络问题导致检测失败。",
+                title = lfmtFraudCtx.getString(R.string.w10v_fraud_unknown_title),
+                description = lfmtFraudCtx.getString(R.string.w10v_fraud_unknown_desc),
                 color = FraudStatusColor.GRAY
             )
         }
@@ -74,6 +88,7 @@ fun CommentFraudResultDialog(
 
     AppAlertDialog(
         onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(dismissOnClickOutside = dismissOnClickOutside),
         icon = {
             AppIcon(
                 imageVector = icon,
@@ -96,33 +111,28 @@ fun CommentFraudResultDialog(
             )
         },
         text = {
-            AppText(
-                text = description,
-                style = MaterialTheme.typography.bodyMedium,
-                color = AppContentColors.secondaryText()
-            )
-        },
-        confirmButton = {
-            AppTextButton(onClick = onDismiss) {
-                AppText("知道了")
-            }
-        },
-        dismissButton = {
-            // 如果被 ShadowBan，提供快捷删除操作
-            if (status == CommentFraudStatus.SHADOW_BANNED && onDeleteComment != null) {
-                AppTextButton(
-                    onClick = {
+            Column {
+                AppText(
+                    text = if (message.isNullOrBlank()) description else stringResource(R.string.w10v_fraud_body_fmt, description, message),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AppContentColors.secondaryText(),
+                )
+                if (onDeleteComment != null) {
+                    AppTextButton(onClick = {
                         onDeleteComment()
                         onDismiss()
-                    },
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = AppContentColors.error()
-                    )
-                ) {
-                    AppText("删除评论")
+                    }) {
+                        AppText(stringResource(R.string.w10v_delete_comment), color = AppContentColors.error())
+                    }
                 }
             }
-        }
+        },
+        confirmButton = {
+            AppDialogAction(onClick = onDismiss) { AppText(stringResource(R.string.w10v_got_it)) }
+        },
+        dismissButton = onAppeal?.let { appeal ->
+            { AppTextButton(onClick = appeal) { AppText(stringResource(R.string.w10v_appeal)) } }
+        },
     )
 }
 
@@ -154,7 +164,7 @@ fun CommentFraudDetectingBanner(
             )
             Spacer(modifier = Modifier.width(8.dp))
             AppText(
-                text = "正在检测评论可见性…",
+                text = stringResource(R.string.w10v_checking_comment_visibility),
                 style = MaterialTheme.typography.bodySmall,
                 color = AppContentColors.secondaryText()
             )

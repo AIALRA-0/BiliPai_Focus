@@ -9,10 +9,11 @@ internal enum class DownloadTaskClickTarget {
 
 internal fun resolveDownloadTaskClickTarget(
     task: DownloadTask,
-    isNetworkAvailable: Boolean
+    isNetworkAvailable: Boolean,
+    playableOffline: Boolean = isDownloadTaskPlayableOffline(task),
 ): DownloadTaskClickTarget? {
     return when {
-        isDownloadTaskPlayableOffline(task) -> DownloadTaskClickTarget.OfflinePlayer
+        playableOffline -> DownloadTaskClickTarget.OfflinePlayer
         // 本地文件不可用（如被系统清理）但有网络：回退到在线播放，而不是点击无响应
         task.isComplete && isNetworkAvailable -> DownloadTaskClickTarget.OnlinePlayer
         else -> null
@@ -27,8 +28,10 @@ internal fun shouldPauseAllInclude(task: DownloadTask): Boolean =
 internal fun shouldContinueAllInclude(task: DownloadTask): Boolean =
     task.status == DownloadStatus.PAUSED || task.status == DownloadStatus.FAILED
 
-internal fun isDownloadTaskPlayableOffline(task: DownloadTask): Boolean {
-    return task.isComplete &&
-        !task.filePath.isNullOrBlank() &&
-        File(task.filePath).exists()
+internal fun isDownloadTaskPlayableOffline(task: DownloadTask): Boolean =
+    resolveOfflineDownloadFile(task) != null
+
+internal fun resolveOfflineDownloadFile(task: DownloadTask): File? {
+    if (!task.isComplete || task.localAudioTrackPath?.let { !File(it).isFile } == true) return null
+    return task.filePath?.let(::File)?.takeIf(File::isFile)
 }

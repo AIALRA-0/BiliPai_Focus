@@ -262,7 +262,8 @@ internal suspend fun captureSurfaceViewBitmap(
                     )
                     continuation.resume(captured, onCancellation = { captured.recycle() })
                 } else {
-                    Logger.w("VideoScreenshot", "PixelCopy failed with code: $result")
+                    val reason = describePixelCopyError(result)
+                    Logger.w("VideoScreenshot", "视频截图失败：$reason (code=$result)")
                     sourceBitmap.recycle()
                     continuation.resume(null)
                 }
@@ -280,6 +281,7 @@ internal suspend fun captureSurfaceViewBitmap(
     // PixelCopy 无法取消；取消后的位图由结果回调回收，避免回收仍在写入的目标。
 }
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 private suspend fun captureSurfaceViewAmbientBitmap(
     surfaceView: SurfaceView,
     targetWidth: Int,
@@ -300,7 +302,7 @@ private suspend fun captureSurfaceViewAmbientBitmap(
                     return@request
                 }
                 if (result == PixelCopy.SUCCESS) {
-                    continuation.resume(bitmap)
+                    continuation.resume(bitmap, onCancellation = { bitmap.recycle() })
                 } else {
                     bitmap.recycle()
                     continuation.resume(null)
@@ -316,6 +318,15 @@ private suspend fun captureSurfaceViewAmbientBitmap(
 
     // PixelCopy cannot be cancelled. The callback above owns cleanup for cancelled
     // requests; recycling here would destroy a destination still being written.
+}
+
+private fun describePixelCopyError(code: Int): String = when (code) {
+    PixelCopy.ERROR_UNKNOWN -> "未知错误"
+    PixelCopy.ERROR_TIMEOUT -> "等待画面超时"
+    PixelCopy.ERROR_SOURCE_NO_DATA -> "当前无可用画面帧"
+    PixelCopy.ERROR_SOURCE_INVALID -> "画面源无效"
+    PixelCopy.ERROR_DESTINATION_INVALID -> "输出位图无效"
+    else -> "复制失败"
 }
 
 private fun resizeBitmapIfNeeded(bitmap: Bitmap, targetWidth: Int, targetHeight: Int): Bitmap {

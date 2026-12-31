@@ -23,14 +23,13 @@ internal fun resolveOfficialReturnAnimType(
     metadata: String?,
     motionEnabled: Boolean,
     sourceAvailable: Boolean,
-    preferSystemPredictiveBack: Boolean = false,
 ): Int? {
     val preferredTypes = when {
         !motionEnabled -> listOf("VIEW_ANIM_NONE", "VIEW_ANIM_FOLLOW_SYSTEM")
         !sourceAvailable -> listOf(
             "VIEW_ANIM_FOLLOW_SYSTEM", "VIEW_ANIM_FADE_OUT", "VIEW_ANIM_EXPLODE_OUT", "VIEW_ANIM_NONE",
         )
-        preferSystemPredictiveBack -> listOf("VIEW_ANIM_FOLLOW_SYSTEM", "VIEW_ANIM_DEFAULT")
+        // 已有有效落点时，设备未声明 DEFAULT 可写就保留打开时的返回配置。
         else -> listOf("VIEW_ANIM_DEFAULT")
     }
     return when (preferredTypes.firstOrNull { supportsOfficialBackType(metadata, it) }) {
@@ -41,4 +40,30 @@ internal fun resolveOfficialReturnAnimType(
         "VIEW_ANIM_DEFAULT" -> ViewAnimationType.VIEW_ANIM_DEFAULT
         else -> null
     }
+}
+
+internal data class OfficialVideoCardReturnPlan(
+    val backAnimType: Int?,
+    val useSourceBounds: Boolean,
+    val updateRadius: Boolean,
+    val updateEffects: Boolean,
+)
+
+/** 此门面的默认类型不清除跳过标记；只在关闭前提交返回控制，且不更新仅支持打开的字段。 */
+internal fun resolveOfficialVideoCardReturnPlan(
+    metadata: String?,
+    oplusSdkWindow: Boolean,
+    preparingToFinish: Boolean,
+    motionEnabled: Boolean,
+    sourceAvailable: Boolean,
+): OfficialVideoCardReturnPlan? {
+    // 系统保留打开时的往返配置；播放与恢复过程中不改写，关闭时按最终状态提交。
+    if (!preparingToFinish) return null
+    val useSourceBounds = motionEnabled && sourceAvailable
+    return OfficialVideoCardReturnPlan(
+        backAnimType = resolveOfficialReturnAnimType(metadata, motionEnabled, sourceAvailable),
+        useSourceBounds = useSourceBounds,
+        updateRadius = useSourceBounds && !oplusSdkWindow,
+        updateEffects = !oplusSdkWindow,
+    )
 }

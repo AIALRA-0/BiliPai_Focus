@@ -1,7 +1,12 @@
 package com.android.purebilibili.feature.video.screen
 
+import android.app.Activity
 import android.content.pm.ActivityInfo
+import com.android.purebilibili.core.store.AppOrientationPolicy
 import com.android.purebilibili.core.store.FullscreenMode
+import com.android.purebilibili.core.util.AppDisplayContext
+import io.mockk.every
+import io.mockk.mockk
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -9,6 +14,117 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class VideoDetailFullscreenOrientationPolicyTest {
+
+    private fun followSystemOrientation(manual: Boolean, hold: Boolean) =
+        resolvePhoneVideoRequestedOrientation(
+            autoRotateEnabled = false,
+            systemAutoRotateEnabled = true,
+            fullscreenMode = FullscreenMode.HORIZONTAL,
+            isCompactDevice = true,
+            isOrientationDrivenFullscreen = true,
+            isFullscreenMode = !hold,
+            isCurrentlyLandscape = true,
+            manualFullscreenRequested = manual,
+            manualPortraitHoldActive = hold,
+            appOrientationPolicy = AppOrientationPolicy.FOLLOW_SYSTEM,
+        )
+
+    @Test
+    fun followSystemShrinkOverridesLandscapeUntilUpright() {
+        val hold = shouldHoldPortraitAfterPhoneExit(AppOrientationPolicy.FOLLOW_SYSTEM, true)
+        assertTrue(hold)
+        assertFalse(resolveVideoDetailFullscreenMode(
+            isOrientationDrivenFullscreen = true,
+            isLandscape = true,
+            userRequestedFullscreen = false,
+            isInMultiWindowMode = false,
+            manualPortraitHoldActive = hold,
+        ))
+        assertFalse(shouldReleasePhoneManualPortraitHold(90))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, followSystemOrientation(false, hold))
+        assertTrue(shouldReleasePhoneManualPortraitHold(0))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, followSystemOrientation(false, false))
+    }
+
+    @Test
+    fun followSystemManualExpansionReleasesOnlyAfterPhysicalLandscape() {
+        val handBack = shouldHandManualFullscreenBackToSystem(
+            AppOrientationPolicy.FOLLOW_SYSTEM, systemAutoRotateEnabled = true,
+            manualFullscreenRequested = true,
+        )
+        assertTrue(handBack)
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, followSystemOrientation(true, false))
+        fun releasesAt(degrees: Int): Boolean {
+            val target = resolvePhoneAutoRotateRequestedOrientation(
+                orientationDegrees = degrees,
+                isCurrentlyLandscape = true,
+                manualFullscreenRequested = true,
+                allowPortraitTransitions = false,
+            )
+            return shouldReleaseManualFullscreenRequestAfterSensorTarget(true, target, handBack)
+        }
+        assertFalse(releasesAt(0))
+        assertFalse(releasesAt(45))
+        assertFalse(releasesAt(225))
+        assertTrue(releasesAt(90))
+        assertTrue(releasesAt(270))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, followSystemOrientation(false, false))
+    }
+
+    @Test
+    fun liveAndOfflineReleaseTheWindowOnlyAfterManualRequestsEnd() {
+        fun orientation(
+            manual: Boolean = false,
+            hold: Boolean = false,
+            isScreenLocked: Boolean = false,
+            phone: Boolean = true,
+            systemRotation: Boolean = true,
+        ) = resolveSystemPlayerOrientationOverride(
+            policy = AppOrientationPolicy.FOLLOW_SYSTEM,
+            systemAutoRotateEnabled = systemRotation,
+            orientationDriven = phone,
+            manualFullscreenRequested = manual,
+            manualPortraitHoldActive = hold,
+            isScreenLocked = isScreenLocked,
+        )
+
+        assertNull(orientation(manual = true))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, orientation())
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, orientation(hold = true))
+        assertNull(orientation(isScreenLocked = true))
+        assertNull(orientation(phone = false, hold = true))
+        assertNull(orientation(systemRotation = false))
+    }
+
+    @Test
+    fun systemLockAndNonSystemPoliciesDoNotHandBackManualFullscreen() {
+        val follow = AppOrientationPolicy.FOLLOW_SYSTEM
+        assertFalse(shouldHoldPortraitAfterPhoneExit(follow, false))
+        assertFalse(shouldHandManualFullscreenBackToSystem(follow, false, true))
+        assertTrue(shouldHandManualFullscreenBackToSystem(follow, true, true))
+        assertFalse(shouldHandManualFullscreenBackToSystem(follow, true, false))
+        assertFalse(shouldHandManualFullscreenBackToSystem(AppOrientationPolicy.AUTO, true, true))
+        assertFalse(shouldHoldPortraitAfterPhoneExit(AppOrientationPolicy.LOCK_LANDSCAPE, true))
+    }
+
+    @Test
+    fun nearSquareFullscreenStillProvidesCommentsOutsidePortraitPager() {
+        assertTrue(shouldProvideFullscreenCommentPanel(
+            isFullscreenMode = true,
+            isPipMode = false,
+            isPortraitFullscreen = false,
+        ))
+        assertFalse(shouldProvideFullscreenCommentPanel(
+            isFullscreenMode = true,
+            isPipMode = false,
+            isPortraitFullscreen = true,
+        ))
+        assertFalse(shouldProvideFullscreenCommentPanel(
+            isFullscreenMode = false,
+            isPipMode = false,
+            isPortraitFullscreen = false,
+        ))
+    }
 
     @Test
     fun portraitPagerExcludesLandscapeFullscreenEvenBeforeConfigurationRotates() {
@@ -259,6 +375,34 @@ class VideoDetailFullscreenOrientationPolicyTest {
 
         // 4. After settle window passes, requests are granted
         assertEquals(
+            300L,
+            resolvePhoneAutoRotateRemainingSettleMs(
+                candidateOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+                lastLandscapeAppliedAtMs = 800L,
+                nowMs = nowMs,
+                landscapeSettleMs = 500L,
+            )
+        )
+        assertEquals(
+            300L,
+            resolvePhoneAutoRotateRemainingSettleMs(
+                candidateOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
+                lastLandscapeAppliedAtMs = null,
+                nowMs = nowMs,
+                lastPortraitAppliedAtMs = 800L,
+                portraitSettleMs = 500L,
+            )
+        )
+        assertEquals(
+            0L,
+            resolvePhoneAutoRotateRemainingSettleMs(
+                candidateOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+                lastLandscapeAppliedAtMs = 400L,
+                nowMs = nowMs,
+                landscapeSettleMs = 500L,
+            )
+        )
+        assertEquals(
             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
             resolvePhoneAutoRotateTargetToApply(
                 candidateOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
@@ -306,5 +450,63 @@ class VideoDetailFullscreenOrientationPolicyTest {
 
         assertEquals(ContinuousPlayerTransitionPhase.AwaitingPortrait, decision.phase)
         assertEquals(ContinuousPlayerOrientationRequest.Portrait, decision.orientationRequest)
+    }
+
+    @Test
+    fun `manual fullscreen toggle reports applied portrait and landscape orientations for settle cooldown`() {
+        var requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        val activity = mockk<Activity>(relaxed = true)
+        every { activity.isInMultiWindowMode } returns false
+        every { activity.isInPictureInPictureMode } returns false
+        every { activity.requestedOrientation } answers { requestedOrientation }
+        every { activity.requestedOrientation = any() } answers {
+            requestedOrientation = firstArg()
+        }
+
+        val phoneDisplayContext = AppDisplayContext(
+            currentWindowWidthDp = 412,
+            currentWindowHeightDp = 915,
+            maximumWindowWidthDp = 412,
+            maximumWindowHeightDp = 915,
+        )
+        val applied = mutableListOf<Int>()
+        toggleVideoDetailFullscreen(
+            activity = activity,
+            isOrientationDrivenFullscreen = true,
+            isFullscreenMode = false,
+            isCompactDevice = true,
+            fullscreenMode = FullscreenMode.HORIZONTAL,
+            systemAutoRotateEnabled = true,
+            isVerticalVideo = false,
+            appOrientationPolicy = AppOrientationPolicy.FOLLOW_SYSTEM,
+            displayContext = phoneDisplayContext,
+            onFullscreenRequestChange = {},
+            onManualPortraitHoldActiveChange = {},
+            onOrientationApplied = { applied += it },
+        )
+        assertEquals(listOf(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE), applied)
+
+        // Follow-system with system auto-rotate off exits via UNSPECIFIED, still reporting PORTRAIT cooldown.
+        toggleVideoDetailFullscreen(
+            activity = activity,
+            isOrientationDrivenFullscreen = true,
+            isFullscreenMode = true,
+            isCompactDevice = true,
+            fullscreenMode = FullscreenMode.HORIZONTAL,
+            systemAutoRotateEnabled = false,
+            isVerticalVideo = false,
+            appOrientationPolicy = AppOrientationPolicy.FOLLOW_SYSTEM,
+            displayContext = phoneDisplayContext,
+            onFullscreenRequestChange = {},
+            onManualPortraitHoldActiveChange = {},
+            onOrientationApplied = { applied += it },
+        )
+        assertEquals(
+            listOf(
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+            ),
+            applied,
+        )
     }
 }

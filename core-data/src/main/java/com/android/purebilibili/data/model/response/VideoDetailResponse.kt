@@ -22,16 +22,20 @@ data class Dimension(
     val height: Int = 0,
     val rotate: Int = 0
 ) {
-    /** 是否为竖屏视频（考虑 rotate=90/270 的场景） */
+    /** 是否为竖屏视频（兼容 B 站 rotate=1 标记与 90/270 度旋转） */
     val isVertical: Boolean
-        get() {
-            if (width <= 0 || height <= 0) return false
-            val normalizedRotate = ((rotate % 360) + 360) % 360
-            val shouldSwap = normalizedRotate == 90 || normalizedRotate == 270
-            val effectiveWidth = if (shouldSwap) height else width
-            val effectiveHeight = if (shouldSwap) width else height
-            return effectiveHeight > effectiveWidth
-        }
+        get() = isVerticalAtRatio(1.0f)
+
+    /** 按指定高宽比阈值判定是否为真竖屏视频（高度 / 宽度 > minVerticalRatio）。 */
+    fun isVerticalAtRatio(minVerticalRatio: Float = 1.0f): Boolean {
+        if (width <= 0 || height <= 0) return false
+        val normalizedRotate = ((rotate % 360) + 360) % 360
+        val shouldSwap = rotate == 1 || normalizedRotate == 90 || normalizedRotate == 270
+        val effectiveWidth = if (shouldSwap) height else width
+        val effectiveHeight = if (shouldSwap) width else height
+        val threshold = minVerticalRatio.coerceIn(0.8f, 1.5f)
+        return effectiveHeight.toFloat() / effectiveWidth.toFloat() > threshold
+    }
 }
 
 @Serializable
@@ -43,6 +47,7 @@ data class ViewInfo(
     val desc: String = "",
     val pic: String = "",
     val pubdate: Long = 0,  //  发布时间戳 (秒)
+    val tid: Int = 0,       //  分区 ID
     val tname: String = "", //  分区名称
     val owner: Owner = Owner(),
     val stat: Stat = Stat(),
@@ -74,6 +79,10 @@ data class ViewInfo(
 ) {
     val isCooperation: Boolean
         get() = rights.isCooperation == 1 || staff.isNotEmpty()
+
+    /** 是否为互动视频；B 站 view 接口下发在 rights.is_stein_gate，同时兼容顶层字段。 */
+    val isInteractiveVideo: Boolean
+        get() = rights.isSteinGate == 1 || isSteinGate == 1
 
     /** 转载稿件服务端强制 1 币上限；与 PiliPlus `copyright != 2` 判定一致。 */
     val isRepost: Boolean
@@ -129,7 +138,9 @@ data class VideoDetailRights(
     @SerialName("is_cooperation")
     val isCooperation: Int = 0,
     @SerialName("no_reprint")
-    val noReprint: Int = 0
+    val noReprint: Int = 0,
+    @SerialName("is_stein_gate")
+    val isSteinGate: Int = 0
 )
 
 @Serializable

@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.video.ui.overlay
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.core.ui.motion.AppMotionEasing
 import com.android.purebilibili.core.ui.AppContentColors
 
@@ -24,9 +25,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,6 +48,7 @@ import com.android.purebilibili.core.ui.components.AppSurface
 import com.android.purebilibili.core.ui.components.AppText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -54,6 +56,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,7 +82,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
-import coil3.compose.AsyncImage
 
 import com.android.purebilibili.feature.video.danmaku.CommandDanmakuItem
 import com.android.purebilibili.feature.video.danmaku.CommandDanmakuType
@@ -99,6 +101,8 @@ import com.android.purebilibili.data.model.response.DynamicVoteInfo
 import com.android.purebilibili.data.repository.DynamicVoteRepository
 import com.android.purebilibili.feature.video.ui.feedback.canSubmitVideoFollowAction
 import com.android.purebilibili.feature.video.ui.feedback.resolveVideoActionTint
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 @Composable
 internal fun CommandDanmakuOverlay(
@@ -123,25 +127,31 @@ internal fun CommandDanmakuOverlay(
     isFavorited: Boolean,
     isFollowSubmitting: Boolean,
     isTripleSubmitting: Boolean,
+    renderingPaused: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    if (!visible) return
+    if (!visible || renderingPaused || items.isEmpty()) return
     val placementHeightPx = (viewport.heightPx - bottomInsetPx.coerceAtLeast(0)).coerceAtLeast(0)
     if (placementHeightPx == 0) return
-    val currentPosition by produceState(
-        initialValue = player.currentPosition, key1 = player,
-    ) {
-        while (true) {
-            value = player.currentPosition
-            kotlinx.coroutines.delay(80)
+    val position = key(player, state) {
+        produceState(initialValue = player.currentPosition) {
+            observeVideoPlayerProgress(
+                player = player,
+                videoDuration = 0L,
+                pollingIntervalMs = 80L,
+            ) { value = it.current }
+        }
+    }
+    // 卡片列表只在进入、离开时间窗或关闭卡片时变化。
+    val activeItems = remember(items, state, position) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            val positionMs = position.value
+            items.filter { it.isActiveAt(positionMs) && !state.isDismissed(it.id) }
         }
     }
     Box(modifier = modifier.fillMaxSize()) {
-        val active = items.filter {
-            !state.isDismissed(it.id) && it.isActiveAt(currentPosition)
-        }
-        active.forEach { item ->
-            key(item.id) {
+        activeItems.value.forEach { item ->
+            key(state, item.id) {
                 CommandDanmakuCard(
                     item = item,
                     viewport = viewport,
@@ -355,7 +365,7 @@ private fun InfoCommandCard(item: CommandDanmakuItem) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (item.iconUrl.isNotBlank()) {
-            AsyncImage(
+            PageAwareAsyncImage(
                 model = item.iconUrl,
                 contentDescription = null,
                 modifier = Modifier
@@ -367,7 +377,7 @@ private fun InfoCommandCard(item: CommandDanmakuItem) {
         }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             AppText(
-                text = if (item.type == CommandDanmakuType.LINK) "关联视频" else "UP 主提示",
+                text = stringResource(if (item.type == CommandDanmakuType.LINK) R.string.w9v_cmd_linked_video else R.string.w9v_cmd_up_tip),
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White.copy(alpha = 0.74f)
             )
@@ -427,6 +437,7 @@ private fun AttentionCommandCard(
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = ATTENTION_HORIZONTAL_PADDING_DP.dp),
+                    horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (showTriple) {
@@ -446,7 +457,7 @@ private fun AttentionCommandCard(
                             contentAlignment = Alignment.Center,
                         ) {
                             if (item.iconUrl.isNotBlank()) {
-                                AsyncImage(
+                                PageAwareAsyncImage(
                                     model = item.iconUrl,
                                     contentDescription = null,
                                     modifier = Modifier.size(24.dp).clip(CircleShape),
@@ -494,7 +505,7 @@ private fun CommandDanmakuCloseButton(
     ) {
         AppIcon(
             imageVector = Icons.Rounded.Close,
-            contentDescription = "关闭提示",
+            contentDescription = stringResource(R.string.w9v_cmd_dismiss_cd),
             modifier = Modifier.size(16.dp)
         )
     }
@@ -518,11 +529,11 @@ private fun AttentionCommandActions(
             iconSize = 24.dp,
             enabled = likeStatusKnown && !isSubmitting,
             selected = likeStatusKnown && isLiked,
-            description = "点赞",
+            description = stringResource(R.string.w9v_like),
             stateDescription = when {
-                !likeStatusKnown -> "点赞状态尚未确认"
-                isLiked -> "已点赞"
-                else -> "未点赞"
+                !likeStatusKnown -> stringResource(R.string.w9v_like_status_pending)
+                isLiked -> stringResource(R.string.w9v_liked)
+                else -> stringResource(R.string.w9v_unliked)
             },
             tint = resolveVideoActionTint(
                 likeStatusKnown && isLiked, activeColor,
@@ -535,8 +546,8 @@ private fun AttentionCommandActions(
             iconSize = 24.dp,
             enabled = !isSubmitting,
             selected = isCoined,
-            description = "投币",
-            stateDescription = if (isCoined) "已投币" else "未投币",
+            description = stringResource(R.string.w9v_coin),
+            stateDescription = stringResource(if (isCoined) R.string.w9v_coined else R.string.w9v_not_coined),
             tint = Color.Unspecified,
             backgroundColor = if (isCoined) activeColor.copy(alpha = 0.22f) else Color.Unspecified,
             onClick = onCoinClick,
@@ -546,8 +557,8 @@ private fun AttentionCommandActions(
             iconSize = 30.dp,
             enabled = !isSubmitting,
             selected = isFavorited,
-            description = "收藏",
-            stateDescription = if (isFavorited) "已收藏" else "未收藏",
+            description = stringResource(R.string.w9v_favorite),
+            stateDescription = stringResource(if (isFavorited) R.string.w9v_favorited else R.string.w9v_not_favorited),
             tint = resolveVideoActionTint(isFavorited, activeColor, Color.White),
             onClick = onFavoriteClick,
         )
@@ -576,15 +587,17 @@ private fun AttentionCommandFollowButton(
         else -> scheme.onSurface
     }
     val label = when {
-        isSubmitting -> "处理中"
+        isSubmitting -> stringResource(R.string.w9v_processing)
         !followStatusKnown -> "—"
-        isFollowing -> "已关注"
-        else -> "关注"
+        isFollowing -> stringResource(R.string.w9v_followed)
+        else -> stringResource(R.string.w9v_follow)
     }
     val baseTextStyle = MaterialTheme.typography.labelMedium
     val textStyle = remember(baseTextStyle) {
         baseTextStyle.copy(fontSize = 12.sp, lineHeight = 16.sp)
     }
+    val followActionCd = stringResource(R.string.w9v_follow)
+    val followPendingState = stringResource(R.string.w9v_follow_status_pending)
     Row(
         modifier = Modifier
             .widthIn(min = ATTENTION_FOLLOW_TARGET_DP.dp)
@@ -593,12 +606,12 @@ private fun AttentionCommandFollowButton(
             .background(containerColor)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics {
-                contentDescription = "关注"
+                contentDescription = followActionCd
                 selected = followed
-                stateDescription = if (!followStatusKnown && !isSubmitting) "关注状态尚未确认" else label
+                stateDescription = if (!followStatusKnown && !isSubmitting) followPendingState else label
             }
             .padding(horizontal = 10.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (actionable) {
@@ -734,6 +747,7 @@ private fun VoteCommandCard(
     var loadAttempt by remember(item.id) { mutableIntStateOf(0) }
     val selection = state.selection(item.id)
     val needsResults = selection != null || item.voteSelectedIndex != null
+    val voteLoadFailedMsg = stringResource(R.string.w9v_cmd_vote_load_failed)
     LaunchedEffect(item.id, item.voteOptions, loadAttempt, needsResults) {
         if (voteId == null) return@LaunchedEffect
         // 选项缺失时取选项；已投票时再取一次实时票数，用于官方客户端式的百分比结果。
@@ -743,7 +757,7 @@ private fun VoteCommandCard(
         try {
             DynamicVoteRepository.getVoteInfo(voteId).fold(
                 onSuccess = { loadedInfo = it },
-                onFailure = { loadError = it.message ?: "投票选项加载失败" },
+                onFailure = { loadError = it.message ?: voteLoadFailedMsg },
             )
         } finally {
             isLoading = false
@@ -827,18 +841,18 @@ private fun VoteCommandCard(
                                 },
                             )
                         }
-                        isLoading -> AppText("加载投票选项中…", style = textStyle, color = Color.White)
+                        isLoading -> AppText(stringResource(R.string.w9v_cmd_vote_loading), style = textStyle, color = Color.White)
                         voteId != null -> VoteCommandOption(
-                            label = if (loadError != null) "选项加载失败，点此重试" else "投票选项暂不可用，点此重试",
+                            label = stringResource(if (loadError != null) R.string.w9v_cmd_vote_retry_err else R.string.w9v_cmd_vote_retry_unavail),
                             textStyle = textStyle,
                             onClick = { loadAttempt++ },
                         )
-                        else -> AppText("缺少投票 ID，无法加载选项", style = textStyle, color = Color.White.copy(alpha = 0.74f))
+                        else -> AppText(stringResource(R.string.w9v_cmd_vote_missing_id), style = textStyle, color = Color.White.copy(alpha = 0.74f))
                     }
                 }
                 if (isSubmitting) {
                     AppText(
-                        text = "投票提交中…",
+                        text = stringResource(R.string.w9v_cmd_vote_submitting),
                         style = textStyle,
                         color = Color.White.copy(alpha = 0.8f),
                     )
@@ -867,7 +881,7 @@ private fun OutsideCommandDanmakuCloseButton(
     ) {
         AppIcon(
             imageVector = Icons.Rounded.Close,
-            contentDescription = "关闭提示",
+            contentDescription = stringResource(R.string.w9v_cmd_dismiss_cd),
             tint = Color.White.copy(alpha = 0.8f),
             modifier = Modifier.size(12.dp),
         )
@@ -949,9 +963,9 @@ private fun GradeCommandCard(
     val averageStyle = remember(baseTextStyle) {
         baseTextStyle.copy(fontSize = 20.sp, lineHeight = 24.sp)
     }
-    val participantText = remember(summary?.participantCount) {
-        summary?.participantCount?.let { "${it}人参与" } ?: "参与人数暂无"
-    }
+    val participantText = summary?.participantCount?.let {
+        stringResource(R.string.w9v_cmd_participants_fmt, it)
+    } ?: stringResource(R.string.w9v_cmd_participants_none)
     val averageText = remember(summary?.averageScore) {
         summary?.averageScore?.let { String.format(Locale.ROOT, "%.1f", it) }
     }
@@ -1021,7 +1035,7 @@ private fun GradeCommandCard(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 AppText(
-                                    text = "平均",
+                                    text = stringResource(R.string.w9v_cmd_rating_avg),
                                     style = statisticsStyle,
                                     color = Color.White.copy(alpha = 0.74f),
                                 )
@@ -1035,7 +1049,7 @@ private fun GradeCommandCard(
                             }
                         } else {
                             AppText(
-                                text = "平均暂无",
+                                text = stringResource(R.string.w9v_cmd_rating_none),
                                 style = statisticsStyle,
                                 color = Color.White.copy(alpha = 0.74f),
                                 maxLines = 1,
@@ -1060,9 +1074,10 @@ private fun GradeStarRating(
     isSubmitting: Boolean,
     onSelect: (VoteOption) -> Unit,
 ) {
+    val ratingSubmittingDesc = stringResource(R.string.w9v_cmd_rating_submitting)
     Row(
         modifier = modifier.semantics {
-            if (isSubmitting) contentDescription = "评分提交中"
+            if (isSubmitting) contentDescription = ratingSubmittingDesc
         },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = if (selectedScore == null) Arrangement.SpaceBetween else Arrangement.Start,
@@ -1084,9 +1099,9 @@ private fun GradeStarRating(
                 AppIcon(
                     imageVector = if (isFilled) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                     contentDescription = if (option == null) {
-                        "${index + 1}星不可用"
+                        stringResource(R.string.w9v_cmd_star_unavail_fmt, index + 1)
                     } else {
-                        "${index + 1}星"
+                        stringResource(R.string.w9v_cmd_star_fmt, index + 1)
                     },
                     tint = when {
                         isFilled -> Color(0xFFFFB112)

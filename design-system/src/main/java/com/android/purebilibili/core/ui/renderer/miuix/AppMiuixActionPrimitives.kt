@@ -1,6 +1,7 @@
 package com.android.purebilibili.core.ui.renderer.miuix
 
 import com.android.purebilibili.core.ui.AppContentColors
+import com.android.purebilibili.core.ui.AppSurfaceTokens
 
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -30,12 +31,13 @@ import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.android.purebilibili.core.ui.AppChromeSizeTokens
 import com.android.purebilibili.core.ui.AppSpacingTokens
-import com.android.purebilibili.core.ui.isMiuixNonGlassEnabled
+import com.android.purebilibili.core.ui.ProvideAppTextStyle
 import com.android.purebilibili.core.ui.components.AppMiuixActionTone
 import com.android.purebilibili.core.ui.components.appDesktopInteractionVisuals
 import com.android.purebilibili.core.ui.components.resolveMiuixChipActionTone
@@ -51,8 +53,9 @@ import top.yukonga.miuix.kmp.basic.Icon as MiuixIcon
 import top.yukonga.miuix.kmp.basic.SnackbarDefaults as MiuixSnackbarDefaults
 import top.yukonga.miuix.kmp.basic.Text as MiuixText
 import top.yukonga.miuix.kmp.basic.TextButton as MiuixTextButton
+import com.android.purebilibili.core.ui.toCachedImageVector
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.Close
+import top.yukonga.miuix.kmp.icon.symbol.Close1
 import top.yukonga.miuix.kmp.squircle.squircleBackground
 import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.theme.LocalContentColor as MiuixLocalContentColor
@@ -105,7 +108,9 @@ internal fun AppMiuixButton(
                         enabled = enabled,
                     ),
             ) {
-                content()
+                ProvideAppTextStyle(MiuixTheme.textStyles.button) {
+                    content()
+                }
             }
         },
     )
@@ -127,10 +132,7 @@ internal fun AppMiuixChip(
         AppMiuixActionTone.PRIMARY -> MiuixButtonDefaults.buttonColorsPrimary()
         AppMiuixActionTone.SECONDARY -> MiuixButtonDefaults.buttonColors()
     }
-    val scheme = androidx.compose.material3.MaterialTheme.colorScheme
-    val selectedContainer = colors.color
-    val selectedContent = colors.contentColor
-    val navigation = if (navigationColors && selected && isMiuixNonGlassEnabled()) {
+    val navigation = if (navigationColors && selected) {
         com.android.purebilibili.core.ui.AppInteractionColors.nativeNavigation()
     } else null
     val readableColors = if (navigation != null) MiuixButtonColors(
@@ -138,38 +140,34 @@ internal fun AppMiuixChip(
         contentColor = navigation.selectedContent,
         disabledColor = colors.disabledColor,
         disabledContentColor = colors.disabledContentColor,
-    ) else if (isMiuixNonGlassEnabled()) colors else MiuixButtonColors(
-        color = selectedContainer,
-        contentColor = com.android.purebilibili.core.ui.resolveButtonContentColor(selectedContainer, selectedContent, scheme),
-        disabledColor = colors.disabledColor,
-        disabledContentColor = colors.disabledContentColor,
-    )
+    ) else colors
     val metrics = resolveMiuixNonGlassChipMetrics()
     MiuixButton(
         onClick = onClick,
         modifier = modifier,
         enabled = enabled,
         colors = readableColors,
-        insideMargin = if (isMiuixNonGlassEnabled()) MiuixButtonDefaults.InsideMargin else PaddingValues(
-            horizontal = metrics.horizontalPaddingDp.dp,
-            vertical = AppSpacingTokens.None,
-        ),
-        minHeight = if (isMiuixNonGlassEnabled()) MiuixButtonDefaults.MinHeight else metrics.minHeightDp.dp,
-        minWidth = if (isMiuixNonGlassEnabled()) MiuixButtonDefaults.MinWidth else metrics.minWidthDp.dp,
-        cornerRadius = if (isMiuixNonGlassEnabled()) MiuixButtonDefaults.CornerRadius else metrics.cornerRadiusDp.dp,
+        insideMargin = MiuixButtonDefaults.InsideMargin,
+        minHeight = MiuixButtonDefaults.MinHeight,
+        minWidth = MiuixButtonDefaults.MinWidth,
+        cornerRadius = MiuixButtonDefaults.CornerRadius,
         interactionSource = interactionSource,
     ) {
         CompositionLocalProvider(
             androidx.compose.material3.LocalContentColor provides MiuixLocalContentColor.current,
         ) {
-            if (leadingIcon != null) {
-                leadingIcon()
-                Spacer(modifier = Modifier.width(metrics.iconGapDp.dp))
-            }
-            label()
-            if (trailingIcon != null) {
-                Spacer(modifier = Modifier.width(metrics.iconGapDp.dp))
-                trailingIcon()
+            ProvideAppTextStyle(
+                MiuixTheme.textStyles.body2.copy(fontWeight = FontWeight.Medium),
+            ) {
+                if (leadingIcon != null) {
+                    leadingIcon()
+                    Spacer(modifier = Modifier.width(metrics.iconGapDp.dp))
+                }
+                label()
+                if (trailingIcon != null) {
+                    Spacer(modifier = Modifier.width(metrics.iconGapDp.dp))
+                    trailingIcon()
+                }
             }
         }
     }
@@ -210,11 +208,13 @@ internal fun AppMiuixSnackbar(
     action: (@Composable () -> Unit)?,
     content: @Composable () -> Unit,
 ) {
-    val colors = MiuixSnackbarDefaults.snackbarColors()
-    AppMiuixSnackbarContainer(modifier = modifier, containerColor = colors.containerColor) {
+    // 跟随当前深浅色主题，避免暗黑模式下 Miuix 默认反色容器刺眼发白。
+    val containerColor = AppSurfaceTokens.surfaceContainerHigh()
+    val contentColor = AppContentColors.primaryText()
+    AppMiuixSnackbarContainer(modifier = modifier, containerColor = containerColor) {
         CompositionLocalProvider(
-            MiuixLocalContentColor provides colors.contentColor,
-            androidx.compose.material3.LocalContentColor provides colors.contentColor,
+            MiuixLocalContentColor provides contentColor,
+            androidx.compose.material3.LocalContentColor provides contentColor,
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -246,8 +246,13 @@ internal fun AppMiuixMessageSnackbar(
     onDismiss: (() -> Unit)?,
     modifier: Modifier,
 ) {
-    val colors = MiuixSnackbarDefaults.snackbarColors()
-    AppMiuixSnackbarContainer(modifier = modifier, containerColor = colors.containerColor) {
+    // 跟随当前深浅色主题，避免暗黑模式下 Miuix 默认反色容器刺眼发白。
+    val containerColor = AppSurfaceTokens.surfaceContainerHigh()
+    val contentColor = AppContentColors.primaryText()
+    val actionContainerColor = AppContentColors.accent()
+    val actionContentColor = AppContentColors.onAccent()
+    val dismissActionContentColor = AppContentColors.secondaryText()
+    AppMiuixSnackbarContainer(modifier = modifier, containerColor = containerColor) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -256,7 +261,7 @@ internal fun AppMiuixMessageSnackbar(
         ) {
             MiuixText(
                 text = message,
-                color = colors.contentColor,
+                color = contentColor,
                 style = MiuixTheme.textStyles.body2,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -271,8 +276,8 @@ internal fun AppMiuixMessageSnackbar(
                     minWidth = 26.dp,
                     minHeight = 26.dp,
                     colors = MiuixButtonDefaults.textButtonColorsPrimary(
-                        color = colors.actionContainerColor,
-                        textColor = colors.actionContentColor,
+                        color = actionContainerColor,
+                        textColor = actionContentColor,
                     ),
                     insideMargin = MiuixSnackbarDefaults.ActionInsideMargin,
                     textStyle = MiuixTheme.textStyles.button,
@@ -280,9 +285,9 @@ internal fun AppMiuixMessageSnackbar(
             }
             if (withDismissAction && onDismiss != null) {
                 MiuixIcon(
-                    imageVector = MiuixIcons.Basic.Close,
-                    contentDescription = "关闭",
-                    tint = colors.dismissActionContentColor,
+                    imageVector = MiuixIcons.Symbol.Close1.toCachedImageVector(),
+                    contentDescription = androidx.compose.ui.res.stringResource(com.android.purebilibili.designsystem.R.string.ds_action_close),
+                    tint = dismissActionContentColor,
                     modifier = Modifier
                         .padding(start = AppSpacingTokens.Small)
                         .size(20.dp)

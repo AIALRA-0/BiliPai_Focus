@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.ui.Alignment
 import com.android.purebilibili.core.ui.AppAlertDialog
-import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.components.AppFilterChip
 import androidx.compose.material3.MaterialTheme
 import com.android.purebilibili.core.ui.components.AppText
@@ -29,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.Modifier
@@ -51,9 +52,16 @@ import com.android.purebilibili.plugin.sdk.RecommendationResult
 import com.android.purebilibili.plugin.sdk.RecommendationStrategy
 import com.android.purebilibili.plugin.sdk.RecommendedVideo
 import com.android.purebilibili.data.model.response.VideoItem
+import com.android.purebilibili.core.store.AccountSessionIdentity
+import com.android.purebilibili.core.store.TokenManager
+import com.android.purebilibili.data.repository.watchHistoryAccountScope
 import com.android.purebilibili.core.store.TodayWatchFeedbackSnapshot
 import com.android.purebilibili.core.store.TodayWatchFeedbackStore
 import com.android.purebilibili.core.store.TodayWatchProfileStore
+import com.android.purebilibili.core.store.resolveDislikedCreatorName
+import com.android.purebilibili.core.store.withoutDislikedCreator
+import com.android.purebilibili.core.store.withoutDislikedKeyword
+import com.android.purebilibili.core.store.withoutDislikedVideo
 import com.android.purebilibili.core.ui.AppChromeSizeTokens
 import com.android.purebilibili.core.ui.components.AppSwitchPreference
 import com.android.purebilibili.core.util.Logger
@@ -66,6 +74,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.ViewList
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -80,6 +90,10 @@ import kotlinx.serialization.json.Json
 import top.yukonga.miuix.kmp.blur.Backdrop as MiuixBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
+import com.android.purebilibili.core.ui.AppDialogAction
 
 private const val TAG = "TodayWatchPlugin"
 
@@ -116,10 +130,10 @@ data class TodayWatchPluginConfig(
 class TodayWatchPlugin : BuiltinPlugin, RecommendationPluginApi<VideoItem>, TodayWatchControls {
 
     override val id: String = BuiltinPluginIds.TODAY_WATCH
-    override val name: String = "今日推荐单"
-    override val description: String = "本地分析观看历史，生成可定制推荐队列"
+    override val name: String get() = localizedString(R.string.w15_tw_name, "今日推荐单")
+    override val description: String get() = localizedString(R.string.w15_tw_desc, "本地分析观看历史，生成可定制推荐队列")
     override val version: String = "1.1.0"
-    override val author: String = "BiliPai项目组"
+    override val author: String get() = localizedString(R.string.w15_author_bilipai, "BiliPai项目组")
     override val icon: ImageVector = Icons.Outlined.ViewList
     override val capabilityManifest: PluginCapabilityManifest = PluginCapabilityManifest(
         pluginId = id,
@@ -141,10 +155,12 @@ class TodayWatchPlugin : BuiltinPlugin, RecommendationPluginApi<VideoItem>, Toda
 
     override suspend fun onEnable() {
         loadConfigSuspend()
+        TodayWatchProfileStore.setCollectionEnabled(true)
         Logger.d(TAG, "今日推荐单插件已启用")
     }
 
     override suspend fun onDisable() {
+        TodayWatchProfileStore.setCollectionEnabled(false)
         Logger.d(TAG, "今日推荐单插件已禁用")
     }
 
@@ -162,6 +178,10 @@ class TodayWatchPlugin : BuiltinPlugin, RecommendationPluginApi<VideoItem>, Toda
 
     override fun setCollapsed(collapsed: Boolean) {
         updateConfig { it.copy(collapsed = collapsed) }
+    }
+
+    override fun setRecommendationStrategy(strategy: RecommendationStrategy) {
+        updateConfig { it.copy(recommendationStrategy = strategy) }
     }
 
     override fun buildRecommendations(request: RecommendationRequest<VideoItem>): RecommendationResult<VideoItem> {
@@ -194,7 +214,7 @@ class TodayWatchPlugin : BuiltinPlugin, RecommendationPluginApi<VideoItem>, Toda
                     actions = listOf(
                         RecommendationAction(
                             id = "open",
-                            label = "播放",
+                            label = localizedString(R.string.w15_play, "播放"),
                             targetBvid = video.bvid
                         )
                     )
@@ -203,12 +223,12 @@ class TodayWatchPlugin : BuiltinPlugin, RecommendationPluginApi<VideoItem>, Toda
             groups = listOf(
                 RecommendationGroup(
                     id = "preferred_creators",
-                    title = "偏好 UP",
+                    title = localizedString(R.string.w15_tw_pref_up, "偏好 UP"),
                     items = plan.upRanks.map { rank ->
                         RecommendationGroupItem(
                             id = rank.mid.toString(),
                             title = rank.name,
-                            subtitle = "${rank.watchCount} 次观看",
+                            subtitle = localizedString(R.string.w15_tw_watches_fmt, "${rank.watchCount} 次观看", rank.watchCount),
                             score = rank.score,
                             watchCount = rank.watchCount
                         )
@@ -221,18 +241,50 @@ class TodayWatchPlugin : BuiltinPlugin, RecommendationPluginApi<VideoItem>, Toda
         )
     }
 
-    fun clearPersonalizationData() {
+    private suspend fun clearPersonalizationData(account: AccountSessionIdentity, historyMid: Long): Boolean {
+        val context = PluginManager.getContext()
+        return try {
+            val cleared = withContext(Dispatchers.IO) {
+                if (!TodayWatchProfileStore.clear(context, account, historyMid)) return@withContext false
+                if (account != TokenManager.accountIdentity.value) return@withContext false
+                TodayWatchFeedbackStore.clear(context)
+            }
+            if (cleared) updateConfig { it.copy(refreshTriggerToken = System.currentTimeMillis()) }
+            cleared
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.e(TAG, "清空画像失败", e)
+            false
+        }
+    }
+
+    fun undoDislikedCreator(creatorMid: Long) {
+        if (creatorMid <= 0L) return
+        mutateFeedback { it.withoutDislikedCreator(creatorMid) }
+    }
+
+    fun undoDislikedVideo(bvid: String) {
+        if (bvid.isBlank()) return
+        mutateFeedback { it.withoutDislikedVideo(bvid) }
+    }
+
+    fun undoDislikedKeyword(keyword: String) {
+        if (keyword.isBlank()) return
+        mutateFeedback { it.withoutDislikedKeyword(keyword) }
+    }
+
+    private fun mutateFeedback(transform: (TodayWatchFeedbackSnapshot) -> TodayWatchFeedbackSnapshot) {
         ioScope.launch {
             try {
                 val context = PluginManager.getContext()
-                TodayWatchProfileStore.clear(context)
-                TodayWatchFeedbackStore.clear(context)
+                val updated = transform(TodayWatchFeedbackStore.getSnapshot(context))
+                TodayWatchFeedbackStore.saveSnapshot(context, updated)
                 updateConfig { current ->
                     current.copy(refreshTriggerToken = System.currentTimeMillis())
                 }
-                Logger.d(TAG, "已清空今日推荐画像与反馈缓存")
             } catch (e: Exception) {
-                Logger.e(TAG, "清空画像失败", e)
+                Logger.e(TAG, "更新负反馈失败", e)
             }
         }
     }
@@ -247,6 +299,8 @@ class TodayWatchPlugin : BuiltinPlugin, RecommendationPluginApi<VideoItem>, Toda
                 normalizeConfig(Json.decodeFromString(json))
             }
             _configState.value = config
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Logger.e(TAG, "加载配置失败", e)
             config = TodayWatchPluginConfig()
@@ -284,37 +338,36 @@ class TodayWatchPlugin : BuiltinPlugin, RecommendationPluginApi<VideoItem>, Toda
         val context = LocalContext.current
         val configSnapshot by configState.collectAsStateWithLifecycle()
         var uiConfig by remember { mutableStateOf(configSnapshot) }
-        var feedbackSnapshot by remember {
-            mutableStateOf(TodayWatchFeedbackStore.getSnapshot(context))
-        }
-        var showResetDialog by remember { mutableStateOf(false) }
-        var resetMessage by remember { mutableStateOf<String?>(null) }
-        var creatorSignals by remember {
-            mutableStateOf(TodayWatchProfileStore.getCreatorSignals(context, limit = 5))
-        }
-        val insightState = remember(uiConfig.currentMode, feedbackSnapshot, creatorSignals) {
-            buildTodayWatchTasteInsightState(
-                mode = uiConfig.currentMode,
-                feedbackSnapshot = feedbackSnapshot,
-                creatorSignals = creatorSignals
-            )
+        val plugins by PluginManager.pluginsFlow.collectAsStateWithLifecycle()
+        val enabled = plugins.any { it.plugin.id == id && it.enabled }
+        val account by TokenManager.accountIdentity.collectAsStateWithLifecycle()
+        val scope = rememberCoroutineScope()
+        var feedbackSnapshot by remember(enabled, account) { mutableStateOf(TodayWatchFeedbackSnapshot()) }
+        var resetHistoryMid by remember(account) { mutableStateOf<Long?>(null) }
+        var clearing by remember(account) { mutableStateOf(false) }
+        var resetMessage by remember(account) { mutableStateOf<String?>(null) }
+        var creatorSignals by remember(enabled, account) {
+            mutableStateOf<List<com.android.purebilibili.core.store.CreatorSignalSnapshot>>(emptyList())
         }
 
-        LaunchedEffect(Unit) {
-            loadConfigSuspend()
-            feedbackSnapshot = TodayWatchFeedbackStore.getSnapshot(context)
-            creatorSignals = TodayWatchProfileStore.getCreatorSignals(context, limit = 5)
-        }
-        LaunchedEffect(configSnapshot) {
-            uiConfig = configSnapshot
-            creatorSignals = TodayWatchProfileStore.getCreatorSignals(context, limit = 5)
+        LaunchedEffect(Unit) { loadConfigSuspend() }
+        LaunchedEffect(configSnapshot) { uiConfig = configSnapshot }
+        LaunchedEffect(enabled, account, configSnapshot.refreshTriggerToken, clearing) {
+            if (!enabled || clearing) return@LaunchedEffect
+            val (loadedFeedback, loadedSignals) = withContext(Dispatchers.IO) {
+                TodayWatchFeedbackStore.getSnapshot(context) to
+                    TodayWatchProfileStore.getCreatorSignals(context, limit = 5)
+            }
+            feedbackSnapshot = loadedFeedback
+            creatorSignals = loadedSignals
         }
 
         fun commit(next: TodayWatchPluginConfig) {
             updateConfig { next }
         }
 
-        val settingsBackdrop = rememberLayerBackdrop()
+        val settingsBackdropSource = com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource()
+        val settingsBackdrop = settingsBackdropSource.backdrop
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -323,15 +376,15 @@ class TodayWatchPlugin : BuiltinPlugin, RecommendationPluginApi<VideoItem>, Toda
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .layerBackdrop(settingsBackdrop)
-                    .background(AppSurfaceTokens.background()),
+                    .then(settingsBackdropSource.modifier)
+                    .background(MaterialTheme.colorScheme.background),
             )
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
             AppText(
-                text = "默认模式",
+                text = stringResource(R.string.w15_tw_default_mode),
                 style = MaterialTheme.typography.titleSmall,
                 color = AppContentColors.accent()
             )
@@ -342,12 +395,12 @@ class TodayWatchPlugin : BuiltinPlugin, RecommendationPluginApi<VideoItem>, Toda
                 miuixBackdrop = settingsBackdrop,
             )
 
-            AppText("推荐策略", style = MaterialTheme.typography.labelLarge)
+            AppText(stringResource(R.string.w15_tw_strategy), style = com.android.purebilibili.core.ui.appSectionLabelTextStyle())
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(
-                    RecommendationStrategy.BALANCED to "均衡推荐",
-                    RecommendationStrategy.AFFINITY to "兴趣优先",
-                    RecommendationStrategy.EXPLORE to "探索优先"
+                    RecommendationStrategy.BALANCED to stringResource(R.string.w15_tw_strat_bal),
+                    RecommendationStrategy.AFFINITY to stringResource(R.string.w15_tw_strat_aff),
+                    RecommendationStrategy.EXPLORE to stringResource(R.string.w15_tw_strat_exp)
                 ).forEach { (strategy, label) ->
                     AppFilterChip(
                         selected = uiConfig.recommendationStrategy == strategy,
@@ -357,20 +410,22 @@ class TodayWatchPlugin : BuiltinPlugin, RecommendationPluginApi<VideoItem>, Toda
                 }
             }
             AppText(
-                text = when (uiConfig.recommendationStrategy) {
-                    RecommendationStrategy.BALANCED -> "兼顾兴趣、新鲜度与内容多样性"
-                    RecommendationStrategy.AFFINITY -> "优先匹配常看 UP 与主题"
-                    RecommendationStrategy.EXPLORE -> "增加新 UP、新主题与近期内容"
-                },
+                text = stringResource(
+                    when (uiConfig.recommendationStrategy) {
+                        RecommendationStrategy.BALANCED -> R.string.w15_tw_strat_bal_sub
+                        RecommendationStrategy.AFFINITY -> R.string.w15_tw_strat_aff_sub
+                        RecommendationStrategy.EXPLORE -> R.string.w15_tw_strat_exp_sub
+                    }
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = AppContentColors.secondaryText()
             )
 
-            AppText("候选范围", style = MaterialTheme.typography.labelLarge)
+            AppText(stringResource(R.string.w15_tw_pool_scope), style = com.android.purebilibili.core.ui.appSectionLabelTextStyle())
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(
-                    TodayWatchCandidatePoolMode.LOCAL to "本地候选",
-                    TodayWatchCandidatePoolMode.EXPANDED to "扩大候选池"
+                    TodayWatchCandidatePoolMode.LOCAL to stringResource(R.string.w15_tw_pool_local),
+                    TodayWatchCandidatePoolMode.EXPANDED to stringResource(R.string.w15_tw_pool_exp)
                 ).forEach { (poolMode, label) ->
                     AppFilterChip(
                         selected = uiConfig.candidatePoolMode == poolMode,
@@ -381,9 +436,9 @@ class TodayWatchPlugin : BuiltinPlugin, RecommendationPluginApi<VideoItem>, Toda
             }
             AppText(
                 text = if (uiConfig.candidatePoolMode == TodayWatchCandidatePoolMode.EXPANDED) {
-                    "先显示本地结果，再在后台获取一批候选"
+                    stringResource(R.string.w15_tw_pool_exp_sub)
                 } else {
-                    "仅重排首页已有内容，不产生额外请求"
+                    stringResource(R.string.w15_tw_pool_local_sub)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = AppContentColors.secondaryText()
@@ -392,22 +447,22 @@ class TodayWatchPlugin : BuiltinPlugin, RecommendationPluginApi<VideoItem>, Toda
             AppHorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
             AppText(
-                text = "推荐规模",
+                text = stringResource(R.string.w15_tw_scale),
                 style = MaterialTheme.typography.titleSmall,
                 color = AppContentColors.accent()
             )
-            AppText("UP主榜数量", style = MaterialTheme.typography.labelLarge)
+            AppText(stringResource(R.string.w15_tw_up_rank_count), style = com.android.purebilibili.core.ui.appSectionLabelTextStyle())
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(3, 5, 8, 10).forEach { value ->
                     AppFilterChip(
                         selected = uiConfig.upRankLimit == value,
                         onClick = { commit(uiConfig.copy(upRankLimit = value)) },
-                        label = { AppText("$value 个") }
+                        label = { AppText(stringResource(R.string.w15_ad_count_items_fmt, value)) }
                     )
                 }
             }
 
-            AppText("队列生成长度", style = MaterialTheme.typography.labelLarge)
+            AppText(stringResource(R.string.w15_tw_queue_len), style = com.android.purebilibili.core.ui.appSectionLabelTextStyle())
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(12, 20, 30, 40).forEach { value ->
                     AppFilterChip(
@@ -416,30 +471,30 @@ class TodayWatchPlugin : BuiltinPlugin, RecommendationPluginApi<VideoItem>, Toda
                             val preview = uiConfig.queuePreviewLimit.coerceAtMost(value)
                             commit(uiConfig.copy(queueBuildLimit = value, queuePreviewLimit = preview))
                         },
-                        label = { AppText("$value 条") }
+                        label = { AppText(stringResource(R.string.w15_count_records_fmt, value)) }
                     )
                 }
             }
 
-            AppText("卡片展示条数", style = MaterialTheme.typography.labelLarge)
+            AppText(stringResource(R.string.w15_tw_card_items), style = com.android.purebilibili.core.ui.appSectionLabelTextStyle())
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(4, 6, 8, 10).forEach { value ->
                     val clamped = value.coerceAtMost(uiConfig.queueBuildLimit)
                     AppFilterChip(
                         selected = uiConfig.queuePreviewLimit == clamped,
                         onClick = { commit(uiConfig.copy(queuePreviewLimit = clamped)) },
-                        label = { AppText("$clamped 条") }
+                        label = { AppText(stringResource(R.string.w15_count_records_fmt, clamped)) }
                     )
                 }
             }
 
-            AppText("历史样本量", style = MaterialTheme.typography.labelLarge)
+            AppText(stringResource(R.string.w15_tw_hist_samples), style = com.android.purebilibili.core.ui.appSectionLabelTextStyle())
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(40, 80, 120).forEach { value ->
                     AppFilterChip(
                         selected = uiConfig.historySampleLimit == value,
                         onClick = { commit(uiConfig.copy(historySampleLimit = value)) },
-                        label = { AppText("$value 条") }
+                        label = { AppText(stringResource(R.string.w15_count_records_fmt, value)) }
                     )
                 }
             }
@@ -448,45 +503,45 @@ class TodayWatchPlugin : BuiltinPlugin, RecommendationPluginApi<VideoItem>, Toda
 
             AppSwitchPreference(
                 icon = Icons.Outlined.AutoAwesome,
-                title = "联动护眼信号",
-                subtitle = "夜间优先短时长、低刺激内容",
+                title = stringResource(R.string.w15_tw_link_eyecare),
+                subtitle = stringResource(R.string.w15_tw_link_eyecare_sub),
                 checked = uiConfig.linkEyeCareSignal,
                 onCheckedChange = { enabled -> commit(uiConfig.copy(linkEyeCareSignal = enabled)) }
             )
 
             AppSwitchPreference(
                 icon = Icons.Outlined.Lightbulb,
-                title = "显示模式说明",
-                subtitle = "显示“已结合护眼状态”等提示文案",
+                title = stringResource(R.string.w15_tw_show_mode_note),
+                subtitle = stringResource(R.string.w15_tw_show_mode_note_sub),
                 checked = uiConfig.showReasonHint,
                 onCheckedChange = { enabled -> commit(uiConfig.copy(showReasonHint = enabled)) }
             )
 
             AppSwitchPreference(
                 icon = Icons.Outlined.ViewList,
-                title = "显示 UP 主榜",
-                subtitle = "在卡片中展示你近期偏好的创作者",
+                title = stringResource(R.string.w15_tw_show_up_rank),
+                subtitle = stringResource(R.string.w15_tw_show_up_rank_sub),
                 checked = uiConfig.showUpRank,
                 onCheckedChange = { enabled -> commit(uiConfig.copy(showUpRank = enabled)) }
             )
 
             AppSwitchPreference(
                 icon = Icons.Outlined.AutoAwesome,
-                title = "瀑布展开动画",
-                subtitle = "卡片内容按非线性节奏依次展开",
+                title = stringResource(R.string.w15_tw_waterfall_anim),
+                subtitle = stringResource(R.string.w15_tw_waterfall_anim_sub),
                 checked = uiConfig.enableWaterfallAnimation,
                 onCheckedChange = { enabled -> commit(uiConfig.copy(enableWaterfallAnimation = enabled)) }
             )
 
             if (uiConfig.enableWaterfallAnimation) {
                 Spacer(modifier = Modifier.height(4.dp))
-                AppText("动画曲率", style = MaterialTheme.typography.labelLarge)
+                AppText(stringResource(R.string.w15_tw_anim_curve), style = com.android.purebilibili.core.ui.appSectionLabelTextStyle())
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
-                        1.2f to "柔和",
-                        1.38f to "标准",
-                        1.6f to "明显",
-                        1.9f to "强烈"
+                        1.2f to stringResource(R.string.w15_tw_curve_gentle),
+                        1.38f to stringResource(R.string.w15_tw_curve_std),
+                        1.6f to stringResource(R.string.w15_tw_curve_clear),
+                        1.9f to stringResource(R.string.w15_tw_curve_strong)
                     ).forEach { (value, label) ->
                         AppFilterChip(
                             selected = kotlin.math.abs(uiConfig.waterfallExponent - value) < 0.01f,
@@ -498,23 +553,56 @@ class TodayWatchPlugin : BuiltinPlugin, RecommendationPluginApi<VideoItem>, Toda
             }
 
             AppHorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-            TodayWatchTasteInsightSection(insightState)
+            if (enabled) {
+                val insightState = remember(uiConfig.currentMode, feedbackSnapshot, creatorSignals) {
+                    buildTodayWatchTasteInsightState(uiConfig.currentMode, feedbackSnapshot, creatorSignals)
+                }
+                TodayWatchTasteInsightSection(
+                    state = insightState,
+                    feedbackSnapshot = feedbackSnapshot,
+                    onUndoCreator = { mid ->
+                        feedbackSnapshot = feedbackSnapshot.withoutDislikedCreator(mid)
+                        undoDislikedCreator(mid)
+                    },
+                    onUndoVideo = { bvid ->
+                        feedbackSnapshot = feedbackSnapshot.withoutDislikedVideo(bvid)
+                        undoDislikedVideo(bvid)
+                    },
+                    onUndoKeyword = { keyword ->
+                        feedbackSnapshot = feedbackSnapshot.withoutDislikedKeyword(keyword)
+                        undoDislikedKeyword(keyword)
+                    },
+                )
+            } else {
+                AppText(
+                    text = stringResource(R.string.w15_tw_learning_disabled),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppContentColors.secondaryText(),
+                )
+            }
 
             AppHorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             AppText(
-                text = "推荐画像维护",
+                text = stringResource(R.string.w15_tw_maint),
                 style = MaterialTheme.typography.titleSmall,
                 color = AppContentColors.accent()
             )
             AppText(
-                text = "会清空本地学习到的偏好与不感兴趣反馈，推荐会回到冷启动状态。",
+                text = stringResource(R.string.w15_tw_maint_desc),
                 style = MaterialTheme.typography.bodySmall,
                 color = AppContentColors.secondaryText()
             )
             AppTextButton(
-                onClick = { showResetDialog = true }
+                enabled = !clearing,
+                onClick = {
+                    scope.launch {
+                        resetHistoryMid = withContext(Dispatchers.IO) {
+                            watchHistoryAccountScope().purposeMid ?: account.mid ?: 0L
+                        }
+                    }
+                }
             ) {
-                AppText("清空本地推荐画像与反馈")
+                AppText(stringResource(R.string.w15_tw_clear_profile_btn))
             }
 
             if (!resetMessage.isNullOrBlank()) {
@@ -527,34 +615,47 @@ class TodayWatchPlugin : BuiltinPlugin, RecommendationPluginApi<VideoItem>, Toda
 
             Spacer(modifier = Modifier.height(4.dp))
             AppText(
-                text = "所有设置仅在本地生效，不上传你的历史记录。",
+                text = stringResource(R.string.w15_tw_privacy_note),
                 style = MaterialTheme.typography.bodySmall,
                 color = AppContentColors.secondaryText()
             )
             }
         }
 
-        if (showResetDialog) {
+        val historyMid = resetHistoryMid
+        if (historyMid != null) {
             AppAlertDialog(
-                onDismissRequest = { showResetDialog = false },
-                title = { AppText("清空推荐画像") },
-                text = { AppText("确定清空本地推荐画像与不感兴趣反馈吗？该操作不可恢复。") },
+                onDismissRequest = { resetHistoryMid = null },
+                title = { AppText(stringResource(R.string.w15_tw_clear_dialog_title)) },
+                text = { AppText(stringResource(R.string.w15_tw_clear_dialog_desc)) },
                 confirmButton = {
-                    AppTextButton(
+                    AppDialogAction(
                         onClick = {
-                            clearPersonalizationData()
-                            feedbackSnapshot = TodayWatchFeedbackSnapshot()
-                            creatorSignals = emptyList()
-                            resetMessage = "已清空，本地推荐将重新学习"
-                            showResetDialog = false
+                            resetHistoryMid = null
+                            clearing = true
+                            resetMessage = null
+                            scope.launch {
+                                try {
+                                    val cleared = clearPersonalizationData(account, historyMid)
+                                    if (cleared) {
+                                        feedbackSnapshot = TodayWatchFeedbackSnapshot()
+                                        creatorSignals = emptyList()
+                                    }
+                                    resetMessage = context.getString(
+                                        if (cleared) R.string.w15_tw_cleared_msg else R.string.settings_cache_clear_failed
+                                    )
+                                } finally {
+                                    clearing = false
+                                }
+                            }
                         }
                     ) {
-                        AppText("确定")
+                        AppText(stringResource(R.string.w15_confirm))
                     }
                 },
                 dismissButton = {
-                    AppTextButton(onClick = { showResetDialog = false }) {
-                        AppText("取消")
+                    AppDialogAction(onClick = { resetHistoryMid = null }) {
+                        AppText(stringResource(R.string.w15_cancel))
                     }
                 }
             )
@@ -573,7 +674,7 @@ private fun TodayWatchPluginModeSegmentedControl(
     val modes = TodayWatchPluginMode.entries
     val selectedIndex = modes.indexOf(selectedMode).coerceAtLeast(0)
     val labels = modes.map { mode ->
-        if (mode == TodayWatchPluginMode.RELAX) "今晚轻松看" else "深度学习看"
+        stringResource(if (mode == TodayWatchPluginMode.RELAX) R.string.w15_tw_mode_relax else R.string.w15_tw_mode_learn)
     }
     BottomBarLiquidSegmentedControl(
         // Glass indicator fills the measured slot; native geometry keeps its defaults.
@@ -600,12 +701,17 @@ private fun TodayWatchPluginModeSegmentedControl(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TodayWatchTasteInsightSection(
-    state: TodayWatchTasteInsightState
+    state: TodayWatchTasteInsightState,
+    feedbackSnapshot: TodayWatchFeedbackSnapshot,
+    onUndoCreator: (Long) -> Unit,
+    onUndoVideo: (String) -> Unit,
+    onUndoKeyword: (String) -> Unit,
 ) {
     AppText(
-        text = "推荐依据",
+        text = stringResource(R.string.w15_tw_basis),
         style = MaterialTheme.typography.titleSmall,
         color = AppContentColors.accent()
     )
@@ -616,7 +722,7 @@ private fun TodayWatchTasteInsightSection(
     )
 
     if (state.preferredCreators.isNotEmpty()) {
-        AppText("近期偏好 UP", style = MaterialTheme.typography.labelLarge)
+        AppText(stringResource(R.string.w15_tw_recent_pref_ups), style = com.android.purebilibili.core.ui.appSectionLabelTextStyle())
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             state.preferredCreators.forEach { signal ->
                 AppFilterChip(
@@ -628,43 +734,73 @@ private fun TodayWatchTasteInsightSection(
         }
     }
 
-    AppText("最近不感兴趣", style = MaterialTheme.typography.labelLarge)
-    if (state.recentDislikedVideos.isEmpty()) {
+    AppText(stringResource(R.string.w15_tw_recent_dislikes), style = com.android.purebilibili.core.ui.appSectionLabelTextStyle())
+    val recentVideos = remember(feedbackSnapshot.recentDislikedVideos) {
+        feedbackSnapshot.recentDislikedVideos
+            .sortedByDescending { it.dislikedAtMillis }
+            .take(8)
+    }
+    if (recentVideos.isEmpty()) {
         AppText(
-            text = "还没有本地负反馈。点视频菜单里的“不感兴趣”后，会在这里显示近期样本。",
+            text = stringResource(R.string.w15_tw_no_dislikes),
             style = MaterialTheme.typography.bodySmall,
             color = AppContentColors.secondaryText()
         )
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            state.recentDislikedVideos.forEach { item ->
-                Column(
+            recentVideos.forEach { item ->
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    AppText(
-                        text = item.title,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AppContentColors.primaryText()
-                    )
-                    AppText(
-                        text = item.subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AppContentColors.secondaryText()
-                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        AppText(
+                            text = item.title.ifBlank { item.bvid },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AppContentColors.primaryText(),
+                        )
+                        AppText(
+                            text = item.creatorName.ifBlank {
+                                if (item.creatorMid > 0L) stringResource(R.string.w15_up_mid_fmt, item.creatorMid) else stringResource(R.string.w15_unknown_up)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AppContentColors.secondaryText(),
+                        )
+                    }
+                    AppTextButton(onClick = { onUndoVideo(item.bvid) }) {
+                        AppText(stringResource(R.string.w15_undo))
+                    }
                 }
             }
         }
     }
 
-    if (state.negativeSignals.isNotEmpty()) {
-        AppText("已降权信号", style = MaterialTheme.typography.labelLarge)
+    if (feedbackSnapshot.dislikedCreatorMids.isNotEmpty()) {
+        AppText(stringResource(R.string.w15_tw_muted_ups), style = com.android.purebilibili.core.ui.appSectionLabelTextStyle())
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            state.negativeSignals.forEach { signal ->
+            feedbackSnapshot.dislikedCreatorMids.forEach { mid ->
+                val name = feedbackSnapshot.resolveDislikedCreatorName(mid)
                 AppFilterChip(
                     selected = false,
-                    onClick = {},
-                    label = { AppText("${signal.label} · ${signal.value}") }
+                    onClick = { onUndoCreator(mid) },
+                    label = { AppText(stringResource(R.string.w15_tw_restore_chip_fmt, name)) },
+                )
+            }
+        }
+    }
+
+    if (feedbackSnapshot.dislikedKeywords.isNotEmpty()) {
+        AppText(stringResource(R.string.w15_tw_downweighted_kws), style = com.android.purebilibili.core.ui.appSectionLabelTextStyle())
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            feedbackSnapshot.dislikedKeywords.forEach { keyword ->
+                AppFilterChip(
+                    selected = false,
+                    onClick = { onUndoKeyword(keyword) },
+                    label = { AppText(stringResource(R.string.w15_tw_remove_chip_fmt, keyword)) },
                 )
             }
         }

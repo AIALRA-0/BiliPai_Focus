@@ -9,6 +9,7 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ClearAll
 import androidx.compose.material.icons.outlined.EmojiEmotions
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,6 +24,8 @@ import com.android.purebilibili.core.ui.LocalNavigationBackHandler
 import com.android.purebilibili.core.ui.components.*
 import com.android.purebilibili.data.repository.LiveDanmakuPermission
 import com.android.purebilibili.feature.live.LiveDanmakuItem
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 /** 页面底部共用的弹幕编辑器；键盘、表情共用草稿，成功发送后由调用方清理。 */
 @Composable
@@ -39,6 +42,7 @@ fun LiveSendDanmakuSheet(
     emoticonContent: (@Composable () -> Unit)? = null,
     emoticonPackages: List<com.android.purebilibili.data.repository.LiveEmoticonPackage> = emptyList(),
     modifier: Modifier = Modifier,
+    medalContent: (@Composable () -> Unit)? = null,
 ) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -59,7 +63,7 @@ fun LiveSendDanmakuSheet(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .imePadding()
+            .then(if (showingEmoticons) Modifier else Modifier.imePadding())
             .navigationBarsPadding()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
     ) {
@@ -67,13 +71,15 @@ fun LiveSendDanmakuSheet(
         Box(Modifier.fillMaxSize().clickable(
             interactionSource = remember { MutableInteractionSource() },
             indication = null,
-            onClickLabel = "关闭输入，保留草稿",
+            onClickLabel = stringResource(R.string.w12_live_close_input_keep_draft),
             onClick = dismiss,
         ))
-        AppSurface(
+        com.android.purebilibili.core.ui.AppPopupSurface(
+            type = com.android.purebilibili.core.ui.AppPopupSurfaceType.SHEET,
             modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = 640.dp).fillMaxWidth(),
-            shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
-            color = AppSurfaceTokens.surface(),
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            containerColor = AppSurfaceTokens.surface(),
+            tonalElevation = 8.dp,
         ) {
             Column {
                 Row(
@@ -81,7 +87,7 @@ fun LiveSendDanmakuSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AppIconButton(onClick = { onOpenEmote?.invoke() }, enabled = !isSending) {
-                        AppIcon(Icons.Outlined.EmojiEmotions, if (showingEmoticons) "切换键盘" else "表情",
+                        AppIcon(Icons.Outlined.EmojiEmotions, stringResource(if (showingEmoticons) R.string.w12_live_switch_keyboard else R.string.w12_emote),
                             tint = if (showingEmoticons) AppContentColors.accent() else AppContentColors.secondaryText())
                     }
                     Spacer(Modifier.width(12.dp))
@@ -98,25 +104,28 @@ fun LiveSendDanmakuSheet(
                     )
                     if (replyTarget != null) {
                         AppIconButton(onClick = onClearReply, enabled = !isSending, modifier = Modifier.size(30.dp)) {
-                            AppIcon(Icons.Outlined.Close, "取消回复，保留正文")
+                            AppIcon(Icons.Outlined.Close, stringResource(R.string.w12_live_cancel_reply_keep_text))
                         }
                     }
                     if (message.text.isNotEmpty()) {
                         AppIconButton(onClick = { onMessageChange(TextFieldValue("")) }, enabled = !isSending) {
-                            AppIcon(Icons.Outlined.ClearAll, "清空正文，保留回复对象")
+                            AppIcon(Icons.Outlined.ClearAll, stringResource(R.string.w12_live_clear_text_keep_reply))
                         }
                     }
                     Spacer(Modifier.width(12.dp))
                     AppIconButton(onClick = { send(message.text) }, enabled = canSend) {
-                        AppIcon(Icons.AutoMirrored.Outlined.Send, if (isSending) "发送中" else "发送",
+                        AppIcon(Icons.AutoMirrored.Outlined.Send, stringResource(if (isSending) R.string.w12_sending else R.string.w12_send),
                             tint = if (canSend) AppContentColors.accent() else AppContentColors.secondaryText())
                     }
                 }
+                if (medalContent != null) {
+                    Box(Modifier.padding(horizontal = 16.dp)) { medalContent() }
+                }
                 if (!permission.canSend || message.text.length > maxLength) {
                     AppText(
-                        if (!permission.canSend) permission.statusText else "弹幕最多 $maxLength 字",
+                        if (!permission.canSend) permission.statusText else stringResource(R.string.w12_live_dm_max_chars_hint_fmt, maxLength),
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                        color = AppContentColors.secondaryText(), fontSize = 12.sp,
+                        color = AppContentColors.secondaryText(), style = MaterialTheme.typography.bodySmall,
                     )
                 }
                 if (emoticonContent != null) {

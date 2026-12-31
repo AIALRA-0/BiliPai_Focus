@@ -1,6 +1,8 @@
 package com.android.purebilibili.feature.video.ui.pager
 
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.geometry.Size
+import androidx.media3.ui.AspectRatioFrameLayout
+import com.android.purebilibili.feature.video.ui.components.VideoAspectRatio
 import com.android.purebilibili.data.model.response.Owner
 import com.android.purebilibili.data.model.response.RelatedVideo
 import com.android.purebilibili.data.model.response.Stat
@@ -12,6 +14,16 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PortraitPagerSwitchPolicyTest {
+    @Test
+    fun restoredLockWaitsForIdentityAndOnlyFollowsTheSamePart() {
+        val owner = "BV1:42"
+        assertEquals(owner, retainedPortraitLock(owner, null, false))
+        assertEquals(owner, retainedPortraitLock(owner, "BV1:42", false))
+        assertNull(retainedPortraitLock(owner, "BV1:43", false))
+        assertNull(retainedPortraitLock(owner, "BV2:42", false))
+        assertNull(retainedPortraitLock(owner, owner, true))
+    }
+
 
     private fun related(
         bvid: String,
@@ -65,44 +77,15 @@ class PortraitPagerSwitchPolicyTest {
     }
 
     @Test
-    fun shouldHandlePortraitSeekGesture_disablesSeekWhenZoomed() {
-        assertFalse(
-            shouldHandlePortraitSeekGesture(scale = 1.02f)
-        )
-        assertTrue(
-            shouldHandlePortraitSeekGesture(scale = 1f)
-        )
-    }
-
-    @Test
-    fun shouldHandlePortraitTapGesture_disablesTapWhenZoomed() {
-        assertFalse(
-            shouldHandlePortraitTapGesture(scale = 1.1f)
-        )
-        assertTrue(
-            shouldHandlePortraitTapGesture(scale = 1f)
-        )
-    }
-
-    @Test
     fun shouldEnablePortraitPagerUserScroll_blocksWhenCommentOverlayActive() {
         assertFalse(
             shouldEnablePortraitPagerUserScroll(
-                scale = 1f,
                 commentOverlayActive = true,
                 upPreviewActive = false
             )
         )
         assertTrue(
             shouldEnablePortraitPagerUserScroll(
-                scale = 1f,
-                commentOverlayActive = false,
-                upPreviewActive = false
-            )
-        )
-        assertFalse(
-            shouldEnablePortraitPagerUserScroll(
-                scale = 1.2f,
                 commentOverlayActive = false,
                 upPreviewActive = false
             )
@@ -113,7 +96,6 @@ class PortraitPagerSwitchPolicyTest {
     fun shouldEnablePortraitPagerUserScroll_blocksWhenUpPreviewActive() {
         assertFalse(
             shouldEnablePortraitPagerUserScroll(
-                scale = 1f,
                 commentOverlayActive = false,
                 upPreviewActive = true
             )
@@ -121,7 +103,26 @@ class PortraitPagerSwitchPolicyTest {
     }
 
     @Test
+    fun shouldEnablePortraitPagerUserScroll_blocksWhenScreenLocked() {
+        assertFalse(
+            shouldEnablePortraitPagerUserScroll(
+                commentOverlayActive = false,
+                upPreviewActive = false,
+                screenLocked = true,
+            )
+        )
+    }
+
+    @Test
     fun shouldBlockPortraitPagerScrollForCommentOverlay_tracksSheetAndThreadStates() {
+        assertTrue(
+            shouldBlockPortraitPagerScrollForCommentOverlay(
+                commentSheetVisible = false,
+                subReplyVisible = false,
+                commentVisibilityProgress = 0f,
+                detailSheetVisible = true,
+            )
+        )
         assertTrue(
             shouldBlockPortraitPagerScrollForCommentOverlay(
                 commentSheetVisible = false,
@@ -142,16 +143,6 @@ class PortraitPagerSwitchPolicyTest {
                 subReplyVisible = false,
                 commentVisibilityProgress = 0f
             )
-        )
-    }
-
-    @Test
-    fun shouldHandlePortraitLongPressGesture_disablesLongPressWhenZoomed() {
-        assertFalse(
-            shouldHandlePortraitLongPressGesture(scale = 1.08f)
-        )
-        assertTrue(
-            shouldHandlePortraitLongPressGesture(scale = 1f)
         )
     }
 
@@ -261,7 +252,8 @@ class PortraitPagerSwitchPolicyTest {
                 isLoading = true,
                 isCurrentPage = true,
                 isPlayerReadyForThisVideo = true,
-                hasRenderedFirstFrame = false
+                hasRenderedFirstFrame = false,
+                hasRenderedSurfaceFrame = false,
             )
         )
 
@@ -270,7 +262,8 @@ class PortraitPagerSwitchPolicyTest {
                 isLoading = false,
                 isCurrentPage = false,
                 isPlayerReadyForThisVideo = true,
-                hasRenderedFirstFrame = false
+                hasRenderedFirstFrame = true,
+                hasRenderedSurfaceFrame = true,
             )
         )
 
@@ -279,7 +272,8 @@ class PortraitPagerSwitchPolicyTest {
                 isLoading = false,
                 isCurrentPage = true,
                 isPlayerReadyForThisVideo = false,
-                hasRenderedFirstFrame = false
+                hasRenderedFirstFrame = true,
+                hasRenderedSurfaceFrame = true,
             )
         )
 
@@ -288,7 +282,18 @@ class PortraitPagerSwitchPolicyTest {
                 isLoading = false,
                 isCurrentPage = true,
                 isPlayerReadyForThisVideo = true,
-                hasRenderedFirstFrame = false
+                hasRenderedFirstFrame = false,
+                hasRenderedSurfaceFrame = true,
+            )
+        )
+
+        assertTrue(
+            shouldShowPortraitCover(
+                isLoading = false,
+                isCurrentPage = true,
+                isPlayerReadyForThisVideo = true,
+                hasRenderedFirstFrame = true,
+                hasRenderedSurfaceFrame = false,
             )
         )
 
@@ -297,61 +302,38 @@ class PortraitPagerSwitchPolicyTest {
                 isLoading = true,
                 isCurrentPage = true,
                 isPlayerReadyForThisVideo = true,
-                hasRenderedFirstFrame = true
+                hasRenderedFirstFrame = true,
+                hasRenderedSurfaceFrame = true,
             )
         )
     }
 
     @Test
-    fun portraitCover_usesVideoViewportSizingBeforeFirstFrame() {
-        assertTrue(
-            shouldUseViewportBoundPortraitCover(
-                isCurrentPage = true,
-                isPlayerReadyForThisVideo = true,
-                hasRenderedFirstFrame = false
-            )
+    fun portraitCoverMatchesVideoFitCropAndStretchInsideFixedViewport() {
+        val viewport = Size(320f, 180f)
+        val videoAspect = 9f / 16f
+        assertEquals(
+            Size(101.25f, 180f),
+            resolvePortraitCoverImageSize(viewport, videoAspect, AspectRatioFrameLayout.RESIZE_MODE_FIT),
         )
-        assertFalse(
-            shouldUseViewportBoundPortraitCover(
-                isCurrentPage = true,
-                isPlayerReadyForThisVideo = true,
-                hasRenderedFirstFrame = true
-            )
-        )
+        val crop = resolvePortraitCoverImageSize(viewport, videoAspect, AspectRatioFrameLayout.RESIZE_MODE_ZOOM)
+        assertEquals(320f, crop.width, 0.001f)
+        assertEquals(320f / videoAspect, crop.height, 0.001f)
+        assertEquals(viewport, resolvePortraitCoverImageSize(viewport, videoAspect, AspectRatioFrameLayout.RESIZE_MODE_FILL))
     }
 
     @Test
-    fun portraitCover_fillsVerticalViewportButKeepsLandscapeCoverComplete() {
-        assertEquals(
-            ContentScale.Crop,
-            resolvePortraitCoverContentScale(isVerticalVideo = true)
-        )
-        assertEquals(
-            ContentScale.Fit,
-            resolvePortraitCoverContentScale(isVerticalVideo = false)
-        )
-    }
-
-    @Test
-    fun portraitCover_usesStableFallbackAspectBeforeFirstFrame() {
-        assertEquals(
-            9f / 16f,
-            resolvePortraitCoverViewportAspect(
-                currentVideoAspect = 16f / 9f,
-                hasRenderedFirstFrame = false
+    fun unloadedPortraitPageKeepsItsKnownAspectAcrossMaterials() {
+        for (glass in listOf(false, true)) {
+            val viewport = resolvePortraitPlayerViewportSize(
+                containerWidth = 1080, containerHeight = 2400,
+                currentVideoAspect = 9f / 16f, fillContainer = false,
+                aspectRatio = VideoAspectRatio.FIT,
+                videoWidth = 0, videoHeight = 0,
+                liquidGlassEnabled = glass,
             )
-        )
-    }
-
-    @Test
-    fun portraitCover_usesRuntimeAspectAfterFirstFrame() {
-        assertEquals(
-            16f / 9f,
-            resolvePortraitCoverViewportAspect(
-                currentVideoAspect = 16f / 9f,
-                hasRenderedFirstFrame = true
-            )
-        )
+            assertEquals(PortraitVideoViewportSize(1080, 1920), viewport)
+        }
     }
 
     @Test

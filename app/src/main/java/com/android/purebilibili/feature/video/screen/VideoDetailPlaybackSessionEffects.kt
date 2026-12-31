@@ -7,8 +7,10 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.compositionLocalOf
+import com.android.purebilibili.core.ui.components.LocalAppBulletinController
 import com.android.purebilibili.feature.video.danmaku.DanmakuManager
 import com.android.purebilibili.feature.video.danmaku.rememberDanmakuManager
 import com.android.purebilibili.feature.video.viewmodel.PlayerToastMessage
@@ -42,7 +44,12 @@ internal fun VideoDetailPlaybackEventEffects(
     context: Context,
     viewModel: VideoPlaybackViewModel,
     state: VideoDetailPlaybackEventState,
+    isPageVisible: Boolean,
+    isPortraitFullscreen: Boolean,
 ) {
+    val likeBulletinController by rememberUpdatedState(
+        LocalAppBulletinController.current.takeIf { isPageVisible },
+    )
     LaunchedEffect(viewModel, state, "resume-identity") {
         viewModel.subjectSnapshot.collect { subject ->
             val pending = state.resumeMessage
@@ -67,14 +74,39 @@ internal fun VideoDetailPlaybackEventEffects(
                 state.resumeMessage = message
                 return@collect
             }
+            val bulletin = likeBulletinController
+            if (message.presentation == PlayerToastPresentation.LikeFeedback && bulletin != null) {
+                bulletin.show(message = message.message)
+                return@collect
+            }
             state.popupMessage = message
             delay(2_000)
             state.popupMessage = null
         }
     }
-    LaunchedEffect(viewModel, state.danmakuManager) {
+    if (!isPortraitFullscreen) {
+        LocalDanmakuSentEffect(viewModel, state.danmakuManager) { viewModel.subjectSnapshot.value?.cid }
+    }
+    LaunchedEffect(viewModel, context.applicationContext) {
+        viewModel.initWithContext(context)
+        com.android.purebilibili.core.util.AnalyticsHelper.logScreenView("VideoDetailScreen")
+    }
+}
+
+// receiveAsFlow 会把每条回执交给一个收集者，只有当前播放宿主可以订阅。
+@Composable
+internal fun LocalDanmakuSentEffect(
+    viewModel: VideoPlaybackViewModel,
+    manager: DanmakuManager,
+    currentCid: () -> Long?,
+) {
+    val latestCid by rememberUpdatedState(currentCid)
+    LaunchedEffect(viewModel, manager) {
         viewModel.danmakuSentEvent.collect { danmakuData ->
-            state.danmakuManager.addLocalDanmaku(
+            if (danmakuData.cid != latestCid() ||
+                danmakuData.account != com.android.purebilibili.core.store.TokenManager.accountIdentity.value
+            ) return@collect
+            manager.addLocalDanmaku(
                 text = danmakuData.text,
                 color = danmakuData.color,
                 mode = danmakuData.mode,
@@ -82,9 +114,5 @@ internal fun VideoDetailPlaybackEventEffects(
                 isVipGradualColor = danmakuData.isVipGradualColor,
             )
         }
-    }
-    LaunchedEffect(viewModel, context.applicationContext) {
-        viewModel.initWithContext(context)
-        com.android.purebilibili.core.util.AnalyticsHelper.logScreenView("VideoDetailScreen")
     }
 }

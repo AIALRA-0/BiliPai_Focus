@@ -3,6 +3,8 @@ package com.android.purebilibili.feature.audio.player
 import androidx.compose.runtime.Immutable
 import com.android.purebilibili.feature.audio.lyrics.LyricDocument
 import com.android.purebilibili.feature.video.player.PlayMode
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 internal sealed interface MusicPlaybackSource {
     val stableId: String
@@ -62,7 +64,9 @@ internal data class MusicQueueItemUi(
     val stableId: String,
     val title: String,
     val artist: String,
-    val coverUrl: String
+    val coverUrl: String,
+    val isSubItem: Boolean = false,
+    val badgeText: String? = null,
 )
 
 @Immutable
@@ -72,10 +76,13 @@ internal data class MusicLyricCandidateUi(
     val sourceLabel: String
 )
 
-@Immutable
+@androidx.compose.runtime.Stable
 internal data class MusicPlayerUiState(
-    val title: String = "未知歌曲",
+    val title: String = localizedString(R.string.w13_unknown_song, "未知歌曲"),
     val artist: String = "",
+    val description: String = "",
+    val authorAvatarUrl: String = "",
+    val ownerMid: Long = 0L,
     val coverUrl: String = "",
     val isLoading: Boolean = false,
     val error: String? = null,
@@ -91,7 +98,11 @@ internal data class MusicPlayerUiState(
     val currentQueueIndex: Int = -1,
     val playMode: PlayMode = PlayMode.SEQUENTIAL,
     val shuffleEnabled: Boolean = false,
-    val playbackSpeed: Float = 1f
+    val playbackSpeed: Float = 1f,
+    val likeCount: Int = 0,
+    val commentCount: Int = 0,
+    val favoriteCount: Int = 0,
+    val shareCount: Int = 0,
 ) {
     val queueControls: MusicQueueControlState
         get() = resolveMusicQueueControlState(

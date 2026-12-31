@@ -1,9 +1,11 @@
 package com.android.purebilibili.feature.profile
 
 import androidx.compose.ui.graphics.Color
+import com.android.purebilibili.core.ui.wallpaper.WallpaperLuminanceBand
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ProfileChromePolicyTest {
@@ -75,6 +77,32 @@ class ProfileChromePolicyTest {
         assertEquals(2, lightChrome.sheetShadowElevationDp)
         assertEquals(0, darkChrome.cardShadowElevationDp)
         assertTrue(resolveProfileContentUsesOpaqueSurface(hasWallpaper = true))
+    }
+
+    @Test
+    fun tabletHeaderSurfaceChrome_keepsDarkTextBelowWallpaperOnLightTheme() {
+        val surfaceChrome = resolveProfileTabletHeaderSurfaceChrome(
+            isDarkTheme = false,
+            onSurfaceColor = Color.Black,
+            onSurfaceVariantColor = Color.DarkGray,
+        )
+
+        assertEquals(Color.Black, surfaceChrome.textColor)
+        assertEquals(Color.DarkGray, surfaceChrome.secondaryTextColor)
+        assertEquals(Color.Black, surfaceChrome.actionButtonContentColor)
+    }
+
+    @Test
+    fun bannerTopBar_usesDarkContentOnBrightHeaderAndWhiteOnDarkHeader() {
+        assertEquals(
+            Color.Black,
+            resolveProfileBannerTopBarContentColor(WallpaperLuminanceBand(0.70f, 0.86f, 1f)),
+        )
+        assertEquals(
+            Color.White,
+            resolveProfileBannerTopBarContentColor(WallpaperLuminanceBand(0.05f, 0.28f, 0.52f)),
+        )
+        assertNull(resolveProfileBannerTopBarContentColor(null))
     }
 
 }

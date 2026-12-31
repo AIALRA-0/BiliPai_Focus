@@ -12,6 +12,43 @@ import kotlin.test.assertTrue
 
 class VideoCardTransitionBackgroundPolicyTest {
     @Test
+    fun interruptingAnOpeningRetainsBlurThroughReleaseAndRegrab() {
+        val state = VideoCardTransitionSnapshotLayerState()
+        for (depth in listOf(0.09f, 0.22f, 0.38f)) {
+            state.frozenAlpha(VideoCardTransitionExposure.Opening, depth)
+            assertEquals(1f, state.frozenAlpha(VideoCardTransitionExposure.BackPreview, depth), 0.0001f)
+            val mid = state.frozenAlpha(VideoCardTransitionExposure.Returning, depth * 0.7f)
+            assertTrue(mid > 0f && mid < 1f)
+            assertEquals(mid, state.frozenAlpha(VideoCardTransitionExposure.Restoring, depth * 0.7f))
+            assertEquals(mid, state.frozenAlpha(VideoCardTransitionExposure.BackPreview, depth * 0.7f))
+            assertEquals(0f, state.frozenAlpha(VideoCardTransitionExposure.Returning, 0f))
+            state.reset()
+            assertEquals(0f, state.frozenAlpha(VideoCardTransitionExposure.BackPreview, 0.15f))
+        }
+    }
+
+    @Test
+    fun cachedBackgroundSeparatesBlurFromPositionAndScrim() {
+        val cache = VideoCardTransitionBackgroundFrameCache()
+        fun at(blur: Float) = cache.resolve(
+            progress = 0.4f, phase = VideoCardTransitionBackgroundPhase.RETURNING,
+            motionTier = MotionTier.Normal, isLightBackground = false,
+            isGestureRestoreInProgress = false, density = 3f, deviceCornerRadiusPx = 0f,
+            scaleReduction = 0.03f, maskProgress = 0.7f, blurProgress = blur,
+        )
+        val first = at(0.2f)
+        val next = at(0.6f)
+        assertEquals(0.2f, first.blurAlpha)
+        assertEquals(0.6f, next.blurAlpha)
+        assertEquals(first.contentScale, next.contentScale)
+        assertEquals(first.scrimAlpha, next.scrimAlpha)
+        assertEquals(first, at(0.2f))
+        assertEquals(0f, resolveVideoCardSnapshotBlurRadiusPx(MotionTier.Reduced, 3f, 1f))
+        val normal = resolveVideoCardSnapshotBlurRadiusPx(MotionTier.Normal, 3f, 1f)
+        assertEquals(normal * 0.55f, resolveVideoCardSnapshotBlurRadiusPx(MotionTier.Normal, 3f, 0.55f))
+    }
+
+    @Test
     fun reversingAtAnyDepthKeepsTheSameBlurRadiusAcrossPhasesAndDensities() {
         for (density in listOf(1f, 1.5f, 2.75f, 3f)) {
             for (step in 0..240) {
@@ -95,6 +132,29 @@ class VideoCardTransitionBackgroundPolicyTest {
     }
 
     @Test
+    fun twoStageBlurWeightsPreserveCoverageContinuityAndSkipSharpWhenLiveUnderlayDrawn() {
+        for (frozen in listOf(0.4f, 0.75f, 1f)) {
+            for (step in 0..100) {
+                val blur = step / 100f
+                val w = resolveVideoCardTwoStageBlurWeights(blur, frozen, skipSharpUnderlay = false)
+                // SrcOver 总覆盖率精确等于 frozenLayerAlpha，不会在中段或分界点透出底色。
+                val afterSoft = w.softAlpha + w.sharpAlpha * (1f - w.softAlpha)
+                val total = w.heavyAlpha + afterSoft * (1f - w.heavyAlpha)
+                assertEquals(frozen, total, 0.0005f)
+                if (blur >= VIDEO_CARD_TWO_STAGE_BLUR_SPLIT) {
+                    assertEquals(0f, w.sharpAlpha, 0.0001f)
+                }
+                val liveSkipped = resolveVideoCardTwoStageBlurWeights(blur, frozen, skipSharpUnderlay = true)
+                assertEquals(0f, liveSkipped.sharpAlpha, 0.0001f)
+            }
+            val full = resolveVideoCardTwoStageBlurWeights(1f, frozen, skipSharpUnderlay = false)
+            assertEquals(0f, full.sharpAlpha, 0.0001f)
+            assertEquals(0f, full.softAlpha, 0.0001f)
+            assertEquals(frozen, full.heavyAlpha, 0.0001f)
+        }
+    }
+
+    @Test
     fun scrimOnlyPathRetainsThemeOpacityAndIdleEndpoint() {
         for (phase in VideoCardTransitionBackgroundPhase.entries) {
             for (tier in MotionTier.entries) {
@@ -125,6 +185,54 @@ class VideoCardTransitionBackgroundPolicyTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun blurOffScrimCompensatesContrastForNormalTierWhileKeepingReducedAndIdleUnchanged() {
+        assertEquals(
+            0.22f,
+            resolveVideoCardTransitionBackgroundScrimAlpha(
+                depthProgress = 1f,
+                phase = VideoCardTransitionBackgroundPhase.OPENING,
+                motionTier = MotionTier.Normal,
+                isLightBackground = false,
+                realtimeBlurEnabled = false,
+            ),
+            0.0001f,
+        )
+        assertEquals(
+            0.13f,
+            resolveVideoCardTransitionBackgroundScrimAlpha(
+                depthProgress = 1f,
+                phase = VideoCardTransitionBackgroundPhase.OPENING,
+                motionTier = MotionTier.Normal,
+                isLightBackground = true,
+                realtimeBlurEnabled = false,
+            ),
+            0.0001f,
+        )
+        assertEquals(
+            0.08f,
+            resolveVideoCardTransitionBackgroundScrimAlpha(
+                depthProgress = 1f,
+                phase = VideoCardTransitionBackgroundPhase.OPENING,
+                motionTier = MotionTier.Reduced,
+                isLightBackground = false,
+                realtimeBlurEnabled = false,
+            ),
+            0.0001f,
+        )
+        assertEquals(
+            0f,
+            resolveVideoCardTransitionBackgroundScrimAlpha(
+                depthProgress = 1f,
+                phase = VideoCardTransitionBackgroundPhase.IDLE,
+                motionTier = MotionTier.Normal,
+                isLightBackground = false,
+                realtimeBlurEnabled = false,
+            ),
+            0.0001f,
+        )
     }
 
     @Test
@@ -1607,6 +1715,23 @@ class VideoCardTransitionBackgroundPolicyTest {
         )
         assertFalse(
             shouldDrawVideoCardTransitionScaleGapFill(contentScale = 1f)
+        )
+    }
+
+    @Test
+    fun scaleGapFillSkipsOpaqueFloorWhenGlobalWallpaperBackdropVisible() {
+        // 全局壁纸开启时缩放间隙不再画不透明白/黑底，空隙露出主题 backing 色。
+        assertTrue(
+            shouldDrawVideoCardTransitionScaleGapFill(
+                contentScale = 0.96f,
+                wallpaperBackdropVisible = false,
+            )
+        )
+        assertFalse(
+            shouldDrawVideoCardTransitionScaleGapFill(
+                contentScale = 0.96f,
+                wallpaperBackdropVisible = true,
+            )
         )
     }
 

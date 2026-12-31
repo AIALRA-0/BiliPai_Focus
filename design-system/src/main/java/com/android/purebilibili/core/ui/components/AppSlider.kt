@@ -64,7 +64,7 @@ fun AppSlider(
         val nextBucket = hapticBucket(nextValue)
         val nowMs = SystemClock.elapsedRealtime()
         if (enabled && nextBucket != lastHapticBucket && nowMs - lastHapticTimeMs >= 55L) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
             lastHapticTimeMs = nowMs
             lastHapticBucket = nextBucket
         } else if (nextBucket != lastHapticBucket) {
@@ -92,7 +92,8 @@ fun AppSlider(
         )
         AppUiStyle.MIUIX -> AppMiuixSlider(
             value = value,
-            onValueChange = onSliderValueChange,
+            // 原生滑块自行提供边缘触感，不叠加本地分档触感。
+            onValueChange = onValueChange,
             modifier = sizedModifier,
             enabled = enabled,
             valueRange = valueRange,

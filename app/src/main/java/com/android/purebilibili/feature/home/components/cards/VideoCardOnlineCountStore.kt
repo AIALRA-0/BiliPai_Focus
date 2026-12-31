@@ -3,19 +3,21 @@ package com.android.purebilibili.feature.home.components.cards
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.snapshotFlow
 import com.android.purebilibili.core.network.NetworkModule
-import com.android.purebilibili.core.ui.components.LocalPageImageLoadingAllowed
 import com.android.purebilibili.data.model.response.VideoItem
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 private const val VIDEO_CARD_ONLINE_COUNT_TTL_MS = 60_000L
 
@@ -160,6 +162,13 @@ internal class VideoCardOnlineCountStore(
         }
     }
 
+    fun trimForBackground() {
+        cache.clear()
+        for (key in states.keys) {
+            removeUnsubscribedState(key)
+        }
+    }
+
     private fun removeUnsubscribedState(key: String, protectedKey: String? = null) {
         if (key == protectedKey || owners.containsKey(key) || inFlight.containsKey(key)) return
         val flow = states[key] ?: return
@@ -169,7 +178,11 @@ internal class VideoCardOnlineCountStore(
     }
 }
 
+@Volatile
+private var onlineCountStoreInitialized = false
+
 private val defaultVideoCardOnlineCountStore by lazy {
+    onlineCountStoreInitialized = true
     VideoCardOnlineCountStore(
         fetchOnlineCount = { bvid, cid ->
             val response = NetworkModule.api.getOnlineCount(bvid = bvid, cid = cid)
@@ -182,17 +195,23 @@ private val defaultVideoCardOnlineCountStore by lazy {
     )
 }
 
+internal fun trimVideoCardOnlineCountStoreForBackground() {
+    if (onlineCountStoreInitialized) {
+        defaultVideoCardOnlineCountStore.trimForBackground()
+    }
+}
+
 @Composable
 internal fun rememberVideoCardOnlineCount(
     video: VideoItem,
     showOnlineCount: Boolean,
-    isVisibleInWindow: Boolean = true,
-): String {
+    imageWorkAllowed: State<Boolean>,
+): State<String>? {
     if (!shouldLoadVideoCardOnlineCount(showOnlineCount, video.bvid, video.cid)) {
-        return ""
+        return null
     }
     return key(video.bvid, video.cid) {
-        rememberActiveVideoCardOnlineCount(bvid = video.bvid, cid = video.cid, isVisibleInWindow = isVisibleInWindow)
+        rememberActiveVideoCardOnlineCount(bvid = video.bvid, cid = video.cid, imageWorkAllowed = imageWorkAllowed)
     }
 }
 
@@ -200,8 +219,8 @@ internal fun rememberVideoCardOnlineCount(
 private fun rememberActiveVideoCardOnlineCount(
     bvid: String,
     cid: Long,
-    isVisibleInWindow: Boolean,
-): String {
+    imageWorkAllowed: State<Boolean>,
+): State<String> {
     val onlineCountFlow = remember(bvid, cid) {
         defaultVideoCardOnlineCountStore.observe(
             bvid = bvid,
@@ -212,24 +231,27 @@ private fun rememberActiveVideoCardOnlineCount(
         defaultVideoCardOnlineCountStore.retain(bvid, cid)
         onDispose { defaultVideoCardOnlineCountStore.release(bvid, cid) }
     }
-    val workAllowed = isVisibleInWindow && LocalPageImageLoadingAllowed.current && LocalHomeCardAuxiliaryWorkAllowed.current
-    // Keep the last displayed text while home is covered or morphing. Dropping only the
+    val homeCardAuxiliaryWorkAllowed = LocalHomeCardAuxiliaryWorkAllowed.current
+    // Keep the last displayed text while home is covered or scrolling. Dropping only the
     // subscription avoids applying another visible card's shared request result mid-flight.
-    val updates = remember(onlineCountFlow, workAllowed) {
-        if (workAllowed) onlineCountFlow else emptyFlow()
-    }
-    val onlineCount by updates.collectAsStateWithLifecycle(initialValue = onlineCountFlow.value)
+    val onlineCount = remember(bvid, cid, onlineCountFlow) { mutableStateOf(onlineCountFlow.value.trim()) }
 
-    LaunchedEffect(bvid, cid, workAllowed) {
-        if (!workAllowed) return@LaunchedEffect
-        defaultVideoCardOnlineCountStore.refreshIfNeeded(
-            bvid = bvid,
-            cid = cid
-        )
+    LaunchedEffect(bvid, cid, onlineCountFlow, imageWorkAllowed, homeCardAuxiliaryWorkAllowed) {
+        snapshotFlow { imageWorkAllowed.value && homeCardAuxiliaryWorkAllowed.value }
+            .distinctUntilChanged()
+            .collectLatest { allowed ->
+                if (!allowed) return@collectLatest
+                launch {
+                    defaultVideoCardOnlineCountStore.refreshIfNeeded(
+                        bvid = bvid,
+                        cid = cid,
+                    )
+                }
+                onlineCountFlow.collect { latest ->
+                    onlineCount.value = resolveVideoCardOnlineCountText(true, latest)
+                }
+            }
     }
 
-    return resolveVideoCardOnlineCountText(
-        showOnlineCount = true,
-        onlineCount = onlineCount
-    )
+    return onlineCount
 }

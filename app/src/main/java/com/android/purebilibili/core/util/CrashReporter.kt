@@ -7,7 +7,6 @@ import android.os.SystemClock
 import android.util.Log
 import com.android.purebilibili.BuildConfig
 import com.android.purebilibili.core.lifecycle.BackgroundManager
-import com.google.firebase.FirebaseApp
 import com.google.firebase.crashlytics.FirebaseCrashlytics
 import java.util.concurrent.CancellationException
 import java.util.Locale
@@ -45,6 +44,11 @@ internal fun shouldWriteCrashCustomKey(previousValue: Any?, nextValue: Any): Boo
     return previousValue != nextValue
 }
 
+internal fun shouldUseRemoteCrashlytics(
+    firebaseConfigured: Boolean,
+    crashTrackingEnabled: Boolean,
+): Boolean = firebaseConfigured && crashTrackingEnabled
+
 internal fun shouldPersistLocalCrashSnapshot(crashTrackingEnabled: Boolean): Boolean {
     return true
 }
@@ -55,10 +59,6 @@ internal fun isSensitiveCrashCustomKey(key: String): Boolean {
 
 internal fun resolveCrashlyticsUserId(mid: Long?): String = ""
 
-internal fun shouldUseRemoteCrashlytics(
-    firebaseConfigured: Boolean,
-    crashTrackingEnabled: Boolean
-): Boolean = firebaseConfigured && crashTrackingEnabled
 private const val MIN_NON_FATAL_HEADROOM_BYTES = 8L * 1024 * 1024
 private const val MIN_NON_FATAL_HEADROOM_RATIO = 0.03
 
@@ -130,15 +130,17 @@ object CrashReporter {
     private const val CUSTOM_KEY_CACHE_MAX_KEYS = 256
 
     @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
     private var isEnabled: Boolean = false
 
     @Volatile
-    private var firebaseConfigured: Boolean = false
+    private var crashlyticsInitialized: Boolean = false
 
     @Volatile
-    private var globalHandlerInstalled = false
+    private var installedHandler: Thread.UncaughtExceptionHandler? = null
 
-    private var previousUncaughtHandler: Thread.UncaughtExceptionHandler? = null
     // A rolling budget prevents distinct failures from flooding the SDK during an outage.
     private val nonFatalRateLimiter = TelemetryRateLimiter(
         maxKeys = RATE_LIMIT_MAX_KEYS,
@@ -146,8 +148,8 @@ object CrashReporter {
         windowMs = RATE_LIMIT_WINDOW_MS
     )
     private val lastCustomKeyValues = ConcurrentHashMap<String, Any>()
-    private val crashlytics: FirebaseCrashlytics
-        get() = FirebaseCrashlytics.getInstance()
+    private val crashlyticsOrNull: FirebaseCrashlytics?
+        get() = appContext?.takeIf(FirebaseRuntime::isInitialized)?.let { FirebaseCrashlytics.getInstance() }
 
     @Volatile
     private var lastAppForegroundState: Boolean? = null
@@ -169,16 +171,26 @@ object CrashReporter {
         isEnabled = enabled
     }
 
+    fun prepare(context: Context, enabled: Boolean) {
+        appContext = context.applicationContext
+        isEnabled = enabled
+    }
+
     /**
-     * 基础初始化：写入稳定环境信息
+     * 基础初始化：仅在已开启崩溃上报且 FirebaseApp 可用时初始化 Crashlytics 并写入稳定环境信息。
      */
     fun init(context: Context) {
-        firebaseConfigured = hasConfiguredFirebaseApp(context)
-        if (!firebaseConfigured) {
-            Logger.d(TAG, " Firebase not configured; remote Crashlytics disabled")
-            return
-        }
+        val applicationContext = context.applicationContext
+        appContext = applicationContext
+        if (!isEnabled) return
+        val initialized = FirebaseRuntime.ensureInitialized(applicationContext)
+        if (!shouldUseRemoteCrashlytics(initialized, isEnabled)) return
         try {
+            val instance = crashlyticsOrNull ?: return
+            instance.setCrashlyticsCollectionEnabled(true)
+            crashlyticsInitialized = true
+            // Crashlytics 初始化时会覆盖默认异常处理器；重新挂到链顶以保证致命自定义键先写入。
+            installGlobalExceptionHandler()
             setCustomKey("app_version", BuildConfig.VERSION_NAME)
             setCustomKey("version_code", BuildConfig.VERSION_CODE)
             setCustomKey("build_type", BuildConfig.BUILD_TYPE)
@@ -191,7 +203,7 @@ object CrashReporter {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     Application.getProcessName()
                 } else {
-                    context.packageName
+                    applicationContext.packageName
                 }
             )
             setCustomKey("app_in_foreground", !BackgroundManager.isInBackground)
@@ -201,15 +213,28 @@ object CrashReporter {
     }
 
     /**
-     * 启用/禁用 Crashlytics 收集
+     * 启用/禁用 Crashlytics 收集。禁用且 Firebase 未初始化时不唤醒 SDK。
      */
     fun setEnabled(enabled: Boolean) {
         isEnabled = enabled
-        if (!enabled) nonFatalRateLimiter.clear()
-        if (!firebaseConfigured) return
+        if (!enabled) {
+            nonFatalRateLimiter.clear()
+            try {
+                crashlyticsOrNull?.setCrashlyticsCollectionEnabled(false)
+                Logger.d(TAG, " Crashlytics collection disabled")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to disable Crashlytics", e)
+            }
+            return
+        }
+        val context = appContext
+        if (context == null || !FirebaseRuntime.ensureInitialized(context)) return
         try {
-            crashlytics.setCrashlyticsCollectionEnabled(enabled)
-            Logger.d(TAG, " Crashlytics collection ${if (enabled) "enabled" else "disabled"}")
+            crashlyticsOrNull?.setCrashlyticsCollectionEnabled(true)
+            if (!crashlyticsInitialized) {
+                init(context)
+            }
+            Logger.d(TAG, " Crashlytics collection enabled")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to set Crashlytics enabled state", e)
         }
@@ -217,49 +242,56 @@ object CrashReporter {
 
     /**
      * 安装全局未捕获异常处理器：
-     * 在崩溃真正上报前，补充最后上下文信息。
+     * 在崩溃真正上报前，补充最后上下文信息。若后续延迟初始化的 SDK 覆盖了默认处理器，
+     * 再次调用会重新挂回链顶；旧包裹层自动退化为透明透传，避免重复快照或循环委托。
      */
     fun installGlobalExceptionHandler() {
-        if (globalHandlerInstalled) return
-        globalHandlerInstalled = true
+        val currentDefault = Thread.getDefaultUncaughtExceptionHandler()
+        val existingHandler = installedHandler
+        if (existingHandler != null && currentDefault === existingHandler) return
 
-        previousUncaughtHandler = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            try {
-                if (shouldPersistLocalCrashSnapshot(crashTrackingEnabled = isEnabled)) {
-                    // 本地崩溃快照只写入设备，不依赖 Crashlytics 同意状态。
-                    Logger.persistCrashSnapshot(throwable)
-                }
-                if (isEnabled) {
-                    @Suppress("DEPRECATION")
-                    val fatalThreadId = thread.id
-                    setCustomKey("fatal_thread_name", thread.name)
-                    setCustomKey("fatal_thread_id", fatalThreadId)
-                    setCustomKey("app_in_foreground", !BackgroundManager.isInBackground)
-                    setCustomKey("fatal_in_live_session", liveSessionActive)
-                    if (liveSessionActive) {
-                        setCustomKey("fatal_live_room_id", liveSessionRoomId)
-                        setCustomKey("fatal_live_stage", liveLastStage.ifBlank { "unknown" })
-                        setCustomKey(
-                            "fatal_live_session_uptime_ms",
-                            liveSessionDurationMs(
-                                nowElapsedMs = SystemClock.elapsedRealtime(),
-                                sessionStartElapsedMs = liveSessionStartElapsedMs
-                            )
-                        )
+        val nextHandler = currentDefault
+        val handler = object : Thread.UncaughtExceptionHandler {
+            override fun uncaughtException(thread: Thread, throwable: Throwable) {
+                if (installedHandler === this) {
+                    try {
+                        if (shouldPersistLocalCrashSnapshot(crashTrackingEnabled = isEnabled)) {
+                            // 本地崩溃快照只写入设备，不依赖 Crashlytics 同意状态。
+                            Logger.persistCrashSnapshot(throwable)
+                        }
+                        if (isEnabled && crashlyticsOrNull != null) {
+                            @Suppress("DEPRECATION")
+                            val fatalThreadId = thread.id
+                            setCustomKey("fatal_thread_name", thread.name)
+                            setCustomKey("fatal_thread_id", fatalThreadId)
+                            setCustomKey("app_in_foreground", !BackgroundManager.isInBackground)
+                            setCustomKey("fatal_in_live_session", liveSessionActive)
+                            if (liveSessionActive) {
+                                setCustomKey("fatal_live_room_id", liveSessionRoomId)
+                                setCustomKey("fatal_live_stage", liveLastStage.ifBlank { "unknown" })
+                                setCustomKey(
+                                    "fatal_live_session_uptime_ms",
+                                    liveSessionDurationMs(
+                                        nowElapsedMs = SystemClock.elapsedRealtime(),
+                                        sessionStartElapsedMs = liveSessionStartElapsedMs
+                                    )
+                                )
+                            }
+                            log("FATAL: ${throwable.javaClass.simpleName}: ${throwable.message.orEmpty().take(200)}")
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed to enrich fatal crash context", e)
                     }
-                    log("FATAL: ${throwable.javaClass.simpleName}: ${throwable.message.orEmpty().take(200)}")
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to enrich fatal crash context", e)
-            } finally {
-                previousUncaughtHandler?.uncaughtException(thread, throwable)
+                nextHandler?.uncaughtException(thread, throwable)
                     ?: run {
                         android.os.Process.killProcess(android.os.Process.myPid())
                         kotlin.system.exitProcess(10)
                     }
             }
         }
+        installedHandler = handler
+        Thread.setDefaultUncaughtExceptionHandler(handler)
     }
 
     /**
@@ -267,12 +299,12 @@ object CrashReporter {
      */
     fun setAppForegroundState(inForeground: Boolean) {
         com.android.purebilibili.core.performance.ProcessExitContextRecorder.foreground(inForeground)
-        if (!canUseRemoteCrashlytics()) return
+        if (!isEnabled) return
         if (lastAppForegroundState == inForeground) return
         lastAppForegroundState = inForeground
         try {
             setCustomKey("app_in_foreground", inForeground)
-            crashlytics.log("App ${if (inForeground) "foreground" else "background"}")
+            crashlyticsOrNull?.log("App ${if (inForeground) "foreground" else "background"}")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to set app foreground state", e)
         }
@@ -283,7 +315,7 @@ object CrashReporter {
      */
     fun setLastScreen(screenName: String) {
         com.android.purebilibili.core.performance.ProcessExitContextRecorder.screen(screenName)
-        if (!canUseRemoteCrashlytics()) return
+        if (!isEnabled) return
         try {
             setCustomKey("last_screen", screenName.take(100))
         } catch (e: Exception) {
@@ -296,7 +328,7 @@ object CrashReporter {
      */
     fun setLastEvent(eventName: String) {
         com.android.purebilibili.core.performance.ProcessExitContextRecorder.event(eventName)
-        if (!canUseRemoteCrashlytics()) return
+        if (!isEnabled) return
         try {
             setCustomKey("last_event", eventName.take(100))
         } catch (e: Exception) {
@@ -308,9 +340,9 @@ object CrashReporter {
      * 同步用户会话信息（匿名/已登录、VIP、无痕模式）
      */
     fun syncUserContext(mid: Long?, isVip: Boolean?, privacyModeEnabled: Boolean?) {
-        if (!canUseRemoteCrashlytics()) return
+        if (!isEnabled) return
         try {
-            crashlytics.setUserId(resolveCrashlyticsUserId(mid))
+            crashlyticsOrNull?.setUserId(resolveCrashlyticsUserId(mid))
             setCustomKey("is_logged_in", mid != null && mid > 0)
             isVip?.let { setCustomKey("is_vip", it) }
             privacyModeEnabled?.let { setCustomKey("privacy_mode", it) }
@@ -324,15 +356,16 @@ object CrashReporter {
      * 用于捕获的异常，不会导致崩溃但需要追踪
      */
     fun logException(e: Throwable, message: String? = null) {
-        if (!canUseRemoteCrashlytics() || !hasNonFatalReportingHeadroom()) return
+        if (!isEnabled) return
+        if (!hasNonFatalReportingHeadroom()) return
         if (!shouldReportApiFailure(callCanceled = false, throwable = e)) return
         val origin = e.stackTrace.firstOrNull()?.let { "${it.className}.${it.methodName}" }.orEmpty()
         val key = "exception:${e.javaClass.name}:$origin"
         if (shouldDropByRateLimit(key)) return
 
         try {
-            message?.let { crashlytics.log(it) }
-            crashlytics.recordException(e)
+            message?.let { crashlyticsOrNull?.log(it) }
+            crashlyticsOrNull?.recordException(e)
             Logger.e(TAG, " Exception logged: ${e.message}", e)
         } catch (ex: Exception) {
             Log.e(TAG, "Failed to log exception", ex)
@@ -344,9 +377,9 @@ object CrashReporter {
      * 这些日志会在崩溃报告中显示，帮助定位问题
      */
     fun log(message: String) {
-        if (!canUseRemoteCrashlytics()) return
+        if (!isEnabled) return
         try {
-            crashlytics.log(message)
+            crashlyticsOrNull?.log(message)
             Logger.d(TAG, " Log: $message")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to log message", e)
@@ -358,9 +391,9 @@ object CrashReporter {
      * 注意：请勿设置可识别个人身份的信息
      */
     fun setUserId(userId: String) {
-        if (!canUseRemoteCrashlytics()) return
+        if (!isEnabled) return
         try {
-            crashlytics.setUserId("")
+            crashlyticsOrNull?.setUserId("")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to set user ID", e)
         }
@@ -370,11 +403,11 @@ object CrashReporter {
      * 设置自定义键值对（崩溃时会附带这些信息）
      */
     fun setCustomKey(key: String, value: String) {
-        if (!canUseRemoteCrashlytics()) return
+        if (!isEnabled) return
         if (isSensitiveCrashCustomKey(key)) return
         if (!shouldCacheAndWriteCustomKey(key, value)) return
         try {
-            crashlytics.setCustomKey(key, value)
+            crashlyticsOrNull?.setCustomKey(key, value)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to set custom key", e)
         }
@@ -384,11 +417,11 @@ object CrashReporter {
      * 设置 Boolean 类型的自定义键
      */
     fun setCustomKey(key: String, value: Boolean) {
-        if (!canUseRemoteCrashlytics()) return
+        if (!isEnabled) return
         if (isSensitiveCrashCustomKey(key)) return
         if (!shouldCacheAndWriteCustomKey(key, value)) return
         try {
-            crashlytics.setCustomKey(key, value)
+            crashlyticsOrNull?.setCustomKey(key, value)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to set custom key", e)
         }
@@ -398,11 +431,11 @@ object CrashReporter {
      * 设置 Int 类型的自定义键
      */
     fun setCustomKey(key: String, value: Int) {
-        if (!canUseRemoteCrashlytics()) return
+        if (!isEnabled) return
         if (isSensitiveCrashCustomKey(key)) return
         if (!shouldCacheAndWriteCustomKey(key, value)) return
         try {
-            crashlytics.setCustomKey(key, value)
+            crashlyticsOrNull?.setCustomKey(key, value)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to set custom key", e)
         }
@@ -412,11 +445,11 @@ object CrashReporter {
      * 设置 Long 类型的自定义键
      */
     fun setCustomKey(key: String, value: Long) {
-        if (!canUseRemoteCrashlytics()) return
+        if (!isEnabled) return
         if (isSensitiveCrashCustomKey(key)) return
         if (!shouldCacheAndWriteCustomKey(key, value)) return
         try {
-            crashlytics.setCustomKey(key, value)
+            crashlyticsOrNull?.setCustomKey(key, value)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to set custom key", e)
         }
@@ -437,7 +470,8 @@ object CrashReporter {
         errorMessage: String,
         exception: Throwable? = null
     ) {
-        if (!canUseRemoteCrashlytics() || !hasNonFatalReportingHeadroom()) return
+        if (!isEnabled) return
+        if (!hasNonFatalReportingHeadroom()) return
         val key = "video:${errorType.take(80)}"
         if (shouldDropByRateLimit(key)) return
 
@@ -445,8 +479,8 @@ object CrashReporter {
             setCustomKey("video_bvid", bvid.take(120))
             setCustomKey("video_error_type", errorType)
             exception?.let { setCustomKey("video_exception_type", it.javaClass.simpleName.take(80)) }
-            crashlytics.log("Video Error: [$errorType] ${errorMessage.take(300)}")
-            crashlytics.recordException(
+            crashlyticsOrNull?.log("Video Error: [$errorType] ${errorMessage.take(300)}")
+            crashlyticsOrNull?.recordException(
                 buildSanitizedThrowable(
                     VideoPlaybackException(errorType, errorMessage),
                     exception
@@ -470,16 +504,17 @@ object CrashReporter {
         errorMessage: String,
         bvid: String? = null
     ) {
-        if (!canUseRemoteCrashlytics() || !hasNonFatalReportingHeadroom()) return
+        if (!isEnabled) return
+        if (!hasNonFatalReportingHeadroom()) return
         val safeEndpoint = normalizeApiErrorEndpoint(endpoint)
         val key = "api:$httpCode:$safeEndpoint"
         if (shouldDropByRateLimit(key, apiFailureReportIntervalMs(httpCode))) return
 
         try {
-            crashlytics.setCustomKey("api_endpoint", safeEndpoint)
-            crashlytics.setCustomKey("api_http_code", httpCode)
-            crashlytics.log("API Error: [$httpCode] $safeEndpoint - ${errorMessage.take(300)}")
-            crashlytics.recordException(ApiException(safeEndpoint, httpCode, errorMessage))
+            crashlyticsOrNull?.setCustomKey("api_endpoint", safeEndpoint)
+            crashlyticsOrNull?.setCustomKey("api_http_code", httpCode)
+            crashlyticsOrNull?.log("API Error: [$httpCode] $safeEndpoint - ${errorMessage.take(300)}")
+            crashlyticsOrNull?.recordException(ApiException(safeEndpoint, httpCode, errorMessage))
             Logger.e(TAG, "API error: [$httpCode] $safeEndpoint - $errorMessage")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to report API error", e)
@@ -490,15 +525,16 @@ object CrashReporter {
      * 上报弹幕加载错误
      */
     fun reportDanmakuError(cid: Long, errorMessage: String, exception: Throwable? = null) {
-        if (!canUseRemoteCrashlytics() || !hasNonFatalReportingHeadroom()) return
+        if (!isEnabled) return
+        if (!hasNonFatalReportingHeadroom()) return
         val key = "danmaku:${exception?.javaClass?.name ?: "load_failure"}"
         if (shouldDropByRateLimit(key)) return
 
         try {
             setCustomKey("danmaku_cid", cid)
             exception?.let { setCustomKey("danmaku_exception_type", it.javaClass.simpleName.take(80)) }
-            crashlytics.log("Danmaku Error: ${errorMessage.take(300)}")
-            crashlytics.recordException(
+            crashlyticsOrNull?.log("Danmaku Error: ${errorMessage.take(300)}")
+            crashlyticsOrNull?.recordException(
                 buildSanitizedThrowable(
                     DanmakuException(cid, errorMessage),
                     exception
@@ -519,7 +555,8 @@ object CrashReporter {
         errorMessage: String,
         exception: Throwable? = null
     ) {
-        if (!canUseRemoteCrashlytics() || !hasNonFatalReportingHeadroom()) return
+        if (!isEnabled) return
+        if (!hasNonFatalReportingHeadroom()) return
         val key = "live:${errorType.take(80)}"
         if (shouldDropByRateLimit(key)) return
 
@@ -527,8 +564,8 @@ object CrashReporter {
             setCustomKey("live_room_id", roomId)
             setCustomKey("live_error_type", errorType)
             exception?.let { setCustomKey("live_exception_type", it.javaClass.simpleName.take(80)) }
-            crashlytics.log("Live Error: [$errorType] ${errorMessage.take(300)}")
-            crashlytics.recordException(
+            crashlyticsOrNull?.log("Live Error: [$errorType] ${errorMessage.take(300)}")
+            crashlyticsOrNull?.recordException(
                 buildSanitizedThrowable(
                     LiveStreamException(roomId, errorType, errorMessage),
                     exception
@@ -544,7 +581,7 @@ object CrashReporter {
      * 标记直播会话开始（仅在进入直播页时调用，无常驻开销）
      */
     fun markLiveSessionStart(roomId: Long, title: String, uname: String) {
-        if (!canUseRemoteCrashlytics() || roomId <= 0) return
+        if (!isEnabled || roomId <= 0) return
 
         val isSameSession = liveSessionActive && liveSessionRoomId == roomId
         liveSessionActive = true
@@ -569,7 +606,7 @@ object CrashReporter {
      * 标记直播会话阶段（去重后才写入，避免高频日志）
      */
     fun markLivePlaybackStage(stage: String) {
-        if (!canUseRemoteCrashlytics() || !liveSessionActive) return
+        if (!isEnabled || !liveSessionActive) return
         if (!shouldUpdateLiveTraceStage(lastStage = liveLastStage, nextStage = stage)) return
 
         val normalizedStage = sanitizeLiveTraceStage(stage)
@@ -593,7 +630,7 @@ object CrashReporter {
      * 标记直播会话结束
      */
     fun markLiveSessionEnd(reason: String) {
-        if (!canUseRemoteCrashlytics() || !liveSessionActive) return
+        if (!isEnabled || !liveSessionActive) return
 
         val normalizedReason = sanitizeLiveTraceStage(reason).ifBlank { "exit" }
         try {
@@ -626,18 +663,6 @@ object CrashReporter {
         key: String,
         minIntervalMs: Long = RATE_LIMIT_WINDOW_MS
     ): Boolean = nonFatalRateLimiter.shouldDrop(key, SystemClock.elapsedRealtime(), minIntervalMs)
-
-    private fun canUseRemoteCrashlytics(): Boolean {
-        return shouldUseRemoteCrashlytics(
-            firebaseConfigured = firebaseConfigured,
-            crashTrackingEnabled = isEnabled
-        )
-    }
-
-    private fun hasConfiguredFirebaseApp(context: Context): Boolean {
-        return runCatching { FirebaseApp.getApps(context).isNotEmpty() }
-            .getOrDefault(false)
-    }
 
     private fun hasNonFatalReportingHeadroom(): Boolean {
         val runtime = Runtime.getRuntime()

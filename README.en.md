@@ -1,35 +1,27 @@
 <div align="center">
 <h1>BiliPai Focus</h1>
-<p>BiliPai Focus is a third-party Android client based on BiliPai. It lets you browse and watch Bilibili content while keeping Focus controls for followed-account filtering, related videos, and history actions.</p>
-<p><a href="README.md">简体中文</a> · <a href="https://github.com/AIALRA-0/BiliPai_Focus/releases/tag/v0.7.9-beta.9.focus.3">Focus 0.7.9-beta.9.focus.3 release page</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="https://github.com/jay3-yy/BiliPai">BiliPai upstream</a></p>
-<p>Current source version: <code>0.7.9-beta.9.focus.3</code> / Android update code <code>393</code> · Upstream base: <code>0.7.9-beta.9</code> (beta) · Release status and APK availability are shown on the release page</p>
-</div>
-
-<div align="center">
-
-<img src="docs/images/readme/home-api31-light.png" alt="The Android API 31 light-theme home screen shows Search, the Recommend and Following tabs, public video cards, and bottom navigation. The app is signed out and displays public videos." width="320">
-
-Figure 1.1 Android API 31 light-theme home screen: after launch, you can browse public videos without signing in; the image shows the recommendation feed and main navigation.
-
+<p>BiliPai Focus is a third-party Android client based on BiliPai. It lets you browse and watch Bilibili content while keeping Focus controls for followed-account filtering and history actions.</p>
+<p><a href="README.md">简体中文</a> · <a href="https://github.com/AIALRA-0/BiliPai_Focus/releases/latest">Latest Focus release page</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="https://github.com/jay3-yy/BiliPai">BiliPai upstream</a></p>
+<p>Current source version: <code>0.16.1.focus.1</code> / Android update code <code>394</code> · Upstream base: <code>0.16.1</code> · Release status and APK availability are shown on the release page</p>
 </div>
 
 ## 1 What can this project do
 
-BiliPai Focus follows the [BiliPai upstream project](https://github.com/jay3-yy/BiliPai) and retains its video, anime, live, activity-feed, search, messaging, and offline-download features. Focus also maintains its own controls for followed-account filtering, related videos, and history actions. It is not an official Bilibili client and is not affiliated with Bilibili.
+BiliPai Focus follows the [BiliPai upstream project](https://github.com/jay3-yy/BiliPai) and retains its video, anime, live, activity-feed, search, messaging, and offline-download features. Focus also maintains its own controls for followed-account filtering and history actions. It is not an official Bilibili client and is not affiliated with Bilibili.
 
 ## 2 What is the status of this version
 
-The current source records Focus version `0.7.9-beta.9.focus.3`, with Android update code (`versionCode`) `393`, based on upstream `0.7.9-beta.9`.
+The current source records Focus version `0.16.1.focus.1`, with Android update code (`versionCode`) `394`, based on upstream `0.16.1`.
 
-The source is synchronized through upstream `main` commit `199164c0b`. Its version name keeps the upstream version and adds the Focus channel sequence.
+The source is synchronized through upstream `main` commit `5c77d2098`. Its version name keeps the upstream version and adds the Focus channel sequence.
 
-The Focus Release page shows this version's publication status and APK. Download and install the package only after that page lists the matching Focus APK. See the [versioning guide](docs/wiki/VERSIONING.md) for version names and the Focus stable update channel. “Stable update channel” describes Focus's distribution channel; the upstream base is still beta.
+The Focus Release page shows this version's publication status and APK. Download and install the package only after that page lists the matching Focus APK. See the [versioning guide](docs/wiki/VERSIONING.md) for version names and the Focus stable update channel. Upstream BiliPai and Focus use separate app IDs and release channels.
 
 ## 3 How do I install this version
 
 The app targets Android 8.0 (API 26) and later on 64-bit ARM devices. Playback quality depends on account permissions, video availability, and device decoding support. You can browse public content without signing in; some features, including saved items, following anime, and higher quality tiers, may require an account.
 
-- Step 1: Open the [Focus 0.7.9-beta.9.focus.3 release page](https://github.com/AIALRA-0/BiliPai_Focus/releases/tag/v0.7.9-beta.9.focus.3) and read the release notes. Download and install the package only after the page lists the matching Focus APK; if the asset is not there yet, wait for CI to publish it.
+- Step 1: Open the [Latest Focus release page](https://github.com/AIALRA-0/BiliPai_Focus/releases/latest) and read the release notes. Download and install the package only after the page lists the matching Focus APK; if the asset is not there yet, wait for CI to publish it.
 - Step 2: Download and open the APK on your Android device. If prompted, allow installation from the source you used to open it.
 - Step 3: Open the app. You can start with public content; sign in when a feature requires account access.
 - Step 4: If the sign-in page offers several methods, follow its instructions to use TV QR, phone and password, SMS verification, or Cookie import.
@@ -38,37 +30,14 @@ Online playback, search, sign-in, and update checks require a network connection
 
 ## 4 Which controls does Focus add
 
-The **Focus-specific** settings page keeps three controls that belong to this fork:
-
-<div align="center">
-
-<img src="docs/images/readme/settings-api31-light.png" alt="The Android API 31 light-theme Settings home lists Appearance, Playback, Home, Navigation, Privacy, Plugins, and the Focus-specific entry." width="320">
-
-Figure 4.1 Android API 31 light-theme Settings screen: open the Focus-specific controls from the Settings home.
-
-</div>
+Open **Focus 专属** from Settings or search for **关注分组**. Two controls remain specific to Focus.
 
 - Follow filtering: when disabled, the app keeps your follow groups and their membership but no longer hides items by group in the home Following feed or activity feed.
-- Related videos: controls the related-video and more-recommendations sections on video detail pages.
 - Clear history: controls whether the watch-history page shows a clear-all action.
 
-<div align="center">
+Playback settings now control related videos. An explicit choice there takes priority over the old Focus preference. New installs start with related videos hidden.
 
-<img src="docs/images/readme/focus-api31-light.png" alt="The Android API 31 light-theme Focus-specific page shows the Follow filtering, Show related videos, and Show clear-all history switches; all three are enabled in this screenshot." width="320">
-
-Figure 4.2 Android API 31 light-theme Focus-specific page: the page groups the Follow filtering, Related videos, and Clear history controls.
-
-</div>
-
-<div align="center">
-
-<img src="docs/images/readme/focus-api36-dark.png" alt="The Android API 36 dark-theme Focus-specific page shows the same three switches; Follow filtering and Show clear-all history are enabled, while Show related videos is disabled in this screenshot." width="320">
-
-Figure 4.3 Android API 36 dark-theme Focus-specific page: the three controls remain readable in dark mode; Related videos is disabled and the other two switches are enabled in this screenshot.
-
-</div>
-
-Upstream navigation settings now control home-tab visibility and order. When an older Focus install upgrades, the app migrates the tabs that were actually visible and preserves their order. A fresh install shows Following by default; the Subscriptions tab appears when the subscriptions plugin is enabled. Search landing sections use the existing settings and are no longer listed as Focus-specific controls.
+Navigation settings control home-tab visibility and order. When an older Focus install upgrades, the app migrates the tabs that were actually visible and preserves their order. A fresh install shows Following by default; the Subscriptions tab appears when the subscriptions plugin is enabled. Search landing sections use the existing settings and are no longer listed as Focus-specific controls.
 
 ## 5 Which upstream features does it retain
 
@@ -83,33 +52,11 @@ Upstream navigation settings now control home-tab visibility and order. When an 
 
 See the [system media guide](docs/wiki/SYSTEM_MEDIA.md) for the home-screen widget and Android Auto. The [changelog](CHANGELOG.md) lists source updates.
 
-## 6 What changed with the beta.9 merge
+## 6 What changed in this update
 
-The current source is based on upstream `0.7.9-beta.9`, at upstream `main` commit `199164c0b`. This merge includes the following visible changes:
+The upstream base moved from 0.7.9-beta.9 to 0.16.1. The player handles expired audio and video URLs per track. The detail layout adapts to the available space on tablets and foldables. Settings Assistant supports multiple model providers. Review the provider and data you send before enabling it.
 
-- Switching between the half-screen player and landscape fullscreen keeps the displayed danmaku and timeline, so they do not refresh during the transition.
-- A single setting can hide the center play/pause control. It now defaults to the lower-left corner, and the Liquid Glass time capsule matches the height of nearby controls.
-- The video-card transition when returning home is fixed, and the collapsed player has its More menu again.
-- Video detail pages on phones and tablets move from skeleton placeholders to content more smoothly. The layout for statistics, publish time, online count, and AI or notes entries also reduces crowding on narrow screens; MD3 tabs use native components.
-- The top-bar blur, glass popups, and tab highlights were adjusted. Turning off maid animations also turns off the like effect.
-
-Focus also fixed startup recovery in this sync. Preloading now retains the backup-line state. If the first frame has not appeared after the existing 10-second threshold and a backup line is available, playback tries to recover. If every line returns an HTTP error during startup, the page keeps the failure reason and Retry button; tapping Retry starts a new bounded line attempt.
-
-### 6.1 What changed with beta.8
-
-- When a root comment cannot be read, entry points from Replies, Messages, or external links load the conversation containing the target reply, with partial-result notices, pagination, and pull-to-retry.
-- Grid column counts are remembered separately for narrow screens, wide portrait, and wide landscape windows, then selected by the current window shape. Home, Search, personal lists, creator pages, and plugin content pages use these settings.
-- The top-bar blur path reduces repeated sampling. Some hidden skeleton and decorative animations stop running and follow the reduced-motion setting.
-
-### 6.2 beta.7 history
-
-The older Focus version used upstream `0.7.9-beta.7` and was named [`0.7.9-beta.7.focus.1`](https://github.com/AIALRA-0/BiliPai_Focus/releases/tag/v0.7.9-beta.7.focus.1), with `versionCode 390`. Its notable changes included:
-
-- The **Show comments on landscape back** option opened comments on the first Back action in landscape fullscreen; the next action returned to the previous level while keeping landscape orientation.
-- System card transitions covered additional shop-product, article, activity-detail, creator-search, and live-category pages.
-- Focus fixed the backup-line timer so ordinary playback did not switch lines early when that timer reset. A real playback error could still trigger a backup line.
-
-See the [changelog](CHANGELOG.md) for the full version history.
+See the [changelog](CHANGELOG.md) and the [upstream 0.16.1 guide](https://github.com/jay3-yy/BiliPai/blob/5c77d2098dd3f70d63f562e14323c0d2667a2a33/README_EN.md) for the full feature list, plugin ecosystem, contribution guide and credits. Use the Focus release link at the top of this page for installation.
 
 ## 7 What can plugins do, and what should I check before importing one
 
@@ -126,11 +73,11 @@ First Visit Recommendation adapts work by wangdaodao's [TabulaBili](https://gith
 
 ## 8 How do I build from source
 
-The repository includes a Gradle Wrapper and requires JDK 21 and Android SDK 37. Android Studio and the local SDK must also support the Android Gradle Plugin and SDK versions declared by the build scripts. The Miuix dependency is hosted on GitHub Packages, which requires authentication even though the package is public. Put `gpr.user` and `gpr.key` in your local `~/.gradle/gradle.properties`, or provide `GITHUB_ACTOR` and `GITHUB_TOKEN`. Do not commit access tokens to the repository.
+The repository includes a Gradle Wrapper and requires JDK 21 and Android SDK 37.2. Android Studio and the local SDK must also support the Android Gradle Plugin and SDK versions declared by the build scripts. The Miuix dependency is hosted on GitHub Packages, which requires authentication even though the package is public. Put `gpr.user` and `gpr.key` in your local `~/.gradle/gradle.properties`, or provide `GITHUB_ACTOR` and `GITHUB_TOKEN`. Do not commit access tokens to the repository.
 
 Run these commands in a terminal to compile the app's Kotlin source. This task does not create an APK. In Windows PowerShell, use `.\gradlew.bat :app:compileDebugKotlin`.
 
-<pre><code># Run from the repository root with JDK 21 and Android SDK 37
+<pre><code># Run from the repository root with JDK 21 and Android SDK 37.2
 git clone https://github.com/AIALRA-0/BiliPai_Focus.git
 cd BiliPai_Focus
 ./gradlew :app:compileDebugKotlin</code></pre>

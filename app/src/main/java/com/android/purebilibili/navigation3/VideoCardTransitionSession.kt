@@ -4,14 +4,58 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import com.android.purebilibili.core.ui.transition.VideoCardSourceChromeSnapshot
 import com.android.purebilibili.core.ui.transition.VideoCardSourceLayout
+import com.android.purebilibili.core.util.HomeCoverReturnPrefetchEntry
+import com.android.purebilibili.core.util.resolveHomeCoverReturnPrefetchCandidates
 import com.android.purebilibili.core.util.VideoCardPixelOwner
+
+private const val MAX_RETURN_ASPECT_DRIFT_RATIO = 1.35f
+
+/** 窗口旋转、折叠姿态切换或列数重排导致卡片长宽比剧变时，不再硬按旧比例映射返回。 */
+internal fun isReturnBoundsCompatibleWithRecordedGeometry(
+    original: Rect,
+    current: Rect,
+): Boolean {
+    if (original.width <= 1f || original.height <= 1f ||
+        current.width <= 1f || current.height <= 1f
+    ) return false
+    val originalAspect = original.width / original.height
+    val currentAspect = current.width / current.height
+    val ratio = if (currentAspect >= originalAspect) {
+        currentAspect / originalAspect
+    } else {
+        originalAspect / currentAspect
+    }
+    return ratio.isFinite() && ratio <= MAX_RETURN_ASPECT_DRIFT_RATIO
+}
+
+/** 来源卡片必须与当前宿主视口存在有效交集，避免旋转或分屏缩放后飞向屏外坐标。 */
+internal fun isVideoCardSourceBoundsUsableInHost(
+    sourceBounds: Rect?,
+    hostBounds: Rect?,
+): Boolean {
+    val source = sourceBounds?.takeIf {
+        it.left.isFinite() && it.top.isFinite() && it.right.isFinite() && it.bottom.isFinite() &&
+            it.width > 1f && it.height > 1f
+    } ?: return false
+    val host = hostBounds?.takeIf { it.width > 1f && it.height > 1f } ?: return true
+    return source.right > host.left &&
+        source.left < host.right &&
+        source.bottom > host.top &&
+        source.top < host.bottom
+}
+
+internal data class VideoCardSourceGeometry(
+    val card: Rect?,
+    val cover: Rect?,
+    val info: Rect?,
+)
 
 /**
  * A click-time snapshot of the source card used for the complete detail round trip.
  *
- * Feed state is intentionally not consulted after this object is created. Lists can refresh,
- * reorder or leave composition while a detail page is open; using their mutable click globals
- * at return time can otherwise redirect the whole-card morph to a different card.
+ * Return geometry is refreshed only through the captured source anchor. The click-time
+ * measurements preserve the card's internal proportions, and the anchor identifies the same
+ * card even when the list refreshes or the viewport changes.
  */
 internal data class VideoCardTransitionSession(
     val bvid: String,
@@ -37,6 +81,10 @@ internal data class VideoCardTransitionSession(
     val sourcePixelOwner: VideoCardPixelOwner? = null,
     val sourceAnchor: com.android.purebilibili.core.ui.transition.VideoCardSourceAnchor? = null,
     val hasCompleteSourcePixels: Boolean = false,
+    val returnCovers: List<HomeCoverReturnPrefetchEntry> = emptyList(),
+    // Keep the measured proportions when the source is temporarily outside the resized viewport.
+    private val recordedGeometry: VideoCardSourceGeometry =
+        VideoCardSourceGeometry(cardBounds, coverBounds, infoBounds),
 ) {
     val sourceInstanceId: Long?
         get() = sourcePixelOwner?.sourceInstanceId
@@ -56,8 +104,10 @@ internal data class VideoCardTransitionSession(
 
     /** 封面和信息面保持卡片内的实测相对位置，不重新按宽高比猜测布局。 */
     internal fun withReturnBounds(current: Rect?, fullyVisible: Boolean = true): VideoCardTransitionSession {
-        val original = cardBounds
-        if (current == null || original == null || original.width <= 0f || original.height <= 0f) {
+        val original = recordedGeometry.card
+        if (current == null || original == null ||
+            !isReturnBoundsCompatibleWithRecordedGeometry(original, current)
+        ) {
             return copy(cardBounds = null, coverBounds = null, infoBounds = null, cardFullyVisible = false)
         }
         fun Rect.relocate() = Rect(
@@ -66,8 +116,12 @@ internal data class VideoCardTransitionSession(
             current.left + (right - original.left) * current.width / original.width,
             current.top + (bottom - original.top) * current.height / original.height,
         )
-        return copy(cardBounds = current, coverBounds = coverBounds?.relocate(),
-            infoBounds = infoBounds?.relocate(), cardFullyVisible = fullyVisible)
+        return copy(
+            cardBounds = current,
+            coverBounds = recordedGeometry.cover?.relocate(),
+            infoBounds = recordedGeometry.info?.relocate(),
+            cardFullyVisible = fullyVisible,
+        )
     }
 
     companion object {
@@ -89,6 +143,7 @@ internal data class VideoCardTransitionSession(
             sourcePixelOwner: VideoCardPixelOwner? = null,
             sourceAnchor: com.android.purebilibili.core.ui.transition.VideoCardSourceAnchor? = null,
             hasCompleteSourcePixels: Boolean = false,
+            visibleCovers: List<HomeCoverReturnPrefetchEntry> = emptyList(),
         ): VideoCardTransitionSession {
             val normalizedBvid = bvid.trim()
             val sourceBvid = source.key
@@ -97,6 +152,12 @@ internal data class VideoCardTransitionSession(
             val ownsRecordedGeometry = normalizedBvid.isNotEmpty() &&
                 sourceBvid == normalizedBvid &&
                 source.key != null && source.key == recordedSourceKey
+            val chrome = sourceChromeSnapshot.takeIf { ownsRecordedGeometry }
+            val clickedCover = chrome?.let {
+                HomeCoverReturnPrefetchEntry(
+                    normalizedBvid, it.coverUrl, it.coverCacheKey, it.coverDecodeWidthPx, it.coverDecodeHeightPx,
+                )
+            }
             return VideoCardTransitionSession(
                 bvid = normalizedBvid,
                 sourceAnchor = sourceAnchor,
@@ -121,7 +182,12 @@ internal data class VideoCardTransitionSession(
                 cardFullyVisible = ownsRecordedGeometry && cardFullyVisible,
                 isSingleColumnCard = isSingleColumnCard,
                 sourceLayout = sourceLayout,
-                sourceChromeSnapshot = sourceChromeSnapshot.takeIf { ownsRecordedGeometry },
+                sourceChromeSnapshot = chrome,
+                returnCovers = resolveHomeCoverReturnPrefetchCandidates(
+                    visibleEntries = visibleCovers,
+                    sourceBvid = normalizedBvid,
+                    clickedCover = clickedCover,
+                ),
                 hostOriginInRoot = hostOriginInRoot,
                 sourcePixelOwner = sourcePixelOwner.takeIf {
                     ownsRecordedGeometry && it?.sourceKey == source.key

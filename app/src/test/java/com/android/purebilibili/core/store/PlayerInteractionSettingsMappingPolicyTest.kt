@@ -17,6 +17,41 @@ import kotlin.test.assertTrue
 class PlayerInteractionSettingsMappingPolicyTest {
 
     @Test
+    fun disablingVideoPageFeedPreservesDirectEntryAndIndependentStartupChoice() {
+        val prefs = mutablePreferencesOf(
+            SettingsManager.KEY_AUTO_PORTRAIT_FULLSCREEN to true,
+            booleanPreferencesKey("launch_to_portrait_feed_on_startup") to true
+        )
+        assertTrue(mapPlayerInteractionSettingsFromPreferences(prefs).directPortraitStoryEntry)
+        prefs[SettingsManager.KEY_VIDEO_PAGE_STORY] = false
+        val disabled = mapPlayerInteractionSettingsFromPreferences(prefs)
+        assertFalse(disabled.videoPageStoryEnabled)
+        assertFalse(disabled.directPortraitStoryEntry)
+        assertTrue(disabled.launchToPortraitFeedOnStartup)
+        prefs[SettingsManager.KEY_VIDEO_PAGE_STORY] = true
+        assertTrue(mapPlayerInteractionSettingsFromPreferences(prefs).directPortraitStoryEntry)
+    }
+
+    @Test
+    fun collapseRuleEditsPreserveTheOtherDirectionAndRoundTrip() {
+        for (portrait in PlayerCollapseRule.entries) {
+            for (landscape in PlayerCollapseRule.entries) {
+                val mode = PortraitPlayerCollapseMode.OFF
+                    .withRule(true, portrait)
+                    .withRule(false, landscape)
+                val reversed = PortraitPlayerCollapseMode.BOTH
+                    .withRule(false, landscape)
+                    .withRule(true, portrait)
+                assertEquals(mode, reversed)
+                val restored = SettingsManager.resolvePortraitPlayerCollapseModePreference(mode.value, null)
+                assertEquals(portrait, restored.portrait)
+                assertEquals(landscape, restored.landscape)
+                assertEquals(PlayerCollapseRule.ALWAYS in listOf(portrait, landscape), restored.allowsAutoPause)
+            }
+        }
+    }
+
+    @Test
     fun populatedPreferences_mapAndNormalizeInteractionSettings() {
         val prefs = mutablePreferencesOf(
             floatPreferencesKey("gesture_sensitivity") to 2.8f,
@@ -30,6 +65,7 @@ class PlayerInteractionSettingsMappingPolicyTest {
             floatPreferencesKey("long_press_speed") to 4.6f,
             stringPreferencesKey("playback_speed_options") to "1,1.5,2",
             booleanPreferencesKey("long_press_speed_lock_enabled") to true,
+            booleanPreferencesKey("long_press_speed_lock_feedback_enabled") to false,
             booleanPreferencesKey("long_press_speed_lock_hint_shown") to true,
             floatPreferencesKey("subtitle_vertical_offset_fraction") to -0.42f,
             booleanPreferencesKey("subtitle_position_locked") to false,
@@ -49,6 +85,7 @@ class PlayerInteractionSettingsMappingPolicyTest {
         assertEquals(TabletCommentPanelWidthPreset.ULTRA_WIDE, result.tabletCommentPanelWidthPreset)
         assertEquals(4.6f, result.longPressSpeed)
         assertTrue(result.longPressSpeedLockEnabled)
+        assertFalse(result.longPressSpeedLockFeedbackEnabled)
         assertTrue(result.longPressSpeedLockHintShown)
         assertEquals(-0.30f, result.subtitleVerticalOffsetFraction)
         assertFalse(result.subtitlePositionLocked)

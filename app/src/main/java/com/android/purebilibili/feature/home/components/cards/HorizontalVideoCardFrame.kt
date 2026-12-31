@@ -3,8 +3,6 @@ package com.android.purebilibili.feature.home.components.cards
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -43,25 +41,27 @@ internal fun HorizontalVideoCardFrame(
     coverOverlayContent: (@Composable BoxScope.() -> Unit)? = null,
     trailingContent: (@Composable BoxScope.() -> Unit)? = null,
     supportingContent: (@Composable ColumnScope.() -> Unit)? = null,
-    coverAspectRatio: Float = com.android.purebilibili.core.ui.videoCardCoverAspectRatio(),
+    coverAspectRatio: Float? = null,
     stacked: Boolean = false,
     compactPartition: Boolean = false,
     allowPortraitCover: Boolean = false,
     fillInfoHeight: Boolean = compactPartition,
     plainHorizontal: Boolean = false,
     horizontalCoverMaxWidthDp: Float? = null,
+    coverShapeOverride: androidx.compose.ui.graphics.Shape? = null,
 ) {
     // 普通列表使用透明横卡；玻璃、MD3、Miuix 共用几何，紧凑分区保留独立布局。
     val plainRow = plainHorizontal && !compactPartition && !stacked
-    val coverShape = if (plainHorizontal && !compactPartition) {
+    val coverShape = coverShapeOverride ?: if (plainHorizontal && !compactPartition) {
         AppShapes.mediaCover(ContainerLevel.MediaCover)
     } else {
         AppShapes.mediaCover()
     }
-    val effectiveAspectRatio = coverAspectRatio.takeIf {
-        it.isFinite() && if (allowPortraitCover) it > 0f else it > 1f
-    }
-        ?: HORIZONTAL_VIDEO_CARD_COVER_ASPECT_RATIO
+    val effectiveAspectRatio = resolveHorizontalVideoCardAspectRatio(
+        explicitAspectRatio = coverAspectRatio,
+        globalAspectRatio = com.android.purebilibili.core.ui.nonGridVideoCardCoverAspectRatio(),
+        allowPortraitCover = allowPortraitCover,
+    )
     val infoPadding = if (plainRow) 0.dp else if (compactPartition) 4.dp else HORIZONTAL_VIDEO_CARD_INFO_PADDING_DP.dp
 
     Box(modifier = modifier) {
@@ -143,13 +143,13 @@ internal fun HorizontalVideoCardFrame(
                         (width - gap - minOf(92.dp.roundToPx(), (width - gap).coerceAtLeast(0) / 2)).coerceAtLeast(0),
                     )
                 } else if (plainRow) {
-                    // 标准封面以 100dp 高度计算，窄窗口只收缩封面，不随单条文字增高而放大。
                     resolvePlainHorizontalVideoCoverWidthDp(widthDp, effectiveAspectRatio)
                         .dp.toPx().toInt().coerceAtMost(width - gap)
                 } else {
-                    (width * widthFraction).toInt().coerceAtMost(width - gap)
+                    resolveHorizontalVideoCoverWidthDp(widthDp, effectiveAspectRatio)
+                        .dp.roundToPx().coerceAtMost(width - gap)
                 }
-                // Only opted-in horizontal lists cap the cover; stacked and other callers keep their geometry.
+                // 入口可进一步收窄横卡封面；竖排卡片不经过此处。
                 val coverWidth = horizontalCoverMaxWidthDp
                     ?.takeIf { it.isFinite() && it > 0f }
                     ?.let { naturalCoverWidth.coerceAtMost(it.dp.roundToPx()) }
@@ -191,11 +191,12 @@ private fun HorizontalVideoCardInfo(
     trailingContent: (@Composable BoxScope.() -> Unit)?,
 ) {
     val spacing = HORIZONTAL_VIDEO_CARD_INFO_SPACING_DP.dp
-    BoxWithConstraints(
+    Box(
         modifier = modifier.padding(top = infoPadding, bottom = infoPadding, end = infoPadding),
+        propagateMinConstraints = true,
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().heightIn(min = minHeight),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(

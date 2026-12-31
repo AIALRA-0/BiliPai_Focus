@@ -1,26 +1,33 @@
 package com.android.purebilibili.feature.settings
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
+import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.AppSurfaceTokens
-import com.android.purebilibili.core.ui.components.rememberAdaptiveListVisualCapabilities
+import com.android.purebilibili.core.ui.LocalGlobalWallpaperBackdropVisible
 import com.android.purebilibili.core.ui.components.AppPreferenceGroupPresentation
 import com.android.purebilibili.core.ui.components.LocalAppPreferenceGroupPresentation
 import com.android.purebilibili.core.ui.components.adaptivePreferenceGroupContainerColor
+import com.android.purebilibili.core.ui.components.adaptivePreferenceGroupCornerRadius
+import com.android.purebilibili.core.ui.transition.NavigationReturnLandingStyle
+import com.android.purebilibili.core.ui.transition.isVisibleReturnLanding
+import com.android.purebilibili.core.ui.transition.navigationReturnLanding
 import com.android.purebilibili.navigation3.BiliPaiNavKey
+import com.android.purebilibili.navigation3.sharedContainerSourceCaptureAndHide
+import top.yukonga.miuix.kmp.nav.core.navEntryRestorableFocus
 
-/** 只捕获可导航的设置行，开关、编辑器和弹窗不经过该入口。 */
+/** 仅登记实际点击的设置行或按钮入口，开关、编辑器和弹窗保持原有操作。 */
 @Composable
 internal fun SettingsNavigationContainerOrigin(
     target: BiliPaiNavKey?,
@@ -28,57 +35,88 @@ internal fun SettingsNavigationContainerOrigin(
     first: Boolean = true,
     last: Boolean = true,
     flatGroup: Boolean = false,
-    content: @Composable (() -> Unit) -> Unit,
+    shape: Shape? = null,
+    containerColor: Color? = null,
+    content: @Composable (Modifier, () -> Unit) -> Unit,
 ) {
     val sources = LocalSettingsContainerSources.current
     val owner = LocalSettingsContainerOwner.current
     if (sources == null || owner == null || target == null || target == owner) {
-        content(onClick)
+        content(Modifier, onClick)
         return
     }
-    val anchor = remember(target, sources, owner) {
-        sources.sources[target]?.takeIf { it.owner == owner }?.anchor ?: SettingsContainerAnchor()
-    }
-    val layer = rememberGraphicsLayer()
     val isFlatGroup = flatGroup ||
         LocalAppPreferenceGroupPresentation.current == AppPreferenceGroupPresentation.FLAT
-    val color = if (isFlatGroup) {
-        AppSurfaceTokens.groupedListContainer()
-    } else {
-        adaptivePreferenceGroupContainerColor()
+    val wallpaperVisible = LocalGlobalWallpaperBackdropVisible.current
+    val color = containerColor ?: when {
+        !isFlatGroup -> adaptivePreferenceGroupContainerColor()
+        wallpaperVisible -> Color.Transparent
+        else -> AppSurfaceTokens.groupedListContainer()
     }
+    val origin = remember(target, sources, owner) {
+        sources.sources[target]?.takeIf { it.owner == owner && it.coordinates?.isAttached != true }
+            ?: SettingsSharedContainerOrigin(owner, color)
+    }
+    val ownedCoordinates = remember(origin) { arrayOfNulls<LayoutCoordinates>(1) }
     val density = LocalDensity.current
-    val groupRadius = rememberAdaptiveListVisualCapabilities().componentSpec.groupCornerRadiusDp
-    val radius = if (isFlatGroup) 0f else with(density) { groupRadius.dp.toPx() }
+    val layoutDirection = LocalLayoutDirection.current
+    val radius = if (isFlatGroup) 0.dp else adaptivePreferenceGroupCornerRadius()
+    val shapeRadiusUpdater = remember(origin, shape, density, layoutDirection) {
+        shape?.let { resolvedShape ->
+            { coordinates: LayoutCoordinates ->
+                val cornerDp = (
+                    AppShapes.transitionCornerRadiusPx(
+                        resolvedShape,
+                        Size(coordinates.size.width.toFloat(), coordinates.size.height.toFloat()),
+                        layoutDirection,
+                        density,
+                    ) / density.density
+                    ).dp
+                origin.topRadius = cornerDp
+                origin.bottomRadius = cornerDp
+            }
+        }
+    }
     SideEffect {
-        sources.sources[target]?.takeIf { it.anchor === anchor }?.let { source ->
-            source.layer = layer
-            source.color = color
+        origin.color = color
+        origin.radiusUpdater = shapeRadiusUpdater
+        if (shapeRadiusUpdater == null) {
+            origin.topRadius = if (first) radius else 0.dp
+            origin.bottomRadius = if (last) radius else 0.dp
         }
     }
-    DisposableEffect(anchor) {
-        onDispose { anchor.detach() }
+    DisposableEffect(origin) {
+        onDispose {
+            // 列表项重组复用同一 origin 时，只释放仍属于当前实例的坐标，
+            // 避免旧节点晚一步 dispose 把新节点的 coordinates 与 available 误清导致返回退化为淡出。
+            if (origin.coordinates === ownedCoordinates[0]) {
+                origin.coordinates = null
+                origin.available = false
+            }
+            ownedCoordinates[0] = null
+        }
     }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .onGloballyPositioned(anchor::update)
-            .drawWithContent {
-                layer.record { this@drawWithContent.drawContent() }
-                anchor.recorded = true
-                if (sources.sources[target]?.takeIf { it.anchor === anchor }?.returnInFlight?.invoke() != true) {
-                    drawLayer(layer)
-                }
-            },
-    ) {
-        content {
-            sources.capture(
-                target, owner, anchor, layer, color,
-                topRadius = if (first) radius else 0f,
-                bottomRadius = if (last) radius else 0f,
+    content(
+        Modifier
+            .navEntryRestorableFocus(itemId = target)
+            .navigationReturnLanding(
+                landing = origin.returnLanding,
+                sharedBoundsReleased = origin.sharedBounds == null,
+                style = NavigationReturnLandingStyle.SETTINGS_ROW,
+                isSourceVisible = { origin.coordinates.isVisibleReturnLanding() },
             )
-            onClick()
-        }
+            .onGloballyPositioned {
+                ownedCoordinates[0] = it
+                origin.coordinates = it
+                if (origin.sharedBounds != null) {
+                    origin.available = sources.isAvailable(it, origin.depthZoomPivot)
+                    shapeRadiusUpdater?.invoke(it)
+                }
+            }
+            .sharedContainerSourceCaptureAndHide(origin = origin, recordSourceLayer = true),
+    ) {
+        sources.capture(target, origin)
+        onClick()
     }
 }
 
@@ -94,10 +132,14 @@ internal fun resolveSettingsContainerTarget(target: SettingsSearchTarget): BiliP
         SettingsSearchTarget.SPACE_PRIVACY -> BiliPaiNavKey.SpacePrivacySettings
         SettingsSearchTarget.LOGIN_ACTIVITY -> BiliPaiNavKey.LoginActivitySettings
         SettingsSearchTarget.MESSAGE_NOTIFICATION -> BiliPaiNavKey.MessageNotificationSettings
+        SettingsSearchTarget.CUSTOM_PUSH -> BiliPaiNavKey.CustomPushSettings
+        SettingsSearchTarget.BLOCKED_LIST -> BiliPaiNavKey.BlockedListSettings
         SettingsSearchTarget.PLUGINS -> BiliPaiNavKey.PluginsSettings()
         SettingsSearchTarget.SETTINGS_SHARE -> BiliPaiNavKey.SettingsShare
         SettingsSearchTarget.WEBDAV_BACKUP -> BiliPaiNavKey.WebDavBackup
         SettingsSearchTarget.OPEN_SOURCE_LICENSES -> BiliPaiNavKey.OpenSourceLicenses
         SettingsSearchTarget.TIPS -> BiliPaiNavKey.TipsSettings
+        SettingsSearchTarget.KEYBOARD_SHORTCUTS -> BiliPaiNavKey.KeyboardShortcutsSettings
+        SettingsSearchTarget.GAMEPAD_CONTROL -> BiliPaiNavKey.GamepadControlSettings
         else -> null
     }

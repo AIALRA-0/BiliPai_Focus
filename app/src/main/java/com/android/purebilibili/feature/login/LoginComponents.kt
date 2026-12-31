@@ -1,8 +1,12 @@
 package com.android.purebilibili.feature.login
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import coil3.request.crossfade
+import com.android.purebilibili.R
 
-import androidx.activity.compose.LocalActivity
+import android.app.Activity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -49,7 +53,6 @@ import com.android.purebilibili.core.ui.components.AppDropdownMenu
 import com.android.purebilibili.core.ui.components.AppDropdownMenuItem
 import com.android.purebilibili.core.ui.components.appGlassMenuSource
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,13 +64,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalContext
@@ -80,7 +85,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.android.purebilibili.core.ui.LoadingAnimation
 import com.android.purebilibili.core.ui.SuccessAnimation
@@ -89,6 +93,7 @@ import androidx.compose.material.icons.filled.*
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.AppSpacingTokens
 import com.android.purebilibili.core.ui.ContainerLevel
+import androidx.compose.ui.res.stringResource
 
 @Immutable
 internal data class LoginPalette(
@@ -196,25 +201,28 @@ private fun rememberLoginPalette(): LoginPalette {
 @Composable
 fun LoginBackground() {
     val palette = rememberLoginPalette()
-    val infiniteTransition = rememberInfiniteTransition(label = "login_bg")
-    // 刻意不用 `by` 解构：那会让 drift 在**组合期**被读取，
-    // 于是这个 7.2 秒的循环动画每一帧都重组整个登录背景，
-    // 而背景里有 4 个 300dp 级别的 Box、每个都挂着 .blur(72~115dp)——
-    // 每次重组都要重建对应的 RenderEffect。
-    // 保持 State 形态，让读取发生在下面 offset{} 的放置阶段。
-    val drift = infiniteTransition.animateFloat(
-        initialValue = -16f,
-        targetValue = 16f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(7200, easing = EaseInOutSine),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "bg_drift"
-    )
+    val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate()
+    // 刻意不用 `by` 解构：保持 State 形态，让读取发生在下面 offset{} 的放置阶段，
+    // 并在不可见/失焦/退后台/减弱动效时停止无限动画提交帧。
+    val drift = if (animationGate.active) {
+        val infiniteTransition = rememberInfiniteTransition(label = "login_bg")
+        infiniteTransition.animateFloat(
+            initialValue = -16f,
+            targetValue = 16f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(7200, easing = EaseInOutSine),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "bg_drift"
+        )
+    } else {
+        remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .then(animationGate.modifier)
             .background(
                 brush = Brush.verticalGradient(
                     colors = listOf(palette.bgTop, palette.bgMid, palette.bgBottom)
@@ -251,68 +259,54 @@ fun LoginBackground() {
                 )
         )
 
-        Box(
+        // 用单层缓存径向渐变光晕替代 4 个 72-115dp 超大离屏高斯模糊圆，
+        // 视觉柔焦近似一致，省去每帧 4 块离屏目标和多 Pass 卷积，低预算下也能保留氛围光。
+        Spacer(
             modifier = Modifier
-                // lambda 版 offset 在放置阶段求值，drift 变化不再触发重组与重新测量
-                .offset { IntOffset(x = (-132 + drift.value).dp.roundToPx(), y = (-92).dp.roundToPx()) }
-                .size(300.dp)
-                .blur(100.dp)
-                .background(palette.orbBlue, CircleShape)
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .offset(x = 102.dp, y = 124.dp)
-                .size(320.dp)
-                .blur(115.dp)
-                .background(palette.orbPurple, CircleShape)
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .offset { IntOffset(x = (-76 - drift.value).dp.roundToPx(), y = 180.dp.roundToPx()) }
-                .size(220.dp)
-                .blur(95.dp)
-                .background(palette.orbMint, CircleShape)
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .offset(x = 68.dp, y = (-34).dp)
-                .size(180.dp)
-                .blur(72.dp)
-                .background(palette.accentGlow, CircleShape)
-        )
-    }
-}
-
-@Composable
-fun GlassCard(
-    modifier: Modifier = Modifier,
-    shape: Shape = AppShapes.container(ContainerLevel.Floating),
-    content: @Composable BoxScope.() -> Unit
-) {
-    val palette = rememberLoginPalette()
-
-    Box(
-        modifier = modifier
-            .clip(shape)
-            .background(palette.panelFill)
-            .border(1.dp, palette.panelStroke, shape)
-    ) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            palette.primaryText.copy(alpha = if (com.android.purebilibili.core.ui.isAppInDarkTheme()) 0.05f else 0.35f),
-                            Color.Transparent,
-                        )
+                .fillMaxSize()
+                .drawWithCache {
+                    fun softOrbBrush(color: Color, radiusPx: Float): Brush = Brush.radialGradient(
+                        0.0f to color.copy(alpha = color.alpha * 0.85f),
+                        0.34f to color.copy(alpha = color.alpha * 0.62f),
+                        0.60f to color.copy(alpha = color.alpha * 0.26f),
+                        0.82f to color.copy(alpha = color.alpha * 0.08f),
+                        1.0f to Color.Transparent,
+                        center = Offset.Zero,
+                        radius = radiusPx,
                     )
-                )
+                    val blueRadius = 285.dp.toPx()
+                    val purpleRadius = 315.dp.toPx()
+                    val mintRadius = 238.dp.toPx()
+                    val accentRadius = 187.dp.toPx()
+                    val blueBrush = softOrbBrush(palette.orbBlue, blueRadius)
+                    val purpleBrush = softOrbBrush(palette.orbPurple, purpleRadius)
+                    val mintBrush = softOrbBrush(palette.orbMint, mintRadius)
+                    val accentBrush = softOrbBrush(palette.accentGlow, accentRadius)
+                    val blueBaseX = 18.dp.toPx()
+                    val blueBaseY = 58.dp.toPx()
+                    val purpleCenterX = size.width - 58.dp.toPx()
+                    val purpleCenterY = size.height - 36.dp.toPx()
+                    val mintBaseX = 34.dp.toPx()
+                    val mintBaseY = size.height * 0.5f + 180.dp.toPx()
+                    val accentCenterX = size.width - 22.dp.toPx()
+                    val accentCenterY = 56.dp.toPx()
+                    onDrawBehind {
+                        val driftPx = drift.value.dp.toPx()
+                        translate(left = blueBaseX + driftPx, top = blueBaseY) {
+                            drawCircle(brush = blueBrush, radius = blueRadius, center = Offset.Zero)
+                        }
+                        translate(left = purpleCenterX, top = purpleCenterY) {
+                            drawCircle(brush = purpleBrush, radius = purpleRadius, center = Offset.Zero)
+                        }
+                        translate(left = mintBaseX - driftPx, top = mintBaseY) {
+                            drawCircle(brush = mintBrush, radius = mintRadius, center = Offset.Zero)
+                        }
+                        translate(left = accentCenterX, top = accentCenterY) {
+                            drawCircle(brush = accentBrush, radius = accentRadius, center = Offset.Zero)
+                        }
+                    }
+                }
         )
-        content()
     }
 }
 
@@ -340,7 +334,7 @@ fun BrandingHeader(isSmall: Boolean = false) {
                 )
                 Spacer(modifier = Modifier.width(AppSpacingTokens.ExtraSmall))
                 AppText(
-                    text = "高画质登录",
+                    text = stringResource(R.string.w14_login_hd_badge),
                     color = palette.secondaryText,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold
@@ -354,7 +348,7 @@ fun BrandingHeader(isSmall: Boolean = false) {
             color = palette.segmentSelected,
             border = BorderStroke(1.dp, palette.segmentBorder)
         ) {
-            AsyncImage(
+            PageAwareAsyncImage(
                 model = ImageRequest.Builder(context)
                     .data(com.android.purebilibili.R.mipmap.ic_launcher_3d)
                     .crossfade(true)
@@ -366,14 +360,14 @@ fun BrandingHeader(isSmall: Boolean = false) {
 
         Spacer(modifier = Modifier.height(AppSpacingTokens.Large))
         AppText(
-            text = "BiliPai 登录",
+            text = stringResource(R.string.w14_login_title),
             color = palette.primaryText,
             style = if (isSmall) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold
         )
         Spacer(modifier = Modifier.height(AppSpacingTokens.ExtraSmall))
         AppText(
-            text = "安全登录，继续你的观看进度",
+            text = stringResource(R.string.w14_login_subtitle),
             color = palette.secondaryText,
             style = MaterialTheme.typography.bodySmall
         )
@@ -386,9 +380,10 @@ fun LoginMethodTabs(
     onMethodChange: (LoginMethod) -> Unit
 ) {
     val palette = rememberLoginPalette()
-    val methods = remember {
+    val qrTabLabel = stringResource(R.string.w14_login_tab_qr)
+    val methods = remember(qrTabLabel) {
         resolveAvailableLoginMethods().map { method ->
-            Triple(method, "扫码登录", Icons.Filled.CameraAlt)
+            Triple(method, qrTabLabel, Icons.Filled.CameraAlt)
         }
     }
 
@@ -471,7 +466,7 @@ fun QrCodeLoginContent(
         Spacer(modifier = Modifier.height(AppSpacingTokens.Large))
 
         AppText(
-            text = "打开哔哩哔哩 App 扫码",
+            text = stringResource(R.string.w14_login_open_bili_scan),
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
             color = palette.primaryText
@@ -486,9 +481,9 @@ fun QrCodeLoginContent(
 
         Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
         Row(horizontalArrangement = Arrangement.spacedBy(AppSpacingTokens.Small)) {
-            LoginPill("推荐", palette)
+            LoginPill(stringResource(R.string.w14_login_pill_recommended), palette)
             LoginPill("4K/HDR", palette)
-            LoginPill("快速登录", palette)
+            LoginPill(stringResource(R.string.w14_login_pill_fast), palette)
         }
 
         Spacer(modifier = Modifier.height(AppSpacingTokens.Large))
@@ -523,14 +518,14 @@ fun QrCodeLoginContent(
                     is LoginState.QrCode -> {
                         Image(
                             bitmap = state.bitmap.asImageBitmap(),
-                            contentDescription = "登录二维码",
+                            contentDescription = stringResource(R.string.w14_login_qr_cd),
                             modifier = Modifier.fillMaxSize()
                         )
                     }
                     is LoginState.Scanned -> {
                         Image(
                             bitmap = state.bitmap.asImageBitmap(),
-                            contentDescription = "登录二维码",
+                            contentDescription = stringResource(R.string.w14_login_qr_cd),
                             modifier = Modifier
                                 .fillMaxSize()
                                 .alpha(0.18f)
@@ -544,7 +539,7 @@ fun QrCodeLoginContent(
                             )
                             Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
                             AppText(
-                                text = "已扫码，请在手机确认",
+                                text = stringResource(R.string.w14_login_qr_scanned),
                                 color = palette.qrContent,
                                 style = MaterialTheme.typography.bodySmall,
                                 textAlign = TextAlign.Center
@@ -561,12 +556,12 @@ fun QrCodeLoginContent(
                             )
                             Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
                             AppText(
-                                text = "二维码加载失败",
+                                text = stringResource(R.string.w14_login_qr_failed),
                                 color = palette.qrContent,
                                 style = MaterialTheme.typography.bodySmall
                             )
                             AppTextButton(onClick = onRefresh) {
-                                AppText(text = "重试", color = palette.link)
+                                AppText(text = stringResource(R.string.w14_retry), color = palette.link)
                             }
                         }
                     }
@@ -589,7 +584,7 @@ fun QrCodeLoginContent(
             ) {
                 AppText(text = "↻", color = palette.link, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.width(AppSpacingTokens.ExtraSmall))
-                AppText(text = "刷新二维码", color = palette.link, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                AppText(text = stringResource(R.string.w14_login_qr_refresh), color = palette.link, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -600,7 +595,6 @@ fun PhoneLoginContent(
     state: LoginState,
     viewModel: LoginViewModel
 ) {
-    val activity = LocalActivity.current
     val palette = rememberLoginPalette()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -608,7 +602,7 @@ fun PhoneLoginContent(
     var phoneNumber by rememberSaveable { mutableStateOf("") }
     var smsCode by rememberSaveable { mutableStateOf("") }
     var selectedRegionCid by rememberSaveable { mutableIntStateOf(DEFAULT_PHONE_REGION_CID) }
-    var captchaManager by remember { mutableStateOf<CaptchaManager?>(null) }
+    var launchedChallenge by rememberSaveable { mutableStateOf<String?>(null) }
     var regionMenuExpanded by remember { mutableStateOf(false) }
     val regionMenuSource = com.android.purebilibili.core.ui.components.rememberAppGlassMenuSource()
     val phoneRegions = remember { resolveSupportedPhoneRegions() }
@@ -617,13 +611,27 @@ fun PhoneLoginContent(
     }
     val phoneEligible = isPhoneEligibleForCaptcha(phoneNumber, selectedRegion)
 
-    DisposableEffect(Unit) {
-        onDispose { captchaManager?.destroy() }
-    }
-
-    val captchaReady = state is LoginState.CaptchaReady
-    val captchaData = (state as? LoginState.CaptchaReady)?.captchaData
+    val context = LocalContext.current
+    val captchaData = (state as? LoginState.CaptchaReady)?.captchaData?.geetest
     val showCodeInput = state is LoginState.SmsSent || smsCode.isNotEmpty()
+
+    val captchaLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val previous = launchedChallenge
+        launchedChallenge = null
+        if (previous == null || previous != captchaData?.challenge) return@rememberLauncherForActivityResult
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            viewModel.saveCaptchaResult(
+                data.getStringExtra(CaptchaWebActivity.KEY_VALIDATE).orEmpty(),
+                data.getStringExtra(CaptchaWebActivity.KEY_SECCODE).orEmpty(),
+                data.getStringExtra(CaptchaWebActivity.KEY_CHALLENGE).orEmpty(),
+            )
+            viewModel.sendSmsCode(phoneNumber, resolveSmsApiCid(selectedRegion))
+        } else {
+            viewModel.showLoginError(data?.getStringExtra(CaptchaWebActivity.KEY_ERROR)
+                ?: context.getString(R.string.login_captcha_canceled))
+        }
+    }
 
     LaunchedEffect(selectedRegionCid) {
         if (phoneNumber.length > selectedRegion.maxDigits) {
@@ -631,23 +639,12 @@ fun PhoneLoginContent(
         }
     }
 
-    LaunchedEffect(captchaReady, captchaData, phoneNumber, selectedRegionCid) {
-        if (captchaReady && captchaData != null && activity != null && phoneEligible) {
-            captchaManager = CaptchaManager(activity)
-            captchaManager?.startCaptcha(
-                gt = captchaData.geetest?.gt ?: "",
-                challenge = captchaData.geetest?.challenge ?: "",
-                onSuccess = { validate, seccode, challenge ->
-                    viewModel.saveCaptchaResult(validate, seccode, challenge)
-                    viewModel.sendSmsCode(
-                        phone = phoneNumber,
-                        countryCode = resolveSmsApiCid(selectedRegion)
-                    )
-                },
-                onFailed = { error ->
-                    android.util.Log.e("PhoneLogin", "Captcha failed: $error")
-                }
-            )
+    LaunchedEffect(captchaData, phoneEligible) {
+        val gt = captchaData?.gt
+        val challenge = captchaData?.challenge
+        if (launchedChallenge == null && phoneEligible && gt != null && challenge != null) {
+            launchedChallenge = challenge
+            captchaLauncher.launch(CaptchaWebActivity.intent(context, gt, challenge))
         }
     }
 
@@ -658,14 +655,14 @@ fun PhoneLoginContent(
         Spacer(modifier = Modifier.height(AppSpacingTokens.Large))
 
         AppText(
-            text = "手机号验证登录",
+            text = stringResource(R.string.w14_login_phone_title),
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
             color = palette.primaryText
         )
         Spacer(modifier = Modifier.height(AppSpacingTokens.ExtraSmall))
         AppText(
-            text = "验证码有效期 5 分钟，同手机号 60 秒内不可重复发送",
+            text = stringResource(R.string.w14_login_phone_hint_validity),
             color = palette.secondaryText,
             style = MaterialTheme.typography.bodySmall,
             textAlign = TextAlign.Center,
@@ -691,7 +688,7 @@ fun PhoneLoginContent(
                 )
                 Spacer(modifier = Modifier.width(AppSpacingTokens.Small))
                 AppText(
-                    text = "提示：仅扫码登录可解锁更高画质（4K/HDR/1080P60）",
+                    text = stringResource(R.string.w14_login_phone_qr_tip),
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.tertiaryText
                 )
@@ -717,7 +714,7 @@ fun PhoneLoginContent(
                         phoneNumber = value
                     }
                 },
-                placeholder = "${selectedRegion.dialingCode} ${selectedRegion.name}手机号",
+                placeholder = stringResource(R.string.w14_login_phone_input_fmt, selectedRegion.dialingCode, selectedRegion.name),
                 icon = Icons.Filled.Phone,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                 modifier = Modifier.weight(1f)
@@ -743,7 +740,7 @@ fun PhoneLoginContent(
         if (phoneNumber.isNotBlank() && !phoneEligible) {
             Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
             AppText(
-                text = "号码长度需为 ${selectedRegion.minDigits}-${selectedRegion.maxDigits} 位",
+                text = stringResource(R.string.w14_login_phone_len_err_fmt, selectedRegion.minDigits, selectedRegion.maxDigits),
                 color = palette.tertiaryText,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.fillMaxWidth(0.96f)
@@ -759,7 +756,7 @@ fun PhoneLoginContent(
                         smsCode = value
                     }
                 },
-                placeholder = "6 位短信验证码",
+                placeholder = stringResource(R.string.w14_login_sms_code_hint),
                 icon = Icons.Filled.Lock,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
             )
@@ -784,7 +781,7 @@ fun PhoneLoginContent(
                 )
                 Spacer(modifier = Modifier.width(AppSpacingTokens.Small))
                 AppText(
-                    text = "先完成安全验证，再发送短信验证码",
+                    text = stringResource(R.string.w14_login_captcha_first_tip),
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.tertiaryText
                 )
@@ -795,7 +792,7 @@ fun PhoneLoginContent(
 
         if (showCodeInput) {
             ModernButton(
-                text = "立即登录",
+                text = stringResource(R.string.w14_login_now),
                 onClick = { smsCode.toIntOrNull()?.let(viewModel::loginBySms) },
                 enabled = smsCode.length == 6,
                 isLoading = state is LoginState.Loading
@@ -809,11 +806,11 @@ fun PhoneLoginContent(
                 },
                 enabled = phoneEligible && state !is LoginState.Loading
             ) {
-                AppText(text = "重新获取验证码", color = palette.link, style = MaterialTheme.typography.labelMedium)
+                AppText(text = stringResource(R.string.w14_login_resend_code), color = palette.link, style = MaterialTheme.typography.labelMedium)
             }
         } else {
             ModernButton(
-                text = "获取验证码",
+                text = stringResource(R.string.w14_login_get_code),
                 onClick = {
                     focusManager.clearFocus(force = true)
                     keyboardController?.hide()
@@ -890,60 +887,62 @@ fun ModernTextField(
 ) {
     val palette = rememberLoginPalette()
 
-    BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
-        keyboardOptions = keyboardOptions,
-        visualTransformation = visualTransformation,
-        singleLine = true,
-        textStyle = MaterialTheme.typography.bodyLarge.copy(
-            color = palette.inputText,
-            fontWeight = FontWeight.Medium
-        ),
-        cursorBrush = SolidColor(palette.buttonFill),
-        modifier = modifier.fillMaxWidth(),
-        decorationBox = { innerTextField ->
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 54.dp)
-                    .clip(AppShapes.container(ContainerLevel.Dialog))
-                    .background(palette.inputFill)
-                    .border(1.dp, palette.inputStroke, AppShapes.container(ContainerLevel.Dialog))
-                    .padding(horizontal = 14.dp, vertical = 14.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+    com.android.purebilibili.core.ui.ProvideAppHapticScene(com.android.purebilibili.core.ui.AppHapticScene.TEXT) {
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            keyboardOptions = keyboardOptions,
+            visualTransformation = visualTransformation,
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                color = palette.inputText,
+                fontWeight = FontWeight.Medium
+            ),
+            cursorBrush = SolidColor(palette.buttonFill),
+            modifier = modifier.fillMaxWidth(),
+            decorationBox = { innerTextField ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 54.dp)
+                        .clip(AppShapes.container(ContainerLevel.Dialog))
+                        .background(palette.inputFill)
+                        .border(1.dp, palette.inputStroke, AppShapes.container(ContainerLevel.Dialog))
+                        .padding(horizontal = 14.dp, vertical = 14.dp)
                 ) {
-                    AppSurface(
-                        shape = CircleShape,
-                        color = palette.segmentTrack
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        AppIcon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = palette.inputIcon,
-                            modifier = Modifier
-                                .size(26.dp)
-                                .padding(5.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(AppSpacingTokens.Small))
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (value.isEmpty()) {
-                            AppText(
-                                text = placeholder,
-                                color = palette.inputPlaceholder,
-                                style = MaterialTheme.typography.bodyMedium
+                        AppSurface(
+                            shape = CircleShape,
+                            color = palette.segmentTrack
+                        ) {
+                            AppIcon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = palette.inputIcon,
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .padding(5.dp)
                             )
                         }
-                        innerTextField()
+                        Spacer(modifier = Modifier.width(AppSpacingTokens.Small))
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (value.isEmpty()) {
+                                AppText(
+                                    text = placeholder,
+                                    color = palette.inputPlaceholder,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                            innerTextField()
+                        }
                     }
                 }
             }
-        }
-    )
+        )
+    }
 }
 
 @Composable

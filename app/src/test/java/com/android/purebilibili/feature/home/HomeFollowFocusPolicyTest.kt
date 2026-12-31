@@ -45,119 +45,95 @@ class HomeFollowFocusPolicyTest {
     }
 
     @Test
-    fun `recommend cursor resets after manual refresh and advances after load more`() {
+    fun `recommend refresh starts at zero and only successful paging advances the request index`() {
         assertEquals(
-            2,
-            resolveRecommendFeedCursorAfterSuccess(
-                category = HomeCategory.RECOMMEND,
+            0,
+            resolveRecommendFeedRequestIndex(
                 isLoadMore = false,
+                isManualRefresh = true,
                 currentRefreshIndex = 12,
-                lastSuccessfulRequestIndex = 2,
-                validVideoCount = 24
-            )
+            ),
         )
         assertEquals(
             13,
-            resolveRecommendFeedCursorAfterSuccess(
+            resolveRecommendFeedRequestIndex(
+                isLoadMore = true,
+                isManualRefresh = false,
+                currentRefreshIndex = 12,
+            ),
+        )
+        assertTrue(
+            shouldAdvanceRecommendFeedRequestIndex(
                 category = HomeCategory.RECOMMEND,
                 isLoadMore = true,
-                currentRefreshIndex = 12,
-                lastSuccessfulRequestIndex = 13,
-                validVideoCount = 24
-            )
+                isManualRefresh = false,
+                validVideoCount = 24,
+            ),
         )
-        assertEquals(
-            12,
-            resolveRecommendFeedCursorAfterSuccess(
+        assertFalse(
+            shouldAdvanceRecommendFeedRequestIndex(
+                category = HomeCategory.RECOMMEND,
+                isLoadMore = true,
+                isManualRefresh = false,
+                validVideoCount = 0,
+            ),
+        )
+        assertFalse(
+            shouldAdvanceRecommendFeedRequestIndex(
+                category = HomeCategory.FOLLOW,
+                isLoadMore = true,
+                isManualRefresh = false,
+                validVideoCount = 24,
+            ),
+        )
+    }
+
+    @Test
+    fun `empty startup failure remains visible through the current feed failure policy`() {
+        val failedState = applyHomeFeedLoadFailure(
+            current = CategoryContent(),
+            isLoadMore = false,
+            message = "网络错误",
+        )
+
+        assertEquals("网络错误", failedState.error)
+        assertEquals(null, failedState.refreshError)
+        assertFalse(failedState.isLoading)
+    }
+
+    @Test
+    fun `recommend request index advances only for a nonempty refresh or load more response`() {
+        assertTrue(
+            shouldAdvanceRecommendFeedRequestIndex(
                 category = HomeCategory.RECOMMEND,
                 isLoadMore = false,
-                currentRefreshIndex = 12,
-                lastSuccessfulRequestIndex = 0,
-                validVideoCount = 0
-            )
+                isManualRefresh = true,
+                validVideoCount = 3,
+            ),
         )
-        assertEquals(
-            12,
-            resolveRecommendFeedCursorAfterSuccess(
-                category = HomeCategory.FOLLOW,
+        assertFalse(
+            shouldAdvanceRecommendFeedRequestIndex(
+                category = HomeCategory.RECOMMEND,
                 isLoadMore = false,
-                currentRefreshIndex = 12,
-                lastSuccessfulRequestIndex = 0,
-                validVideoCount = 24
-            )
-        )
-    }
-
-    @Test
-    fun `startup load retries empty non auth results with bounded backoff`() {
-        assertTrue(
-            shouldRetryHomeStartupLoad(
-                visibleVideoCount = 0,
-                error = null,
-                attempt = 0
-            )
-        )
-        assertTrue(
-            shouldRetryHomeStartupLoad(
-                visibleVideoCount = 0,
-                error = "网络错误",
-                attempt = 1
-            )
+                isManualRefresh = true,
+                validVideoCount = 0,
+            ),
         )
         assertFalse(
-            shouldRetryHomeStartupLoad(
-                visibleVideoCount = 0,
-                error = "未登录，请先登录",
-                attempt = 0
-            )
+            shouldAdvanceRecommendFeedRequestIndex(
+                category = HomeCategory.FOLLOW,
+                isLoadMore = true,
+                isManualRefresh = false,
+                validVideoCount = 3,
+            ),
         )
         assertFalse(
-            shouldRetryHomeStartupLoad(
-                visibleVideoCount = 1,
-                error = null,
-                attempt = 0
-            )
-        )
-        assertFalse(
-            shouldRetryHomeStartupLoad(
-                visibleVideoCount = 0,
-                error = null,
-                attempt = 2
-            )
-        )
-        assertEquals(250L, resolveHomeStartupRetryDelayMs(0))
-        assertEquals(1_000L, resolveHomeStartupRetryDelayMs(1))
-    }
-
-    @Test
-    fun `recommend completion keeps fetching while filters leave the first screen sparse`() {
-        assertTrue(
-            shouldContinueHomeRecommendFetchAfterFilters(
-                visibleCount = 3,
-                extraPagesFetched = 0,
-                filterCompletionEnabled = true
-            )
-        )
-        assertFalse(
-            shouldContinueHomeRecommendFetchAfterFilters(
-                visibleCount = 16,
-                extraPagesFetched = 0,
-                filterCompletionEnabled = true
-            )
-        )
-        assertFalse(
-            shouldContinueHomeRecommendFetchAfterFilters(
-                visibleCount = 3,
-                extraPagesFetched = 8,
-                filterCompletionEnabled = true
-            )
-        )
-        assertFalse(
-            shouldContinueHomeRecommendFetchAfterFilters(
-                visibleCount = 3,
-                extraPagesFetched = 0,
-                filterCompletionEnabled = false
-            )
+            shouldAdvanceRecommendFeedRequestIndex(
+                category = HomeCategory.RECOMMEND,
+                isLoadMore = false,
+                isManualRefresh = false,
+                validVideoCount = 3,
+            ),
         )
     }
 
@@ -273,8 +249,8 @@ class HomeFollowFocusPolicyTest {
 
     @Test
     fun `home follow dynamic mapping keeps author publish timestamp for sorting`() {
-        val mapped = mapHomeFollowDynamicItemToVideo(
-            item = DynamicItem(
+        val mapped = mapHomeFollowDynamicItemsToVideos(
+            items = listOf(DynamicItem(
                 id_str = "dyn-new",
                 modules = DynamicModules(
                     module_author = DynamicAuthorModule(
@@ -296,9 +272,9 @@ class HomeFollowFocusPolicyTest {
                         )
                     )
                 )
-            ),
+            )),
             blockedMids = emptySet()
-        ) ?: error("dynamic archive should map to home follow video")
+        ).singleOrNull() ?: error("dynamic archive should map to one home follow video")
 
         assertEquals("dyn-new", mapped.dynamicId)
         assertEquals(77L, mapped.aid)

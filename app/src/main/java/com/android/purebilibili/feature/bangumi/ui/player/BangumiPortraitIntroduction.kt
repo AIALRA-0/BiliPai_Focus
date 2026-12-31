@@ -2,7 +2,7 @@ package com.android.purebilibili.feature.bangumi.ui.player
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
+import com.android.purebilibili.core.ui.components.AppLazyRow as LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
@@ -12,15 +12,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import com.android.purebilibili.core.ui.*
 import com.android.purebilibili.core.ui.components.*
 import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.data.model.response.BangumiDetail
 import com.android.purebilibili.data.model.response.BangumiEpisode
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+
+internal val BangumiCompactPosterWidth = 68.dp
+internal val BangumiPortraitPosterWidth = 115.dp
+internal const val BANGUMI_PLAYER_POSTER_RATIO = 0.75f
 
 /** 竖屏番剧简介；材质由应用组件决定，课程与大屏继续使用各自布局。 */
 @Composable
@@ -28,37 +35,31 @@ internal fun BangumiPortraitIntroduction(
     detail: BangumiDetail,
     heading: @Composable () -> Unit,
     onShowDetails: () -> Unit,
+    onPreviewCover: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(Modifier.width(112.dp).aspectRatio(0.75f)) {
-            AsyncImage(
-                model = FormatUtils.fixImageUrl(detail.cover),
-                contentDescription = detail.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().clip(AppShapes.container(ContainerLevel.Card)),
-            )
-            detail.rating?.let { rating ->
-                AppStatusBadge(
-                    label = "评分 ${rating.score}", emphasized = true,
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp),
-                )
-            }
-        }
-        Column(Modifier.weight(1f).clickable(onClick = onShowDetails), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        BangumiSeasonPoster(detail = detail, onPreviewCover = onPreviewCover, modifier = Modifier.width(BangumiPortraitPosterWidth))
+        Column(Modifier.weight(1f).clickable(onClick = onShowDetails), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             heading()
             detail.stat?.let { stat ->
                 AppText(
-                    "${FormatUtils.formatStat(stat.views)}播放 · ${FormatUtils.formatStat(stat.danmakus)}弹幕",
+                    stringResource(R.string.w12_pgm_views_dm_fmt, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, stat.views), com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, stat.danmakus)),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppContentColors.secondaryText(),
                 )
             }
             detail.newEp?.desc?.takeIf { it.isNotBlank() }?.let {
-                AppText(it, style = MaterialTheme.typography.bodySmall, color = AppContentColors.secondaryText())
+                AppText(
+                    it,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = AppContentColors.secondaryText(),
+                )
             }
             AppText(
                 listOf(
@@ -70,10 +71,10 @@ internal fun BangumiPortraitIntroduction(
             )
             if (detail.evaluate.isNotBlank()) {
                 AppText(
-                    "简介：${detail.evaluate}",
+                    stringResource(R.string.w12_pgm_intro_prefix_fmt, detail.evaluate),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppContentColors.secondaryText(),
-                    maxLines = 4,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -82,7 +83,40 @@ internal fun BangumiPortraitIntroduction(
 }
 
 @Composable
-internal fun BangumiPortraitSections(
+internal fun BangumiSeasonPoster(
+    detail: BangumiDetail,
+    onPreviewCover: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier
+            .aspectRatio(BANGUMI_PLAYER_POSTER_RATIO)
+            .clip(AppShapes.container(ContainerLevel.Card))
+            .clickable(enabled = detail.cover.isNotBlank(), onClickLabel = stringResource(R.string.w12_preview_cover), onClick = onPreviewCover),
+    ) {
+        PageAwareAsyncImage(
+            model = FormatUtils.fixImageUrl(detail.cover),
+            contentDescription = detail.title,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+        detail.rating?.takeIf { it.score > 0f }?.let { rating ->
+            val score = String.format("%.1f", rating.score)
+            val scoreDescription = stringResource(R.string.w12_pgm_score_badge_fmt, score)
+            AppStatusBadge(
+                label = score,
+                emphasized = true,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(4.dp)
+                    .clearAndSetSemantics { contentDescription = scoreDescription },
+            )
+        }
+    }
+}
+
+@Composable
+internal fun BangumiSupplementarySections(
     detail: BangumiDetail,
     currentEpisodeId: Long,
     onEpisodeClick: (BangumiEpisode) -> Unit,
@@ -90,24 +124,45 @@ internal fun BangumiPortraitSections(
 ) {
     val sections = detail.section.orEmpty().filter { it.episodes.orEmpty().isNotEmpty() }
     if (sections.isEmpty()) return
-    var selectedSection by rememberSaveable(detail.seasonId) { mutableIntStateOf(0) }
-    val selectedIndex = selectedSection.coerceIn(sections.indices)
-    LaunchedEffect(currentEpisodeId) {
-        val index = sections.indexOfFirst { it.episodes.orEmpty().any { episode -> episode.id == currentEpisodeId } }
-        if (index >= 0) selectedSection = index
+    val playingSection = sections.indexOfFirst { section ->
+        section.episodes.orEmpty().any { it.id == currentEpisodeId }
     }
+    var selectedSection by rememberSaveable(detail.seasonId) {
+        mutableIntStateOf(playingSection.coerceAtLeast(0))
+    }
+    LaunchedEffect(playingSection) {
+        if (playingSection >= 0) selectedSection = playingSection
+    }
+    val selectedIndex = selectedSection.coerceIn(sections.indices)
     val selectedEpisodes = sections[selectedIndex].episodes.orEmpty()
-    val episodeListState = key(selectedIndex) { rememberLazyListState() }
+    val sectionListState = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex)
+    val episodeListState = key(detail.seasonId, selectedIndex) {
+        rememberLazyListState(initialFirstVisibleItemIndex = selectedEpisodes.indexOfFirst { it.id == currentEpisodeId }.coerceAtLeast(0))
+    }
+    LaunchedEffect(selectedIndex) {
+        sectionListState.scrollToItem(selectedIndex)
+    }
     LaunchedEffect(currentEpisodeId, selectedIndex) {
         val index = selectedEpisodes.indexOfFirst { it.id == currentEpisodeId }
         episodeListState.scrollToItem(index.coerceAtLeast(0))
     }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(sections.size) { index ->
-                AppTextButton(onClick = { selectedSection = index }) {
+        LazyRow(
+            state = sectionListState,
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            items(
+                count = sections.size,
+                key = { index -> sections[index].id.takeIf { it > 0L } ?: "section_$index" },
+                contentType = { "bangumi_section_tab" },
+            ) { index ->
+                AppTextButton(
+                    onClick = { selectedSection = index },
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 6.dp),
+                ) {
                     AppText(
-                        sections[index].title.ifBlank { "附加内容" },
+                        sections[index].title.ifBlank { stringResource(R.string.w12_pgm_extra_content) },
                         color = if (index == selectedIndex) AppContentColors.accent() else AppContentColors.secondaryText(),
                         fontWeight = if (index == selectedIndex) FontWeight.Bold else FontWeight.Normal,
                     )
@@ -120,9 +175,14 @@ internal fun BangumiPortraitSections(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(selectedEpisodes, key = { it.id }) { episode ->
-                Column(Modifier.width(144.dp).clickable { onEpisodeClick(episode) }) {
+                val isPlaying = episode.id == currentEpisodeId
+                Column(
+                    Modifier
+                        .width(144.dp)
+                        .clickable(enabled = !isPlaying) { onEpisodeClick(episode) },
+                ) {
                     Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
-                        AsyncImage(
+                        PageAwareAsyncImage(
                             model = FormatUtils.fixImageUrl(episode.cover), contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize().clip(AppShapes.container(ContainerLevel.Card)),
@@ -145,7 +205,7 @@ internal fun BangumiPortraitSections(
                         listOf(episode.title, episode.longTitle).filter { it.isNotBlank() }.joinToString(" "),
                         modifier = Modifier.padding(top = 5.dp),
                         style = MaterialTheme.typography.bodySmall,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        color = if (isPlaying) AppContentColors.accent() else AppContentColors.primaryText(),
                     )
                 }
             }

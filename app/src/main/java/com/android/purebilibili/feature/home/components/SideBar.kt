@@ -1,24 +1,31 @@
 package com.android.purebilibili.feature.home.components
 
+import androidx.compose.foundation.focusGroup
 import com.android.purebilibili.core.ui.AppContentColors
 
 import com.android.purebilibili.core.ui.AppSpacingTokens
 
 import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -42,6 +49,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -98,68 +107,105 @@ fun FrostedSideBar(
     ),
     itemColorIndices: Map<String, Int> = emptyMap(),
     itemLabels: Map<String, String> = emptyMap(),
+    homeSettings: com.android.purebilibili.core.store.HomeSettings = com.android.purebilibili.core.store.HomeSettings(),
     uiSkinDecoration: BottomBarUiSkinDecoration? = null,
     sidebarExpanded: Boolean = true,
     onSidebarExpandedChange: (Boolean) -> Unit = {},
     onToggleSidebar: (() -> Unit)? = null,
     onAccountSwitchClick: (() -> Unit)? = null,
+    isRightSidebar: Boolean = false,
 ) {
     val foldPosture = LocalAppWindowAdaptiveInfo.current.posture
     if (foldPosture == AppFoldPosture.Tabletop) {
         return
     }
+    val groupedModifier = modifier.focusGroup()
+    val liquidGlassEnabled = com.android.purebilibili.core.ui.rememberAppChromeLiquidGlassEnabled(
+        androidNativeEnabled = homeSettings.bottomDockGlassEnabled,
+    )
+    val renderer = resolveHomeSideBarRenderer(
+        liquidGlassEnabled = liquidGlassEnabled,
+        usePlatformSideRail = rememberAppNavigationCapabilities().usePlatformSideRail,
+        uiStyle = com.android.purebilibili.core.theme.LocalAppUiStyle.current,
+        hasUiSkinDecoration = uiSkinDecoration != null,
+        hasCustomItemColors = itemColorIndices.isNotEmpty(),
+    )
     ProvideBottomBarSkinMotion(uiSkinDecoration) {
-        if (rememberAppNavigationCapabilities().usePlatformSideRail) {
-            MiuixSideBar(
-                currentItem = currentItem,
-                onItemClick = onItemClick,
-                modifier = modifier,
-                firstItemModifier = firstItemModifier,
-                hazeState = hazeState,
-                onHomeDoubleTap = onHomeDoubleTap,
-                onDynamicDoubleTap = onDynamicDoubleTap,
-                visibleItems = visibleItems,
-                itemLabels = itemLabels,
-                uiSkinDecoration = uiSkinDecoration,
-                sidebarExpanded = sidebarExpanded,
-                onSidebarExpandedChange = onSidebarExpandedChange,
-                onToggleSidebar = onToggleSidebar,
-                onAccountSwitchClick = onAccountSwitchClick,
-            )
-        } else if (
-            com.android.purebilibili.core.theme.LocalAppUiStyle.current == com.android.purebilibili.core.theme.AppUiStyle.MATERIAL3 &&
-            !com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled &&
-            uiSkinDecoration == null && itemColorIndices.isEmpty()
-        ) {
-            MaterialSideBar(
-                currentItem = currentItem,
-                onItemClick = onItemClick,
-                visibleItems = visibleItems,
-                itemLabels = itemLabels,
-                expanded = sidebarExpanded,
-                onExpandedChange = onSidebarExpandedChange,
-                onHomeDoubleTap = onHomeDoubleTap,
-                onDynamicDoubleTap = onDynamicDoubleTap,
-                onToggleSidebar = onToggleSidebar,
-                onAccountSwitchClick = onAccountSwitchClick,
-                firstItemModifier = firstItemModifier,
-                modifier = modifier,
-            )
-        } else {
-            FrostedSideBarContent(
-                currentItem = currentItem,
-                onItemClick = onItemClick,
-                modifier = modifier,
-                firstItemModifier = firstItemModifier,
-                hazeState = hazeState,
-                onHomeDoubleTap = onHomeDoubleTap,
-                onDynamicDoubleTap = onDynamicDoubleTap,
-                visibleItems = visibleItems,
-                itemLabels = itemLabels,
-                uiSkinDecoration = uiSkinDecoration,
-                onToggleSidebar = onToggleSidebar,
-                onAccountSwitchClick = onAccountSwitchClick,
-            )
+        when (renderer) {
+            HomeSideBarRenderer.LIQUID_GLASS -> {
+                LiquidGlassSideBar(
+                    currentItem = currentItem,
+                    onItemClick = onItemClick,
+                    modifier = groupedModifier,
+                    firstItemModifier = firstItemModifier,
+                    hazeState = hazeState,
+                    onHomeDoubleTap = onHomeDoubleTap,
+                    onDynamicDoubleTap = onDynamicDoubleTap,
+                    visibleItems = visibleItems,
+                    itemColorIndices = itemColorIndices,
+                    itemLabels = itemLabels,
+                    homeSettings = homeSettings,
+                    uiSkinDecoration = uiSkinDecoration,
+                    sidebarExpanded = sidebarExpanded,
+                    onSidebarExpandedChange = onSidebarExpandedChange,
+                    onToggleSidebar = onToggleSidebar,
+                    onAccountSwitchClick = onAccountSwitchClick,
+                )
+            }
+            HomeSideBarRenderer.MIUIX_PLATFORM -> {
+                MiuixSideBar(
+                    currentItem = currentItem,
+                    onItemClick = onItemClick,
+                    modifier = groupedModifier,
+                    firstItemModifier = firstItemModifier,
+                    hazeState = hazeState,
+                    onHomeDoubleTap = onHomeDoubleTap,
+                    onDynamicDoubleTap = onDynamicDoubleTap,
+                    visibleItems = visibleItems,
+                    itemLabels = itemLabels,
+                    uiSkinDecoration = uiSkinDecoration,
+                    sidebarExpanded = sidebarExpanded,
+                    onSidebarExpandedChange = onSidebarExpandedChange,
+                    onToggleSidebar = onToggleSidebar,
+                    onAccountSwitchClick = onAccountSwitchClick,
+                    isRightSidebar = isRightSidebar,
+                )
+            }
+            HomeSideBarRenderer.MATERIAL3_NATIVE -> {
+                MaterialSideBar(
+                    currentItem = currentItem,
+                    onItemClick = onItemClick,
+                    visibleItems = visibleItems,
+                    itemLabels = itemLabels,
+                    expanded = sidebarExpanded,
+                    onExpandedChange = onSidebarExpandedChange,
+                    onHomeDoubleTap = onHomeDoubleTap,
+                    onDynamicDoubleTap = onDynamicDoubleTap,
+                    onToggleSidebar = onToggleSidebar,
+                    onAccountSwitchClick = onAccountSwitchClick,
+                    firstItemModifier = firstItemModifier,
+                    modifier = groupedModifier,
+                )
+            }
+            HomeSideBarRenderer.FROSTED_FALLBACK -> {
+                FrostedSideBarContent(
+                    currentItem = currentItem,
+                    onItemClick = onItemClick,
+                    modifier = groupedModifier,
+                    firstItemModifier = firstItemModifier,
+                    hazeState = hazeState,
+                    onHomeDoubleTap = onHomeDoubleTap,
+                    onDynamicDoubleTap = onDynamicDoubleTap,
+                    visibleItems = visibleItems,
+                    itemLabels = itemLabels,
+                    uiSkinDecoration = uiSkinDecoration,
+                    sidebarExpanded = sidebarExpanded,
+                    onSidebarExpandedChange = onSidebarExpandedChange,
+                    onToggleSidebar = onToggleSidebar,
+                    onAccountSwitchClick = onAccountSwitchClick,
+                    isRightSidebar = isRightSidebar,
+                )
+            }
         }
     }
 }
@@ -180,6 +226,7 @@ private fun MiuixSideBar(
     onSidebarExpandedChange: (Boolean) -> Unit,
     onToggleSidebar: (() -> Unit)?,
     onAccountSwitchClick: (() -> Unit)?,
+    isRightSidebar: Boolean,
 ) {
     val haptic = rememberHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.NAVIGATION)
     val expandable = shouldUseExpandableMiuixSideBar(
@@ -210,22 +257,30 @@ private fun MiuixSideBar(
     var lastHomeClickMs by remember { mutableLongStateOf(0L) }
     var lastDynamicClickMs by remember { mutableLongStateOf(0L) }
 
-    AppPlatformNavigationRail(
-        expanded = expandable,
-        initiallyExpanded = sidebarExpanded,
-        onExpandedChange = onSidebarExpandedChange,
-        modifier = modifier
-            .fillMaxHeight()
-            .then(
-                if (hazeState != null) {
-                    Modifier.unifiedBlur(hazeState, shape = androidx.compose.ui.graphics.RectangleShape)
-                } else {
-                    Modifier
-                }
-            ),
-        color = railColor,
-        showDivider = true,
-    ) {
+    // MiuixNavigationRail 的 showDivider 固定画在右边缘；侧栏靠右时关闭原生分割线，
+    // 改为在贴近内容区的左边缘绘制分割线，避免在屏幕最右边缘出现多出的竖线。
+    Row(modifier = Modifier.fillMaxHeight()) {
+        if (isRightSidebar) {
+            com.android.purebilibili.core.ui.components.AppVerticalDivider(
+                modifier = Modifier.fillMaxHeight(),
+            )
+        }
+        AppPlatformNavigationRail(
+            expanded = expandable,
+            initiallyExpanded = sidebarExpanded,
+            onExpandedChange = onSidebarExpandedChange,
+            modifier = modifier
+                .fillMaxHeight()
+                .then(
+                    if (hazeState != null) {
+                        Modifier.unifiedBlur(hazeState, shape = androidx.compose.ui.graphics.RectangleShape)
+                    } else {
+                        Modifier
+                    }
+                ),
+            color = railColor,
+            showDivider = !isRightSidebar,
+        ) {
         visibleItems.forEachIndexed { itemIndex, item ->
             val isSelected = item == currentItem
             val itemLabel = resolveBottomNavItemLabel(item, itemLabels)
@@ -305,7 +360,7 @@ private fun MiuixSideBar(
                 selected = false,
                 onClick = { haptic(HapticType.LIGHT); onAccountSwitchClick() },
                 icon = Icons.Outlined.SwapHoriz,
-                label = "切换账号",
+                label = stringResource(R.string.home_switch_account),
             )
         }
         if (onToggleSidebar != null) {
@@ -313,8 +368,9 @@ private fun MiuixSideBar(
                 selected = false,
                 onClick = { haptic(HapticType.LIGHT); onToggleSidebar() },
                 icon = Icons.Outlined.ViewSidebar,
-                label = "切换到底栏",
+                label = stringResource(R.string.home_switch_to_bottom_bar),
             )
+        }
         }
     }
 }
@@ -399,12 +455,20 @@ private fun FrostedSideBarContent(
     visibleItems: List<BottomNavItem>,
     itemLabels: Map<String, String>,
     uiSkinDecoration: BottomBarUiSkinDecoration?,
+    sidebarExpanded: Boolean,
+    onSidebarExpandedChange: (Boolean) -> Unit,
     onToggleSidebar: (() -> Unit)?,
     onAccountSwitchClick: (() -> Unit)?,
+    isRightSidebar: Boolean,
 ) {
     val haptic = rememberHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.NAVIGATION)
     var lastHomeClickMs by remember { mutableLongStateOf(0L) }
     var lastDynamicClickMs by remember { mutableLongStateOf(0L) }
+    val canExpand = shouldUseExpandedNavigationRailForLayout(
+        windowSizeClass = LocalWindowSizeClass.current,
+        foldPosture = LocalAppWindowAdaptiveInfo.current.posture,
+    )
+    val isExpanded = canExpand && sidebarExpanded
     val blurIntensity = com.android.purebilibili.core.ui.blur.currentUnifiedBlurIntensity()
     val backgroundAlpha = com.android.purebilibili.core.ui.blur.BlurStyles.getBackgroundAlpha(blurIntensity)
     val chromeBackground = AppSurfaceTokens.chromeBackground()
@@ -425,7 +489,18 @@ private fun FrostedSideBarContent(
         chromeBackground.copy(alpha = 0.95f)
     }
 
-    val sideBarWidth = AppSpacingTokens.TripleExtraLarge + AppSpacingTokens.DoubleExtraLarge
+    val collapsedWidth = AppSpacingTokens.TripleExtraLarge + AppSpacingTokens.DoubleExtraLarge
+    val sideBarWidth by animateDpAsState(
+        targetValue = if (isExpanded) 196.dp else collapsedWidth,
+        animationSpec = AppMotionTokens.standardSpec(),
+        label = "frostedSideBarWidth",
+    )
+
+    val contentFacingDividerColor = if (hazeState != null) {
+        AppContentColors.primaryText().copy(alpha = 0.1f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+    }
 
     AppSurface(
         modifier = modifier
@@ -437,40 +512,69 @@ private fun FrostedSideBarContent(
                 } else {
                     Modifier.background(chromeBackground)
                 }
-            ),
+            )
+            .drawBehind {
+                val strokeWidth = (AppSpacingTokens.Micro / 4).toPx()
+                val edgeX = if (isRightSidebar) strokeWidth / 2f else size.width - strokeWidth / 2f
+                drawLine(
+                    color = contentFacingDividerColor,
+                    start = Offset(edgeX, 0f),
+                    end = Offset(edgeX, size.height),
+                    strokeWidth = strokeWidth,
+                )
+            },
         shape = androidx.compose.ui.graphics.RectangleShape,
         color = sideBarContainerColor,
-        border = if (hazeState != null) {
-            androidx.compose.foundation.BorderStroke(
-                width = AppSpacingTokens.Micro / 4,
-                brush = androidx.compose.ui.graphics.Brush.horizontalGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        AppContentColors.primaryText().copy(alpha = 0.1f)
-                    )
-                )
-            )
-        } else {
-            androidx.compose.foundation.BorderStroke(
-                width = AppSpacingTokens.Micro / 4,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
-            )
-        }
+        border = null,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical))
-                .padding(vertical = AppSpacingTokens.ExtraLarge),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .padding(vertical = AppSpacingTokens.Large),
+            horizontalAlignment = if (isExpanded) Alignment.Start else Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Top
         ) {
+            if (canExpand) {
+                Box(
+                    modifier = Modifier
+                        .padding(
+                            start = if (isExpanded) 14.dp else 0.dp,
+                            bottom = AppSpacingTokens.Medium,
+                        )
+                        .size(AppChromeSizeTokens.MinimumTouchTarget)
+                        .clip(AppShapes.container(ContainerLevel.Card))
+                        .clickable {
+                            haptic(HapticType.LIGHT)
+                            onSidebarExpandedChange(!sidebarExpanded)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AppIcon(
+                        imageVector = Icons.Outlined.ViewSidebar,
+                        contentDescription = stringResource(
+                            if (isExpanded) R.string.home_collapse_sidebar_desc else R.string.home_expand_sidebar_desc
+                        ),
+                        tint = AppContentColors.secondaryText(),
+                        modifier = Modifier.size(AppSpacingTokens.ExtraLarge - AppSpacingTokens.Micro),
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = if (isExpanded) Alignment.Start else Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(if (isExpanded) 6.dp else AppSpacingTokens.Medium),
+            ) {
             visibleItems.forEachIndexed { itemIndex, item ->
                 val isSelected = item == currentItem
                 val itemLabel = resolveBottomNavItemLabel(item, itemLabels)
 
                 val primaryColor = AppContentColors.accent()
-                val unselectedColor = AppContentColors.primaryText().copy(alpha = 0.6f)
+                val unselectedColor = AppContentColors.primaryText().copy(alpha = 0.65f)
                 val skinIconPath = uiSkinDecoration?.iconPathFor(item, selected = isSelected)
                 val selectionTransform = rememberNavigationSelectionTransform(
                     selected = isSelected,
@@ -481,6 +585,11 @@ private fun FrostedSideBarContent(
                     targetValue = if (isSelected) primaryColor else unselectedColor,
                     animationSpec = AppMotionTokens.standardSpec(),
                     label = "iconColor"
+                )
+                val itemBgColor by animateColorAsState(
+                    targetValue = if (isSelected) primaryColor.copy(alpha = 0.13f) else Color.Transparent,
+                    animationSpec = AppMotionTokens.standardSpec(),
+                    label = "frostedSideBarItemBg"
                 )
                 val triggerItemClick = {
                     val nowMs = SystemClock.elapsedRealtime()
@@ -522,19 +631,8 @@ private fun FrostedSideBarContent(
                     }
                 }
 
-                Column(
-                    modifier = Modifier
-                        .size(AppSpacingTokens.TripleExtraLarge + AppSpacingTokens.Large)
-                        .then(if (itemIndex == 0) firstItemModifier else Modifier)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            triggerItemClick()
-                        },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
+                val itemShape = AppShapes.container(ContainerLevel.Card)
+                val iconSlot: @Composable () -> Unit = {
                     Box(
                         modifier = Modifier.graphicsLayer {
                             scaleX = selectionTransform.scale()
@@ -560,35 +658,75 @@ private fun FrostedSideBarContent(
                             }
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(AppSpacingTokens.ExtraSmall))
-
-                    AppText(
-                        text = itemLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = iconColor
-                    )
                 }
 
-                Spacer(modifier = Modifier.height(AppSpacingTokens.Large))
+                if (isExpanded) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .heightIn(min = 48.dp)
+                            .clip(itemShape)
+                            .background(itemBgColor)
+                            .then(if (itemIndex == 0) firstItemModifier else Modifier)
+                            .clickable(onClick = triggerItemClick)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        iconSlot()
+                        AppText(
+                            text = itemLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = iconColor,
+                            maxLines = 1,
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .width(64.dp)
+                            .heightIn(min = 56.dp)
+                            .clip(itemShape)
+                            .background(itemBgColor)
+                            .then(if (itemIndex == 0) firstItemModifier else Modifier)
+                            .clickable(onClick = triggerItemClick)
+                            .padding(vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        iconSlot()
+                        Spacer(modifier = Modifier.height(AppSpacingTokens.ExtraSmall))
+                        AppText(
+                            text = itemLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = iconColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
             }
 
-            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(AppSpacingTokens.Medium))
 
             if (onAccountSwitchClick != null) {
                 SideBarAccountSwitchButton(
                     onClick = onAccountSwitchClick,
-                    tint = AppContentColors.secondaryText().copy(alpha = 0.7f),
+                    tint = AppContentColors.secondaryText().copy(alpha = 0.78f),
+                    modifier = if (isExpanded) Modifier.padding(start = 14.dp) else Modifier,
                 )
-                Spacer(modifier = Modifier.height(AppSpacingTokens.Large))
+                Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
             }
 
             if (onToggleSidebar != null) {
                 val sidebarLabel = stringResource(R.string.sidebar_toggle)
                 Box(
                     modifier = Modifier
+                        .then(if (isExpanded) Modifier.padding(start = 14.dp) else Modifier)
                         .size(AppChromeSizeTokens.MinimumTouchTarget)
                         .clip(AppShapes.container(ContainerLevel.Card))
                         .clickable {
@@ -600,11 +738,10 @@ private fun FrostedSideBarContent(
                     AppIcon(
                         Icons.Outlined.ViewSidebar,
                         contentDescription = sidebarLabel,
-                        tint = AppContentColors.secondaryText().copy(alpha = 0.7f),
+                        tint = AppContentColors.secondaryText().copy(alpha = 0.78f),
                         modifier = Modifier.size(AppSpacingTokens.ExtraLarge - AppSpacingTokens.Micro)
                     )
                 }
-                Spacer(modifier = Modifier.height(AppSpacingTokens.ExtraLarge))
             }
         }
     }
@@ -629,7 +766,7 @@ private fun SideBarAccountSwitchButton(
     ) {
         AppIcon(
             Icons.Outlined.SwapHoriz,
-            contentDescription = "切换账号",
+            contentDescription = stringResource(R.string.home_switch_account),
             tint = tint,
             modifier = Modifier.size(AppSpacingTokens.ExtraLarge - AppSpacingTokens.Micro),
         )

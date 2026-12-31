@@ -1,9 +1,14 @@
 // 文件路径: feature/dynamic/DynamicViewModel.kt
 package com.android.purebilibili.feature.dynamic
 
+import com.android.purebilibili.core.util.toUserFriendlyMessage
 import com.android.purebilibili.feature.comment.CommentPagingSession
 import com.android.purebilibili.feature.comment.CommentPageRequest
 import com.android.purebilibili.feature.dynamic.components.DynamicDisplayMode
+
+import com.android.purebilibili.feature.video.viewmodel.filteredSubReplies
+import com.android.purebilibili.core.filter.contentFiltered
+import com.android.purebilibili.feature.video.viewmodel.ReplyListProjection
 
 import android.app.Application
 import android.content.Context
@@ -23,24 +28,30 @@ import com.android.purebilibili.core.network.buildDynamicRepostRequest
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.store.AccountSessionStore
 import com.android.purebilibili.core.store.TokenManager
+import com.android.purebilibili.core.store.home.DynamicSettingsStore
 import com.android.purebilibili.core.util.appendDistinctByKey
+import com.android.purebilibili.core.util.Logger
 import com.android.purebilibili.core.util.prependDistinctByKey
+import com.android.purebilibili.data.model.CommentFraudStatus
 import com.android.purebilibili.data.model.response.CommentMainListContinuation
 import com.android.purebilibili.data.model.response.DynamicItem
 import com.android.purebilibili.data.model.response.FollowingUser
 import com.android.purebilibili.data.model.response.LiveRoom
+import com.android.purebilibili.data.model.response.ReplyControl
 import com.android.purebilibili.data.model.response.ReplyData
 import com.android.purebilibili.data.model.response.ReplyInteractionData
 import com.android.purebilibili.data.model.response.ReplyItem
 import com.android.purebilibili.data.model.response.ReplyPicture
 import com.android.purebilibili.data.repository.ActionRepository
 import com.android.purebilibili.data.repository.BlockedUpRepository
+import com.android.purebilibili.data.repository.CommentFraudRepository
 import com.android.purebilibili.data.repository.CommentRepository
 import com.android.purebilibili.data.repository.DynamicCreateRepository
 import com.android.purebilibili.data.repository.DynamicRepository
 import com.android.purebilibili.data.repository.retainLocatedDynamicCommentPreviews
 import com.android.purebilibili.data.repository.LiveRepository
 import com.android.purebilibili.data.repository.SessionRepository
+import com.android.purebilibili.feature.comment.CommentDetailFraudResult
 import com.android.purebilibili.feature.dynamic.components.DynamicManageAction
 import com.android.purebilibili.feature.dynamic.components.resolveDynamicFoldIds
 import com.android.purebilibili.feature.dynamic.components.unfoldRelatedDynamicItems
@@ -51,9 +62,14 @@ import com.android.purebilibili.feature.dynamic.components.resolveDynamicVisibil
 import com.android.purebilibili.feature.dynamic.notification.LiveReserveReminderScheduler
 import com.android.purebilibili.feature.comment.SentCommentReplyStore
 import com.android.purebilibili.feature.comment.SentCommentReplyStores
+import com.android.purebilibili.feature.video.ui.components.resolveReplyMemberMid
 import com.android.purebilibili.feature.video.viewmodel.mergeSentSubReplies
 import com.android.purebilibili.feature.video.viewmodel.withSentSubReply
 import com.android.purebilibili.feature.video.viewmodel.CommentComposerDraft
+import com.android.purebilibili.feature.video.viewmodel.CommentMention
+import com.android.purebilibili.feature.video.viewmodel.mentionIdsFor
+import com.android.purebilibili.feature.video.viewmodel.resolveCommentReplyMessage
+import com.android.purebilibili.feature.share.commentMentionIds
 import com.android.purebilibili.feature.video.viewmodel.CommentComposerDraftState
 import com.android.purebilibili.feature.video.viewmodel.CommentMentionSearchUiState
 import com.android.purebilibili.feature.video.viewmodel.commentComposerDraftKey
@@ -80,13 +96,18 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -106,6 +127,12 @@ import kotlinx.serialization.json.Json
 import kotlin.math.max
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
+import com.android.purebilibili.R
+
+internal fun w11DynStr(@androidx.annotation.StringRes id: Int, fallback: String, vararg args: Any): String {
+    val ctx = com.android.purebilibili.core.network.NetworkModule.appContext ?: return fallback
+    return if (args.isEmpty()) ctx.getString(id) else ctx.getString(id, *args)
+}
 
 internal data class DynamicStartupLoadPlan(
     val refreshFeedImmediately: Boolean,
@@ -145,6 +172,10 @@ internal fun hasLoadedAllDynamicFollowings(
 class DynamicViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = getApplication<Application>()
+    internal val sidebarLiveUsersVisible: StateFlow<Boolean?> =
+        DynamicSettingsStore.observeSidebarLiveUsersVisible(appContext)
+            .stateIn(viewModelScope, SharingStarted.Lazily, null)
+
     private var activeAccountIdentity = TokenManager.accountIdentity.value
     private var accountScope = CoroutineScope(
         viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job])
@@ -173,13 +204,26 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
     //  [新增] 缓存关注列表
     private var cachedFollowings: List<FollowingUser> = emptyList()
     private var incrementalTimelineRefreshEnabled: Boolean = false
+    private var returnAutoRefreshMinutes: Int = DynamicSettingsStore.DEFAULT_RETURN_AUTO_REFRESH_MINUTES
+    private var leftPageAtElapsedMs: Long? = null
+    private var returnUpdateCheckJob: Job? = null
+    private val _returnAutoRefreshEvents = Channel<Int>(capacity = Channel.CONFLATED)
+    val returnAutoRefreshEvents: Flow<Int> = _returnAutoRefreshEvents.receiveAsFlow()
     private var lastFollowingsLoadMs: Long = 0L
     private var isFollowingsLoading: Boolean = false
     private val _authorSearchLoading = MutableStateFlow(false)
     val authorSearchLoading: StateFlow<Boolean> = _authorSearchLoading.asStateFlow()
+    private val _timelineWindowScanState = MutableStateFlow(DynamicTimelineWindowScanState())
+    internal val timelineWindowScanState: StateFlow<DynamicTimelineWindowScanState> =
+        _timelineWindowScanState.asStateFlow()
+    private var timelineWindowScanJob: Job? = null
     private var followingsFullyLoaded: Boolean = false
     private var completeFollowingsLoadRequested: Boolean = false
     private var cacheSaveJob: Job? = null
+    private var backgroundTrimJob: Job? = null
+    private var followedLiveRefreshJob: Job? = null
+    private var followedUsersRebuildJob: Job? = null
+    private var followedUsersRebuildVersion: Long = 0L
     private var startupFollowingsHydrationScheduled: Boolean = false
     private var startupLoadsActivated: Boolean = false
     private val pageActivity = MutableStateFlow(false)
@@ -187,7 +231,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
     private var followStateObserverStarted: Boolean = false
 
     private val _uiState = MutableStateFlow(createDynamicStartupUiState())
-    val uiState: StateFlow<DynamicUiState> = _uiState.asStateFlow()
+    val uiState: StateFlow<DynamicUiState> = _uiState.filteredDynamicContent(viewModelScope)
 
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
@@ -238,13 +282,100 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
     private val _selectedTab = MutableStateFlow(0)
     val selectedTab: StateFlow<Int> = _selectedTab.asStateFlow()
 
+    private var visibleUplistUpdateMids: Set<Long> = emptySet()
+    private var sortAnchorUpdateMids: Set<Long> = emptySet()
+    private var lastServerUplistUpdates: Map<Long, Boolean> = emptyMap()
+    private var dismissedUplistUpdateMids: Set<Long> = emptySet()
+    private val seenUplistPosts = mutableMapOf<Long, DynamicPostMark>()
+    private var uplistUpdatesJob: Job? = null
+    private var upListSortMode: com.android.purebilibili.core.store.home.DynamicUpListSortMode =
+        com.android.purebilibili.core.store.home.DynamicUpListSortMode.UPDATES_FIRST
+    private var upListRedDotSink = false
+    private val upUpdateRedDotVisibleState = MutableStateFlow<Boolean?>(null)
+
+    private val backgroundMemoryTrimListener =
+        object : com.android.purebilibili.core.lifecycle.BackgroundManager.BackgroundStateListener {
+            override fun onEnterBackground() {
+                backgroundTrimJob?.cancel()
+                backgroundTrimJob = viewModelScope.launch {
+                    delay(com.android.purebilibili.core.lifecycle.DEEP_BACKGROUND_TRIM_DELAY_MS)
+                    if (!com.android.purebilibili.core.lifecycle.BackgroundManager.isInBackground) return@launch
+                    val activeType = _uiState.value.timelineRequestType
+                    timelinePagingJobs.entries.toList().forEach { (type, job) ->
+                        if (type != activeType) {
+                            job.cancel()
+                            timelinePagingJobs.remove(type)
+                        }
+                    }
+                    timelinePagingSessions.keys.retainAll(setOf(activeType))
+                    timelinePagingStates.keys.retainAll(setOf(activeType))
+                    timelinePagingPages.keys.retainAll(setOf(activeType))
+                    cachedLiveRooms = emptyList()
+                    commentCache.clear()
+                    _uiState.update(::trimInactiveDynamicTimelinePagesForBackground)
+                }
+            }
+
+            override fun onEnterForeground() {
+                backgroundTrimJob?.cancel()
+                backgroundTrimJob = null
+            }
+        }
+
     init {
+        com.android.purebilibili.core.lifecycle.BackgroundManager.addListener(backgroundMemoryTrimListener)
         loadUserPreferences()
         _uiState.value = createDynamicStartupUiState(_selectedTab.value)
         viewModelScope.launch {
             SettingsManager.getIncrementalTimelineRefresh(appContext).collect { enabled ->
                 incrementalTimelineRefreshEnabled = enabled
             }
+        }
+        viewModelScope.launch {
+            DynamicSettingsStore.observeReturnAutoRefreshMinutes(appContext).collect { minutes ->
+                returnAutoRefreshMinutes = minutes
+            }
+        }
+        viewModelScope.launch {
+            com.android.purebilibili.core.store.home.DynamicSettingsStore
+                .observeUpListSortMode(appContext)
+                .collect { mode ->
+                    if (upListSortMode != mode) {
+                        upListSortMode = mode
+                        rebuildFollowedUsers()
+                    }
+                }
+        }
+        viewModelScope.launch {
+            DynamicSettingsStore
+                .observeUpListRedDotSink(appContext)
+                .collect { enabled ->
+                    if (upListRedDotSink != enabled) {
+                        upListRedDotSink = enabled
+                        if (enabled && sortAnchorUpdateMids != visibleUplistUpdateMids) {
+                            sortAnchorUpdateMids = visibleUplistUpdateMids
+                            rebuildFollowedUsers()
+                        }
+                    }
+                }
+        }
+        viewModelScope.launch {
+            DynamicSettingsStore
+                .observeUpUpdateRedDotVisible(appContext)
+                .collect { visible ->
+                    val changed = upUpdateRedDotVisibleState.value != visible
+                    upUpdateRedDotVisibleState.value = visible
+                    if (changed) {
+                        val displayedMids = resolveDisplayedDynamicUplistUpdateMids(
+                            updateMids = visibleUplistUpdateMids,
+                            redDotVisible = visible,
+                        ).toImmutableSet()
+                        _uiState.update { state ->
+                            if (state.uplistUpdateMids == displayedMids) state
+                            else state.copy(uplistUpdateMids = displayedMids)
+                        }
+                    }
+                }
         }
         observeAccountChanges()
     }
@@ -283,10 +414,24 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                 )
                 cachedLiveRooms = emptyList()
                 cachedFollowings = emptyList()
+                visibleUplistUpdateMids = emptySet()
+                sortAnchorUpdateMids = emptySet()
+                lastServerUplistUpdates = emptyMap()
+                dismissedUplistUpdateMids = emptySet()
+                seenUplistPosts.clear()
+                uplistUpdatesJob = null
+                returnUpdateCheckJob?.cancel()
+                returnUpdateCheckJob = null
+                leftPageAtElapsedMs = null
                 lastFollowingsLoadMs = 0L
                 isFollowingsLoading = false
                 _authorSearchLoading.value = false
+                timelineWindowScanJob?.cancel()
+                timelineWindowScanJob = null
+                _timelineWindowScanState.value = DynamicTimelineWindowScanState()
                 selfProfileRefreshJob = null
+                followedUsersRebuildJob = null
+                followedUsersRebuildVersion++
                 followingsFullyLoaded = false
                 completeFollowingsLoadRequested = false
                 startupFollowingsHydrationScheduled = false
@@ -320,8 +465,72 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         val wasActive = pageActivity.value
         pageActivity.value = active
         if (active) {
+            val departedAt = if (!wasActive) leftPageAtElapsedMs.also { leftPageAtElapsedMs = null } else null
             if (!wasActive) requestSelfProfileRefresh()
             activateStartupLoads()
+            if (!wasActive) maybeScheduleReturnAutoRefreshCheck(departedAt)
+        } else if (wasActive) {
+            returnUpdateCheckJob?.cancel()
+            returnUpdateCheckJob = null
+            if (startupLoadsActivated) {
+                leftPageAtElapsedMs = android.os.SystemClock.elapsedRealtime()
+            }
+        }
+    }
+
+    private fun maybeScheduleReturnAutoRefreshCheck(departedAtElapsedMs: Long?) {
+        val nowElapsedMs = android.os.SystemClock.elapsedRealtime()
+        val thresholdMs = resolveDynamicReturnAutoRefreshThresholdMs(returnAutoRefreshMinutes)
+        val logicalTab = _selectedTab.value
+        val requestType = resolveDynamicFeedRequestType(logicalTab)
+        val currentPage = _uiState.value.timelinePage(requestType)
+        val hasLoadedInitialContent = startupLoadsActivated &&
+            currentPage.items.isNotEmpty() &&
+            !currentPage.isCachePlaceholder
+        if (!shouldCheckDynamicUpdatesOnReturn(
+                hasLoadedInitialContent = hasLoadedInitialContent,
+                isLoggedIn = activeAccountIdentity.mid != null,
+                selectedUserId = _selectedUserId.value,
+                isRefreshing = _isRefreshing.value,
+                isLoading = isTimelineLoading(requestType),
+                leftPageAtElapsedMs = departedAtElapsedMs,
+                nowElapsedMs = nowElapsedMs,
+                thresholdMs = thresholdMs,
+            )
+        ) {
+            return
+        }
+        returnUpdateCheckJob?.cancel()
+        val identity = activeAccountIdentity
+        returnUpdateCheckJob = launchAccount {
+            try {
+                val updateCount = DynamicRepository.getDynamicUpdateCount(
+                    scope = com.android.purebilibili.data.repository.DynamicFeedScope.DYNAMIC_SCREEN,
+                    type = requestType,
+                    advanceBaseline = false,
+                    requireBaseline = true,
+                ).getOrNull() ?: return@launchAccount
+                currentCoroutineContext().ensureActive()
+                val nowTab = _selectedTab.value
+                val nowRequestType = resolveDynamicFeedRequestType(nowTab)
+                val sameAccountSession = identity == TokenManager.accountIdentity.value &&
+                    identity == activeAccountIdentity
+                if (shouldAutoRefreshAndScrollToTopOnReturn(
+                        updateCount = updateCount,
+                        isPageActive = isPageActive,
+                        selectedUserId = _selectedUserId.value,
+                        isRefreshing = _isRefreshing.value,
+                        isLoading = isTimelineLoading(nowRequestType),
+                        sameAccountSession = sameAccountSession,
+                    )
+                ) {
+                    _returnAutoRefreshEvents.trySend(nowTab)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 返回自动更新检测为尽力而为，网络异常时保留当前列表与浏览位置。
+            }
         }
     }
 
@@ -339,7 +548,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                     return@launchAccount
                 }
                 if (cachedFace.isNotBlank()) {
-                    _selfUser.value = SidebarUser(uid = mid, name = "我", face = cachedFace)
+                    _selfUser.value = SidebarUser(uid = mid, name = w11DynStr(R.string.w11_me, "我"), face = cachedFace)
                 }
                 val profile = SessionRepository.account().getOrNull() ?: return@launchAccount
                 if (identity != TokenManager.accountIdentity.value ||
@@ -355,7 +564,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                 }
                 _selfUser.value = SidebarUser(
                     uid = mid,
-                    name = "我",
+                    name = w11DynStr(R.string.w11_me, "我"),
                     face = profile.face.ifBlank { _selfUser.value?.face.orEmpty() }
                 )
             } catch (e: CancellationException) {
@@ -379,8 +588,10 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
     private fun hydrateStartupData() {
         loadNotInterestedDynamicIds()
         val requestType = resolveDynamicFeedRequestType(_selectedTab.value)
-        _uiState.value = updateDynamicTimelinePage(_uiState.value, requestType) { page ->
-            if (page.items.isEmpty()) page.copy(isLoading = true, error = null) else page
+        _uiState.update { current ->
+            updateDynamicTimelinePage(current, requestType) { page ->
+                if (page.items.isEmpty()) page.copy(isLoading = true, error = null) else page
+            }
         }
         launchAccount {
             pageActivity.first { it }
@@ -420,6 +631,9 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             .toSet()
         _pinnedUserIds.value = pinned
         _hiddenUserIds.value = hidden
+        // 已读标记按账号持久化，重启后据此压掉服务端仍未同步清除的红点。
+        seenUplistPosts.clear()
+        seenUplistPosts.putAll(decodeDynamicUplistSeenPosts(userPrefs.getStringSet(KEY_UPLIST_SEEN_POSTS, null)))
 
         // 加载显示模式
         val modeName = userPrefs.getString(KEY_DISPLAY_MODE, DynamicDisplayMode.SIDEBAR.name)
@@ -445,7 +659,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             MAX_NOT_INTERESTED_DYNAMIC_IDS,
         )
             .toImmutableSet()
-        _uiState.value = _uiState.value.copy(tempBannedDynamicIds = ids)
+        _uiState.update { it.copy(tempBannedDynamicIds = ids) }
     }
 
     private fun persistNotInterestedDynamicIds(ids: Set<String>) {
@@ -464,13 +678,35 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             .apply()
     }
 
+    private fun dynamicFeedCacheFile(mid: Long?): java.io.File =
+        java.io.File(appContext.cacheDir, "${dynamicAccountStorageName(PREFS_DYNAMIC_CACHE, mid)}.json")
+
     private suspend fun loadCachedDynamics() {
-        if (activeAccountIdentity.mid == null) return
+        val mid = activeAccountIdentity.mid ?: return
         val cachedAccount = activeAccountIdentity
         val targetPrefs = cachePrefs
+        val targetFile = dynamicFeedCacheFile(mid)
         val requestToken = activeTimelineRequestTokens["all"]
         val cachedJson = withContext(Dispatchers.IO) {
-            targetPrefs.getString(KEY_DYNAMIC_CACHE, null)
+            if (targetFile.exists()) {
+                runCatching { targetFile.readText(Charsets.UTF_8) }.getOrNull()
+            } else {
+                // 一次性把历史 SharedPreferences 大 JSON 迁出至 cacheDir 普通文件，避免常驻 SharedPreferencesImpl.mMap。
+                targetPrefs.getString(KEY_DYNAMIC_CACHE, null)?.also { legacy ->
+                    runCatching {
+                        val tmp = java.io.File(targetFile.parentFile, "${targetFile.name}.tmp")
+                        tmp.writeText(legacy, Charsets.UTF_8)
+                        if (!tmp.renameTo(targetFile)) {
+                            targetFile.writeText(legacy, Charsets.UTF_8)
+                            tmp.delete()
+                        }
+                    }
+                    targetPrefs.edit()
+                        .remove(KEY_DYNAMIC_CACHE)
+                        .remove(KEY_DYNAMIC_CACHE_TIME)
+                        .apply()
+                }
+            }
         } ?: return
         val items = withContext(Dispatchers.Default) {
             try {
@@ -491,40 +727,63 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             )
         ) return
         if (items.isNotEmpty()) {
-            _uiState.value = updateDynamicTimelinePage(
-                currentState = _uiState.value,
-                requestType = "all"
-            ) { page ->
-                page.copy(
-                    items = items.toImmutableList(),
-                    isLoading = false,
-                    error = null,
-                    isCachePlaceholder = true
-                )
+            val immutableItems = items.toImmutableList()
+            _uiState.update { current ->
+                if (current.timelinePage("all").items.isNotEmpty()) {
+                    current
+                } else {
+                    updateDynamicTimelinePage(
+                        currentState = current,
+                        requestType = "all"
+                    ) { page ->
+                        page.copy(
+                            items = immutableItems,
+                            isLoading = false,
+                            error = null,
+                            isCachePlaceholder = true
+                        )
+                    }
+                }
             }
         }
     }
 
     private fun saveDynamicCache(items: List<DynamicItem>) {
-        if (activeAccountIdentity.mid == null) return
+        val mid = activeAccountIdentity.mid ?: return
+        val targetPrefs = cachePrefs
+        val targetFile = dynamicFeedCacheFile(mid)
         if (items.isEmpty()) {
             cacheSaveJob?.cancel()
-            cachePrefs.edit()
-                .remove(KEY_DYNAMIC_CACHE)
-                .remove(KEY_DYNAMIC_CACHE_TIME)
-                .apply()
+            launchAccount(Dispatchers.IO) {
+                runCatching { targetFile.delete() }
+                if (targetPrefs.contains(KEY_DYNAMIC_CACHE)) {
+                    targetPrefs.edit()
+                        .remove(KEY_DYNAMIC_CACHE)
+                        .remove(KEY_DYNAMIC_CACHE_TIME)
+                        .apply()
+                }
+            }
             return
         }
         val snapshot = items.take(MAX_CACHE_ITEMS)
-        val targetPrefs = cachePrefs
         cacheSaveJob?.cancel()
         cacheSaveJob = launchAccount(Dispatchers.Default) {
             val payload = json.encodeToString(snapshot)
             withContext(Dispatchers.IO) {
-                targetPrefs.edit()
-                    .putString(KEY_DYNAMIC_CACHE, payload)
-                    .putLong(KEY_DYNAMIC_CACHE_TIME, System.currentTimeMillis())
-                    .apply()
+                runCatching {
+                    val tmp = java.io.File(targetFile.parentFile, "${targetFile.name}.tmp")
+                    tmp.writeText(payload, Charsets.UTF_8)
+                    if (!tmp.renameTo(targetFile)) {
+                        targetFile.writeText(payload, Charsets.UTF_8)
+                        tmp.delete()
+                    }
+                }
+                if (targetPrefs.contains(KEY_DYNAMIC_CACHE)) {
+                    targetPrefs.edit()
+                        .remove(KEY_DYNAMIC_CACHE)
+                        .remove(KEY_DYNAMIC_CACHE_TIME)
+                        .apply()
+                }
             }
         }
     }
@@ -535,6 +794,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         launchAccount {
             pageActivity.first { it }
             refreshData(showRefreshIndicator = false)
+            loadUplistUpdates()
             scheduleStartupFollowingsHydration(startupPlan)
         }
     }
@@ -554,25 +814,22 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                 selectedUserId = _selectedUserId.value
             )
             val userRequestToken = activeUserDynamicsRequestToken
-            coroutineScope {
-                val dynamicJob = async {
-                    if (refreshUserId != null) {
-                        loadUserDynamics(
-                            uid = refreshUserId,
-                            refresh = true,
-                            requestToken = userRequestToken
-                        )
-                    } else {
-                        loadDynamicFeedInternal(
-                            refresh = true,
-                            showLoading = _uiState.value.timelinePage(requestType).items.isEmpty(),
-                            requestType = requestType
-                        )
-                    }
-                }
-                val liveJob = async { loadFollowedUsersInternal() }
-                dynamicJob.await()
-                liveJob.await()
+            // 关注直播全量分页刷新与动态正文解耦，避免正文已更新却被最慢一页直播拉长下拉刷新指示器。
+            followedLiveRefreshJob?.cancel()
+            followedLiveRefreshJob = launchAccount { loadFollowedUsersInternal() }
+            if (refreshUserId != null) {
+                loadUserDynamics(
+                    uid = refreshUserId,
+                    refresh = true,
+                    requestToken = userRequestToken
+                )
+            } else {
+                loadDynamicFeedInternal(
+                    refresh = true,
+                    showLoading = _uiState.value.timelinePage(requestType).items.isEmpty(),
+                    requestType = requestType,
+                    advanceUpdateBaseline = showRefreshIndicator,
+                )
             }
         } finally {
             if (showRefreshIndicator) {
@@ -589,8 +846,8 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private suspend fun loadFollowedUsersInternal() {
-        LiveRepository.getFollowedLive(page = 1).onSuccess { liveRooms ->
-            cachedLiveRooms = liveRooms
+        LiveRepository.getAllFollowedLive().onSuccess { page ->
+            cachedLiveRooms = page.items
             rebuildFollowedUsers()
         }
     }
@@ -669,6 +926,10 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun prepareAuthorSearch() {
+        Logger.w(DYNAMIC_SEARCH_DIAG_TAG) {
+            "stage=prepare, followedSize=${_followedUsers.value.size}, " +
+                "fullyLoaded=$followingsFullyLoaded, loading=$isFollowingsLoading"
+        }
         requestCompleteFollowingsLoad()
     }
 
@@ -719,18 +980,48 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                 name = room.uname,
                 face = room.face,
                 isLive = true,
-                lastActiveTs = nowSeconds  // 直播中视作最近活跃
+                lastActiveTs = nowSeconds, // 直播中视作最近活跃
+                liveRoomId = room.roomid,
+                liveRoomTitle = room.title,
             )
         }
     }
 
     private fun rebuildFollowedUsers() {
-        val mergedUsers = resolveMergedFollowedUsers(
-            followingUsers = extractUsersFromFollowings(cachedFollowings),
-            liveUsers = extractUsersFromLive(cachedLiveRooms),
-            dynamicUsers = extractUsersFromDynamics(_uiState.value.timelinePage("all").items)
-        )
-        _followedUsers.value = applyUserPreferences(mergedUsers)
+        val requestedAccount = activeAccountIdentity
+        val rebuildVersion = ++followedUsersRebuildVersion
+        val followingsSnapshot = cachedFollowings.toList()
+        val liveRoomsSnapshot = cachedLiveRooms.toList()
+        val dynamicItemsSnapshot = _uiState.value.timelinePage("all").items
+        val pinnedIdsSnapshot = _pinnedUserIds.value
+        val hiddenIdsSnapshot = _hiddenUserIds.value
+        val showHiddenSnapshot = _showHiddenUsers.value
+        val sortUpdateMidsSnapshot = sortAnchorUpdateMids.toSet()
+        val sortModeSnapshot = upListSortMode
+
+        followedUsersRebuildJob?.cancel()
+        followedUsersRebuildJob = launchAccount(Dispatchers.Default) {
+            val mergedUsers = resolveMergedFollowedUsers(
+                followingUsers = extractUsersFromFollowings(followingsSnapshot),
+                liveUsers = extractUsersFromLive(liveRoomsSnapshot),
+                dynamicUsers = extractUsersFromDynamics(dynamicItemsSnapshot),
+            )
+            val sortedUsers = sortDynamicFollowedUsers(
+                users = mergedUsers,
+                pinnedUserIds = pinnedIdsSnapshot,
+                hiddenUserIds = hiddenIdsSnapshot,
+                showHidden = showHiddenSnapshot,
+                sortUpdateMids = sortUpdateMidsSnapshot,
+                sortMode = sortModeSnapshot,
+            )
+            withContext(Dispatchers.Main.immediate) {
+                if (rebuildVersion == followedUsersRebuildVersion &&
+                    requestedAccount == activeAccountIdentity
+                ) {
+                    _followedUsers.value = sortedUsers
+                }
+            }
+        }
     }
 
     private fun applyAuthorUnfollow(authorMid: Long) {
@@ -738,17 +1029,21 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         cachedFollowings = cachedFollowings.filterNot { it.mid == authorMid }
         _focusFollowings.value = cachedFollowings
         cachedLiveRooms = cachedLiveRooms.filterNot { it.uid == authorMid }
-        _uiState.value = resolveDynamicStateAfterAuthorUnfollow(
-            currentState = _uiState.value,
-            authorMid = authorMid
-        )
+        _uiState.update { current ->
+            resolveDynamicStateAfterAuthorUnfollow(
+                currentState = current,
+                authorMid = authorMid
+            )
+        }
         if (_selectedUserId.value == authorMid) {
             selectUser(null)
         }
-        _followedUsers.value = resolveFollowedUsersAfterAuthorUnfollow(
-            users = _followedUsers.value,
-            authorMid = authorMid
-        )
+        _followedUsers.update { current ->
+            resolveFollowedUsersAfterAuthorUnfollow(
+                users = current,
+                authorMid = authorMid
+            )
+        }
         rebuildFollowedUsers()
         saveDynamicCache(_uiState.value.timelinePage("all").items)
     }
@@ -769,23 +1064,14 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun applyUserPreferences(users: List<SidebarUser>): List<SidebarUser> {
-        val pinned = _pinnedUserIds.value
-        val hidden = _hiddenUserIds.value
-        val showHidden = _showHiddenUsers.value
-        return users
-            .map { user ->
-                user.copy(
-                    isPinned = pinned.contains(user.uid),
-                    isHidden = hidden.contains(user.uid)
-                )
-            }
-            .filter { showHidden || !it.isHidden }
-            .sortedWith(
-                compareByDescending<SidebarUser> { it.isPinned }
-                    .thenByDescending { it.isLive }
-                    .thenByDescending { it.lastActiveTs }
-                    .thenBy { it.name }
-            )
+        return sortDynamicFollowedUsers(
+            users = users,
+            pinnedUserIds = _pinnedUserIds.value,
+            hiddenUserIds = _hiddenUserIds.value,
+            showHidden = _showHiddenUsers.value,
+            sortUpdateMids = sortAnchorUpdateMids,
+            sortMode = upListSortMode,
+        )
     }
     
     /**
@@ -796,23 +1082,27 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         _selectedUserId.value = uid
         
         if (uid != null) {
-            //  [新增] 点击 UP 后清除其未读红点
-            clearUplistUpdate(uid)
             val shouldReload = shouldReloadSelectedUserDynamics(
                 previousUid = previousUid,
                 nextUid = uid,
                 currentItems = _uiState.value.userItems,
                 userError = _uiState.value.userError,
             )
-            if (previousUid != uid) {
-                _uiState.value = _uiState.value.copy(
-                    userItems = emptyList<DynamicItem>().toImmutableList(),
-                    hasUserMore = true,
-                    userIsLoading = false,
-                    userError = null
-                )
+            if (!shouldReload) {
+                clearUplistUpdate(uid)
+                return
             }
-            if (!shouldReload) return
+            if (previousUid != uid) {
+                _uiState.update {
+                    it.copy(
+                        userItems = persistentListOf(),
+                        hasUserMore = true,
+                        userLoadedPageCount = 0,
+                        userIsLoading = false,
+                        userError = null
+                    )
+                }
+            }
 
             // 切换用户时废弃旧请求；同一用户失败重试时保留当前可见内容。
             userSelectionJob?.cancel()
@@ -820,7 +1110,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             activeUserDynamicsRequestToken += 1L
             userPagingSession = null
             val requestToken = activeUserDynamicsRequestToken
-            _uiState.value = _uiState.value.copy(userIsLoading = true)
+            _uiState.update { it.copy(userIsLoading = true) }
             userSelectionJob = launchAccount {
                 delay(USER_SELECTION_DEBOUNCE_MS)
                 loadUserDynamics(uid = uid, refresh = true, requestToken = requestToken)
@@ -831,12 +1121,15 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             userDynamicsJob?.cancel()
             activeUserDynamicsRequestToken += 1L
             userPagingSession = null
-            _uiState.value = _uiState.value.copy(
-                userItems = emptyList<DynamicItem>().toImmutableList(),
-                hasUserMore = true,
-                userIsLoading = false,
-                userError = null
-            )
+            _uiState.update {
+                it.copy(
+                    userItems = persistentListOf(),
+                    hasUserMore = true,
+                    userLoadedPageCount = 0,
+                    userIsLoading = false,
+                    userError = null
+                )
+            }
             // 可能从作者筛选直接进入了尚未加载的投稿/专栏页；清除筛选时补齐该分类时间线。
             val requestType = resolveDynamicFeedRequestType(_selectedTab.value)
             val page = _uiState.value.timelinePage(requestType)
@@ -898,16 +1191,22 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                         current.copy(
                             userItems = items,
                             userIsLoading = states?.refresh is LoadState.Loading || states?.append is LoadState.Loading,
-                            userError = failure?.message ?: failure?.let { "加载失败" },
+                            userError = failure?.let { it.message?.takeIf(String::isNotBlank) ?: w11DynStr(R.string.w11_load_failed, "加载失败") },
+                            userLoadedPageCount = pages.size,
                             hasUserMore = states?.append?.endOfPaginationReached != true
                         )
                     }
-                    if (states?.refresh is LoadState.NotLoading) appliedPages = pages.size
+                    if (states?.refresh is LoadState.NotLoading) {
+                        appliedPages = pages.size
+                        if (pages.isNotEmpty() && failure == null) {
+                            clearUplistUpdate(uid)
+                        }
+                    }
                 }
             }
         )
         userPagingSession = session
-        _uiState.update { it.copy(userIsLoading = true, userError = null) }
+        _uiState.update { it.copy(userIsLoading = true, userError = null, userLoadedPageCount = 0) }
         userDynamicsJob = launchAccount { session.run() }
         session.awaitInitialLoad()
     }
@@ -922,46 +1221,50 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
      * 切换侧边栏展开/收起
      */
     fun toggleSidebar() {
-        _isSidebarExpanded.value = !_isSidebarExpanded.value
+        _isSidebarExpanded.update { !it }
+    }
+
+    internal fun toggleSidebarLiveUsers() {
+        viewModelScope.launch {
+            DynamicSettingsStore.toggleSidebarLiveUsersVisible(appContext)
+        }
     }
 
     fun togglePinUser(uid: Long) {
-        val pinned = _pinnedUserIds.value.toMutableSet()
-        if (pinned.contains(uid)) {
-            pinned.remove(uid)
-        } else {
-            pinned.add(uid)
+        var nextPinned: Set<Long> = emptySet()
+        _pinnedUserIds.update { current ->
+            (if (uid in current) current - uid else current + uid).also { nextPinned = it }
         }
-        _pinnedUserIds.value = pinned
-        saveUserPreferences(pinned, _hiddenUserIds.value)
+        saveUserPreferences(nextPinned, _hiddenUserIds.value)
         rebuildFollowedUsers()
     }
 
     fun toggleHiddenUser(uid: Long) {
-        val hidden = _hiddenUserIds.value.toMutableSet()
-        val pinned = _pinnedUserIds.value.toMutableSet()
-        val isNowHidden = if (hidden.contains(uid)) {
-            hidden.remove(uid)
-            false
-        } else {
-            hidden.add(uid)
-            true
+        var isNowHidden = false
+        var nextHidden: Set<Long> = emptySet()
+        _hiddenUserIds.update { current ->
+            if (uid in current) {
+                isNowHidden = false
+                (current - uid).also { nextHidden = it }
+            } else {
+                isNowHidden = true
+                (current + uid).also { nextHidden = it }
+            }
         }
+        var nextPinned = _pinnedUserIds.value
         if (isNowHidden) {
-            pinned.remove(uid)
+            _pinnedUserIds.update { current -> (current - uid).also { nextPinned = it } }
             if (_selectedUserId.value == uid) {
                 selectUser(null)
             }
         }
-        _hiddenUserIds.value = hidden
-        _pinnedUserIds.value = pinned
-        saveUserPreferences(pinned, hidden)
+        saveUserPreferences(nextPinned, nextHidden)
         rebuildFollowedUsers()
     }
 
     fun toggleShowHiddenUsers() {
-        val showHidden = !_showHiddenUsers.value
-        _showHiddenUsers.value = showHidden
+        var showHidden = false
+        _showHiddenUsers.update { (!it).also { next -> showHidden = next } }
         if (!showHidden) {
             val selected = _selectedUserId.value
             if (selected != null && _hiddenUserIds.value.contains(selected)) {
@@ -986,13 +1289,11 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             savedTab = tab,
             tabCount = DYNAMIC_TOP_TAB_COUNT
         )
-        if (shouldShowDynamicUpPanel(resolvedTab)) {
-            requestCompleteFollowingsLoad()
-        }
+        requestCompleteFollowingsLoad()
         if (_selectedTab.value == resolvedTab) return
         _selectedTab.value = resolvedTab
         val requestType = resolveDynamicFeedRequestType(resolvedTab)
-        _uiState.value = _uiState.value.selectTimelinePage(requestType)
+        _uiState.update { it.selectTimelinePage(requestType) }
         userPrefs.edit()
             .putInt(KEY_SELECTED_TAB, resolvedTab)
             .apply()
@@ -1023,7 +1324,8 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
     private suspend fun loadDynamicFeedInternal(
         refresh: Boolean,
         showLoading: Boolean = false,
-        requestType: String
+        requestType: String,
+        advanceUpdateBaseline: Boolean = false,
     ) {
         if (!refresh && timelinePagingSessions[requestType] != null) {
             timelinePagingSessions[requestType]?.append()
@@ -1053,7 +1355,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                         ).incrementalPrependedCount > 0
                     },
                     loadPage = { offset, updateBaseline ->
-                        check(!TokenManager.sessDataCache.isNullOrEmpty()) { "未登录，请先登录" }
+                        check(!TokenManager.sessDataCache.isNullOrEmpty()) { w11DynStr(R.string.w11_please_login_full, "未登录，请先登录") }
                         DynamicRepository.loadDynamicPage(
                             type = requestType, offset = offset, updateBaseline = updateBaseline
                         ).getOrThrow()
@@ -1068,18 +1370,27 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                     val refreshError = (states?.refresh as? LoadState.Error)?.error
                     val appendError = (states?.append as? LoadState.Error)?.error
                     val hasNewPages = states?.refresh is LoadState.NotLoading && pages.size > appliedPages
+                    val isFirstRefreshResult = appliedPages == 0 && states?.refresh is LoadState.NotLoading
+                    val responseUpdateBaseline = if (isFirstRefreshResult) {
+                        pages.firstOrNull()?.page?.updateBaseline.orEmpty()
+                    } else {
+                        ""
+                    }
+                    val newChunks = if (hasNewPages) pages.drop(appliedPages) else emptyList()
+                    if (newChunks.isNotEmpty()) {
+                        // 新一页动态到手就预热其中的视频卡判定，点击进详情时首帧即正确布局。
+                        com.android.purebilibili.data.repository.VideoRepository
+                            .prefetchVerticalFlags(
+                                newChunks
+                                    .flatMap { it.page.items }
+                                    .mapNotNull { it.modules.module_dynamic?.major?.archive?.bvid }
+                            )
+                    }
                     _uiState.update { current ->
                         updateDynamicTimelinePage(current, requestType) { page ->
                             var next = page
-                            if (hasNewPages) {
-                                // 新一页动态到手就预热其中的视频卡判定，点击进详情时首帧即正确布局。
-                                com.android.purebilibili.data.repository.VideoRepository
-                                    .prefetchVerticalFlags(
-                                        pages.drop(appliedPages)
-                                            .flatMap { it.page.items }
-                                            .mapNotNull { it.modules.module_dynamic?.major?.archive?.bvid }
-                                    )
-                                pages.drop(appliedPages).forEachIndexed { index, chunk ->
+                            if (newChunks.isNotEmpty()) {
+                                newChunks.forEachIndexed { index, chunk ->
                                     next = resolveDynamicTimelinePageAfterSuccess(
                                         next, reconcileDynamicPageItems(
                                             chunk.page.items, requestPage.items, next.items, removedDynamicIds
@@ -1093,7 +1404,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                             val failure = refreshError ?: appendError
                             if (failure != null) {
                                 resolveDynamicTimelinePageAfterFailure(
-                                    next, failure.message ?: "加载失败", refresh = refreshError != null
+                                    next, failure.toUserFriendlyMessage(w11DynStr(R.string.w11_load_failed, "加载失败")), refresh = refreshError != null
                                 )
                             } else next.copy(
                                 isLoading = (states?.refresh is LoadState.Loading && showLoading) ||
@@ -1101,6 +1412,23 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                                 error = null,
                                 errorSource = DynamicFeedErrorSource.NONE,
                                 hasMore = states?.append?.endOfPaginationReached != true
+                            )
+                        }
+                    }
+                    if (isFirstRefreshResult && responseUpdateBaseline.isNotBlank()) {
+                        val currentBaseline = DynamicRepository.currentUpdateBaseline(
+                            scope = com.android.purebilibili.data.repository.DynamicFeedScope.DYNAMIC_SCREEN,
+                            type = requestType,
+                        )
+                        if (com.android.purebilibili.data.repository.shouldSyncDynamicUpdateBaseline(
+                                currentBaseline = currentBaseline,
+                                advanceBaseline = advanceUpdateBaseline,
+                            )
+                        ) {
+                            DynamicRepository.syncUpdateBaseline(
+                                scope = com.android.purebilibili.data.repository.DynamicFeedScope.DYNAMIC_SCREEN,
+                                type = requestType,
+                                updateBaseline = responseUpdateBaseline,
                             )
                         }
                     }
@@ -1147,23 +1475,39 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    //  [新增] 拉取关注 UP 列表未读标记（红点数据源，尽力而为）
+    //  拉取关注 UP 列表未读标记（优先 web-dynamic/v1/portal，失败或空结果时降级到 w_dyn_uplist）
     fun loadUplistUpdates() {
-        launchAccount {
+        uplistUpdatesJob?.cancel()
+        uplistUpdatesJob = launchAccount {
             pageActivity.first { it }
             try {
                 val csrf = TokenManager.csrfCache
                 if (csrf.isNullOrEmpty()) return@launchAccount
-                val response = NetworkModule.dynamicApi.getDynamicUplist()
-                if (response.code != 0) return@launchAccount
-                val mids = response.data?.items
-                    ?.filter { it.has_update == 1 }
-                    ?.mapNotNull { it.user_profile?.info?.uid }
-                    ?.filter { it > 0L }
-                    .orEmpty()
-                _uiState.value = _uiState.value.copy(
-                    uplistUpdateMids = mids.toImmutableSet()
+                val updates = fetchDynamicUplistUpdates() ?: return@launchAccount
+                currentCoroutineContext().ensureActive()
+                lastServerUplistUpdates = updates
+                val (visibleMids, retainedDismissed) = reconcileDynamicUplistUpdateMids(
+                    serverUpdates = updates,
+                    dismissedMids = dismissedUplistUpdateMids,
+                    seenPosts = seenUplistPosts,
+                    latestPosts = _uiState.value.latestDynamicPosts(seenUplistPosts.keys),
+                    selectedUserId = _selectedUserId.value,
                 )
+                val redDotVisible = upUpdateRedDotVisibleState.value
+                    ?: upUpdateRedDotVisibleState.first { it != null }
+                    ?: true
+                dismissedUplistUpdateMids = retainedDismissed
+                visibleUplistUpdateMids = visibleMids
+                sortAnchorUpdateMids = visibleMids
+                _uiState.update {
+                    it.copy(
+                        uplistUpdateMids = resolveDisplayedDynamicUplistUpdateMids(
+                            updateMids = visibleMids,
+                            redDotVisible = redDotVisible,
+                        ).toImmutableSet()
+                    )
+                }
+                rebuildFollowedUsers()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1172,20 +1516,208 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    //  [新增] 点击 UP 后清除该用户红点
+    private suspend fun fetchDynamicUplistUpdates(): Map<Long, Boolean>? {
+        val portalUpdates = try {
+            val portal = NetworkModule.dynamicApi.getDynamicAuthorUpdatesPortal()
+            if (portal.code == 0) {
+                portal.data?.upList?.items?.mapNotNull { item ->
+                    val mid = item.mid?.takeIf { it > 0L } ?: return@mapNotNull null
+                    val updated = item.hasUpdate ?: return@mapNotNull null
+                    mid to updated
+                }?.toMap()
+            } else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (!portalUpdates.isNullOrEmpty()) return portalUpdates
+
+        val legacyUpdates = try {
+            val response = NetworkModule.dynamicApi.getDynamicUplist()
+            if (response.code == 0 && response.data != null) {
+                response.data?.items?.mapNotNull { item ->
+                    val mid = item.user_profile?.info?.uid?.takeIf { it > 0L } ?: return@mapNotNull null
+                    if (item.has_update !in 0..1) return@mapNotNull null
+                    mid to (item.has_update == 1)
+                }?.toMap()
+            } else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        return legacyUpdates ?: portalUpdates
+    }
+
+    //  加载完 UP 动态后清除该用户红点，并记录最新已读动态 ID 避免下拉刷新复现，同时通知服务端清零 has_update
     fun clearUplistUpdate(mid: Long) {
         if (mid <= 0L) return
-        _uiState.value = _uiState.value.copy(
-            uplistUpdateMids = (_uiState.value.uplistUpdateMids - mid).toImmutableSet()
+        val shouldAckServer = mid in visibleUplistUpdateMids || lastServerUplistUpdates[mid] == true
+        dismissedUplistUpdateMids = dismissedUplistUpdateMids + mid
+        val latest = _uiState.value.latestDynamicPosts(setOf(mid))[mid]
+        val seen = seenUplistPosts[mid]
+        if (latest != null && (seen == null || latest.isNewerThan(seen))) {
+            seenUplistPosts[mid] = latest
+            persistUplistSeenPosts()
+        }
+        visibleUplistUpdateMids = visibleUplistUpdateMids - mid
+        if (shouldAckServer && !TokenManager.csrfCache.isNullOrEmpty()) {
+            lastServerUplistUpdates = lastServerUplistUpdates + (mid to false)
+            launchAccount {
+                try {
+                    NetworkModule.dynamicApi.ackDynamicAuthorUpdate(hostMid = mid)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // 服务端已读回执为尽力而为，本地 seenUplistPosts 兜底防复活
+                }
+            }
+        }
+        val nextSortAnchors = resolveSortAnchorUpdateMidsAfterClear(
+            currentAnchors = sortAnchorUpdateMids,
+            clearedMid = mid,
+            sinkOnClear = upListRedDotSink,
         )
+        val shouldRebuild = nextSortAnchors != sortAnchorUpdateMids
+        sortAnchorUpdateMids = nextSortAnchors
+        _uiState.update { state ->
+            if (mid !in state.uplistUpdateMids) state
+            else state.copy(uplistUpdateMids = (state.uplistUpdateMids - mid).toImmutableSet())
+        }
+        // 仅开启“消除红点后头像沉底”时立即重排；默认保留当前头像位置，待下次刷新自然回落。
+        if (shouldRebuild) rebuildFollowedUsers()
     }
     
+    private fun persistUplistSeenPosts() {
+        userPrefs.edit()
+            .putStringSet(KEY_UPLIST_SEEN_POSTS, encodeDynamicUplistSeenPosts(seenUplistPosts))
+            .apply()
+    }
+
     fun loadMore(selectedTab: Int = _selectedTab.value) {
         val requestType = resolveDynamicFeedRequestType(selectedTab)
         val page = _uiState.value.timelinePage(requestType)
         if (!page.hasMore || page.isLoading || page.error != null ||
             _isRefreshing.value || isTimelineLoading(requestType)) return
         loadDynamicFeed(refresh = false, requestType = requestType)
+    }
+
+    /**
+     * 为「UP 主更新段」按需补齐时间线至目标起始时间 [targetStartSec]（Unix 秒）。
+     * 每次最多自动拉取 [maxPagesPerBatch] 页，避免关注量很大时触发无上限分页请求；
+     * 切号、关闭面板或切换范围时会立刻取消在途任务。
+     */
+    internal fun scanTimelineForUpdateWindow(
+        requestType: String,
+        targetStartSec: Long,
+        maxPagesPerBatch: Int = DYNAMIC_UPDATE_WINDOW_DEFAULT_BATCH_PAGES,
+    ) {
+        timelineWindowScanJob?.cancel()
+        requestCompleteFollowingsLoad()
+        val safeMaxPages = maxPagesPerBatch.coerceIn(1, 20)
+        val requestedAccount = activeAccountIdentity
+        val job = launchAccount {
+            var pagesScanned = 0
+            try {
+                if (timelinePagingSessions[requestType] == null) {
+                    _timelineWindowScanState.value = DynamicTimelineWindowScanState(
+                        isScanning = true,
+                        requestType = requestType,
+                        pagesScanned = 0,
+                        maxPages = safeMaxPages,
+                        error = null,
+                    )
+                    loadDynamicFeedInternal(
+                        refresh = true,
+                        showLoading = false,
+                        requestType = requestType,
+                    )
+                }
+                for (step in 0 until safeMaxPages) {
+                    currentCoroutineContext().ensureActive()
+                    if (requestedAccount != activeAccountIdentity) return@launchAccount
+                    val currentPage = _uiState.value.timelinePage(requestType)
+                    val oldestTs = resolveOldestTimelineTimestampSec(currentPage.items)
+                    if (oldestTs in 1L..targetStartSec) break
+                    if (!currentPage.hasMore) break
+                    if (currentPage.error != null) {
+                        _timelineWindowScanState.value = DynamicTimelineWindowScanState(
+                            isScanning = false,
+                            requestType = requestType,
+                            pagesScanned = pagesScanned,
+                            maxPages = safeMaxPages,
+                            error = currentPage.error,
+                        )
+                        return@launchAccount
+                    }
+
+                    pagesScanned = step + 1
+                    _timelineWindowScanState.value = DynamicTimelineWindowScanState(
+                        isScanning = true,
+                        requestType = requestType,
+                        pagesScanned = pagesScanned,
+                        maxPages = safeMaxPages,
+                        error = null,
+                    )
+                    val previousCount = currentPage.items.size
+                    timelinePagingSessions[requestType]?.appendOrRetry()
+                    kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+                        _uiState.first { state ->
+                            val page = state.timelinePage(requestType)
+                            !page.isLoading && (
+                                page.items.size > previousCount ||
+                                    !page.hasMore ||
+                                    page.error != null
+                                )
+                        }
+                    }
+                    val updatedPage = _uiState.value.timelinePage(requestType)
+                    if (updatedPage.error != null) {
+                        _timelineWindowScanState.value = DynamicTimelineWindowScanState(
+                            isScanning = false,
+                            requestType = requestType,
+                            pagesScanned = pagesScanned,
+                            maxPages = safeMaxPages,
+                            error = updatedPage.error,
+                        )
+                        return@launchAccount
+                    }
+                    if (updatedPage.items.size <= previousCount && updatedPage.hasMore) {
+                        break
+                    }
+                    delay(120L)
+                }
+                _timelineWindowScanState.value = DynamicTimelineWindowScanState(
+                    isScanning = false,
+                    requestType = requestType,
+                    pagesScanned = pagesScanned,
+                    maxPages = safeMaxPages,
+                    error = null,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                _timelineWindowScanState.value = DynamicTimelineWindowScanState(
+                    isScanning = false,
+                    requestType = requestType,
+                    pagesScanned = pagesScanned,
+                    maxPages = safeMaxPages,
+                    error = e.toUserFriendlyMessage(w11DynStr(R.string.w11_load_failed, "加载失败")),
+                )
+            } finally {
+                if (timelineWindowScanJob === coroutineContext[Job]) {
+                    _timelineWindowScanState.update { it.copy(isScanning = false) }
+                }
+            }
+        }
+        timelineWindowScanJob = job
+    }
+
+    internal fun cancelTimelineWindowScan() {
+        timelineWindowScanJob?.cancel()
+        timelineWindowScanJob = null
+        _timelineWindowScanState.update { it.copy(isScanning = false) }
     }
 
     fun retryDynamicFeed(selectedTab: Int = _selectedTab.value) {
@@ -1220,10 +1752,15 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        backgroundTrimJob?.cancel()
+        com.android.purebilibili.core.lifecycle.BackgroundManager.removeListener(backgroundMemoryTrimListener)
         accountScope.cancel()
         cacheSaveJob?.cancel()
+        followedLiveRefreshJob?.cancel()
         userDynamicsJob?.cancel()
         userSelectionJob?.cancel()
+        commentFraudCheckJob?.cancel()
+        timelineWindowScanJob?.cancel()
         super.onCleared()
     }
     
@@ -1242,7 +1779,17 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
     
     // 评论区单一状态源：所有字段一次发射，避免「评论已到但 loading 还没关」这类中间帧。
     private val _commentUiState = MutableStateFlow(DynamicCommentUiState())
-    internal val commentUiState: StateFlow<DynamicCommentUiState> = _commentUiState.asStateFlow()
+    private val commentRepliesProjection = ReplyListProjection(foldDetectedReplies = true)
+    internal val commentUiState: StateFlow<DynamicCommentUiState> = _commentUiState.contentFiltered(viewModelScope) { state, rules ->
+        val upMid = _selectedDynamic.value?.takeIf { it.id_str == state.dynamicId }
+            ?.modules?.module_author?.mid ?: 0L
+        val content = commentRepliesProjection.project(
+            ReplyListProjection.Content(state.comments, root = state.pinnedReply),
+            rules,
+            upMid,
+        )
+        state.copy(comments = content.items.toImmutableList(), pinnedReply = content.root)
+    }
 
     private val _dynamicCommentSortMode = MutableStateFlow(CommentSortMode.HOT)
     val dynamicCommentSortMode: StateFlow<CommentSortMode> = _dynamicCommentSortMode.asStateFlow()
@@ -1257,6 +1804,9 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
     private var remoteSubReplies: List<ReplyItem> = emptyList()
     private var remoteMainReplies: List<ReplyItem> = emptyList()
     private val pendingCommentLikes = mutableSetOf<Pair<Long, Long>>()
+    private val _commentFraudEvent = MutableSharedFlow<CommentDetailFraudResult>(extraBufferCapacity = 1)
+    val commentFraudEvent = _commentFraudEvent.asSharedFlow()
+    private var commentFraudCheckJob: Job? = null
 
     private fun selectCommentSubject(dynamicId: String, target: DynamicCommentTarget? = null) {
         val changedDynamic = sentCommentDynamicId != dynamicId
@@ -1298,7 +1848,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             ?.takeIf { root -> comments.none { it.rpid == root.rpid } }
         val isNew = sentCommentReplies.record(reply, if (activeRoot == null) comments else comments + activeRoot)
         updateCommentUiState { it.copy(
-            comments = sentCommentReplies.merge(it.comments),
+            comments = sentCommentReplies.merge(it.comments).toImmutableList(),
             pinnedReply = it.pinnedReply?.let { root ->
                 sentCommentReplies.merge(listOf(root)).firstOrNull { merged -> merged.rpid == root.rpid }
             },
@@ -1317,7 +1867,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
     private var subReplyLoadRequestId = 0L
     private var activeSubReplyRootId = 0L
     private val _subReplyState = MutableStateFlow(SubReplyUiState())
-    val subReplyState: StateFlow<SubReplyUiState> = _subReplyState.asStateFlow()
+    val subReplyState: StateFlow<SubReplyUiState> = _subReplyState.filteredSubReplies(viewModelScope)
 
     private val _commentReplyTarget = MutableStateFlow<DynamicCommentComposerTarget?>(null)
     internal val commentReplyTarget: StateFlow<DynamicCommentComposerTarget?> = _commentReplyTarget.asStateFlow()
@@ -1342,9 +1892,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         _commentComposerVisible.value = false
         _commentReplyTarget.value = null
         // 保留自增后的 sessionId，避免在途发送的成功回调误关掉重置后新开的输入会话。
-        _commentComposerDrafts.value = CommentComposerDraftState(
-            sessionId = _commentComposerDrafts.value.sessionId
-        )
+        _commentComposerDrafts.update { CommentComposerDraftState(sessionId = it.sessionId) }
         clearCommentMentionSearch()
     }
 
@@ -1358,6 +1906,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
     private var mainCommentPagingJob: Job? = null
     private var mainCommentPagingSession: CommentPagingSession? = null
     private var commentLoadRequestId = 0L
+    private var commentCountJob: Job? = null
 
     private fun resetPinnedCommentRoute(rootReplyId: Long, targetReplyId: Long) {
         pinnedReplyLoadJob?.cancel()
@@ -1403,7 +1952,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
     ) {
         val dynamicId = _selectedDynamic.value?.id_str ?: return
         val target = _selectedCommentTarget.value ?: return
-        if (replies.isEmpty()) return
+        if (replies.isEmpty() || com.android.purebilibili.core.lifecycle.BackgroundManager.isInBackground) return
         commentCache.put(
             dynamicId = dynamicId,
             sortModeApiMode = sortModeApiMode,
@@ -1417,6 +1966,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                 target = target,
                 cachedAtMs = System.currentTimeMillis(),
                 remoteReplies = remoteMainReplies,
+                pinnedReplyIds = _commentUiState.value.pinnedReplyIds,
             ),
         )
     }
@@ -1429,7 +1979,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         updateCommentUiState { state ->
             updated = transform(state.comments)
             state.copy(
-                comments = updated,
+                comments = updated.toImmutableList(),
                 pinnedReply = state.pinnedReply?.let { root ->
                     transform(listOf(root)).firstOrNull { it.rpid == root.rpid }
                 },
@@ -1514,10 +2064,13 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         remoteSubReplies = emptyList()
         remoteMainReplies = emptyList()
         commentLoadRequestId++
+        commentCountJob?.cancel()
         mainCommentPagingSession = null
         mainCommentPagingJob?.cancel()
         commentLoadJob?.cancel()
         commentLoadJob = null
+        commentFraudCheckJob?.cancel()
+        commentFraudCheckJob = null
         pinnedReplyLoadJob?.cancel()
         pinnedReplyLoadJob = null
         _selectedDynamic.value = null
@@ -1540,7 +2093,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         if (_dynamicCommentSortMode.value == mode) return
         _dynamicCommentSortMode.value = mode
         val item = _selectedDynamic.value ?: return
-        updateCommentUiState { it.copy(comments = emptyList(), isLoadingMore = false, hasMore = false, nextPage = 1) }
+        updateCommentUiState { it.copy(comments = persistentListOf(), isLoadingMore = false, hasMore = false, nextPage = 1) }
         commentGrpcNextOffset = null
         commentContinuation = null
         loadCommentsForDynamic(item)
@@ -1562,6 +2115,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             _subReplyState.value = SubReplyUiState()
         }
         val requestId = ++commentLoadRequestId
+        commentCountJob?.cancel()
         val routeIntentSession = subReplyLoadRequestId
         mainCommentPagingSession = null
         mainCommentPagingJob?.cancel()
@@ -1571,7 +2125,8 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         commentLoadJob = launchAccount {
             val routeIntentActive = routeIntentSession == subReplyLoadRequestId
             val sortMode = _dynamicCommentSortMode.value
-            val fallbackCount = item.modules.module_stat?.comment?.count ?: 0
+            val seededCount = item.modules.module_stat?.comment?.count
+            val fallbackCount = seededCount ?: 0
             val dynamicId = item.id_str
             // 命中缓存先秒出旧评论，再后台静默刷新（stale-while-revalidate）。
             val cached = if (isRefresh) null else commentCache.get(dynamicId, sortMode.apiMode)
@@ -1584,15 +2139,17 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                 commentContinuation = cached.mainListContinuation
                 updateCommentUiState {
                     it.copy(
-                        comments = sentCommentReplies.merge(cached.replies).filterNot { it.rpid in removedCommentIds },
+                        comments = sentCommentReplies.merge(cached.replies).filterNot { it.rpid in removedCommentIds }.toImmutableList(),
                         hasMore = !cached.isEnd,
                         nextPage = cached.nextPage,
                         totalCount = maxOf(cached.totalCount, fallbackCount),
+                        totalCountKnown = true,
                         isLoading = false,
                         isRefreshing = false,
                         isLoadingMore = false,
                         refreshError = null,
                         dynamicId = dynamicId,
+                        pinnedReplyIds = cached.pinnedReplyIds.toImmutableSet(),
                     )
                 }
             } else {
@@ -1600,15 +2157,17 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                 // 以前只重置分页、不清空 comments，切到另一条动态时会先闪一下上一条的评论。
                 updateCommentUiState {
                     it.copy(
-                        comments = if (isRefresh) it.comments else emptyList(),
+                        comments = if (isRefresh) it.comments else persistentListOf(),
                         hasMore = false,
                         nextPage = 1,
                         totalCount = if (isRefresh) it.totalCount else fallbackCount,
+                        totalCountKnown = if (isRefresh) it.totalCountKnown else seededCount != null,
                         isLoading = !isRefresh,
                         isRefreshing = isRefresh,
                         isLoadingMore = false,
                         refreshError = null,
                         dynamicId = dynamicId,
+                        pinnedReplyIds = if (isRefresh) it.pinnedReplyIds else persistentSetOf(),
                     )
                 }
                 if (!isRefresh) {
@@ -1625,7 +2184,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             try {
                 var effectiveItem = item
                 var targets = resolveDynamicCommentTargets(effectiveItem)
-                if (targets.isEmpty() && effectiveItem.id_str.isNotBlank()) {
+                if (targets.isEmpty() && effectiveItem.id_str.isNotBlank() && isDynamicCommentSupported(effectiveItem)) {
                     com.android.purebilibili.core.util.Logger.d(
                         "DynamicVM",
                         "未获取到评论参数，对齐 PiliPlus 动态详情拉取 basic 补全: dynamicId=${effectiveItem.id_str}"
@@ -1639,11 +2198,29 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
                 if (targets.isEmpty()) {
+                    if (!isDynamicCommentSupported(effectiveItem)) {
+                        if (requestId == commentLoadRequestId &&
+                            _selectedDynamic.value?.id_str == item.id_str
+                        ) {
+                            updateCommentUiState {
+                                it.copy(
+                                    comments = persistentListOf(),
+                                    totalCount = 0,
+                                    totalCountKnown = true,
+                                    hasMore = false,
+                                    nextPage = 1,
+                                    dynamicId = dynamicId,
+                                    refreshError = null,
+                                )
+                            }
+                        }
+                        return@launchAccount
+                    }
                     com.android.purebilibili.core.util.Logger.e("DynamicVM", "无法获取评论参数: type=${effectiveItem.type}")
                     if (isRefresh && requestId == commentLoadRequestId &&
                         _selectedDynamic.value?.id_str == item.id_str
                     ) {
-                        updateCommentUiState { it.copy(refreshError = "无法获取评论参数") }
+                        updateCommentUiState { it.copy(refreshError = w11DynStr(R.string.w11_cannot_get_comment_params, "无法获取评论参数")) }
                     }
                     return@launchAccount
                 }
@@ -1690,20 +2267,20 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                         sortMode = sortMode,
                         attempt = selected,
                     )
+                    refreshDynamicCommentCount(dynamicId, selected.target, requestId, sortMode)
                 } else if (isRefresh) {
                     updateCommentUiState {
-                        it.copy(refreshError = firstFailureMessage ?: "评论刷新失败")
+                        it.copy(refreshError = firstFailureMessage ?: w11DynStr(R.string.w11_comment_refresh_failed, "评论刷新失败"))
                     }
                 } else if (cached == null) {
                     // 缓存命中的静默刷新失败时保留旧内容，不要退化成空列表。
                     updateCommentUiState {
                         it.copy(
-                            comments = emptyList(),
+                            comments = persistentListOf(),
                             hasMore = false,
                             nextPage = 1,
-                            totalCount = fallbackCount,
                             dynamicId = dynamicId,
-                            refreshError = firstFailureMessage ?: "评论加载失败，请重试",
+                            refreshError = firstFailureMessage ?: w11DynStr(R.string.w11_comment_load_failed_retry, "评论加载失败，请重试"),
                         )
                     }
                     commentGrpcNextOffset = null
@@ -1717,7 +2294,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                 if (isRefresh && requestId == commentLoadRequestId &&
                     _selectedDynamic.value?.id_str == item.id_str
                 ) {
-                    updateCommentUiState { it.copy(refreshError = e.message ?: "评论刷新失败") }
+                    updateCommentUiState { it.copy(refreshError = e.toUserFriendlyMessage(w11DynStr(R.string.w11_comment_refresh_failed, "评论刷新失败"))) }
                 }
             } finally {
                 if (requestId == commentLoadRequestId) {
@@ -1751,7 +2328,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         updateCommentUiState { it.copy(pinnedReplyError = null) }
         pinnedReplyLoadJob = launchAccount {
             try {
-                val data = CommentRepository.getMobileSortedSubCommentsForSubject(
+                val data = CommentRepository.getMobileSortedSubCommentsForSubject(applyDisplayFilter = false,
                     oid = target.oid,
                     type = target.type,
                     rootId = rootId,
@@ -1761,13 +2338,13 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                 ).getOrThrow()
                 if (!isCurrent()) return@launchAccount
                 val resolvedId = data.resolvedRootId.takeIf { it > 0L } ?: rootId
-                check(data.root?.let { it.rpid == resolvedId } != false) { "回复楼层不匹配，请重试" }
+                check(data.root?.let { it.rpid == resolvedId } != false) { w11DynStr(R.string.w11_subreply_root_mismatch, "回复楼层不匹配，请重试") }
                 val resolvedTargetId = data.resolvedTargetReplyId.takeIf { it > 0L }
                     ?: state.pinnedTargetReplyId.takeIf { it != resolvedId } ?: 0L
                 if (data.isTargetOnly) {
                     updateCommentUiState {
                         it.copy(pinnedRootReplyId = resolvedId, pinnedTargetReplyId = resolvedTargetId,
-                            pinnedReplyError = "根评论不可用，已打开目标回复")
+                            pinnedReplyError = w11DynStr(R.string.w11_root_comment_unavail_target, "根评论不可用，已打开目标回复"))
                     }
                     subReplyLoadRequestId++
                     subCommentPagingSession = null
@@ -1789,7 +2366,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                     return@launchAccount
                 }
                 val root = resolveRoutedCommentRootReply(emptyList(), data, resolvedId)
-                    ?: error("根评论不可用，可在回复详情中查看目标回复")
+                    ?: error(w11DynStr(R.string.w11_root_comment_unavail_detail, "根评论不可用，可在回复详情中查看目标回复"))
                 val merged = sentCommentReplies.merge(listOf(root)).firstOrNull { it.rpid == resolvedId }
                     ?: return@launchAccount
                 updateCommentUiState {
@@ -1802,7 +2379,8 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             } catch (error: Exception) {
                 if (isCurrent() && _commentUiState.value.comments.none { it.rpid == rootId }) {
                     updateCommentUiState {
-                        it.copy(pinnedReplyError = "定位评论加载失败：${error.message ?: "请稍后重试"}")
+                        val reason = error.toUserFriendlyMessage(w11DynStr(R.string.w11_please_retry_later, "请稍后重试"))
+                        it.copy(pinnedReplyError = w11DynStr(R.string.w11_locate_comment_failed_fmt, "定位评论加载失败：$reason", reason))
                     }
                 }
             }
@@ -1814,17 +2392,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         val failureMessage: String? = null,
     )
 
-    /**
-     * 并行拉取所有候选目标的评论首页。
-     *
-     * 两点关键改动：
-     * 1. 候选之间并行，不再让 N 个候选串行排队；
-     * 2. 单个候选内部，计数请求与列表请求并发，计数不再串行占用关键路径耗时。
-     *
-     * 首选目标（index 0）先返回且带回了可用评论时立即采用并取消其余候选——这是真正的
-     * 「先到先用」，同时避免候选陆续返回造成二次内容替换。首选目标不可用时才回退到
-     * [selectPreferredDynamicCommentAttempt] 的全量择优。
-     */
+    /** 并行获取候选评论；首选目标有正文时立即采用，不等待辅助计数。 */
     private suspend fun loadDynamicCommentCandidates(
         targets: List<DynamicCommentTarget>,
         dynamicId: String,
@@ -1867,33 +2435,25 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         dynamicType: String,
         sortMode: CommentSortMode,
         fallbackCount: Int,
-    ): DynamicCommentCandidateResult = coroutineScope {
+    ): DynamicCommentCandidateResult {
         com.android.purebilibili.core.util.Logger.d(
             "DynamicVM",
             "加载动态评论候选: oid=${target.oid}, type=${target.type}, dynamicId=$dynamicId, dynamicType=$dynamicType"
         )
-        // 计数与列表并发发出，关键路径耗时从「计数 + 列表」降到 max(计数, 列表)。
-        val exactCountDeferred = async {
-            CommentRepository.getCommentCountForSubject(
-                oid = target.oid,
-                type = target.type
-            ).getOrNull()
-        }
-        val result = CommentRepository.getMobileCommentsForSubject(
+        val result = CommentRepository.getMobileCommentsForSubject(applyDisplayFilter = false,
             oid = target.oid,
             type = target.type,
             page = 1,
             ps = DYNAMIC_COMMENT_PAGE_SIZE,
             mode = sortMode.apiMode,
-            fallbackOnMissingLocation = target.type != 11
+            fallbackOnMissingLocation = target.type != 11,
+            continueAfterGoodsFilter = true,
         )
-        val exactCount = exactCountDeferred.await()
-        result.fold(
+        return result.fold(
             onSuccess = { data ->
                 val payload = resolveDynamicCommentPayload(
                     data = data,
-                    // 计数接口失败时回退到动态自带的评论数，而不是把总数归零。
-                    fallbackCount = exactCount ?: fallbackCount,
+                    fallbackCount = fallbackCount,
                     includeHotReplies = sortMode == CommentSortMode.HOT
                 )
                 DynamicCommentCandidateResult(
@@ -1906,20 +2466,44 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                         isEnd = data.cursor.isEnd,
                         grpcNextOffset = data.grpcNextOffset.takeIf { it.isNotBlank() },
                         mainListContinuation = data.mainListContinuation,
+                        pinnedReplyIds = payload.pinnedReplyIds,
                     )
                 )
             },
             onFailure = { error ->
                 com.android.purebilibili.core.util.Logger.w(
                     "DynamicVM",
-                    "动态评论候选失败: oid=${target.oid}, type=${target.type}, count=$exactCount, error=${error.message}"
+                    "动态评论候选失败: oid=${target.oid}, type=${target.type}, error=${error.message}"
                 )
                 DynamicCommentCandidateResult(
                     attempt = null,
-                    failureMessage = error.message
+                    failureMessage = error.toUserFriendlyMessage(w11DynStr(R.string.w11_comment_load_failed_retry, "评论加载失败，请重试"))
                 )
             }
         )
+    }
+
+    private fun refreshDynamicCommentCount(
+        dynamicId: String,
+        target: DynamicCommentTarget,
+        requestId: Long,
+        sortMode: CommentSortMode,
+    ) {
+        val countAtRequest = _commentUiState.value.totalCount
+        commentCountJob = launchAccount {
+            val count = CommentRepository.getCommentCountForSubject(target.oid, target.type).getOrNull() ?: return@launchAccount
+            if (requestId != commentLoadRequestId || _selectedDynamic.value?.id_str != dynamicId ||
+                _selectedCommentTarget.value != target || _dynamicCommentSortMode.value != sortMode
+            ) return@launchAccount
+            updateCommentUiState { current ->
+                // 保留请求期间发评、删评产生的本地数量变化。
+                current.copy(
+                    totalCount = (count + current.totalCount - countAtRequest).coerceAtLeast(0),
+                    totalCountKnown = true,
+                )
+            }
+            cacheCurrentComments(_commentUiState.value.comments)
+        }
     }
 
     /**
@@ -1961,14 +2545,16 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         }
         updateCommentUiState {
             it.copy(
-                comments = appliedReplies,
+                comments = appliedReplies.toImmutableList(),
                 hasMore = if (alreadyPagedFurther) it.hasMore else !attempt.isEnd,
                 nextPage = if (alreadyPagedFurther) it.nextPage else attempt.nextPage,
                 totalCount = if (sameSubject) maxOf(attempt.totalCount, it.totalCount) else attempt.totalCount,
+                totalCountKnown = true,
                 isLoading = false,
                 isRefreshing = false,
                 refreshError = null,
                 dynamicId = dynamicId,
+                pinnedReplyIds = attempt.pinnedReplyIds.toImmutableSet(),
             )
         }
         cacheCurrentComments(appliedReplies, sortMode.apiMode)
@@ -1989,36 +2575,37 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         )
         session = CommentPagingSession(
             initial = CommentPageRequest(state.nextPage, commentContinuation), mainList = true,
-            load = { request -> CommentRepository.getMobileCommentsForSubject(
+            load = { request -> CommentRepository.getMobileCommentsForSubject(applyDisplayFilter = false,
                 oid = target.oid, type = target.type, page = request.page, ps = DYNAMIC_COMMENT_PAGE_SIZE,
-                mode = sortMode.apiMode, continuation = request.continuation, fallbackOnMissingLocation = target.type != 11
+                mode = sortMode.apiMode, continuation = request.continuation, fallbackOnMissingLocation = target.type != 11,
+                continueAfterGoodsFilter = true,
             ).getOrThrow() },
             onPage = success@ { request, data ->
                 if (!currentRequest()) return@success
+                // 翻页结果留给当前页面，重进时复用首屏及其原始游标。
                 val pageToLoad = request.page
-                    val newReplies = data.replies.orEmpty()
-                    remoteMainReplies = (remoteMainReplies + newReplies).distinctBy { it.rpid }
-                        .filterNot { it.rpid in removedCommentIds || sentCommentReplies.isRootRemoved(it.rpid) }
-                    val mergedReplies = sentCommentReplies.merge(remoteMainReplies)
-                    val totalCount = maxOf(
-                        data.getAllCount(),
-                        _commentUiState.value.totalCount,
-                        mergedReplies.size
+                val newReplies = data.replies.orEmpty()
+                remoteMainReplies = (remoteMainReplies + newReplies).distinctBy { it.rpid }
+                    .filterNot { it.rpid in removedCommentIds || sentCommentReplies.isRootRemoved(it.rpid) }
+                val mergedReplies = sentCommentReplies.merge(remoteMainReplies)
+                val totalCount = maxOf(
+                    data.getAllCount(),
+                    _commentUiState.value.totalCount,
+                    mergedReplies.size
+                )
+                commentGrpcNextOffset = data.grpcNextOffset.takeIf { it.isNotBlank() }
+                commentContinuation = data.mainListContinuation
+                updateCommentUiState {
+                    it.copy(
+                        comments = mergedReplies.toImmutableList(), totalCount = totalCount,
+                        hasMore = !data.cursor.isEnd, nextPage = pageToLoad + 1,
                     )
-                    commentGrpcNextOffset = data.grpcNextOffset.takeIf { it.isNotBlank() }
-                    commentContinuation = data.mainListContinuation
-                    updateCommentUiState {
-                        it.copy(
-                            comments = mergedReplies, totalCount = totalCount,
-                            hasMore = !data.cursor.isEnd, nextPage = pageToLoad + 1,
-                        )
-                    }
-                    cacheCurrentComments(mergedReplies)
+                }
             },
             onState = { loading, end, failure ->
                 if (currentRequest()) updateCommentUiState { it.copy(
                     isLoadingMore = loading, hasMore = !end,
-                    refreshError = failure?.let { error -> error.message ?: "评论加载失败，请重试" }
+                    refreshError = failure?.let { error -> error.toUserFriendlyMessage(w11DynStr(R.string.w11_comment_load_failed_retry, "评论加载失败，请重试")) }
                 ) }
             }
         )
@@ -2107,11 +2694,13 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         activeSubReplyRootId = 0L
         subCommentPagingSession = null
         subReplyLoadJob?.cancel()
-        _subReplyState.value = _subReplyState.value.copy(
-            visible = false,
-            isLoading = false,
-            isRefreshing = false
-        )
+        _subReplyState.update {
+            it.copy(
+                visible = false,
+                isLoading = false,
+                isRefreshing = false
+            )
+        }
     }
 
     fun setSubReplySortMode(mode: SubReplySortMode) {
@@ -2156,7 +2745,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         val rootId = state.threadRootId.takeIf { it > 0L } ?: activeSubReplyRootId
         if (rootId <= 0L) return
         val request = resolveSubReplyNextRequest(state)
-        _subReplyState.value = state.copy(isLoading = true, error = null)
+        _subReplyState.update { it.copy(isLoading = true, error = null) }
         loadSubReplies(
             oid = target.oid,
             type = target.type,
@@ -2186,10 +2775,8 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         val requestId = ++subReplyLoadRequestId
         subCommentPagingSession = null
         subReplyLoadJob?.cancel()
-        _subReplyState.value = if (isRefresh) {
-            state.copy(isLoading = true, isRefreshing = true, error = null)
-        } else {
-            state.copy(isLoading = true, isRefreshing = false, error = null)
+        _subReplyState.update {
+            it.copy(isLoading = true, isRefreshing = isRefresh, error = null)
         }
         var firstPageApplied = false
         var threadRootId = rootId
@@ -2198,7 +2785,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         session = CommentPagingSession(
             initial = CommentPageRequest(page = page, offset = paginationOffset), mainList = false,
             load = { request ->
-                val data = CommentRepository.getMobileSortedSubCommentsForSubject(
+                val data = CommentRepository.getMobileSortedSubCommentsForSubject(applyDisplayFilter = false,
                     oid = oid, type = type, rootId = threadRootId, mode = sortMode.apiMode,
                     targetReplyId = targetReplyId.takeIf { request.page == 1 } ?: 0L, paginationOffset = request.offset
                 ).getOrThrow()
@@ -2206,10 +2793,10 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                     threadRootId = data.resolvedRootId
                     locatedTargetId = data.resolvedTargetReplyId
                 }
-                check(data.root?.let { it.rpid == threadRootId } != false) { "回复楼层不匹配，请重试" }
+                check(data.root?.let { it.rpid == threadRootId } != false) { w11DynStr(R.string.w11_subreply_root_mismatch, "回复楼层不匹配，请重试") }
                 check(data.isTargetOnly || resolveRoutedCommentRootReply(emptyList(), data, threadRootId) != null ||
                     _subReplyState.value.rootReply?.rpid == threadRootId || seedRoot != null
-                ) { "回复可能已被删除或不可见" }
+                ) { w11DynStr(R.string.w11_reply_deleted_or_hidden, "回复可能已被删除或不可见") }
                 data
             },
             onPage = success@ { request, data ->
@@ -2249,17 +2836,39 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                             current.threadRootId != threadRootId) 0 else current.totalCount
                     )
                     val isEnd = isSortedSubReplyPageEnd(data.cursor.isEnd, data.grpcNextOffset)
-                    _subReplyState.value = resolveDynamicSubReplyStateAfterSuccess(
-                        currentState = current.copy(rootReply = root,
-                            targetReplyId = locatedTargetId.takeIf { it > 0L && it != threadRootId }
-                                ?: current.targetReplyId.takeIf { it != threadRootId } ?: 0L),
-                        remoteItems = remoteSubReplies,
-                        page = page,
-                        isEnd = isEnd,
-                        totalCount = totalCount,
-                        grpcNextOffset = data.grpcNextOffset,
-                        sentReplies = sentReplies,
-                    )
+                    val snapshotRemoteSubReplies = remoteSubReplies
+                    _subReplyState.update { latest ->
+                        val latestResolvedRoot = resolveRoutedCommentRootReply(emptyList(), data, threadRootId)
+                            ?: latest.rootReply?.takeIf { it.rpid == threadRootId }
+                            ?: seedRoot?.takeIf { it.rpid == threadRootId }
+                        val latestRoot = latestResolvedRoot?.let {
+                            store.merge(listOf(it)).firstOrNull { reply -> reply.rpid == threadRootId }
+                        }
+                        val latestRemoteTotal = resolveSubReplyRemoteTotalCount(
+                            data = data,
+                            rootReply = latestRoot
+                        )
+                        val latestTotalCount = if (data.isTargetOnly) 0 else resolveSubReplyLoadedTotalCount(
+                            rootReply = latestRoot,
+                            loadedReplyCount = updatedItems.size,
+                            remoteReplyCount = latestRemoteTotal,
+                            previousTotalCount = if ((isRefresh && page == 1) || latest.rootReply == null ||
+                                latest.threadRootId != threadRootId) 0 else latest.totalCount
+                        )
+                        resolveDynamicSubReplyStateAfterSuccess(
+                            currentState = latest.copy(
+                                rootReply = latestRoot,
+                                targetReplyId = locatedTargetId.takeIf { it > 0L && it != threadRootId }
+                                    ?: latest.targetReplyId.takeIf { it != threadRootId } ?: 0L
+                            ),
+                            remoteItems = snapshotRemoteSubReplies,
+                            page = page,
+                            isEnd = isEnd,
+                            totalCount = latestTotalCount,
+                            grpcNextOffset = data.grpcNextOffset,
+                            sentReplies = sentReplies,
+                        )
+                    }
             },
             onState = { loading, end, failure ->
                 val current = _subReplyState.value
@@ -2269,7 +2878,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                     TokenManager.accountIdentity.value == account) {
                     _subReplyState.update { it.copy(
                         isLoading = loading, isRefreshing = isRefresh && !firstPageApplied && loading, isEnd = end, baseIsEnd = end,
-                        error = failure?.let { error -> error.message ?: "回复加载失败" }
+                        error = failure?.let { error -> error.toUserFriendlyMessage(w11DynStr(R.string.w11_subreply_load_failed, "回复加载失败")) }
                     ) }
                 }
             }
@@ -2310,6 +2919,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         text: String,
         imageUris: List<Uri>,
         syncToDynamic: Boolean,
+        mentions: List<CommentMention> = emptyList(),
     ) {
         _commentComposerDrafts.update { state ->
             if (state.sessionId != sessionId || sessionId <= state.completedSessionId) {
@@ -2318,7 +2928,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                 state.update(
                     sessionId = sessionId,
                     replyRpid = replyRpid,
-                    draft = CommentComposerDraft(text, imageUris, syncToDynamic),
+                    draft = CommentComposerDraft(text, imageUris, syncToDynamic, mentions),
                 )
             }
         }
@@ -2352,7 +2962,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                             it.copy(
                                 users = emptyList(),
                                 isLoading = false,
-                                errorMessage = error.message ?: "搜索@好友失败"
+                                errorMessage = error.toUserFriendlyMessage(w11DynStr(R.string.w11_search_friends_failed, "搜索@好友失败"))
                             )
                         } else {
                             it
@@ -2397,17 +3007,17 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val csrf = com.android.purebilibili.core.store.TokenManager.csrfCache
                 if (csrf.isNullOrEmpty()) {
-                    onResult(false, "请先登录")
+                    onResult(false, w11DynStr(R.string.w11_please_login, "请先登录"))
                     return@launchAccount
                 }
                 val item = findDynamicById(dynamicId)
                 if (item == null) {
-                    onResult(false, "动态不存在")
+                    onResult(false, w11DynStr(R.string.w11_dynamic_not_found, "动态不存在"))
                     return@launchAccount
                 }
                 val target = selectedTarget ?: resolveDynamicCommentTargets(item).firstOrNull()
                 if (target == null) {
-                    onResult(false, "无法确定评论参数")
+                    onResult(false, w11DynStr(R.string.w11_cannot_determine_comment_params, "无法确定评论参数"))
                     return@launchAccount
                 }
                 if (_selectedDynamic.value?.id_str != dynamicId || subjectSession != commentSubjectSession) {
@@ -2416,18 +3026,22 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                 selectCommentSubject(dynamicId, target)
                 _selectedCommentTarget.value = target
                 if (message.isBlank() && imageUris.isEmpty()) {
-                    onResult(false, "请输入评论内容")
+                    onResult(false, w11DynStr(R.string.w11_enter_comment_content, "请输入评论内容"))
                     return@launchAccount
                 }
                 if (replyTarget != null && imageUris.isNotEmpty()) {
-                    onResult(false, "回复暂不支持图片")
+                    onResult(false, w11DynStr(R.string.w11_reply_img_unsupported, "回复暂不支持图片"))
                     return@launchAccount
                 }
                 val pictures = uploadCommentPictures(imageUris)
+                if (accountIdentity != TokenManager.accountIdentity.value) return@launchAccount
                 val response = CommentRepository.addCommentForSubject(
+                    atNameToMid = sentDraft.mentionIdsFor(message),
                     oid = target.oid,
                     type = target.type,
-                    message = message,
+                    message = resolveCommentReplyMessage(
+                        message, replyTarget?.uname, replyTarget?.takeIf { it.rootRpid != it.parentRpid }?.rootRpid
+                    ),
                     root = replyTarget?.rootRpid ?: 0L,
                     parent = replyTarget?.parentRpid ?: 0L,
                     pictures = pictures,
@@ -2459,16 +3073,16 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                         refreshComments()
                         if (_subReplyState.value.threadRootId == replyTarget?.rootRpid) refreshSubReplies()
                     }
-                    onResult(true, "评论成功")
+                    onResult(true, w11DynStr(R.string.w11_comment_success, "评论成功"))
                 } else {
-                    onResult(false, response.exceptionOrNull()?.message ?: "评论失败")
+                    onResult(false, response.exceptionOrNull()?.message ?: w11DynStr(R.string.w11_comment_failed, "评论失败"))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (accountIdentity == activeAccountIdentity && accountIdentity == TokenManager.accountIdentity.value &&
                     subjectSession == commentSubjectSession && _selectedDynamic.value?.id_str == dynamicId
-                ) onResult(false, e.message ?: "网络错误")
+                ) onResult(false, e.toUserFriendlyMessage(w11DynStr(R.string.w11_network_error, "网络错误")))
             }
         }
         job.invokeOnCompletion { _isSendingComment.value = false }
@@ -2476,7 +3090,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
 
     private suspend fun uploadCommentPictures(imageUris: List<Uri>): List<ReplyPicture> =
         if (imageUris.isEmpty()) emptyList() else withContext(Dispatchers.IO) {
-            require(imageUris.size <= 9) { "最多选择 9 张图片" }
+            require(imageUris.size <= 9) { w11DynStr(R.string.w11_max_9_images, "最多选择 9 张图片") }
             imageUris.mapIndexed { index, uri ->
                 val fileName = appContext.contentResolver.query(
                     uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
@@ -2522,7 +3136,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             ?: return
         val target = _selectedCommentTarget.value
         if (target == null) {
-            onResult(false, "无法确定评论参数")
+            onResult(false, w11DynStr(R.string.w11_cannot_determine_comment_params, "无法确定评论参数"))
             return
         }
         val dynamicId = _selectedDynamic.value?.id_str ?: return
@@ -2530,7 +3144,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         val accountIdentity = activeAccountIdentity
         val requestKey = subjectSession to rpid
         if (!pendingCommentLikes.add(requestKey)) {
-            onResult(false, "操作进行中，请稍候")
+            onResult(false, w11DynStr(R.string.w11_op_in_progress, "操作进行中，请稍候"))
             return
         }
         val toLiked = !isDynamicCommentLiked(current)
@@ -2551,11 +3165,14 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                     )
                 ) return@launchAccount
                 result.fold(
-                    onSuccess = { onResult(true, if (toLiked) "已点赞" else "已取消") },
+                    onSuccess = {
+                        onResult(true, if (toLiked) w11DynStr(R.string.w11_liked, "已点赞") else w11DynStr(R.string.w10b_unliked, "已取消点赞"))
+                    },
                     onFailure = { error ->
+                        if (error is kotlinx.coroutines.CancellationException) throw error
                         // Restore the exact reaction, including a previous dislike or a clamped zero count.
                         updateCurrentCommentReaction(rpid, current.action, current.like)
-                        onResult(false, error.message ?: "操作失败")
+                        onResult(false, error.toUserFriendlyMessage(w11DynStr(R.string.w11_op_failed, "操作失败")))
                     },
                 )
             } finally {
@@ -2574,18 +3191,19 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             ?: return
         val target = _selectedCommentTarget.value
         if (target == null) {
-            onResult(false, "无法确定评论参数")
+            onResult(false, w11DynStr(R.string.w11_cannot_determine_comment_params, "无法确定评论参数"))
             return
         }
         val toHated = !isDynamicCommentHated(current)
         updateCurrentComments { applyDynamicCommentHateInList(it, rpid, toHated) }
-        val subState = _subReplyState.value
-        _subReplyState.value = subState.copy(
-            rootReply = subState.rootReply?.let { root ->
-                if (root.rpid == rpid) applyDynamicCommentHate(root, toHated) else root
-            },
-            items = applyDynamicCommentHateInList(subState.items, rpid, toHated).toImmutableList(),
-        )
+        _subReplyState.update { subState ->
+            subState.copy(
+                rootReply = subState.rootReply?.let { root ->
+                    if (root.rpid == rpid) applyDynamicCommentHate(root, toHated) else root
+                },
+                items = applyDynamicCommentHateInList(subState.items, rpid, toHated).toImmutableList(),
+            )
+        }
         launchAccount {
             CommentRepository.hateCommentForSubject(
                 oid = target.oid,
@@ -2593,17 +3211,19 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                 rpid = rpid,
                 hate = toHated,
             ).fold(
-                onSuccess = { onResult(true, if (toHated) "点踩成功" else "已取消点踩") },
+                onSuccess = { onResult(true, if (toHated) w11DynStr(R.string.w11_dislike_success, "点踩成功") else w11DynStr(R.string.w11_undisliked, "已取消点踩")) },
                 onFailure = { error ->
+                    if (error is CancellationException) throw error
                     updateCurrentComments { replaceDynamicCommentInList(it, current) }
-                    val rollback = _subReplyState.value
-                    _subReplyState.value = rollback.copy(
-                        rootReply = rollback.rootReply?.let { root ->
-                            if (root.rpid == rpid) current else root
-                        },
-                        items = replaceDynamicCommentInList(rollback.items, current).toImmutableList(),
-                    )
-                    onResult(false, error.message ?: "点踩失败")
+                    _subReplyState.update { rollback ->
+                        rollback.copy(
+                            rootReply = rollback.rootReply?.let { root ->
+                                if (root.rpid == rpid) current else root
+                            },
+                            items = replaceDynamicCommentInList(rollback.items, current).toImmutableList(),
+                        )
+                    }
+                    onResult(false, error.toUserFriendlyMessage(w11DynStr(R.string.w11_dislike_failed, "点踩失败")))
                 },
             )
         }
@@ -2630,7 +3250,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             } ?: 0L
         val target = _selectedCommentTarget.value
         if (target == null || rpid <= 0L) {
-            onResult(false, "无法确定评论参数")
+            onResult(false, w11DynStr(R.string.w11_cannot_determine_comment_params, "无法确定评论参数"))
             return
         }
         launchAccount {
@@ -2648,7 +3268,6 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                     ) return@fold
                     if (sentCommentReplies.isReplyRemoved(rpid) || sentCommentReplies.isRootRemoved(rpid)) return@fold
                     if (!removedCommentIds.add(rpid)) return@fold
-                    val subState = _subReplyState.value
                     if (rootId > 0L) sentCommentReplies.removeReply(rootId, rpid)
                     else sentCommentReplies.removeRoot(rpid)
                     remoteMainReplies = removeDynamicCommentFromList(remoteMainReplies, rpid, rootId)
@@ -2656,30 +3275,33 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                     updateCurrentComments {
                         sentCommentReplies.merge(removeDynamicCommentFromList(it, rpid, rootId))
                     }
-                    _subReplyState.value = if (subState.rootReply?.rpid == rpid ||
-                        (subState.rootReply == null && subState.items.isNotEmpty() && subState.items.all { it.rpid == rpid })
-                    ) {
-                        SubReplyUiState()
-                    } else {
-                        subState.copy(
-                            items = subState.items.filterNot { it.rpid == rpid }.toImmutableList(),
-                            baseItems = subState.baseItems.filterNot { it.rpid == rpid }.toImmutableList(),
-                            rootReply = subState.rootReply?.let { root ->
-                                _commentUiState.value.comments.find { it.rpid == root.rpid }
-                                    ?: removeDynamicCommentFromList(listOf(root), rpid, rootId).firstOrNull()
-                            },
-                            totalCount = (subState.totalCount - if (subState.threadRootId == rootId) 1 else 0)
-                                .coerceAtLeast(0),
-                        )
+                    val latestComments = _commentUiState.value.comments
+                    _subReplyState.update { subState ->
+                        if (subState.rootReply?.rpid == rpid ||
+                            (subState.rootReply == null && subState.items.isNotEmpty() && subState.items.all { it.rpid == rpid })
+                        ) {
+                            SubReplyUiState()
+                        } else {
+                            subState.copy(
+                                items = subState.items.filterNot { it.rpid == rpid }.toImmutableList(),
+                                baseItems = subState.baseItems.filterNot { it.rpid == rpid }.toImmutableList(),
+                                rootReply = subState.rootReply?.let { root ->
+                                    latestComments.find { it.rpid == root.rpid }
+                                        ?: removeDynamicCommentFromList(listOf(root), rpid, rootId).firstOrNull()
+                                },
+                                totalCount = (subState.totalCount - if (subState.threadRootId == rootId) 1 else 0)
+                                    .coerceAtLeast(0),
+                            )
+                        }
                     }
                     updateCommentUiState {
                         it.copy(totalCount = (it.totalCount - 1).coerceAtLeast(0))
                     }
                     commentCache.clear()
                     cacheCurrentComments(_commentUiState.value.comments)
-                    onResult(true, "评论已删除")
+                    onResult(true, w11DynStr(R.string.w11_comment_deleted, "评论已删除"))
                 },
-                onFailure = { onResult(false, it.message ?: "删除失败") },
+                onFailure = { onResult(false, it.toUserFriendlyMessage(w11DynStr(R.string.w11_delete_failed, "删除失败"))) },
             )
         }
     }
@@ -2690,21 +3312,93 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
     ) {
         val target = _selectedCommentTarget.value
         if (target == null || reply.rpid <= 0L) {
-            onResult(false, "无法确定评论参数")
+            onResult(false, w11DynStr(R.string.w11_cannot_determine_comment_params, "无法确定评论参数"))
             return
         }
+        val dynamicId = _selectedDynamic.value?.id_str ?: return
+        val subjectSession = commentSubjectSession
+        val account = activeAccountIdentity
+        val isCurrentlyTop = reply.rpid in _commentUiState.value.pinnedReplyIds || reply.replyControl?.isUpTop == true
         launchAccount {
-            CommentRepository.setCommentTopForSubject(
+            val result = CommentRepository.setCommentTopForSubject(
                 oid = target.oid,
                 type = target.type,
                 rpid = reply.rpid,
-                isCurrentlyTop = reply.replyControl?.isUpTop == true,
-            ).fold(
+                isCurrentlyTop = isCurrentlyTop,
+            )
+            if (account != activeAccountIdentity || account != TokenManager.accountIdentity.value ||
+                !shouldApplyDynamicSentComment(
+                    dynamicId, target, subjectSession, _selectedDynamic.value?.id_str,
+                    _selectedCommentTarget.value, commentSubjectSession,
+                )
+            ) return@launchAccount
+            result.fold(
                 onSuccess = {
-                    _selectedDynamic.value?.id_str?.takeIf(String::isNotBlank)?.let(::loadComments)
-                    onResult(true, if (reply.replyControl?.isUpTop == true) "已取消置顶" else "已置顶")
+                    val nextPinnedIds = if (isCurrentlyTop) {
+                        (_commentUiState.value.pinnedReplyIds - reply.rpid).toImmutableSet()
+                    } else {
+                        persistentSetOf(reply.rpid)
+                    }
+                    updateCommentUiState { it.copy(pinnedReplyIds = nextPinnedIds) }
+                    _subReplyState.update { sub ->
+                        if (sub.rootReply?.rpid == reply.rpid) {
+                            val updatedControl = (sub.rootReply.replyControl ?: ReplyControl()).copy(isUpTop = !isCurrentlyTop)
+                            sub.copy(rootReply = sub.rootReply.copy(replyControl = updatedControl))
+                        } else sub
+                    }
+                    cacheCurrentComments(_commentUiState.value.comments)
+                    loadComments(dynamicId)
+                    onResult(true, if (isCurrentlyTop) w11DynStr(R.string.w11_unpinned, "已取消置顶") else w11DynStr(R.string.w11_pinned, "已置顶"))
                 },
-                onFailure = { onResult(false, it.message ?: "置顶操作失败") },
+                onFailure = { onResult(false, it.toUserFriendlyMessage(w11DynStr(R.string.w11_pin_failed, "置顶操作失败"))) },
+            )
+        }
+    }
+
+    fun checkDynamicCommentFraud(
+        reply: ReplyItem,
+        onMessage: (String) -> Unit = {},
+    ) {
+        val target = _selectedCommentTarget.value
+        if (target == null || reply.rpid <= 0L) {
+            onMessage(w11DynStr(R.string.w11_cannot_determine_comment_params, "无法确定评论参数"))
+            return
+        }
+        val account = activeAccountIdentity
+        val session = commentSubjectSession
+        commentFraudCheckJob?.cancel()
+        commentFraudCheckJob = launchAccount {
+            val status = CommentRepository.checkCommentStatus(
+                aid = target.oid,
+                rpid = reply.rpid,
+                rootId = reply.root,
+                type = target.type,
+            ).getOrElse { CommentFraudStatus.UNKNOWN }
+            if (account != activeAccountIdentity ||
+                account != TokenManager.accountIdentity.value ||
+                session != commentSubjectSession ||
+                _selectedCommentTarget.value != target
+            ) {
+                return@launchAccount
+            }
+            CommentFraudRepository.saveRecord(
+                rpid = reply.rpid,
+                oid = target.oid,
+                type = target.type,
+                root = reply.root,
+                uid = account.mid ?: resolveReplyMemberMid(reply),
+                message = reply.content.message,
+                status = status,
+                initialStatus = null,
+            )
+            _commentFraudEvent.tryEmit(
+                CommentDetailFraudResult(
+                    rpid = reply.rpid,
+                    oid = target.oid,
+                    type = target.type,
+                    message = reply.content.message,
+                    status = status,
+                )
             )
         }
     }
@@ -2716,7 +3410,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
     ) {
         val target = _selectedCommentTarget.value
         if (target == null || rpid <= 0L) {
-            onResult(false, "无法确定评论参数")
+            onResult(false, w11DynStr(R.string.w11_cannot_determine_comment_params, "无法确定评论参数"))
             return
         }
         launchAccount {
@@ -2726,8 +3420,8 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                 rpid = rpid,
                 reason = reason,
             ).fold(
-                onSuccess = { onResult(true, "举报成功") },
-                onFailure = { onResult(false, it.message ?: "举报失败") },
+                onSuccess = { onResult(true, w11DynStr(R.string.w11_report_success, "举报成功")) },
+                onFailure = { onResult(false, it.toUserFriendlyMessage(w11DynStr(R.string.w11_report_failed, "举报失败"))) },
             )
         }
     }
@@ -2742,18 +3436,18 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         onResult: (Boolean, String) -> Unit,
     ) {
         if (dynamicId.isBlank()) {
-            onResult(false, "无法识别该动态")
+            onResult(false, w11DynStr(R.string.w11_cannot_identify_dynamic, "无法识别该动态"))
             return
         }
         if (!likeRequestGate.tryAcquire(dynamicId)) {
-            onResult(false, "操作进行中，请稍候")
+            onResult(false, w11DynStr(R.string.w11_op_in_progress, "操作进行中，请稍候"))
             return
         }
         launchAccount {
             try {
                 val csrf = com.android.purebilibili.core.store.TokenManager.csrfCache
                 if (csrf.isNullOrEmpty()) {
-                    onResult(false, "请先登录")
+                    onResult(false, w11DynStr(R.string.w11_please_login, "请先登录"))
                     return@launchAccount
                 }
                 val serverIsLiked = knownIsLiked ?: findDynamicById(dynamicId)
@@ -2776,36 +3470,38 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                 if (response.code == 0) {
                     val toLiked = !isLiked
                     // 更新本地状态
-                    _likedDynamics.value = if (toLiked) {
-                        _likedDynamics.value + dynamicId
-                    } else {
-                        _likedDynamics.value - dynamicId
+                    _likedDynamics.update { current ->
+                        if (toLiked) current + dynamicId else current - dynamicId
                     }
-                    _likeOverrides.value = _likeOverrides.value + (dynamicId to toLiked)
+                    _likeOverrides.update { current ->
+                        current + (dynamicId to toLiked)
+                    }
 
-                    val currentState = mapDynamicTimelineItems(_uiState.value) { items ->
-                        applyDynamicLikeCountChange(
-                            items = items,
-                            dynamicId = dynamicId,
-                            toLiked = toLiked
+                    _uiState.update { state ->
+                        val updatedTimeline = mapDynamicTimelineItems(state) { items ->
+                            applyDynamicLikeCountChange(
+                                items = items,
+                                dynamicId = dynamicId,
+                                toLiked = toLiked
+                            )
+                        }
+                        updatedTimeline.copy(
+                            userItems = applyDynamicLikeCountChange(
+                                items = updatedTimeline.userItems,
+                                dynamicId = dynamicId,
+                                toLiked = toLiked
+                            ).toImmutableList()
                         )
                     }
-                    _uiState.value = currentState.copy(
-                        userItems = applyDynamicLikeCountChange(
-                            items = currentState.userItems,
-                            dynamicId = dynamicId,
-                            toLiked = toLiked
-                        ).toImmutableList()
-                    )
 
-                    onResult(true, if (toLiked) "已点赞" else "已取消")
+                    onResult(true, if (toLiked) w11DynStr(R.string.w11_liked, "已点赞") else w11DynStr(R.string.w11_cancelled, "已取消"))
                 } else {
-                    onResult(false, response.message.ifBlank { "操作失败" })
+                    onResult(false, response.message.ifBlank { w11DynStr(R.string.w11_op_failed, "操作失败") })
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                onResult(false, e.message ?: "网络错误")
+                onResult(false, e.toUserFriendlyMessage(w11DynStr(R.string.w11_network_error, "网络错误")))
             } finally {
                 likeRequestGate.release(dynamicId)
             }
@@ -2815,28 +3511,26 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
     fun addToWatchLater(aid: Long, onResult: (Boolean, String) -> Unit) {
         launchAccount {
             if (aid <= 0L) {
-                onResult(false, "无法添加到稍后再看")
+                onResult(false, w11DynStr(R.string.w11_cannot_add_watch_later, "无法添加到稍后再看"))
                 return@launchAccount
             }
 
             val result = ActionRepository.toggleWatchLater(aid = aid, add = true)
             result
-                .onSuccess { onResult(true, "已添加到稍后再看") }
-                .onFailure { onResult(false, it.message ?: "添加失败") }
+                .onSuccess { onResult(true, w11DynStr(R.string.w11_added_watch_later, "已添加到稍后再看")) }
+                .onFailure { onResult(false, it.toUserFriendlyMessage(w11DynStr(R.string.w11_add_failed, "添加失败"))) }
         }
     }
 
-    fun checkDynamic(dynamicId: String, onResult: (Boolean, String) -> Unit) {
-        if (dynamicId.isBlank()) {
-            onResult(false, "无法识别该动态")
-            return
-        }
+    fun checkDynamic(dynamicId: String, text: String? = null) {
         val identity = activeAccountIdentity
         launchAccount {
             val status = com.android.purebilibili.feature.dynamic.visibility.DynamicVisibilityCheck.check(dynamicId)
-            if (identity == TokenManager.accountIdentity.value) {
-                onResult(status == com.android.purebilibili.feature.dynamic.visibility.DynamicVisibilityStatus.VISIBLE, status.message)
-            }
+            com.android.purebilibili.feature.dynamic.visibility.DynamicVisibilityFeedback.offer(
+                com.android.purebilibili.feature.dynamic.visibility.DynamicVisibilityNotice(
+                    identity, dynamicId, status, text, manual = true,
+                )
+            )
         }
     }
 
@@ -2845,13 +3539,13 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         onResult: (Result<DynamicReserveResult>) -> Unit,
     ) {
         if (action.dynamicId.isBlank() || action.reserveId <= 0L) {
-            onResult(Result.failure(IllegalArgumentException("无法识别该预约")))
+            onResult(Result.failure(IllegalArgumentException(w11DynStr(R.string.w11_cannot_identify_reserve, "无法识别该预约"))))
             return
         }
         launchAccount {
             val csrf = TokenManager.csrfCache
             if (csrf.isNullOrBlank()) {
-                onResult(Result.failure(IllegalStateException("请先登录")))
+                onResult(Result.failure(IllegalStateException(w11DynStr(R.string.w11_please_login, "请先登录"))))
                 return@launchAccount
             }
             try {
@@ -2865,7 +3559,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                     ),
                 )
                 if (response.code != 0 || response.data == null) {
-                    throw IllegalStateException(response.message.ifBlank { "预约操作失败" })
+                    throw IllegalStateException(response.message.ifBlank { w11DynStr(R.string.w11_reserve_failed, "预约操作失败") })
                 }
                 val data = requireNotNull(response.data)
                 val result = DynamicReserveResult(
@@ -2900,18 +3594,24 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         alsoComment: Boolean = false,
         richContents: List<com.android.purebilibili.core.network.DynamicRepostContentItem> = emptyList(),
         topic: com.android.purebilibili.data.model.response.DynamicCreateTopic? = null,
+        sourceItem: DynamicItem? = null,
         onResult: (Boolean, String) -> Unit,
     ) {
         val identity = activeAccountIdentity
+        // 空间卡片不一定存在于动态流。转发前固定原动态评论区，避免等待期间刷新或切页丢失目标。
+        val syncComment = alsoComment && content.isNotBlank()
+        val commentTarget = if (syncComment) {
+            resolveRepostCommentTarget(dynamicId, sourceItem, ::findDynamicById)
+        } else null
         launchAccount {
             try {
                 if (dynamicId.isBlank()) {
-                    onResult(false, "无法转发该动态")
+                    onResult(false, w11DynStr(R.string.w11_cannot_repost_dynamic, "无法转发该动态"))
                     return@launchAccount
                 }
                 val csrf = com.android.purebilibili.core.store.TokenManager.csrfCache
                 if (csrf.isNullOrEmpty()) {
-                    onResult(false, "请先登录")
+                    onResult(false, w11DynStr(R.string.w11_please_login, "请先登录"))
                     return@launchAccount
                 }
                 val response = com.android.purebilibili.core.network.NetworkModule.dynamicApi
@@ -2927,19 +3627,23 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                 currentCoroutineContext().ensureActive()
                 if (identity != TokenManager.accountIdentity.value) return@launchAccount
                 if (response.code == 0) {
-                    val currentState = mapDynamicTimelineItems(_uiState.value) { items ->
-                        applyDynamicForwardCountIncrement(items, dynamicId)
+                    _uiState.update { state ->
+                        val updatedTimeline = mapDynamicTimelineItems(state) { items ->
+                            applyDynamicForwardCountIncrement(items, dynamicId)
+                        }
+                        updatedTimeline.copy(
+                            userItems = applyDynamicForwardCountIncrement(
+                                items = updatedTimeline.userItems,
+                                dynamicId = dynamicId
+                            ).toImmutableList()
+                        )
                     }
-                    _uiState.value = currentState.copy(
-                        userItems = applyDynamicForwardCountIncrement(
-                            items = currentState.userItems,
-                            dynamicId = dynamicId
-                        ).toImmutableList()
-                    )
-                    var message = "转发成功"
-                    if (alsoComment && content.isNotBlank()) {
-                        val commentOk = postSourceDynamicComment(dynamicId, content)
-                        message = if (commentOk) "转发成功，已同步评论" else "转发成功，评论同步失败"
+                    var message = w11DynStr(R.string.w11_repost_success, "转发成功")
+                    if (syncComment) {
+                        val commentOk = commentTarget != null && postSourceDynamicComment(
+                            dynamicId, commentTarget, content, richContents.commentMentionIds()
+                        )
+                        message = if (commentOk) w11DynStr(R.string.w11_repost_with_comment_ok, "转发成功，已同步评论") else w11DynStr(R.string.w11_repost_comment_fail, "转发成功，评论同步失败")
                     }
                     if (identity != TokenManager.accountIdentity.value) return@launchAccount
                     onResult(true, message)
@@ -2947,29 +3651,34 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                         appContext,
                         com.android.purebilibili.data.model.response.resolveCreatedDynamicId(response.data),
                         identity,
+                        text = content,
                     )
                 } else {
-                    onResult(false, response.message.ifBlank { "转发失败" })
+                    onResult(false, response.message.ifBlank { w11DynStr(R.string.w11_repost_failed, "转发失败") })
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                onResult(false, e.message ?: "网络错误")
+                onResult(false, e.toUserFriendlyMessage(w11DynStr(R.string.w11_network_error, "网络错误")))
             }
         }
     }
 
     /** 转发时同步在原动态下发一条评论，失败不阻塞转发结果。 */
-    private suspend fun postSourceDynamicComment(dynamicId: String, message: String): Boolean {
+    private suspend fun postSourceDynamicComment(
+        dynamicId: String,
+        target: DynamicCommentTarget,
+        message: String,
+        atNameToMid: Map<String, Long>,
+    ): Boolean {
         return try {
-            val item = findDynamicById(dynamicId) ?: return false
-            val target = resolveDynamicCommentTargets(item).firstOrNull() ?: return false
             val subjectSession = commentSubjectSession
             val accountIdentity = activeAccountIdentity
             val response = CommentRepository.addCommentForSubject(
                 oid = target.oid,
                 type = target.type,
                 message = message,
+                atNameToMid = atNameToMid,
                 root = 0L,
                 parent = 0L
             )
@@ -3006,7 +3715,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         onResult: (Boolean, String) -> Unit
     ) {
         if (draft.text.isBlank() && draft.imageUris.isEmpty() && draft.voteId <= 0L && draft.reserveId <= 0L) {
-            onResult(false, "内容不能为空")
+            onResult(false, w11DynStr(R.string.w11_content_empty, "内容不能为空"))
             return
         }
         val identity = activeAccountIdentity
@@ -3014,14 +3723,14 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val csrf = TokenManager.csrfCache
                 if (csrf.isNullOrEmpty()) {
-                    onResult(false, "请先登录")
+                    onResult(false, w11DynStr(R.string.w11_please_login, "请先登录"))
                     return@launchAccount
                 }
                 val createdId = if (context != null) {
                     DynamicCreateRepository.publish(context, draft).getOrElse {
                         if (it is CancellationException) throw it
                         if (identity != TokenManager.accountIdentity.value) return@launchAccount
-                        onResult(false, it.message ?: "发布失败")
+                        onResult(false, it.toUserFriendlyMessage(w11DynStr(R.string.w11_publish_failed, "发布失败")))
                         return@launchAccount
                     }
                 } else {
@@ -3030,24 +3739,25 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                         csrf = csrf
                     )
                     if (response.code != 0) {
-                        onResult(false, response.message.ifBlank { "发布失败" })
+                        onResult(false, response.message.ifBlank { w11DynStr(R.string.w11_publish_failed, "发布失败") })
                         return@launchAccount
                     }
                     response.data?.dynamic_id_str.orEmpty()
                 }
                 currentCoroutineContext().ensureActive()
                 if (identity != TokenManager.accountIdentity.value) return@launchAccount
-                onResult(true, if (draft.publishAtSeconds != null) "定时发布已创建" else "发布成功")
+                onResult(true, if (draft.publishAtSeconds != null) w11DynStr(R.string.w11_scheduled_created, "定时发布已创建") else w11DynStr(R.string.w11_publish_success, "发布成功"))
                 if (draft.publishAtSeconds == null) refresh(selectedTab = _selectedTab.value)
                 com.android.purebilibili.feature.dynamic.visibility.DynamicVisibilityCheck.afterPublication(
                     appContext, createdId, identity,
+                    text = draft.text,
                     privatePublication = draft.private,
                     scheduledPublication = draft.publishAtSeconds != null,
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                onResult(false, e.message ?: "网络错误")
+                onResult(false, e.toUserFriendlyMessage(w11DynStr(R.string.w11_network_error, "网络错误")))
             }
         }
     }
@@ -3056,12 +3766,12 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         launchAccount {
             try {
                 if (action.dynamicId.isBlank()) {
-                    onResult(false, "无法删除该动态")
+                    onResult(false, w11DynStr(R.string.w11_cannot_delete_dynamic, "无法删除该动态"))
                     return@launchAccount
                 }
                 val csrf = com.android.purebilibili.core.store.TokenManager.csrfCache
                 if (csrf.isNullOrEmpty()) {
-                    onResult(false, "请先登录")
+                    onResult(false, w11DynStr(R.string.w11_please_login, "请先登录"))
                     return@launchAccount
                 }
 
@@ -3075,12 +3785,14 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                 )
                 if (response.code == 0) {
                     removeDynamicFromUiState(action.dynamicId)
-                    onResult(true, "已删除动态")
+                    onResult(true, w11DynStr(R.string.w11_dynamic_deleted, "已删除动态"))
                 } else {
-                    onResult(false, response.message.ifBlank { "删除失败" })
+                    onResult(false, response.message.ifBlank { w11DynStr(R.string.w11_delete_failed, "删除失败") })
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                onResult(false, e.message ?: "网络错误")
+                onResult(false, e.toUserFriendlyMessage(w11DynStr(R.string.w11_network_error, "网络错误")))
             }
         }
     }
@@ -3095,7 +3807,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         if (normalizedId.isBlank()) return
         launchAccount {
             if (!unfoldingDynamicIds.add(normalizedId)) {
-                onResult(false, "正在加载相关动态，请稍候")
+                onResult(false, w11DynStr(R.string.w11_loading_related_wait, "正在加载相关动态，请稍候"))
                 return@launchAccount
             }
             try {
@@ -3106,20 +3818,20 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                     it.id_str == normalizedId && it.modules.module_fold != null
                 }
                 if (anchor == null) {
-                    onResult(false, "动态列表已更新，请刷新后重试")
+                    onResult(false, w11DynStr(R.string.w11_dynamic_list_updated_refresh, "动态列表已更新，请刷新后重试"))
                     return@launchAccount
                 }
                 val originalFold = anchor.modules.module_fold
                 var resolvedFold = originalFold
                 var ids = resolveDynamicFoldIds(anchor)
                 if (ids.isEmpty()) {
-                    onResult(false, "正在加载相关动态…")
+                    onResult(false, w11DynStr(R.string.w11_loading_related_dots, "正在加载相关动态…"))
                     val detail = DynamicRepository.getDynamicDetail(normalizedId)
                     coroutineContext.ensureActive()
                     resolvedFold = detail.getOrNull()?.modules?.module_fold
                     ids = detail.getOrNull()?.let(::resolveDynamicFoldIds).orEmpty()
                     if (ids.isEmpty()) {
-                        onResult(false, "暂时无法获取相关动态，请稍后重试")
+                        onResult(false, w11DynStr(R.string.w11_related_unavail_retry, "暂时无法获取相关动态，请稍后重试"))
                         return@launchAccount
                     }
                 }
@@ -3127,7 +3839,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                 val loadedItems = ids.mapNotNull(cachedById::get).toMutableList()
                 val missingIds = ids.filterNot(cachedById::containsKey)
                 if (missingIds.isNotEmpty()) {
-                    onResult(false, "正在加载相关动态…")
+                    onResult(false, w11DynStr(R.string.w11_loading_related_dots, "正在加载相关动态…"))
                 }
                 for (id in missingIds) {
                     val result = DynamicRepository.getDynamicDetail(id)
@@ -3145,15 +3857,15 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                     updated.copy(userItems = expand(updated.userItems).toImmutableList())
                 }
                 if (loadedItems.size < ids.size) {
-                    onResult(false, if (loadedItems.isEmpty()) "相关动态加载失败，请重试"
-                        else "部分相关动态加载失败，可点击重试")
+                    onResult(false, if (loadedItems.isEmpty()) w11DynStr(R.string.w11_related_load_failed_retry, "相关动态加载失败，请重试")
+                        else w11DynStr(R.string.w11_related_partial_fail_retry, "部分相关动态加载失败，可点击重试"))
                 } else {
                     onResult(true, "")
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                onResult(false, "相关动态加载失败，请重试")
+                onResult(false, w11DynStr(R.string.w11_related_load_failed_retry, "相关动态加载失败，请重试"))
             } finally {
                 unfoldingDynamicIds.remove(normalizedId)
             }
@@ -3162,12 +3874,14 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
 
     private fun removeDynamicFromUiState(dynamicId: String) {
         removedDynamicIds += dynamicId
-        val currentState = mapDynamicTimelineItems(_uiState.value) { items ->
-            items.filterNot { it.id_str == dynamicId }
+        _uiState.update { state ->
+            val updatedTimeline = mapDynamicTimelineItems(state) { items ->
+                items.filterNot { it.id_str == dynamicId }
+            }
+            updatedTimeline.copy(
+                userItems = updatedTimeline.userItems.filterNot { it.id_str == dynamicId }.toImmutableList()
+            )
         }
-        _uiState.value = currentState.copy(
-            userItems = currentState.userItems.filterNot { it.id_str == dynamicId }.toImmutableList()
-        )
     }
 
     //  [新增] 更多菜单管理动作分发：置顶 / 可见范围 / 评论互动 / 临时屏蔽
@@ -3175,16 +3889,19 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         when (action) {
             is DynamicManageAction.NotInterested -> {
                 if (action.dynamicId.isBlank()) {
-                    onResult(false, "无法识别该动态")
+                    onResult(false, w11DynStr(R.string.w11_cannot_identify_dynamic, "无法识别该动态"))
                 } else {
-                    val updatedIds = normalizeDynamicNotInterestedIds(
-                        _uiState.value.tempBannedDynamicIds + action.dynamicId,
-                        MAX_NOT_INTERESTED_DYNAMIC_IDS,
-                    )
-                        .toImmutableSet()
-                    _uiState.value = _uiState.value.copy(tempBannedDynamicIds = updatedIds)
-                    persistNotInterestedDynamicIds(updatedIds)
-                    onResult(true, "已标记为不感兴趣")
+                    var persistedIds: Set<String> = emptySet()
+                    _uiState.update { state ->
+                        val updatedIds = normalizeDynamicNotInterestedIds(
+                            state.tempBannedDynamicIds + action.dynamicId,
+                            MAX_NOT_INTERESTED_DYNAMIC_IDS,
+                        ).toImmutableSet()
+                        persistedIds = updatedIds
+                        state.copy(tempBannedDynamicIds = updatedIds)
+                    }
+                    persistNotInterestedDynamicIds(persistedIds)
+                    onResult(true, w11DynStr(R.string.w11_marked_not_interested, "已标记为不感兴趣"))
                 }
             }
             is DynamicManageAction.ToggleTop -> toggleDynamicTop(action, onResult)
@@ -3206,11 +3923,11 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val csrf = TokenManager.csrfCache
                 if (csrf.isNullOrEmpty()) {
-                    onResult(false, "请先登录")
+                    onResult(false, w11DynStr(R.string.w11_please_login, "请先登录"))
                     return@launchAccount
                 }
                 if (action.dynamicId.isBlank() || action.authorMid <= 0L) {
-                    onResult(false, "无法举报该动态")
+                    onResult(false, w11DynStr(R.string.w11_cannot_report_dynamic, "无法举报该动态"))
                     return@launchAccount
                 }
                 val response = NetworkModule.dynamicApi.reportDynamic(
@@ -3221,12 +3938,14 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                     reasonDesc = if (reasonType == 0) reasonDesc else null
                 )
                 if (response.code == 0) {
-                    onResult(true, "已提交举报")
+                    onResult(true, w11DynStr(R.string.w11_report_submitted, "已提交举报"))
                 } else {
-                    onResult(false, response.message.ifBlank { "举报失败" })
+                    onResult(false, response.message.ifBlank { w11DynStr(R.string.w11_report_failed, "举报失败") })
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                onResult(false, e.message ?: "网络错误")
+                onResult(false, e.toUserFriendlyMessage(w11DynStr(R.string.w11_network_error, "网络错误")))
             }
         }
     }
@@ -3242,10 +3961,13 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                 .edit(context = context, dynamicId = dynamicId, draft = draft)
                 .fold(
                     onSuccess = {
-                        onResult(true, "已更新动态")
+                        onResult(true, w11DynStr(R.string.w11_dynamic_updated, "已更新动态"))
                         refresh()
                     },
-                    onFailure = { onResult(false, it.message ?: "编辑失败") },
+                    onFailure = {
+                        if (it is CancellationException) throw it
+                        onResult(false, it.toUserFriendlyMessage(w11DynStr(R.string.w11_edit_failed, "编辑失败")))
+                    },
                 )
         }
     }
@@ -3254,12 +3976,12 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         launchAccount {
             try {
                 if (action.dynamicId.isBlank()) {
-                    onResult(false, "无法操作该动态")
+                    onResult(false, w11DynStr(R.string.w11_cannot_operate_dynamic, "无法操作该动态"))
                     return@launchAccount
                 }
                 val csrf = TokenManager.csrfCache
                 if (csrf.isNullOrEmpty()) {
-                    onResult(false, "请先登录")
+                    onResult(false, w11DynStr(R.string.w11_please_login, "请先登录"))
                     return@launchAccount
                 }
                 val response = if (action.isCurrentlyTop) {
@@ -3274,12 +3996,14 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
                 if (response.code == 0) {
-                    onResult(true, if (action.isCurrentlyTop) "已取消置顶" else "已置顶")
+                    onResult(true, if (action.isCurrentlyTop) w11DynStr(R.string.w11_unpinned, "已取消置顶") else w11DynStr(R.string.w11_pinned, "已置顶"))
                 } else {
-                    onResult(false, response.message.ifBlank { "操作失败" })
+                    onResult(false, response.message.ifBlank { w11DynStr(R.string.w11_op_failed, "操作失败") })
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                onResult(false, e.message ?: "网络错误")
+                onResult(false, e.toUserFriendlyMessage(w11DynStr(R.string.w11_network_error, "网络错误")))
             }
         }
     }
@@ -3289,7 +4013,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val csrf = TokenManager.csrfCache
                 if (csrf.isNullOrEmpty()) {
-                    onResult(false, "请先登录")
+                    onResult(false, w11DynStr(R.string.w11_please_login, "请先登录"))
                     return@launchAccount
                 }
                 val response = NetworkModule.dynamicApi.setDynamicVisibility(
@@ -3300,12 +4024,14 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                     )
                 )
                 if (response.code == 0) {
-                    onResult(true, if (action.isPrivate) "已设为仅自己可见" else "已设为公开")
+                    onResult(true, if (action.isPrivate) w11DynStr(R.string.w11_set_private_done, "已设为仅自己可见") else w11DynStr(R.string.w11_set_public_done, "已设为公开"))
                 } else {
-                    onResult(false, response.message.ifBlank { "设置失败" })
+                    onResult(false, response.message.ifBlank { w11DynStr(R.string.w11_setting_failed, "设置失败") })
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                onResult(false, e.message ?: "网络错误")
+                onResult(false, e.toUserFriendlyMessage(w11DynStr(R.string.w11_network_error, "网络错误")))
             }
         }
     }
@@ -3315,6 +4041,8 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val response = NetworkModule.dynamicApi.getReplyInteractionStatus(oid = oid, type = type)
                 onLoaded(if (response.code == 0) response.data else null)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 onLoaded(null)
             }
@@ -3326,7 +4054,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val csrf = TokenManager.csrfCache
                 if (csrf.isNullOrEmpty()) {
-                    onResult(false, "请先登录")
+                    onResult(false, w11DynStr(R.string.w11_please_login, "请先登录"))
                     return@launchAccount
                 }
                 val response = NetworkModule.dynamicApi.modifyReplySubject(
@@ -3336,12 +4064,14 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                     csrf = csrf
                 )
                 if (response.code == 0) {
-                    onResult(true, "设置成功")
+                    onResult(true, w11DynStr(R.string.w11_setting_success, "设置成功"))
                 } else {
-                    onResult(false, response.message.ifBlank { "设置失败" })
+                    onResult(false, response.message.ifBlank { w11DynStr(R.string.w11_setting_failed, "设置失败") })
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                onResult(false, e.message ?: "网络错误")
+                onResult(false, e.toUserFriendlyMessage(w11DynStr(R.string.w11_network_error, "网络错误")))
             }
         }
     }
@@ -3351,7 +4081,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         onResult: (Boolean, String) -> Unit,
     ) {
         if (action.authorMid <= 0L) {
-            onResult(false, "无法识别该用户")
+            onResult(false, w11DynStr(R.string.w11_cannot_identify_user, "无法识别该用户"))
             return
         }
         launchAccount {
@@ -3362,16 +4092,10 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
                     face = action.authorFace,
                 )
             }.getOrElse { error ->
-                onResult(false, error.message ?: "屏蔽失败")
+                if (error is CancellationException) throw error
+                onResult(false, error.toUserFriendlyMessage(w11DynStr(R.string.w11_block_failed, "屏蔽失败")))
                 return@launchAccount
             }
-            _uiState.value = mapDynamicTimelineItems(_uiState.value) { items ->
-                items.filterNot { it.modules.module_author?.mid == action.authorMid }
-            }.copy(
-                userItems = _uiState.value.userItems
-                    .filterNot { it.modules.module_author?.mid == action.authorMid }
-                    .toImmutableList(),
-            )
             onResult(result.localChanged, result.message)
         }
     }
@@ -3386,6 +4110,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
         private const val KEY_NOT_INTERESTED_DYNAMIC_IDS = "not_interested_dynamic_ids_v1"
         private const val KEY_PINNED_USERS = "dynamic_pinned_users"
         private const val KEY_HIDDEN_USERS = "dynamic_hidden_users"
+        private const val KEY_UPLIST_SEEN_POSTS = "dynamic_uplist_seen_posts"
         private const val KEY_DISPLAY_MODE = "dynamic_display_mode"
         private const val KEY_SELECTED_TAB = "dynamic_selected_tab"
         private const val DYNAMIC_TOP_TAB_COUNT = 4
@@ -3406,12 +4131,15 @@ data class SidebarUser(
     val isLive: Boolean = false,
     val lastActiveTs: Long = 0L,
     val isPinned: Boolean = false,
-    val isHidden: Boolean = false
+    val isHidden: Boolean = false,
+    val liveRoomId: Long = 0L,
+    val liveRoomTitle: String = "",
 )
 
 /**
  * 动态页面 UI 状态
  */
+@androidx.compose.runtime.Immutable
 data class DynamicUiState(
     val items: ImmutableList<DynamicItem> = persistentListOf(),
     val userItems: ImmutableList<DynamicItem> = persistentListOf(), //  [新增] 选中 UP主的动态
@@ -3422,6 +4150,7 @@ data class DynamicUiState(
     val userError: String? = null,
     val hasMore: Boolean = true,
     val hasUserMore: Boolean = true, //  [新增] UP主动态是否有更多
+    val userLoadedPageCount: Int = 0,
     val incrementalRefreshBoundaryKey: String? = null,
     val incrementalPrependedCount: Int = 0,
     val errorSource: DynamicFeedErrorSource = DynamicFeedErrorSource.NONE,
@@ -3432,6 +4161,7 @@ data class DynamicUiState(
     val uplistUpdateMids: ImmutableSet<Long> = persistentSetOf()
 )
 
+@androidx.compose.runtime.Immutable
 data class DynamicTimelinePageState(
     val items: ImmutableList<DynamicItem> = persistentListOf(),
     val isLoading: Boolean = false,

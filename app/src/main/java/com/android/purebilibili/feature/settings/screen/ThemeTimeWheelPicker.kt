@@ -1,6 +1,5 @@
 package com.android.purebilibili.feature.settings.screen
 
-import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.SnapPosition
@@ -29,9 +28,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -87,13 +87,17 @@ internal fun ThemeTimeWheelPicker(
         )
         Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             ThemeTimeWheelColumn(
-                value = hour, count = 24, label = "小时", unit = "时",
+                value = hour, count = 24,
+                label = stringResource(R.string.time_wheel_hour_label),
+                unit = stringResource(R.string.time_wheel_hour_unit),
                 rowHeight = rowHeight, visibleRows = visibleRows,
                 onValueChange = onHourChange, onScrolling = onHourScrolling,
                 modifier = Modifier.weight(1f),
             )
             ThemeTimeWheelColumn(
-                value = minute, count = 60, label = "分钟", unit = "分",
+                value = minute, count = 60,
+                label = stringResource(R.string.time_wheel_minute_label),
+                unit = stringResource(R.string.time_wheel_minute_unit),
                 rowHeight = rowHeight, visibleRows = visibleRows,
                 onValueChange = onMinuteChange, onScrolling = onMinuteScrolling,
                 modifier = Modifier.weight(1f),
@@ -128,20 +132,21 @@ private fun ThemeTimeWheelColumn(
     val reduceMotion = rememberSystemReduceMotion()
     val latestChange by rememberUpdatedState(onValueChange)
     val latestScrolling by rememberUpdatedState(onScrolling)
-    val haptic = com.android.purebilibili.core.ui.rememberAppHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.ADJUSTMENT)
-    val hapticEnabled by rememberUpdatedState(LocalAppThemeConfig.current.hapticFeedbackEnabled)
+    val wheelTickHaptic = com.android.purebilibili.core.ui.rememberVelocityAdaptiveTickHaptic(
+        scene = com.android.purebilibili.core.ui.AppHapticScene.ADJUSTMENT,
+        pattern = com.android.purebilibili.core.ui.AppRichHapticPattern.SELECTION_TICK,
+        minIntervalMs = 24L,
+        crispIntervalMs = 150L,
+    )
     val accent = AppContentColors.selectionAccent(LocalAppThemeConfig.current.liquidGlassEnabled)
     val neutral = AppContentColors.secondaryText()
-    LaunchedEffect(state, count, haptic) {
+    LaunchedEffect(state, count, wheelTickHaptic) {
         var previousIndex = initialIndex
-        var lastHapticTime = 0L
         snapshotFlow { closestTimeWheelIndex(state) }.distinctUntilChanged().collect { index ->
             if (index != null) {
                 latestChange(index % count)
-                val now = SystemClock.uptimeMillis()
-                if (index != previousIndex && state.isScrollInProgress && hapticEnabled && now - lastHapticTime >= 40L) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    lastHapticTime = now
+                if (index != previousIndex && state.isScrollInProgress) {
+                    wheelTickHaptic()
                 }
                 previousIndex = index
             }
@@ -156,6 +161,8 @@ private fun ThemeTimeWheelColumn(
             if (reduceMotion) state.scrollToItem(target) else state.animateScrollToItem(target)
         }
     }
+    val increaseLabel = stringResource(R.string.time_wheel_increase, label)
+    val decreaseLabel = stringResource(R.string.time_wheel_decrease, label)
     LazyColumn(
         state = state,
         flingBehavior = fling,
@@ -168,10 +175,10 @@ private fun ThemeTimeWheelColumn(
                 contentDescription = label
                 stateDescription = "%02d".format(value)
                 customActions = listOf(
-                    CustomAccessibilityAction("增加$label") {
+                    CustomAccessibilityAction(increaseLabel) {
                         select((closestTimeWheelIndex(state) ?: initialIndex) + 1); true
                     },
-                    CustomAccessibilityAction("减少$label") {
+                    CustomAccessibilityAction(decreaseLabel) {
                         select((closestTimeWheelIndex(state) ?: initialIndex) - 1); true
                     },
                 )

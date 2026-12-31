@@ -8,7 +8,7 @@ import kotlin.test.assertTrue
 class HomeDrawerGesturePolicyTest {
 
     @Test
-    fun `closed drawer only opens from explicit avatar action`() {
+    fun `closed drawer leaves dragging to the home pager`() {
         assertFalse(
             shouldEnableHomeDrawerGestures(
                 currentValue = DrawerValue.Closed,
@@ -35,6 +35,47 @@ class HomeDrawerGesturePolicyTest {
             shouldEnableHomeDrawerGestures(
                 currentValue = DrawerValue.Open,
                 targetValue = DrawerValue.Closed,
+            )
+        )
+    }
+
+    @Test
+    fun `first top tab allows a drawer handoff when the feature is enabled`() {
+        assertTrue(
+            shouldAllowHomeFirstTabSwipeToOpenDrawer(
+                isSwipeDrawerEnabled = true,
+                isHomeDrawerAvailable = true,
+                isTopLevelActive = true,
+                currentPage = 0,
+                isDrawerClosed = true,
+            )
+        )
+        assertFalse(
+            shouldAllowHomeFirstTabSwipeToOpenDrawer(
+                isSwipeDrawerEnabled = false,
+                isHomeDrawerAvailable = true,
+                isTopLevelActive = true,
+                currentPage = 0,
+                isDrawerClosed = true,
+            )
+        )
+        assertFalse(
+            shouldAllowHomeFirstTabSwipeToOpenDrawer(
+                isSwipeDrawerEnabled = true,
+                isHomeDrawerAvailable = true,
+                isTopLevelActive = true,
+                currentPage = 1,
+                isDrawerClosed = true,
+            )
+        )
+        assertFalse(
+            shouldAllowHomeFirstTabSwipeToOpenDrawer(
+                isSwipeDrawerEnabled = true,
+                isHomeDrawerAvailable = true,
+                isTopLevelActive = true,
+                currentPage = 0,
+                isDrawerClosed = true,
+                isSubscriptionArticleOpen = true,
             )
         )
     }

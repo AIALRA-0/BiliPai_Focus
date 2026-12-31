@@ -6,7 +6,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import com.android.purebilibili.data.model.response.Dash
+import com.android.purebilibili.core.util.MediaUtils
 import com.android.purebilibili.plugin.sdk.PlaybackCdnPlugin
+import com.android.purebilibili.feature.plugin.PlaybackCdnPreference
 import com.android.purebilibili.feature.video.playback.audio.AudioSelectionDecision
 import com.android.purebilibili.feature.video.playback.audio.collectAudioStreamCandidates
 import com.android.purebilibili.feature.video.playback.audio.resolveAudioStreamSelection
@@ -30,8 +32,9 @@ internal fun switchPortraitPlaybackAudioSource(
     targetVideoQuality: Int,
     mediaId: String,
     cdnPlugin: PlaybackCdnPlugin?,
-    isDolbyAudioSupported: Boolean,
-    isDolbyAudioSoftwareDecoded: Boolean
+    preference: PlaybackCdnPreference = PlaybackCdnPreference.DEFAULT,
+    isDolbyAudioSupported: Boolean = MediaUtils.isDolbyAtmosAudioSupported(),
+    isDolbyAudioSoftwareDecoded: Boolean = MediaUtils.isDolbySoftwareAudioDecoderRequired()
 ): PortraitAudioSourceSwitchResult? {
     if (currentVideoUrl.isBlank() || mediaId.isBlank()) return null
     val selection = resolveAudioStreamSelection(
@@ -56,7 +59,8 @@ internal fun switchPortraitPlaybackAudioSource(
             isDolbyAudioSupported = isDolbyAudioSupported
         ).map { it.track },
         targetQuality = targetVideoQuality,
-        cdnPlugin = cdnPlugin
+        cdnPlugin = cdnPlugin,
+        preference = preference,
     )
     val resolvedAudioUrl = resolvedUrls.audioUrl?.takeIf { it.isNotBlank() } ?: return null
     val videoSource = mediaSourceFactory.createMediaSource(

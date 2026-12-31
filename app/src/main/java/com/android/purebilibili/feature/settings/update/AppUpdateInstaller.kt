@@ -7,12 +7,14 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import java.io.File
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 internal fun installDownloadedAppUpdate(
     context: Context,
     apkFile: File
 ): AppUpdateInstallAction {
-    require(apkFile.exists()) { "APK 文件不存在: ${apkFile.absolutePath}" }
+    require(apkFile.exists()) { localizedString(R.string.w16a_upd_apk_missing_fmt, "APK 文件不存在: ${apkFile.absolutePath}", apkFile.absolutePath) }
 
     val canRequestPackageInstalls = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         context.packageManager.canRequestPackageInstalls()
@@ -46,5 +48,6 @@ internal fun installDownloadedAppUpdate(
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     context.startActivity(intent)
+    com.android.purebilibili.core.performance.Android17Diagnostics.markAppUpdateInstallStarted(context)
     return installAction
 }

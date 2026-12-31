@@ -1,11 +1,14 @@
 package com.android.purebilibili.feature.space
 
+import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.data.model.response.HistoryBusiness
 import com.android.purebilibili.data.model.response.HistoryData
 import com.android.purebilibili.data.model.response.SpaceVideoItem
 import com.android.purebilibili.feature.list.VideoProgressDisplayState
 import com.android.purebilibili.feature.list.resolveVideoDisplayProgressState
 import com.android.purebilibili.feature.video.player.PlaylistItem
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 data class SpaceExternalPlaylist(
     val playlistItems: List<PlaylistItem>,
@@ -19,6 +22,12 @@ data class SpaceWatchProgress(
     val progressSec: Int,
     val durationSec: Int,
     val viewAt: Long
+)
+
+internal data class SpaceWatchLocateEntry(
+    val bvid: String,
+    val label: String,
+    val history: SpaceWatchProgress?,
 )
 
 data class SpacePlaybackTarget(
@@ -38,7 +47,8 @@ enum class SpaceCollectionDetailType(val raw: String) {
     SEASON("season"),
     SERIES("series"),
     FAVORITE("favorite"),
-    FAVORITE_SEASON("favorite_season");
+    FAVORITE_SEASON("favorite_season"),
+    FAVORITE_RANDOM_ALL("favorite_random_all");
 
     companion object {
         fun fromRaw(raw: String): SpaceCollectionDetailType? {
@@ -63,7 +73,8 @@ internal fun resolveSpaceCollectionHasMore(
     favoriteHasMore: Boolean = false,
 ): Boolean = when (type) {
     SpaceCollectionDetailType.FAVORITE.raw,
-    SpaceCollectionDetailType.FAVORITE_SEASON.raw -> favoriteHasMore
+    SpaceCollectionDetailType.FAVORITE_SEASON.raw,
+    SpaceCollectionDetailType.FAVORITE_RANDOM_ALL.raw -> favoriteHasMore
     else -> pageItemCount >= 30
 }
 
@@ -82,11 +93,17 @@ data class SpacePriorityTabLoadState(
 
 fun buildExternalPlaylistFromSpaceVideos(
     videos: List<SpaceVideoItem>,
-    clickedBvid: String? = null
+    clickedBvid: String? = null,
+    sortByPublishTime: Boolean = true,
 ): SpaceExternalPlaylist? {
     if (videos.isEmpty()) return null
 
-    val playlistItems = videos.map { video ->
+    val orderedVideos = if (sortByPublishTime) {
+        videos.sortedBy { it.created.takeIf { timestamp -> timestamp > 0L } ?: Long.MAX_VALUE }
+    } else {
+        videos
+    }
+    val playlistItems = orderedVideos.map { video ->
         PlaylistItem(
             bvid = video.bvid,
             title = video.title,
@@ -101,7 +118,7 @@ fun buildExternalPlaylistFromSpaceVideos(
 
     val startIndex = clickedBvid
         ?.takeIf { it.isNotBlank() }
-        ?.let { bvid -> videos.indexOfFirst { it.bvid == bvid }.takeIf { it >= 0 } }
+        ?.let { bvid -> playlistItems.indexOfFirst { it.bvid == bvid }.takeIf { it >= 0 } }
         ?: 0
 
     return SpaceExternalPlaylist(
@@ -114,13 +131,33 @@ fun resolveSpacePlayAllStartTarget(videos: List<SpaceVideoItem>): String? {
     return videos.firstOrNull()?.bvid
 }
 
-internal fun shouldPromptToLocatePlayedVideo(
-    targetBvid: String?,
-    hasLoadedSpace: Boolean,
-    promptEnabled: Boolean,
-    promptHandled: Boolean
-): Boolean {
-    return promptEnabled && hasLoadedSpace && targetBvid?.isNotBlank() == true && !promptHandled
+internal fun resolveSpaceWatchLocateEntry(
+    playedVideoBvid: String?,
+    lastWatchedVideo: SpaceWatchProgress?,
+    progressByBvid: Map<String, SpaceWatchProgress>,
+): SpaceWatchLocateEntry? {
+    val playedBvid = playedVideoBvid?.trim()?.takeIf { it.isNotEmpty() }
+    if (playedBvid != null) {
+        return SpaceWatchLocateEntry(playedBvid, localizedString(R.string.w14_spc_just_watched, "刚刚看过"), progressByBvid[playedBvid])
+    }
+    return lastWatchedVideo?.let { SpaceWatchLocateEntry(it.bvid, localizedString(R.string.w14_spc_last_watched, "上次观看"), it) }
+}
+
+internal fun resolveSpaceWatchLocateProgressText(
+    history: SpaceWatchProgress?,
+    localPositionMs: Long = 0L,
+): String? {
+    if (history == null) {
+        return if (localPositionMs >= 1_000L) localizedString(R.string.w14_spc_watched_at_fmt, "看到 ${FormatUtils.formatDuration(localPositionMs)}", FormatUtils.formatDuration(localPositionMs)) else null
+    }
+    val progress = resolveVideoDisplayProgressState(
+        serverProgressSec = history.progressSec,
+        durationSec = history.durationSec,
+        viewAt = history.viewAt,
+    )
+    if (progress.progressSec == -1) return localizedString(R.string.w14_spc_watched_full, "已看完")
+    if (progress.progressSec <= 0) return null
+    return localizedString(R.string.w14_spc_watched_at_fmt, "看到 ${FormatUtils.formatDuration(progress.progressSec)}", FormatUtils.formatDuration(progress.progressSec))
 }
 
 internal fun resolveSpaceWatchProgressByBvid(
@@ -159,6 +196,12 @@ internal fun resolveSpaceLastWatchedVideo(
     progressByBvid: Map<String, SpaceWatchProgress>
 ): SpaceWatchProgress? {
     return progressByBvid.values.maxByOrNull { it.viewAt }
+}
+
+internal fun resolveSpaceWatchHistoryList(
+    progressByBvid: Map<String, SpaceWatchProgress>
+): List<SpaceWatchProgress> {
+    return progressByBvid.values.sortedByDescending { it.viewAt }
 }
 
 internal fun resolveSpaceVideoProgressState(

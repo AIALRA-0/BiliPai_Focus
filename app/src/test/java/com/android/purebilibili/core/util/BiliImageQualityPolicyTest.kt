@@ -70,4 +70,69 @@ class BiliImageQualityPolicyTest {
         assertEquals(image, BiliImageQualityPolicy.resolvePreviewUrl(image, 40, true))
         assertEquals("$image@40q.webp", BiliImageQualityPolicy.resolvePreviewUrl(image, 40, false))
     }
+
+    @Test
+    fun `original image strips CDN transforms but preserves signed and literal at signs`() {
+        assertEquals(image, BiliImageQualityPolicy.resolveOriginalUrl("$image@640w_400h_70q.webp"))
+        assertEquals(image, BiliImageQualityPolicy.resolveOriginalUrl("$image@640w_!thumbnail"))
+        listOf(
+            "$image@640w.webp?sign=example",
+            "https://example.com/images/cover@2x.jpg",
+            "https://i0.hdslb.com/bfs/archive/cover@2x.jpg",
+            "https://example.com/image.jpg?author=user@example.com",
+        ).forEach { url ->
+            assertEquals(url, BiliImageQualityPolicy.resolveOriginalUrl(url))
+            assertEquals(url, BiliImageQualityPolicy.resolvePreviewUrl(url, 40, false))
+            assertEquals(url, FormatUtils.buildSizedImageUrl(url, width = 480, height = 300))
+        }
+    }
+
+    @Test
+    fun `target width quantizes to CDN bucket without overriding existing width`() {
+        assertEquals("$image@480w_80q.webp", BiliImageQualityPolicy.resolveUrl(image, 80, targetWidthPx = 412))
+        assertEquals("$image@672w_100q.webp", BiliImageQualityPolicy.resolveUrl(image, 100, targetWidthPx = 540))
+        assertEquals("$image@100q.webp", BiliImageQualityPolicy.resolveUrl(image, 100, targetWidthPx = 1440))
+        assertEquals(
+            "$image@960w_600h_1c_80q.webp",
+            BiliImageQualityPolicy.resolveUrl("$image@960w_600h_1c_100q.webp", 80, targetWidthPx = 400),
+        )
+    }
+
+    @Test
+    fun `resolveUrlWithMetadata reports width bucket only when width transform is actually added`() {
+        val rawSized = BiliImageQualityPolicy.resolveUrlWithMetadata(image, 100, targetWidthPx = 640)
+        assertEquals("$image@672w_100q.webp", rawSized.url)
+        assertEquals(672, rawSized.appliedWidthBucket)
+
+        val preSizedCover = BiliImageQualityPolicy.resolveUrlWithMetadata(
+            "$image@640w_400h.webp",
+            100,
+            targetWidthPx = 640,
+        )
+        assertEquals("$image@640w_400h_100q.webp", preSizedCover.url)
+        assertEquals(null, preSizedCover.appliedWidthBucket)
+
+        val signed = BiliImageQualityPolicy.resolveUrlWithMetadata("$image?sign=1", 100, targetWidthPx = 640)
+        assertEquals("$image?sign=1", signed.url)
+        assertEquals(null, signed.appliedWidthBucket)
+    }
+
+    @Test
+    fun `cover data saver width cap replaces existing width and applies to raw covers`() {
+        val preSizedCover = BiliImageQualityPolicy.resolveUrlWithMetadata(
+            "$image@640w_400h_1c_100q.webp",
+            10,
+            maxWidthPx = BiliImageQualityPolicy.DATA_SAVER_COVER_MAX_WIDTH_PX,
+        )
+        assertEquals("$image@240w_400h_1c_10q.webp", preSizedCover.url)
+        assertEquals(240, preSizedCover.appliedWidthBucket)
+
+        val rawCover = BiliImageQualityPolicy.resolveUrlWithMetadata(
+            image,
+            10,
+            maxWidthPx = BiliImageQualityPolicy.DATA_SAVER_COVER_MAX_WIDTH_PX,
+        )
+        assertEquals("$image@240w_10q.webp", rawCover.url)
+        assertEquals(240, rawCover.appliedWidthBucket)
+    }
 }

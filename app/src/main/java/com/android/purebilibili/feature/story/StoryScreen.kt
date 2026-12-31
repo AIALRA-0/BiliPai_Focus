@@ -36,6 +36,8 @@ import com.android.purebilibili.feature.video.ui.pager.PortraitVideoPager
 import com.android.purebilibili.feature.video.viewmodel.VideoPlaybackViewModel
 import com.android.purebilibili.feature.video.viewmodel.VideoEngagementEvent
 import com.android.purebilibili.feature.video.viewmodel.VideoEngagementViewModel
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 @UnstableApi
 @Composable
@@ -51,11 +53,13 @@ fun StoryScreen(
     engagementViewModel: VideoEngagementViewModel = viewModel(),
     isActive: Boolean = true,
     isFeedEntrySelected: Boolean = true,
+    isInPipMode: Boolean = false,
     onBack: () -> Unit,
-    onVideoClick: (String, Long, String) -> Unit = { _, _, _ -> },
+    onOpenVideoDetail: (bvid: String, cid: Long, coverUrl: String, positionMs: Long) -> Unit = { _, _, _, _ -> },
     onUserClick: (Long) -> Unit = {},
     onSearchClick: () -> Unit = {},
-    onRotateToLandscape: () -> Unit = {}
+    onRotateToLandscape: () -> Unit = {},
+    onOpenBilibiliLink: ((String) -> Unit)? = null,
 ) {
     @Suppress("UNUSED_PARAMETER")
     val unusedSourceRoute = sourceRoute
@@ -64,9 +68,23 @@ fun StoryScreen(
 
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val onlyVerticalRecommendations by com.android.purebilibili.core.store.SettingsManager
-        .getPortraitOnlyVerticalRecommendations(context)
-        .collectAsStateWithLifecycle(initialValue = false)
+    val onlyVerticalRecommendations by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager
+            .getPortraitOnlyVerticalRecommendations(context)
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(context) {
+            com.android.purebilibili.core.store.SettingsManager
+                .peekPortraitOnlyVerticalRecommendations()
+        }
+    )
+    // Keep verticalVideoRatio synchronized for StoryFeedSession's filterVerticalStoryItems.
+    val verticalVideoRatio by remember(context) {
+        com.android.purebilibili.core.store.SettingsManager.getVerticalVideoRatio(context)
+    }.collectAsStateWithLifecycle(
+        initialValue = com.android.purebilibili.core.store.SettingsManager.getCurrentVerticalVideoRatio()
+    )
+    @Suppress("UNUSED_VARIABLE")
+    val observedVerticalVideoRatio = verticalVideoRatio
     LaunchedEffect(context) {
         engagementViewModel.initWithContext(context)
     }
@@ -106,16 +124,22 @@ fun StoryScreen(
     val accountIdentity by com.android.purebilibili.core.store.TokenManager.accountIdentity
         .collectAsStateWithLifecycle()
     // 队列归属跟随已落定的标签页；转场暂时停工不能丢弃当前播放位置。
-    DisposableEffect(viewModel, seedBvid, isFeedEntrySelected, accountIdentity) {
-        if (isFeedEntrySelected) viewModel.startFeed(seedBvid)
+    DisposableEffect(viewModel, seedBvid, isFeedEntrySelected, accountIdentity, onlyVerticalRecommendations) {
+        val resolvedOnlyVertical = onlyVerticalRecommendations
+        if (isFeedEntrySelected && resolvedOnlyVertical != null) {
+            viewModel.startFeed(seedBvid, onlyVertical = resolvedOnlyVertical)
+        }
         onDispose { viewModel.stopFeed() }
     }
     // 从账号用途设置等覆盖页返回时，重新核对推荐账号，未变化时保留当前队列。
-    LaunchedEffect(viewModel, seedBvid, isActive, isFeedEntrySelected, accountIdentity) {
-        if (isActive && isFeedEntrySelected) viewModel.startFeed(seedBvid)
+    LaunchedEffect(viewModel, seedBvid, isActive, isFeedEntrySelected, accountIdentity, onlyVerticalRecommendations) {
+        val resolvedOnlyVertical = onlyVerticalRecommendations
+        if (isActive && isFeedEntrySelected && resolvedOnlyVertical != null) {
+            viewModel.startFeed(seedBvid, onlyVertical = resolvedOnlyVertical)
+        }
     }
-    val portraitFeed = remember(uiState.items, seed) {
-        buildStoryPortraitFeed(uiState.items, seed = seed)
+    val portraitFeed = remember(uiState.items, seed, onlyVerticalRecommendations) {
+        if (onlyVerticalRecommendations == null) null else buildStoryPortraitFeed(uiState.items, seed = seed)
     }
     var latestExitSnapshot by remember(uiState.sessionId) { mutableStateOf<StoryPortraitExitSnapshot?>(null) }
 
@@ -125,16 +149,27 @@ fun StoryScreen(
             .background(Color.Black)
     ) {
         when {
-            portraitFeed == null && uiState.isLoading -> {
-                com.android.purebilibili.core.ui.CutePersonLoadingIndicator(
+            onlyVerticalRecommendations == null || (portraitFeed == null && uiState.isLoading) -> {
+                Column(
                     modifier = Modifier.align(Alignment.Center),
-                    color = Color.White
-                )
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    com.android.purebilibili.core.ui.CutePersonLoadingIndicator(
+                        color = Color.White
+                    )
+                    if (onlyVerticalRecommendations == true) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        AppText(
+                            text = stringResource(R.string.w15_story_filtering),
+                            color = Color.White.copy(alpha = 0.78f)
+                        )
+                    }
+                }
             }
 
             portraitFeed == null && uiState.error != null -> {
                 StoryErrorState(
-                    message = uiState.error ?: "加载失败",
+                    message = uiState.error ?: stringResource(R.string.w15_load_failed),
                     onRetry = viewModel::refresh,
                     modifier = Modifier.align(Alignment.Center)
                 )
@@ -142,7 +177,7 @@ fun StoryScreen(
 
             portraitFeed == null -> {
                 StoryErrorState(
-                    message = "暂时没有可播放的推荐视频",
+                    message = stringResource(R.string.w15_story_empty),
                     onRetry = viewModel::refresh,
                     modifier = Modifier.align(Alignment.Center)
                 )
@@ -159,29 +194,46 @@ fun StoryScreen(
                             recommendationLoadInProgress = uiState.isLoading,
                             recommendationLoadError = uiState.error,
                             onLoadMoreRecommendations = viewModel::loadMoreStories,
-                            onlyVerticalRecommendations = onlyVerticalRecommendations,
+                            onlyVerticalRecommendations = onlyVerticalRecommendations == true,
                             isActive = isActive,
+                            isInPipMode = isInPipMode,
                             onBack = onBack,
                             onHomeClick = onBack,
                             onVideoChange = viewModel::updateCurrentVideo,
                             viewModel = playerViewModel,
                             engagementViewModel = engagementViewModel,
-                            onExitSnapshot = { bvid, _, cid, coverUrl ->
+                            onProgressUpdate = { bvid, positionMs, cid, coverUrl ->
                                 latestExitSnapshot = StoryPortraitExitSnapshot(
                                     bvid = bvid,
                                     cid = cid,
                                     coverUrl = coverUrl,
+                                    positionMs = positionMs,
+                                )
+                            },
+                            onExitSnapshot = { bvid, positionMs, cid, coverUrl ->
+                                latestExitSnapshot = StoryPortraitExitSnapshot(
+                                    bvid = bvid,
+                                    cid = cid,
+                                    coverUrl = coverUrl,
+                                    positionMs = positionMs,
                                 )
                             },
                             onSearchClick = onSearchClick,
                             onUserClick = onUserClick,
+                            onOpenBilibiliLink = onOpenBilibiliLink,
                             onExitFullscreen = {
                                 val snapshot = latestExitSnapshot
                                 if (snapshot != null) {
-                                    // 带上当前页封面，避免横屏详情首帧闪成 Story 入口种子封面
-                                    onVideoClick(snapshot.bvid, snapshot.cid, snapshot.coverUrl)
+                                    onOpenVideoDetail(
+                                        snapshot.bvid, snapshot.cid, snapshot.coverUrl, snapshot.positionMs,
+                                    )
                                 } else {
-                                    onRotateToLandscape()
+                                    val fallback = portraitFeed.initialInfo
+                                    if (fallback.bvid.isNotBlank()) {
+                                        onOpenVideoDetail(fallback.bvid, fallback.cid, fallback.pic, 0L)
+                                    } else {
+                                        onRotateToLandscape()
+                                    }
                                 }
                             }
                         )
@@ -235,7 +287,7 @@ private fun StoryErrorState(
         AppText(message, color = Color.White)
         Spacer(modifier = Modifier.height(16.dp))
         AppButton(onClick = onRetry) {
-            AppText("重试")
+            AppText(stringResource(R.string.w15_retry))
         }
     }
 }
@@ -244,4 +296,5 @@ private data class StoryPortraitExitSnapshot(
     val bvid: String,
     val cid: Long,
     val coverUrl: String = "",
+    val positionMs: Long,
 )

@@ -30,6 +30,8 @@ import coil3.ImageLoader
 import com.android.purebilibili.data.model.response.DynamicItem
 import com.android.purebilibili.data.model.response.DrawMajor
 import com.android.purebilibili.data.model.response.OpusMajor
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 internal data class ForwardedImagePreviewState(
     val images: List<String>,
@@ -83,9 +85,12 @@ fun ForwardedContent(
     onArticleClick: ((Long, String) -> Unit)? = null,
     onLiveClick: ((Long, String, String) -> Unit)? = null,
     onMusicClick: ((Long) -> Unit)? = null,
+    onWatchLaterClick: ((Long) -> Unit)? = null,
+    onDownloadVideo: ((bvid: String, title: String) -> Unit)? = null,
     gifImageLoader: ImageLoader,
     defaultPreviewTextVisible: Boolean = true,
     collapseWebLinks: Boolean = false,
+    showWebLinkPreviews: Boolean = false,
     isDetail: Boolean = false,
 ) {
     val context = LocalContext.current
@@ -117,33 +122,41 @@ fun ForwardedContent(
         )
     }
     val origDynamicId = remember(orig.id_str) { orig.id_str.trim() }
-    val openOrigDynamic = remember(origDynamicId, orig, onDynamicDetailClick) {
+    val origLiveAction = remember(orig) {
+        resolveDynamicCardPrimaryAction(orig) as? DynamicCardPrimaryAction.OpenLive
+    }
+    val openOrigDynamic = remember(origDynamicId, orig, origLiveAction, onDynamicDetailClick, onLiveClick) {
         {
-            if (origDynamicId.isNotEmpty()) {
+            if (origLiveAction != null && onLiveClick != null) {
+                onLiveClick(origLiveAction.roomId, origLiveAction.title, origLiveAction.uname)
+            } else if (origDynamicId.isNotEmpty()) {
                 com.android.purebilibili.data.repository.DynamicRepository.rememberDynamicDetailSeed(orig)
                 onDynamicDetailClick?.invoke(origDynamicId)
             }
         }
     }
+    val origContainerClickable = (origLiveAction != null && onLiveClick != null) ||
+        (onDynamicDetailClick != null && origDynamicId.isNotEmpty())
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-            // Tap the forward card (not @ / video / images) → open the original dynamic.
+            // Tap the forward card (not @ / video / images) → open live room or original dynamic.
             .appActionClickable(
-                enabled = onDynamicDetailClick != null && origDynamicId.isNotEmpty(),
+                enabled = origContainerClickable,
                 onClick = openOrigDynamic
             )
             .padding(horizontal = AppSpacingTokens.Large - AppSpacingTokens.Micro / 2, vertical = AppSpacingTokens.Small)
     ) {
         // 原作者
         if (author != null) {
-            val authorTimeText = remember(author.pub_time, author.pub_ts) {
+            val lfmtFwdCtx = androidx.compose.ui.platform.LocalContext.current
+            val authorTimeText = remember(lfmtFwdCtx, author.pub_time, author.pub_ts) {
                 resolveDynamicAuthorTimeText(
                     pubTime = author.pub_time,
                     pubTs = author.pub_ts
-                )
+                ) { ts, now -> com.android.purebilibili.core.util.LocalizedFormatUtils.formatPublishTime(lfmtFwdCtx, ts, now) }
             }
             val origAuthorClickMid = remember(orig) { resolveDynamicAuthorClickMid(orig) }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -166,25 +179,22 @@ fun ForwardedContent(
             Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
         }
 
-        content?.topic?.takeIf { it.name.isNotBlank() }?.let { topic ->
-            DynamicTopicLabel(
-                topicName = topic.name,
-                onClick = {
-                    val kw = topic.name.trim().removePrefix("#").removeSuffix("#").trim()
-                    if (topic.id > 0L) {
-                        onTopicClick(topic.id)
-                    } else if (onTopicKeywordClick != null && kw.isNotEmpty()) {
-                        onTopicKeywordClick(kw)
-                    } else if (kw.isNotEmpty()) {
-                        val searchUrl = "bilibili://search?keyword=" + java.net.URLEncoder.encode(kw, java.nio.charset.StandardCharsets.UTF_8.name())
-                        val inAppIntent = android.content.Intent(
-                            android.content.Intent.ACTION_VIEW,
-                            android.net.Uri.parse(searchUrl)
-                        ).setPackage(context.packageName)
-                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                        runCatching { context.startActivity(inAppIntent) }
-                    }
-                },
+        val preferredDesc = resolvePreferredDynamicDesc(
+            primary = visibleDynamicDesc,
+            fallback = visibleOpusSummaryDesc
+        )
+        val leadingTopicsResult = remember(content?.topic, preferredDesc) {
+            extractDynamicLeadingTopics(
+                officialTopic = content?.topic,
+                desc = preferredDesc,
+            )
+        }
+        val bodyDescForForwarded = leadingTopicsResult.remainingDesc
+        if (leadingTopicsResult.topics.isNotEmpty()) {
+            DynamicTopicLabelRow(
+                topics = leadingTopicsResult.topics,
+                onTopicClick = onTopicClick,
+                onTopicKeywordClick = onTopicKeywordClick,
                 modifier = Modifier.padding(bottom = AppSpacingTokens.Micro),
             )
         }
@@ -211,7 +221,7 @@ fun ForwardedContent(
         // 原动态失效/删除占位提示（对齐 PiliPlus）
         val isOrigNoneMajor = content?.major?.type == "MAJOR_TYPE_NONE" || orig.type == "DYNAMIC_TYPE_NONE"
         if (isOrigNoneMajor) {
-            val tips = content?.major?.none?.tips?.trim()?.takeIf { it.isNotEmpty() } ?: "源动态已被作者删除或已失效"
+            val tips = content?.major?.none?.tips?.trim()?.takeIf { it.isNotEmpty() } ?: stringResource(R.string.w11_origin_dynamic_deleted)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -237,10 +247,6 @@ fun ForwardedContent(
         }
 
         // 原文字内容 - 使用 RichTextContent 支持表情；点空白文字打开原动态
-        val preferredDesc = resolvePreferredDynamicDesc(
-            primary = visibleDynamicDesc,
-            fallback = visibleOpusSummaryDesc
-        )
         val forwardedEmoteMap = remember(content?.desc, content?.major?.opus?.summary, preferredDesc) {
             buildMap {
                 putAll(collectDynamicEmojiUrlMap(content?.desc?.rich_text_nodes.orEmpty()))
@@ -248,11 +254,12 @@ fun ForwardedContent(
                 putAll(collectDynamicEmojiUrlMap(preferredDesc?.rich_text_nodes.orEmpty()))
             }
         }
-        preferredDesc?.let { desc ->
+        bodyDescForForwarded?.let { desc ->
             if (shouldRenderDynamicRichText(desc)) {
                 var bodyTextOverflow by remember(origDynamicId, desc, isDetail) { mutableStateOf(false) }
                 RichTextContent(
                     collapseWebLinks = collapseWebLinks,
+                    showWebLinkPreviews = showWebLinkPreviews && !resolveDynamicMenuCapabilities(orig, null).isPrivate,
                     desc = desc,
                     onUserClick = onUserClick,
                     onTopicClick = onTopicClick,
@@ -273,7 +280,7 @@ fun ForwardedContent(
                 )
                 if (!isDetail && bodyTextOverflow && onDynamicDetailClick != null && origDynamicId.isNotEmpty()) {
                     AppText(
-                        text = "展开更多",
+                        text = stringResource(R.string.w11_expand_more),
                         fontSize = MaterialTheme.typography.bodySmall.fontSize,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.appActionClickable(onClick = openOrigDynamic),
@@ -286,11 +293,28 @@ fun ForwardedContent(
         // 原视频
         content?.major?.archive?.let { archive ->
             val playableBvid = resolveArchivePlayableBvid(archive)
+            val fallbackTitle = stringResource(R.string.w11_dynamic_video_fallback)
+            val videoMenuConfig = remember(
+                archive,
+                author,
+                fallbackTitle,
+                onWatchLaterClick,
+                onDownloadVideo,
+            ) {
+                resolveDynamicArchiveVideoMenuConfig(
+                    archive = archive,
+                    author = author,
+                    fallbackTitle = fallbackTitle,
+                    onWatchLaterClick = onWatchLaterClick,
+                    onDownloadVideo = onDownloadVideo,
+                )
+            }
             VideoCardLarge(
                 archive = archive,
+                sourceIdentity = playableBvid ?: archive.bvid,
                 publishTs = author?.pub_ts ?: 0L,
-                cornerBadgeText = resolveDynamicArchiveBadgeLabel(archive),
-                onClick = { playableBvid?.let(onVideoClick) }
+                onClick = { playableBvid?.let(onVideoClick) },
+                menuConfig = videoMenuConfig,
             )
             Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
         }
@@ -301,7 +325,7 @@ fun ForwardedContent(
                 archive = pgc,
                 sourceIdentity = bangumiTarget?.let { "bangumi_${it.seasonId}" } ?: pgc.bvid,
                 publishTs = author?.pub_ts ?: 0L,
-                cornerBadgeText = "番剧",
+                cornerBadgeText = stringResource(R.string.w11_bangumi),
                 onClick = { bangumiTarget?.let { onBangumiClick(it.seasonId, it.epId) } }
             )
             Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
@@ -352,14 +376,103 @@ fun ForwardedContent(
             val seasonArchive = resolveUgcSeasonArchiveFallback(season)
             val playableBvid = resolveUgcSeasonPlayableBvid(season)
             if (seasonArchive != null) {
+                val fallbackTitle = stringResource(R.string.w11_dynamic_video_fallback)
+                val seasonMenuConfig = remember(
+                    season,
+                    seasonArchive,
+                    author,
+                    fallbackTitle,
+                    onWatchLaterClick,
+                    onDownloadVideo,
+                ) {
+                    resolveDynamicUgcSeasonVideoMenuConfig(
+                        season = season,
+                        seasonArchive = seasonArchive,
+                        author = author,
+                        fallbackTitle = fallbackTitle,
+                        onWatchLaterClick = onWatchLaterClick,
+                        onDownloadVideo = onDownloadVideo,
+                    )
+                }
                 VideoCardLarge(
                     archive = seasonArchive,
+                    sourceIdentity = playableBvid ?: seasonArchive.bvid,
                     publishTs = author?.pub_ts ?: 0L,
                     isCollection = true,
                     collectionTitle = season.title,
-                    onClick = { playableBvid?.let(onVideoClick) }
+                    onClick = { playableBvid?.let(onVideoClick) },
+                    menuConfig = seasonMenuConfig,
                 )
             }
+        }
+
+        content?.major?.live_rcmd?.let { liveRcmd ->
+            LiveCard(
+                liveRcmd = liveRcmd,
+                modifier = Modifier.fillMaxWidth(),
+                onLiveClick = { roomId, title, uname ->
+                    onLiveClick?.invoke(roomId, title, uname)
+                }
+            )
+            Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
+        }
+
+        content?.major?.live?.let { live ->
+            LiveMajorCard(
+                live = live,
+                modifier = Modifier.fillMaxWidth(),
+                onLiveClick = { roomId, title, uname ->
+                    onLiveClick?.invoke(roomId, title, uname)
+                }
+            )
+            Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
+        }
+
+        content?.major?.subscription_new?.live_rcmd?.let { liveRcmd ->
+            LiveCard(
+                liveRcmd = liveRcmd,
+                modifier = Modifier.fillMaxWidth(),
+                onLiveClick = { roomId, title, uname ->
+                    onLiveClick?.invoke(roomId, title, uname)
+                }
+            )
+            Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
+        }
+
+        val hasForwardedVisibleContent = shouldRenderDynamicRichText(bodyDescForForwarded) ||
+            forwardedTitle != null ||
+            content?.major?.archive != null ||
+            content?.major?.pgc != null ||
+            content?.major?.draw?.items?.isNotEmpty() == true ||
+            content?.major?.opus?.pics?.isNotEmpty() == true ||
+            content?.major?.ugc_season != null ||
+            content?.major?.live != null ||
+            content?.major?.live_rcmd != null ||
+            content?.major?.subscription_new?.live_rcmd != null
+
+        resolveDynamicMajorCard(
+            major = content?.major?.takeUnless { it.none != null },
+            darkTheme = com.android.purebilibili.core.ui.isAppInDarkTheme(),
+            isOnlyFans = orig.basic?.is_only_fans == true,
+            hasVisibleBodyContent = hasForwardedVisibleContent,
+        )?.let { majorCard ->
+            val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+            DynamicNativeLinkCard(
+                title = majorCard.title,
+                subtitle = majorCard.subtitle,
+                cover = majorCard.cover,
+                kindLabel = majorCard.kindLabel,
+                actionLabel = majorCard.actionLabel,
+                enabled = majorCard.enabled && majorCard.jumpUrl.isNotBlank(),
+                onClick = {
+                    val target = majorCard.jumpUrl.trim()
+                    if (target.isNotEmpty()) {
+                        val normalized = if (target.startsWith("//")) "https:$target" else target
+                        runCatching { uriHandler.openUri(normalized) }
+                    }
+                },
+            )
+            Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
         }
     }
 
@@ -383,6 +496,7 @@ fun ForwardedContent(
             initialIndex = state.initialIndex,
             sourceRect = previewSourceAnchor?.rect,
             sourceRects = previewSourceAnchor?.galleryRects.orEmpty(),
+            sourceKey = previewSourceAnchor?.sourceKey,
             sourceCornerRadiusDp = previewSourceAnchor?.cornerRadiusDp
                 ?: resolveDrawGridCornerRadiusDp().toFloat(),
             textContent = previewTextContent,

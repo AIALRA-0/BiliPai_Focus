@@ -15,7 +15,9 @@ import com.android.purebilibili.R
 import com.android.purebilibili.app.MESSAGE_NOTIFICATION_CHANNEL_ID
 import com.android.purebilibili.app.MESSAGE_NOTIFICATION_SERVICE_CHANNEL_ID
 import com.android.purebilibili.app.resolveAppNotificationChannels
+import com.android.purebilibili.core.notification.resolveAppNotificationSmallIconRes
 import com.android.purebilibili.navigation.ScreenRoutes
+import com.android.purebilibili.core.util.localizedString
 
 internal object MessageNotificationNotifier {
     fun ensureChannels(context: Context) {
@@ -48,7 +50,13 @@ internal object MessageNotificationNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-    fun postAll(context: Context, mid: Long, result: MessageNotificationCheckResult, isCurrentSession: () -> Boolean) {
+    fun postAll(
+        context: Context,
+        mid: Long,
+        result: MessageNotificationCheckResult,
+        isCurrentSession: () -> Boolean,
+        smallIconRes: Int = resolveAppNotificationSmallIconRes(context),
+    ) {
         val items = result.notifications
         if ((items.isEmpty() && result.cancelNotificationKeys.isEmpty()) || !canPost(context)) return
         ensureChannels(context)
@@ -74,7 +82,7 @@ internal object MessageNotificationNotifier {
         val replacedKeys = items.mapTo(hashSetOf()) { it.key }
         for (item in items) {
             if (!isCurrentSession()) return
-            if (!item.isGroupSummary) post(context, mid, item)
+            if (!item.isGroupSummary) post(context, mid, item, smallIconRes)
         }
         for (group in affectedGroups) {
             if (!isCurrentSession()) return
@@ -94,10 +102,10 @@ internal object MessageNotificationNotifier {
             }
             val count = maxOf(pendingCount, survivors.size + incoming.size)
             val (id, route, title) = when (group) {
-                "dm" -> Triple(5106, ScreenRoutes.Inbox.route, "新私信")
-                "dynamic" -> Triple(5105, ScreenRoutes.Dynamic.route, "关注更新")
-                "live" -> Triple(5107, ScreenRoutes.LiveFollowing.route, "开播提醒")
-                else -> Triple(5108, ScreenRoutes.Inbox.route, "消息中心")
+                "dm" -> Triple(5106, ScreenRoutes.Inbox.route, localizedString(R.string.w14_msg_new_dm_title, "新私信"))
+                "dynamic" -> Triple(5105, ScreenRoutes.Dynamic.route, localizedString(R.string.w14_msg_follow_updates_title, "关注更新"))
+                "live" -> Triple(5107, ScreenRoutes.LiveFollowing.route, localizedString(R.string.w14_msg_live_alert_title, "开播提醒"))
+                else -> Triple(5108, ScreenRoutes.Inbox.route, localizedString(R.string.w14_msg_center_title, "消息中心"))
             }
             if (count == 0) {
                 manager.cancel("${prefix}$group:summary", id)
@@ -112,23 +120,23 @@ internal object MessageNotificationNotifier {
                 }
             }.joinToString("\n")
             val text = when (group) {
-                "dynamic" -> "有 $count 条关注更新"
-                "dm" -> "有 $count 个会话有未读消息"
+                "dynamic" -> localizedString(R.string.w14_msg_follow_updates_summary_fmt, "有 $count 条关注更新", count)
+                "dm" -> localizedString(R.string.w14_msg_unread_dms_fmt, "有 $count 个会话有未读消息", count)
                 else -> previews
             }
             post(context, mid, PendingMessageNotification(
                 "$group:summary", id, route, title,
                 if ((group == "dynamic" || group == "dm") && previews.isNotBlank()) "$text\n$previews" else text,
                 group, isGroupSummary = true,
-            ))
+            ), smallIconRes)
         }
     }
 
-    private fun post(context: Context, mid: Long, item: PendingMessageNotification) {
+    private fun post(context: Context, mid: Long, item: PendingMessageNotification, smallIconRes: Int) {
         if (!canPost(context)) return
         val key = "message:$mid:${item.key}"
         val notification = NotificationCompat.Builder(context, MESSAGE_NOTIFICATION_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notification)
+            .setSmallIcon(smallIconRes)
             .setContentTitle(item.title)
             .setContentText(item.text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(item.text))

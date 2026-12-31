@@ -12,6 +12,8 @@ import com.android.purebilibili.data.model.response.OpusSummary
 import com.android.purebilibili.data.model.response.RichTextNode
 import com.android.purebilibili.feature.article.ArticleContentBlock
 import com.android.purebilibili.feature.article.scoreOpusContentBlocks
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 internal fun shouldFetchStandardDetailForPlainTextDynamic(item: DynamicItem): Boolean {
     val content = item.modules.module_dynamic ?: return false
@@ -35,7 +37,7 @@ internal fun mergeDynamicDetailWithLongerDesc(
 }
 
 internal fun isFoldedDynamicLinkPlaceholder(text: String): Boolean {
-    return text.trim() == "网页链接"
+    return text.trim() == localizedString(R.string.w11_web_link, "网页链接")
 }
 
 internal fun shouldFallbackForDynamicDetail(item: DynamicItem): Boolean {
@@ -252,10 +254,29 @@ internal fun mergeDynamicDetailInteractionMetadata(
     } else {
         detailContent
     }
+    val mergedBasicBase = detailBasic ?: seedBasic ?: detailItem.basic ?: seedItem.basic
+    val mergedBasic = if (mergedBasicBase != null && !mergedBasicBase.is_only_fans && seedItem.basic?.is_only_fans == true) {
+        mergedBasicBase.copy(is_only_fans = true)
+    } else {
+        mergedBasicBase
+    }
+    val finalContent = if (mergedContent != null &&
+        mergedContent.major?.blocked == null &&
+        (seedContent?.major?.blocked != null || seedContent?.major?.type == "MAJOR_TYPE_BLOCKED")
+    ) {
+        val existingMajor = mergedContent.major
+        val preservedMajor = existingMajor?.copy(
+            type = existingMajor.type.ifBlank { "MAJOR_TYPE_BLOCKED" },
+            blocked = seedContent.major?.blocked,
+        ) ?: seedContent.major
+        mergedContent.copy(major = preservedMajor)
+    } else {
+        mergedContent
+    }
     return detailItem.copy(
-        basic = detailBasic ?: seedBasic ?: detailItem.basic,
+        basic = mergedBasic,
         modules = detailItem.modules.copy(
-            module_dynamic = mergedContent,
+            module_dynamic = finalContent,
             module_stat = detailItem.modules.module_stat ?: seedItem.modules.module_stat,
         )
     )

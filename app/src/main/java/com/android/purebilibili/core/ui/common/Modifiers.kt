@@ -1,11 +1,12 @@
 package com.android.purebilibili.core.ui.common
 
 import android.os.Build
-import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -18,6 +19,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.hypot
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
+import com.android.purebilibili.core.ui.AppChromeSizeTokens
+import com.android.purebilibili.core.ui.AppStatusPillBus
+
+/** 为相邻操作留出独立的横向触控空间，按钮本身使用当前主题的原生尺寸。 */
+internal val CompactIconButtonSlot = Modifier
+    .width(AppChromeSizeTokens.MinimumTouchTarget)
+    .wrapContentWidth()
 
 /** 列表场景长按复制默认超时：高于系统 ~400ms，降低滑动停留误触。 */
 internal const val LIST_LONG_PRESS_COPY_TIMEOUT_MS = 700L
@@ -65,11 +75,11 @@ fun rememberClipboardCopyHandler(): (String, String?) -> Unit {
             if (text.isNotEmpty()) {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 copyPlainTextToClipboard(context, text, label ?: "BiliPai")
-                val toastMsg = if (label != null) "已复制 $label" else "已复制到剪贴板"
+                val toastMsg = if (label != null) localizedString(R.string.w17_copied_item_fmt, "已复制 $label", label) else "已复制到剪贴板"
                 if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
-                    Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
+                    AppStatusPillBus.showOrToast(context, toastMsg)
                 } else if (label != null) {
-                    Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
+                    AppStatusPillBus.showOrToast(context, toastMsg)
                 }
             }
         }

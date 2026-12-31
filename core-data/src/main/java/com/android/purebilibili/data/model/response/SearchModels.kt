@@ -14,6 +14,8 @@ import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import com.android.purebilibili.data.core.R
+import com.android.purebilibili.core.util.coreDataLocalizedString
 
 // --- 1. 热搜模型 (保持不变) ---
 @Serializable
@@ -156,6 +158,29 @@ data class SearchEsportsBlock(
     val contest: List<MatchContestInfo> = emptyList()
 )
 
+/** 综合搜索 activity 块（仅保留 live.bilibili.com 直播活动，与 PiliPlus 对齐）。 */
+@Serializable
+data class SearchActivityItem(
+    @Serializable(with = FlexibleLongSerializer::class)
+    val id: Long = 0,
+    val title: String = "",
+    val desc: String = "",
+    val cover: String = "",
+    val url: String = "",
+    @Serializable(with = FlexibleIntSerializer::class)
+    val state: Int = 0,
+    @Serializable(with = FlexibleIntSerializer::class)
+    val status: Int = 0,
+    val author: String = "",
+) {
+    fun cleanupFields(): SearchActivityItem = copy(
+        title = cleanSearchText(title),
+        desc = cleanSearchText(desc),
+        cover = normalizeSearchImageUrl(cover),
+        author = cleanSearchText(author),
+    )
+}
+
 //  [新增] 分类搜索响应 (search/type API)
 @Serializable
 data class SearchTypeResponse(
@@ -170,7 +195,8 @@ data class SearchTypeData(
     val pagesize: Int = 20,
     val numResults: Int = 0,
     val numPages: Int = 0,
-    val result: List<SearchVideoItem>? = null  // 直接返回视频列表
+    val result: List<SearchVideoItem>? = null,  // 直接返回视频列表
+    val v_voucher: String? = null
 )
 
 @Serializable
@@ -178,18 +204,24 @@ data class SearchVideoItem(
     val type: String = "",
     @Serializable(with = FlexibleLongSerializer::class)
     val id: Long = 0,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val aid: Long = 0,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val roomid: Long = 0,
     val bvid: String = "",
     val arcurl: String = "",
     val title: String = "",
     val pic: String = "",
     val author: String = "",
+    val upic: String = "",
     @Serializable(with = FlexibleIntSerializer::class)
     val play: Int = 0,
+    @Serializable(with = FlexibleIntSerializer::class)
+    val danmaku: Int = 0,
     @Serializable(with = FlexibleIntSerializer::class)
     val video_review: Int = 0,
     @Serializable(with = FlexibleStringSerializer::class)
     val duration: String = "",
-    //  新增：发布时间戳（秒）
     //  新增：发布时间戳（秒）
     @Serializable(with = FlexibleLongSerializer::class)
     val pubdate: Long = 0,
@@ -209,45 +241,88 @@ data class SearchVideoItem(
     @SerialName("is_lesson_video")
     @Serializable(with = FlexibleBooleanSerializer::class)
     val isLessonVideo: Boolean = false,
+    @SerialName("is_charging_arc")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isChargingArc: Boolean = false,
+    @SerialName("is_charge_video")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isChargeVideo: Boolean = false,
+    @SerialName("is_pay")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isPay: Boolean = false,
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val badgepay: Boolean = false,
+    @SerialName("is_upower_exclusive")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusive: Boolean = false,
+    @SerialName("is_upower_exclusive_with_qa")
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val isUpowerExclusiveWithQa: Boolean = false,
+    @SerialName("elec_arc_type")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val elecArcType: Int = 0,
+    val rights: VideoRights? = null,
     @SerialName("charging_pay") val chargingPay: WatchLaterChargingPay? = null,
     @SerialName("pgc_label") val pgcLabel: String? = null,
     val badges: List<VideoContentBadge> = emptyList()
 ) {
     fun toVideoItem(): VideoItem {
+        val resolvedId = when {
+            type == "live_room" && roomid > 0L -> roomid
+            id > 0L -> id
+            else -> aid
+        }
+        val resolvedDanmaku = if (danmaku > 0) danmaku else video_review
+        val resolvedBadges = badges.ifEmpty {
+            when {
+                type == "ketang" -> listOf(VideoContentBadge(text = "课堂"))
+                type == "live_room" -> listOf(VideoContentBadge(text = "直播"))
+                isUnionVideo == 1 -> listOf(VideoContentBadge(text = "合作"))
+                else -> emptyList()
+            }
+        }
         return VideoItem(
-            id = id,
+            id = resolvedId,
+            aid = aid.takeIf { it > 0L } ?: id,
             bvid = bvid,
             title = cleanSearchText(title),
             searchHighlightedTitle = title,
 
-            pic = if (pic.startsWith("//")) "https:$pic" else pic,
-            owner = Owner(mid = mid, name = author),
-            stat = Stat(view = play, danmaku = video_review),
-            duration = parseDuration(duration),
+            pic = normalizeSearchImageUrl(pic),
+            owner = Owner(mid = mid, name = author, face = normalizeSearchImageUrl(upic)),
+            stat = Stat(view = play, danmaku = resolvedDanmaku),
+            duration = parseSearchDurationSeconds(duration),
             //  传递发布时间
             pubdate = pubdate,
             contentType = type,
             navigationUrl = arcurl,
             isUnionVideo = isUnionVideo,
             isSteins = isSteins,
-            isLessonVideo = isLessonVideo,
+            isLessonVideo = isLessonVideo || type == "ketang",
+            isChargingArc = isChargingArc || isChargeVideo,
+            isUpowerExclusive = isUpowerExclusive,
+            isUpowerExclusiveWithQa = isUpowerExclusiveWithQa,
+            elecArcType = elecArcType,
+            rights = rights ?: if (isPay || badgepay) VideoRights(pay = 1) else null,
             chargingPay = chargingPay,
             pgcLabel = pgcLabel,
-            badges = badges,
+            badges = resolvedBadges,
             tid = typeId
         )
     }
+}
 
-    private fun parseDuration(raw: String): Int {
-        if (raw.isBlank()) return 0
-        if (raw.all { it.isDigit() }) return raw.toIntOrNull() ?: 0
-        val parts = raw.split(":")
-        return when (parts.size) {
-            2 -> (parts[0].toIntOrNull() ?: 0) * 60 + (parts[1].toIntOrNull() ?: 0)
-            3 -> (parts[0].toIntOrNull() ?: 0) * 3600 + (parts[1].toIntOrNull() ?: 0) * 60 + (parts[2].toIntOrNull() ?: 0)
-            else -> 0
-        }
+private val searchEpisodeCountPrefix = Regex("""^共[0-9]+集\s*""")
+
+internal fun parseSearchDurationSeconds(raw: String): Int {
+    // 多分集投稿会附带集数，例如「共3集 135:32」，两段格式的分钟数可以超过 59。
+    val parts = searchEpisodeCountPrefix.replaceFirst(raw.trim(), "").split(':')
+    if (parts.size > 3) return 0
+    val total = parts.fold(0L) { seconds, part ->
+        val value = part.toIntOrNull()?.takeIf { it >= 0 } ?: return 0
+        seconds * 60 + value
     }
+    return if (total <= Int.MAX_VALUE) total.toInt() else 0
 }
 
 fun cleanSearchText(raw: String): String {
@@ -400,7 +475,8 @@ data class SearchArticleData(
     val pagesize: Int = 20,
     val numResults: Int = 0,
     val numPages: Int = 0,
-    val result: List<SearchArticleItem>? = null
+    val result: List<SearchArticleItem>? = null,
+    val v_voucher: String? = null
 )
 
 @Serializable
@@ -514,7 +590,8 @@ data class SearchTopicData(
     val pagesize: Int = 20,
     val numResults: Int = 0,
     val numPages: Int = 0,
-    val result: List<SearchTopicItem>? = null
+    val result: List<SearchTopicItem>? = null,
+    val v_voucher: String? = null
 )
 
 @Serializable
@@ -555,7 +632,8 @@ data class SearchPhotoData(
     val pagesize: Int = 20,
     val numResults: Int = 0,
     val numPages: Int = 0,
-    val result: List<SearchPhotoItem>? = null
+    val result: List<SearchPhotoItem>? = null,
+    val v_voucher: String? = null
 )
 
 @Serializable
@@ -596,7 +674,8 @@ data class SearchLiveUserData(
     val pagesize: Int = 20,
     val numResults: Int = 0,
     val numPages: Int = 0,
-    val result: List<SearchLiveUserItem>? = null
+    val result: List<SearchLiveUserItem>? = null,
+    val v_voucher: String? = null
 )
 
 @Serializable
@@ -635,7 +714,7 @@ data class SearchOfficialVerify(
 )
 
 // --- 4.  搜索类型枚举 ---
-enum class SearchType(val value: String, val displayName: String) {
+enum class SearchType(val value: String, private val defaultDisplayName: String) {
     ALL("all", "综合"),
     VIDEO("video", "视频"),
     UP("bili_user", "UP主"),
@@ -647,12 +726,26 @@ enum class SearchType(val value: String, val displayName: String) {
     TOPIC("topic", "话题"),
     PHOTO("photo", "相簿");
     
+    val displayName: String
+        get() = when (this) {
+            ALL -> R.string.cd_srch_all
+            VIDEO -> R.string.cd_video
+            UP -> R.string.cd_up_creator
+            BANGUMI -> R.string.cd_bangumi
+            MEDIA_FT -> R.string.cd_cinema
+            LIVE -> R.string.cd_live_room
+            LIVE_USER -> R.string.cd_streamer
+            ARTICLE -> R.string.cd_opus_col
+            TOPIC -> R.string.cd_topic
+            PHOTO -> R.string.cd_photo_album
+            else -> null
+        }?.let { coreDataLocalizedString(it, defaultDisplayName) } ?: defaultDisplayName
+
     companion object {
         fun fromValue(value: String): SearchType {
             return entries.find { it.value == value } ?: VIDEO
         }
-    }
-}
+    }}
 
 // --- 5.  搜索建议模型 ---
 @Serializable
@@ -675,6 +768,74 @@ data class SearchSuggestTag(
     val spid: Int = 0
 )
 
+@Serializable
+data class SearchSuggestBadge(
+    val text: String = "",
+    val textColor: String = "",
+    val textColorNight: String = "",
+    val bgColor: String = "",
+    val bgColorNight: String = "",
+    val borderColor: String = "",
+    val borderColorNight: String = "",
+    val bgStyle: Int = 0,
+)
+
+enum class SearchSuggestItemType {
+    KEYWORD,
+    UP,
+    PGC,
+}
+
+enum class SearchSuggestPreIcon {
+    DEFAULT,
+    CLOCK,
+    SEARCH,
+}
+
+data class SearchSuggestItem(
+    val keyword: String,
+    val richTitle: String = keyword,
+    val type: SearchSuggestItemType = SearchSuggestItemType.KEYWORD,
+    val cover: String = "",
+    val mid: Long = 0L,
+    val seasonId: Long = 0L,
+    val roomId: Long = 0L,
+    val fans: Int = 0,
+    val archives: Int = 0,
+    val level: Int = 0,
+    val isSeniorMember: Boolean = false,
+    val officialVerifyType: Int = -1,
+    val officialVerifyDesc: String = "",
+    val showLiveIcon: Boolean = false,
+    val liveLink: String = "",
+    val seasonTypeName: String = "",
+    val area: String = "",
+    val styles: String = "",
+    val label: String = "",
+    val rating: Double = 0.0,
+    val vote: Int = 0,
+    val badges: List<SearchSuggestBadge> = emptyList(),
+    val preIcon: SearchSuggestPreIcon = SearchSuggestPreIcon.DEFAULT,
+    val showFillBackArrow: Boolean = false,
+    val rcmdReason: String = "",
+    val uri: String = "",
+    val gotoType: String = "",
+    val param: String = "",
+)
+
+data class SearchRelatedQuery(
+    val query: String,
+    val recommendReason: String = "",
+)
+
+data class SearchCorrectionTip(
+    val prefix: String = "",
+    val content: String = "",
+    val suffix: String = "",
+    val originalQuery: String = "",
+    val isQueryCorrect: Boolean = true,
+)
+
 // --- 6. [新增] 直播搜索结果模型 ---
 @Serializable
 data class LiveRoomSearchResponse(
@@ -689,7 +850,8 @@ data class LiveRoomSearchData(
     val pagesize: Int = 20,
     val numResults: Int = 0,
     val numPages: Int = 0,
-    val result: List<LiveRoomSearchItem>? = null
+    val result: List<LiveRoomSearchItem>? = null,
+    val v_voucher: String? = null
 )
 
 @Serializable

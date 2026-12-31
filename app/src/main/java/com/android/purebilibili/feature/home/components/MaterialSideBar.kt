@@ -1,11 +1,13 @@
 package com.android.purebilibili.feature.home.components
 
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.ui.Alignment
@@ -72,15 +74,19 @@ internal fun MaterialSideBar(
             modifier = Modifier.wrapContentWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            AdaptivePlainTooltipBox(text = if (expanded) "收起导航" else "展开导航") {
+            val navToggleDesc = stringResource(
+                if (expanded) R.string.home_collapse_nav_desc else R.string.home_expand_nav_desc
+            )
+            AdaptivePlainTooltipBox(text = navToggleDesc) {
                 AppIconButton(onClick = { onExpandedChange(!expanded) }) {
-                    AppIcon(Icons.Outlined.ViewSidebar, contentDescription = if (expanded) "收起导航" else "展开导航")
+                    AppIcon(Icons.Outlined.ViewSidebar, contentDescription = navToggleDesc)
                 }
             }
             if (onAccountSwitchClick != null) {
-                AdaptivePlainTooltipBox(text = "切换账号") {
+                val switchAccountLabel = stringResource(R.string.home_switch_account)
+                AdaptivePlainTooltipBox(text = switchAccountLabel) {
                     AppIconButton(onClick = onAccountSwitchClick) {
-                        AppIcon(Icons.Outlined.SwapHoriz, contentDescription = "切换账号")
+                        AppIcon(Icons.Outlined.SwapHoriz, contentDescription = switchAccountLabel)
                     }
                 }
             }

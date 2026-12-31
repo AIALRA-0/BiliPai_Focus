@@ -1,5 +1,7 @@
 package com.android.purebilibili.core.player
 
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Test
@@ -41,5 +43,46 @@ class VideoDecoderPreferenceTest {
             { error("Video classification must not run for audio") },
             { error("Video classification must not run for audio") })
         assertSame(audio, result)
+    }
+
+    @Test fun `software decoders prioritize dav1d then c2 android over legacy omx google`() {
+        val omx = Decoder("OMX.google.av1.decoder", software = true)
+        val libgav1 = Decoder("c2.android.av1.decoder", software = true)
+        val dav1d = Decoder("c2.android.av1-dav1d.decoder", software = true)
+        val otherSw = Decoder("vendor.sw.av1.decoder", software = true)
+
+        val swPreferred = orderVideoDecoders(
+            mimeType = "video/av01",
+            decoders = listOf(hardware1, omx, otherSw, libgav1, dav1d, hardware2),
+            preferHardware = false,
+            isHardware = { it.hardware },
+            isSoftware = { it.software },
+            decoderName = { it.name },
+        )
+        assertEquals(listOf(dav1d, libgav1, otherSw, omx, hardware1, hardware2), swPreferred)
+
+        val hwPreferred = orderVideoDecoders(
+            mimeType = "video/av01",
+            decoders = listOf(omx, hardware2, libgav1, hardware1, dav1d),
+            preferHardware = true,
+            isHardware = { it.hardware },
+            isSoftware = { it.software },
+            decoderName = { it.name },
+        )
+        assertEquals(listOf(hardware2, hardware1, dav1d, libgav1, omx), hwPreferred)
+    }
+
+    @Test fun `selector reads the current preference on every query`() {
+        fun codec(name: String, hardware: Boolean) = MediaCodecInfo.newInstance(
+            name, "video/avc", "video/avc", null, hardware, !hardware, hardware, false, false,
+        )
+        val platform = listOf(codec("c2.android.avc.decoder", hardware = false), codec("c2.qti.avc.decoder", hardware = true))
+        var preferHardware = false
+        val selector = videoDecoderSelector({ preferHardware }, MediaCodecSelector { _, _, _ -> platform })
+        fun first() = selector.getDecoderInfos("video/avc", false, false).first().name
+
+        assertEquals("c2.android.avc.decoder", first())
+        preferHardware = true
+        assertEquals("c2.qti.avc.decoder", first())
     }
 }

@@ -1,11 +1,34 @@
 package com.android.purebilibili.feature.video.ui.components
 
 import androidx.compose.ui.graphics.Color
+import com.android.purebilibili.core.theme.ACCESSIBLE_UI_MIN_CONTRAST
+import com.android.purebilibili.core.theme.calculateContrastRatio
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class VideoCommentAppearancePolicyTest {
 
+    @Test
+    fun `pure black comments keep subtle dividers and readable thread connectors`() {
+        val divider = Color(0xFF1A1A1A)
+        val appearance = resolveVideoCommentAppearance(
+            surfaceColor = Color.Black,
+            surfaceVariantColor = Color(0xFF050505),
+            surfaceContainerHighColor = Color(0xFF121212),
+            outlineVariantColor = divider,
+            onSurfaceColor = Color(0xFFF5F5F5),
+            onSurfaceVariantColor = Color(0xFFB3B3B3),
+            primaryColor = Color(0xFFFB7299),
+            onPrimaryColor = Color.White,
+        )
+
+        assertEquals(divider, appearance.dividerColor)
+        assertTrue(
+            calculateContrastRatio(appearance.resolveThreadConnectorColor(), appearance.panelColor) >=
+                ACCESSIBLE_UI_MIN_CONTRAST,
+        )
+    }
 
     @Test
     fun `light comment appearance should derive every slot from active theme`() {
@@ -22,6 +45,7 @@ class VideoCommentAppearancePolicyTest {
 
         assertEquals(Color(0xFFFFFFFF), appearance.panelColor)
         assertEquals(Color(0xFFF1F2F4).copy(alpha = 0.40f), appearance.composerHintBackgroundColor)
+        assertEquals(Color(0xFFE8EAF0).copy(alpha = 0.68f), appearance.subReplyPreviewBackgroundColor)
         assertEquals(Color(0xFFD9DCE3), appearance.dividerColor)
         assertEquals(Color(0xFF1B1C1F), appearance.primaryTextColor)
         assertEquals(Color(0xFF6A6F76), appearance.secondaryTextColor)

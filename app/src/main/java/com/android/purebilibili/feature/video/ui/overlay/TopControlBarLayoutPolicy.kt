@@ -2,7 +2,6 @@ package com.android.purebilibili.feature.video.ui.overlay
 
 /** 播放器顶栏按窗口方向与全屏状态选择操作。 */
 internal data class TopControlBarLayoutPolicy(
-    val showHome: Boolean,
     val showTitle: Boolean,
     val showStatus: Boolean,
     val showAudio: Boolean,
@@ -27,11 +26,10 @@ internal fun resolveTopControlBarLayoutPolicy(
     isUgc: Boolean = true,
     showFullscreenActionItems: Boolean = true,
 ): TopControlBarLayoutPolicy = TopControlBarLayoutPolicy(
-    showHome = !isPortrait || !isFullscreen,
     showTitle = isFullscreen || (!horizontalScreen && !isPortrait),
     showStatus = !isPortrait && (isFullscreen || !horizontalScreen),
-    showAudio = !isFileSource && !isFullscreen && isUgc,
-    showCast = !isFileSource && !isFullscreen,
+    showAudio = !isFileSource && isUgc && (!isFullscreen || !isPortrait),
+    showCast = !isFileSource && (!isFullscreen || !isPortrait),
     showDanmakuActions = !isPortrait || isFullscreen,
     showEngagement = !isFileSource && isFullscreen && showFullscreenActionItems,
     showDislike = isUgc,
@@ -52,3 +50,33 @@ internal fun shouldPollTopControlBarBattery(
     showBatteryLevel: Boolean,
     hostLifecycleStarted: Boolean,
 ): Boolean = showBatteryLevel && hostLifecycleStarted
+
+/** 全屏顶栏按钮显示配置同时作用于横屏全屏和单视频竖屏全屏；非全屏与精简竖屏保留固定布局。 */
+internal fun shouldShowFullscreenTopBarItem(
+    isFullscreen: Boolean,
+    simplifiedPortrait: Boolean,
+    item: com.android.purebilibili.core.store.FullscreenTopBarItem,
+    visibleTopBarItems: Set<com.android.purebilibili.core.store.FullscreenTopBarItem>,
+): Boolean = !isFullscreen || simplifiedPortrait || item in visibleTopBarItems
+
+/** 横屏全屏顶部显示 UP 主头像、昵称与关注按钮；竖屏与非全屏保持原有布局。 */
+internal fun shouldShowLandscapeTopBarAuthor(
+    isFullscreen: Boolean,
+    isPortrait: Boolean,
+    simplifiedPortrait: Boolean,
+    authorName: String,
+): Boolean = isFullscreen && !isPortrait && !simplifiedPortrait && authorName.isNotBlank()
+
+internal const val LANDSCAPE_END_DRAWER_TAB_UP_VIDEOS = 3
+
+internal fun resolveLandscapeEndDrawerSelectedTab(
+    initialSelectedTab: Int,
+    hasSeason: Boolean,
+    showAiSummaryTab: Boolean,
+    showUpVideosTab: Boolean,
+): Int = when {
+    initialSelectedTab == LANDSCAPE_END_DRAWER_TAB_UP_VIDEOS && showUpVideosTab -> LANDSCAPE_END_DRAWER_TAB_UP_VIDEOS
+    initialSelectedTab == 2 && showAiSummaryTab -> 2
+    initialSelectedTab == 1 && hasSeason -> 1
+    else -> 0
+}

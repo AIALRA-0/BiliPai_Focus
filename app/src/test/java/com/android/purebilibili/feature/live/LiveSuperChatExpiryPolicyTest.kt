@@ -15,6 +15,34 @@ class LiveSuperChatExpiryPolicyTest {
     }
 
     @Test
+    fun shortPriceSuperChatUsesFiveSecondFallback() {
+        assertEquals(SHORT_LIVE_SUPER_CHAT_DURATION_SEC, resolveLiveSuperChatDurationSec(0, "¥2"))
+        assertEquals(30, resolveLiveSuperChatDurationSec(30, "¥2"))
+        assertEquals(DEFAULT_LIVE_SUPER_CHAT_DURATION_SEC, resolveLiveSuperChatDurationSec(0, "¥30"))
+        assertEquals(
+            2_005L,
+            resolveLiveSuperChatEndTime(
+                endTime = 0L,
+                startTime = 0L,
+                duration = 0,
+                nowEpochSeconds = 2_000L,
+                price = "¥2",
+            ),
+        )
+        assertEquals(
+            2_003L,
+            resolveLiveSuperChatEndTime(
+                endTime = 0L,
+                startTime = 1_998L,
+                duration = 0,
+                nowEpochSeconds = 2_000L,
+                price = "¥2",
+            ),
+        )
+        assertEquals(3, remainingLiveSuperChatSeconds(2_003L, 2_000L))
+    }
+
+    @Test
     fun serverDeadlineWinsOverDurationEvenWhenExpired() {
         assertEquals(
             2_005L,
@@ -93,38 +121,81 @@ class LiveSuperChatExpiryPolicyTest {
     }
 
     @Test
-    fun flashFollowsDanmakuSwitch() {
+    fun portraitFlashFollowsDanmakuSwitch() {
         assertTrue(
             shouldShowLiveSuperChatFlash(
                 showMediaOverlays = true,
+                isLandscape = false,
                 isDanmakuEnabled = true,
-                flashEnabled = true
+                flashEnabled = true,
             )
         )
         assertFalse(
             shouldShowLiveSuperChatFlash(
                 showMediaOverlays = true,
+                isLandscape = false,
                 isDanmakuEnabled = false,
-                flashEnabled = true
+                flashEnabled = true,
             )
         )
     }
 
     @Test
-    fun flashRespectsIndependentSettingAndClearScreen() {
-        assertFalse(
+    fun landscapeSuperChatsRemainVisibleWhenRegularDanmakuIsOff() {
+        assertTrue(
             shouldShowLiveSuperChatFlash(
                 showMediaOverlays = true,
-                isDanmakuEnabled = true,
-                flashEnabled = false
+                isLandscape = true,
+                isDanmakuEnabled = false,
+                flashEnabled = true,
             )
         )
+    }
+
+    @Test
+    fun duplicateSuperChatIdentityIsRejectedWhileValidMessagesRemainVisible() {
+        val existing = listOf(
+            LiveDanmakuItem(
+                text = "杠杠大人圣诞节会来吗",
+                uname = "-鱼骨笨蛋-",
+                isSuperChat = true,
+                superChatId = 10L,
+                superChatPrice = "¥30",
+            ),
+            LiveDanmakuItem(text = "普通弹幕"),
+        )
+        val duplicate = existing.first().copy(superChatId = 10L)
+
+        assertTrue(isDuplicateLiveSuperChat(duplicate, existing))
         assertFalse(
-            shouldShowLiveSuperChatFlash(
-                showMediaOverlays = false,
-                isDanmakuEnabled = true,
-                flashEnabled = true
-            )
+            isDuplicateLiveSuperChat(
+                existing.first().copy(superChatId = 11L, text = "新的SC"),
+                existing,
+            ),
         )
+        assertFalse(isDuplicateLiveSuperChat(existing[1], existing))
+        assertFalse(isDuplicateLiveSuperChat(existing.first().copy(superChatId = 0L), existing))
+    }
+
+    @Test
+    fun flashRespectsIndependentSettingAndHiddenOverlays() {
+        for (isLandscape in listOf(false, true)) {
+            assertFalse(
+                shouldShowLiveSuperChatFlash(
+                    showMediaOverlays = true,
+                    isLandscape = isLandscape,
+                    isDanmakuEnabled = true,
+                    flashEnabled = false,
+                )
+            )
+            assertFalse(
+                shouldShowLiveSuperChatFlash(
+                    showMediaOverlays = false,
+                    isLandscape = isLandscape,
+                    isDanmakuEnabled = true,
+                    flashEnabled = true,
+                )
+            )
+        }
     }
 }

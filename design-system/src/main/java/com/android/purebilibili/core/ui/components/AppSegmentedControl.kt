@@ -28,8 +28,10 @@ data class AppSegmentOption<T>(
     val label: String,
     /** 下拉 / 弹窗里的补充说明；分段控件忽略该字段。 */
     val description: String? = null,
-    /** Optional stable label used only to reserve glass geometry for asynchronous metadata. */
+    /** Optional text used to reserve a slot for asynchronous labels. */
     val measurementLabel: String? = null,
+    /** In native content-width tabs, measure this slot from the reservation alone. */
+    val fixedMeasurementLabelWidth: Boolean = false,
 )
 
 /**
@@ -452,29 +454,37 @@ fun <T> AppNativeTabRow(
     // This entry renders native controls even when the page also uses glass docks.
     // Label measurement and native slot spacing follow the renderer, not the glass switch.
     val nativeMiuix = !forceMaterial3 && LocalAppUiStyle.current == AppUiStyle.MIUIX
-    val defaultLabelStyle = if (nativeMiuix) {
-        top.yukonga.miuix.kmp.theme.MiuixTheme.textStyles.main.copy(
+    val labels = androidx.compose.runtime.remember(options) { options.map { it.label } }
+    val measurementLabels = androidx.compose.runtime.remember(options) {
+        options.map { it.measurementLabel ?: it.label }
+    }
+    // 确定会滚动的内容宽度标签由原生渲染器逐项测量，无需先计算统一宽度。
+    val useKnownScrollableMiuixContentWidths = nativeMiuix && !forceEqualWidth &&
+        miuixNonGlassItemWidthMode == MiuixNonGlassTabItemWidthMode.CONTENT &&
+        (scrollable || (fixedItemWidth == null && options.size > 3))
+    val labelContentMinWidth = if (fixedItemWidth != null) {
+        fixedItemWidth
+    } else if (nativeMiuix && !useKnownScrollableMiuixContentWidths) {
+        val defaultLabelStyle = top.yukonga.miuix.kmp.theme.MiuixTheme.textStyles.main.copy(
             fontSize = top.yukonga.miuix.kmp.theme.MiuixTheme.textStyles.body1.fontSize,
             fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
         )
-    } else {
-        MaterialTheme.typography.titleMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
-    }
-    val labelStyle = if (labelFontSize.isSpecified) defaultLabelStyle.copy(fontSize = labelFontSize) else defaultLabelStyle
-    val labelContentMinWidth = fixedItemWidth ?: rememberMeasuredTabMinWidth(
-        requestedMinWidth = AppChromeSizeTokens.MinimumTouchTarget,
-        labels = options.map { it.label },
-        textStyle = labelStyle,
-    )
+        val labelStyle = if (labelFontSize.isSpecified) defaultLabelStyle.copy(fontSize = labelFontSize) else defaultLabelStyle
+        rememberMeasuredTabMinWidth(
+            requestedMinWidth = AppChromeSizeTokens.MinimumTouchTarget,
+            labels = measurementLabels,
+            textStyle = labelStyle,
+        )
+    } else AppChromeSizeTokens.MinimumTouchTarget
     val resolvedLabelContentMinWidth = fixedItemWidth ?: if (nativeMiuix) {
         labelContentMinWidth
     } else {
-        resolveLiquidGlassLabelContentMinWidth(options.map { it.label })
+        resolveLiquidGlassLabelContentMinWidth(measurementLabels)
     }
     val readableMinTabWidth = fixedItemWidth ?: if (nativeMiuix) {
         maxOf(minTabWidth, labelContentMinWidth)
     } else {
-        resolveLiquidGlassTabMinWidth(minTabWidth, options.map { it.label }, allowLabelOverflow)
+        resolveLiquidGlassTabMinWidth(minTabWidth, measurementLabels, allowLabelOverflow)
     }
     val compactItemWidth = maxOf(minTabWidth, readableMinTabWidth, resolvedLabelContentMinWidth)
     val equalizeMiuixNonGlassItems = shouldEqualizeMiuixNonGlassTabItems(
@@ -563,9 +573,12 @@ fun <T> AppNativeTabRow(
             labelFontSize = labelFontSize,
             containerHorizontalPadding = containerHorizontalPadding,
             modifier = if (fixedItemWidth == null && shouldUseCompactMiuixTabRow(options.size, effectiveScrollable, compactMiuixWhenTwoOptions)) {
+                // 与实际渲染的间距一致，避免两个标签刚好放得下时误进入滚动布局。
+                val itemSpacing = if (isMiuixNonGlass) MIUIX_NON_GLASS_TAB_ITEM_SPACING_DP.dp
+                    else if (nativeMiuix) AppSpacingTokens.Small else 0.dp
                 modifier.width(
                     compactItemWidth * options.size + containerHorizontalPadding * 2 +
-                        if (nativeMiuix) AppSpacingTokens.Small * (options.size - 1) else 0.dp,
+                        itemSpacing * (options.size - 1),
                 )
             } else {
                 modifier

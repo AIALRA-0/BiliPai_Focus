@@ -1,5 +1,9 @@
 package com.android.purebilibili.feature.profile
 
+import com.android.purebilibili.core.store.SPLASH_WALLPAPER_SCALE_MAX
+import com.android.purebilibili.core.store.SPLASH_WALLPAPER_SCALE_MIN
+import com.android.purebilibili.core.store.sanitizeSplashWallpaperScale
+import com.android.purebilibili.core.ui.wallpaper.splashWallpaperContentScale
 import com.android.purebilibili.core.ui.AppContentColors
 
 import coil3.request.crossfade
@@ -24,6 +28,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -34,7 +39,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import com.android.purebilibili.core.ui.wallpaper.ProfileWallpaperTransform
 import com.android.purebilibili.core.ui.wallpaper.applyGestureToProfileWallpaperTransform
 import com.android.purebilibili.core.ui.wallpaper.sanitizeProfileWallpaperTransform
-import coil3.compose.AsyncImage
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import coil3.request.ImageRequest
 import com.android.purebilibili.core.ui.AppModalBottomSheet
 import com.android.purebilibili.core.ui.components.AppCard
@@ -45,6 +50,10 @@ import com.android.purebilibili.core.ui.components.AppCircularProgressIndicator
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
 import com.android.purebilibili.core.util.Logger
+import com.android.purebilibili.core.util.LocalWindowSizeClass
+import com.android.purebilibili.core.util.WindowWidthSizeClass
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -52,10 +61,14 @@ fun WallpaperAdjustmentSheet(
     imageUri: String,
     initialMobileBias: Float = 0f,
     initialTabletBias: Float = 0f,
-    onSave: (mobileBias: Float, tabletBias: Float) -> Unit,
+    initialMobileScale: Float = 1f,
+    initialTabletScale: Float = 1f,
+    onSave: (mobileBias: Float, tabletBias: Float, mobileScale: Float, tabletScale: Float) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val windowSize = LocalWindowInfo.current.containerSize
+    val isTabletWindow = LocalWindowSizeClass.current.widthSizeClass != WindowWidthSizeClass.Compact
     var previewLoaded by remember(imageUri) { mutableStateOf(false) }
     var previewFailed by remember(imageUri) { mutableStateOf(false) }
     val previewRequest = remember(context, imageUri) {
@@ -65,11 +78,23 @@ fun WallpaperAdjustmentSheet(
             .crossfade(true)
             .build()
     }
-    var selectedTab by remember { mutableIntStateOf(0) } // 0: Mobile, 1: Tablet
+    var selectedTab by remember { mutableIntStateOf(if (isTabletWindow) 1 else 0) }
     var mobileBias by remember { mutableFloatStateOf(initialMobileBias) }
     var tabletBias by remember { mutableFloatStateOf(initialTabletBias) }
+    var mobileScale by remember { mutableFloatStateOf(sanitizeSplashWallpaperScale(initialMobileScale)) }
+    var tabletScale by remember { mutableFloatStateOf(sanitizeSplashWallpaperScale(initialTabletScale)) }
 
     val currentBias = if (selectedTab == 0) mobileBias else tabletBias
+    val currentScale = if (selectedTab == 0) mobileScale else tabletScale
+    val resetCurrent = {
+        if (selectedTab == 0) {
+            mobileBias = 0f
+            mobileScale = 1f
+        } else {
+            tabletBias = 0f
+            tabletScale = 1f
+        }
+    }
 
     // Bottom Sheet
     AppModalBottomSheet(
@@ -91,7 +116,7 @@ fun WallpaperAdjustmentSheet(
                     .padding(horizontal = 16.dp, vertical = 16.dp)
             ) {
                 AppText(
-                    text = "取消",
+                    text = stringResource(R.string.w14_cancel),
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .clickable { onDismiss() },
@@ -99,18 +124,18 @@ fun WallpaperAdjustmentSheet(
                 )
 
                 AppText(
-                    text = "调整壁纸位置",
+                    text = stringResource(R.string.w14_wp_adjust_title),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.align(Alignment.Center)
                 )
 
                 AppTextButton(
-                    onClick = { onSave(mobileBias, tabletBias) },
+                    onClick = { onSave(mobileBias, tabletBias, mobileScale, tabletScale) },
                     enabled = previewLoaded && !previewFailed,
                     modifier = Modifier.align(Alignment.CenterEnd).sizeIn(minWidth = 48.dp, minHeight = 48.dp),
                 ) {
-                    AppText(text = "保存", fontWeight = FontWeight.Bold)
+                    AppText(text = stringResource(R.string.w14_save), fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -127,7 +152,7 @@ fun WallpaperAdjustmentSheet(
             Spacer(modifier = Modifier.height(16.dp))
 
             // Preview Area
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(300.dp) // Fixed height container for preview
@@ -135,8 +160,18 @@ fun WallpaperAdjustmentSheet(
                 contentAlignment = Alignment.Center
             ) {
                 // Device Mock Frame
-                val aspectRatio = if (selectedTab == 0) 9f / 18f else 16f / 10f
-                val width = if (selectedTab == 0) 140.dp else 280.dp
+                // 各材质共用实际窗口比例，与开屏的全窗口裁剪一致；另一设备保留示意比例。
+                val aspectRatio = resolveSplashWallpaperPreviewAspectRatio(
+                    isTabletPreview = selectedTab == 1,
+                    isTabletWindow = isTabletWindow,
+                    windowWidthPx = windowSize.width,
+                    windowHeightPx = windowSize.height,
+                )
+                val width = minOf(
+                    if (selectedTab == 0) 140.dp else 280.dp,
+                    maxWidth,
+                    maxHeight * aspectRatio,
+                )
                 val height = width / aspectRatio
                 val previewCornerRadius = if (selectedTab == 0) 16.dp else 12.dp
 
@@ -148,26 +183,28 @@ fun WallpaperAdjustmentSheet(
                         .shadow(8.dp, RoundedCornerShape(previewCornerRadius)),
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        AsyncImage(
-                            model = previewRequest,
-                            onLoading = {
-                                previewLoaded = false
-                                previewFailed = false
-                            },
-                            onSuccess = {
-                                previewLoaded = true
-                                previewFailed = false
-                            },
-                            onError = {
-                                previewLoaded = false
-                                previewFailed = true
-                                Logger.w("WallpaperAdjustment", "Wallpaper preview failed", it.result.throwable)
-                            },
-                            contentDescription = null,
-                            alignment = androidx.compose.ui.BiasAlignment(0f, currentBias),
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                        key(currentScale, currentBias) {
+                            PageAwareAsyncImage(
+                                model = previewRequest,
+                                onLoading = {
+                                    previewLoaded = false
+                                    previewFailed = false
+                                },
+                                onSuccess = {
+                                    previewLoaded = true
+                                    previewFailed = false
+                                },
+                                onError = {
+                                    previewLoaded = false
+                                    previewFailed = true
+                                    Logger.w("WallpaperAdjustment", "Wallpaper preview failed", it.result.throwable)
+                                },
+                                contentDescription = null,
+                                alignment = androidx.compose.ui.BiasAlignment(0f, currentBias),
+                                contentScale = splashWallpaperContentScale(currentScale),
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
 
                         // Fake UI Overlay to help context
                         // Gradient Overlay
@@ -185,7 +222,7 @@ fun WallpaperAdjustmentSheet(
                         // Text Overlay hint
                         if (previewLoaded) {
                             AppText(
-                                text = "预览效果",
+                                text = stringResource(R.string.w14_wp_preview),
                                 color = Color.White.copy(alpha = 0.8f),
                                 style = MaterialTheme.typography.labelSmall,
                                 modifier = Modifier
@@ -207,7 +244,7 @@ fun WallpaperAdjustmentSheet(
                                     Spacer(Modifier.height(12.dp))
                                 }
                                 AppText(
-                                    text = if (previewFailed) "图片加载失败，请返回重新选择" else "正在加载图片…",
+                                    text = stringResource(if (previewFailed) R.string.w14_wp_preview_failed else R.string.w14_wp_preview_loading),
                                     color = AppContentColors.secondaryText(),
                                     style = MaterialTheme.typography.bodySmall,
                                 )
@@ -227,9 +264,9 @@ fun WallpaperAdjustmentSheet(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    AppText("顶部对齐", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
-                    AppText("居中", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
-                    AppText("底部对齐", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                    AppText(stringResource(R.string.w14_wp_align_top), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                    AppText(stringResource(R.string.w14_wp_align_center), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                    AppText(stringResource(R.string.w14_wp_align_bottom), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
                 }
 
                 AppSlider(
@@ -243,7 +280,36 @@ fun WallpaperAdjustmentSheet(
                 )
 
                 AppText(
-                    text = "上下拖动滑块调整图片显示区域",
+                    text = stringResource(R.string.w14_wp_drag_vertical),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp)
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AppText(stringResource(R.string.w14_scale), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                    Spacer(modifier = Modifier.weight(1f))
+                    AppText("${"%.2f".format(currentScale)}x", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                    AppTextButton(onClick = resetCurrent) { AppText(stringResource(R.string.w14_reset)) }
+                }
+
+                AppSlider(
+                    value = currentScale,
+                    onValueChange = { newValue ->
+                        if (selectedTab == 0) mobileScale = newValue else tabletScale = newValue
+                    },
+                    valueRange = SPLASH_WALLPAPER_SCALE_MIN..SPLASH_WALLPAPER_SCALE_MAX,
+                    steps = 0,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                AppText(
+                    text = stringResource(R.string.w14_wp_drag_horizontal),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.outline,
                     modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp)
@@ -298,7 +364,7 @@ fun ProfileWallpaperAdjustmentSheet(
                     .padding(horizontal = 16.dp, vertical = 16.dp)
             ) {
                 AppText(
-                    text = "取消",
+                    text = stringResource(R.string.w14_cancel),
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .clickable { onDismiss() },
@@ -306,14 +372,14 @@ fun ProfileWallpaperAdjustmentSheet(
                 )
 
                 AppText(
-                    text = "调整壁纸位置",
+                    text = stringResource(R.string.w14_wp_adjust_pos),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.align(Alignment.Center)
                 )
 
                 AppText(
-                    text = "保存",
+                    text = stringResource(R.string.w14_save),
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
@@ -419,7 +485,7 @@ fun ProfileWallpaperAdjustmentSheet(
                         )
 
                         AppText(
-                            text = "双指缩放  单指拖动",
+                            text = stringResource(R.string.w14_wp_gestures_spaced),
                             color = Color.White.copy(alpha = 0.86f),
                             style = MaterialTheme.typography.labelSmall,
                             modifier = Modifier
@@ -442,12 +508,12 @@ fun ProfileWallpaperAdjustmentSheet(
             ) {
                 Column {
                     AppText(
-                        text = if (selectedTab == 0) "手机端参数" else "平板端参数",
-                        style = MaterialTheme.typography.labelLarge,
+                        text = stringResource(if (selectedTab == 0) R.string.w14_wp_phone_params else R.string.w14_wp_tablet_params),
+                        style = com.android.purebilibili.core.ui.appSectionLabelTextStyle(),
                         color = AppContentColors.primaryText()
                     )
                     AppText(
-                        text = "缩放 ${"%.2f".format(currentTransform.scale)}x  横向 ${"%.2f".format(currentTransform.offsetX)}  纵向 ${"%.2f".format(currentTransform.offsetY)}",
+                        text = stringResource(R.string.w14_wp_transform_stats_fmt, "%.2f".format(currentTransform.scale), "%.2f".format(currentTransform.offsetX), "%.2f".format(currentTransform.offsetY)),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.outline
                     )
@@ -456,12 +522,12 @@ fun ProfileWallpaperAdjustmentSheet(
                 AppTextButton(
                     onClick = { updateCurrentTransform(ProfileWallpaperTransform()) }
                 ) {
-                    AppText("重置位置")
+                    AppText(stringResource(R.string.w14_reset_pos))
                 }
             }
 
             AppText(
-                text = "不同设备分别保存；首次设置会以居中参数作为默认值。",
+                text = stringResource(R.string.w14_wp_device_note),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.outline,
                 modifier = Modifier
@@ -478,10 +544,12 @@ internal fun WallpaperDeviceTabRow(
     modifier: Modifier = Modifier,
     onSelectedTabChange: (Int) -> Unit,
 ) {
-    val options = remember {
+    val phoneLabel = stringResource(R.string.w14_phone_short)
+    val tabletLabel = stringResource(R.string.w14_tablet_short)
+    val options = remember(phoneLabel, tabletLabel) {
         listOf(
-            AppSegmentOption(0, "手机端"),
-            AppSegmentOption(1, "平板端"),
+            AppSegmentOption(0, phoneLabel),
+            AppSegmentOption(1, tabletLabel),
         )
     }
     AppThemeAdaptiveTabRow(

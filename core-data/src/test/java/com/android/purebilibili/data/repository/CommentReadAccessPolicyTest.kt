@@ -1,15 +1,39 @@
 package com.android.purebilibili.data.repository
 
+import com.android.purebilibili.core.network.grpc.BiliGrpcException
 import com.android.purebilibili.data.model.response.ReplyCursor
 import com.android.purebilibili.data.model.response.ReplyData
 import com.android.purebilibili.data.model.response.ReplyControl
 import com.android.purebilibili.data.model.response.ReplyItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CommentReadAccessPolicyTest {
+
+    @Test
+    fun `grpc closed thread errors retain business status and block input`() {
+        for (code in listOf(12002, 12061)) {
+            val source = BiliGrpcException(200, "2", code.toString())
+            val failure = requireNotNull(resolveGrpcCommentReadRestriction(source))
+            assertEquals(code, failure.code)
+            assertTrue(failure.commentInputBlocked)
+            assertEquals(CommentReadException(code).message, failure.message)
+            assertSame(source, failure.cause)
+        }
+        for (source in listOf(
+            BiliGrpcException(200, "2", "-400"),
+            BiliGrpcException(200, "2", "-412"),
+            BiliGrpcException(503, "2", "12002"),
+            BiliGrpcException(200, "7", "12002"),
+            IllegalStateException("12002"),
+        )) {
+            assertNull(resolveGrpcCommentReadRestriction(source))
+        }
+    }
 
     @Test
     fun `closed comment codes preserve server explanation and prevent input`() {
@@ -48,7 +72,7 @@ class CommentReadAccessPolicyTest {
             cursor = ReplyCursor(isEnd = false, next = 42),
             grpcNextOffset = "hot-ranking-cursor",
         )
-        val merged = mergeCommentReplyLocations(data, listOf(
+        val merged = mergeCommentReplyMetadata(data, listOf(
             ReplyItem(rpid = 1L, replyControl = ReplyControl(location = "IP属地：广东")),
             ReplyItem(rpid = 3L, like = 0, replyControl = ReplyControl(location = "IP属地：江苏")),
             ReplyItem(rpid = 999L, replyControl = ReplyControl(location = "IP属地：浙江")),
@@ -73,10 +97,10 @@ class CommentReadAccessPolicyTest {
             replies = listOf(ReplyItem(rpid = 2L, replyControl = ReplyControl(location = "IP属地：北京"))),
         )
         val candidates = collectReplyLocationCandidates(ReplyData(replies = listOf(root)))
-        val merged = mergeCommentReplyLocations(data, candidates)
+        val merged = mergeCommentReplyMetadata(data, candidates)
         assertEquals("IP属地：北京", merged.replies.orEmpty().single().replyControl?.location)
-        assertEquals(data, mergeCommentReplyLocations(data, listOf(root.copy(replies = null))))
-        assertEquals(data, mergeCommentReplyLocations(data, listOf(ReplyItem(rpid = 2L))))
+        assertEquals(data, mergeCommentReplyMetadata(data, listOf(root.copy(replies = null))))
+        assertEquals(data, mergeCommentReplyMetadata(data, listOf(ReplyItem(rpid = 2L))))
     }
 
     @Test

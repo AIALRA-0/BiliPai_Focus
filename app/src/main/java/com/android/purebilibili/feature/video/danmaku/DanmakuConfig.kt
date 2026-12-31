@@ -18,32 +18,35 @@ class DanmakuConfig {
     var isEnabled = true
     
     // 透明度 (0.0 - 1.0)
-    var opacity = 0.85f
+    var opacity = DANMAKU_DEFAULT_OPACITY
     
     // 字体缩放 (0.5 - 2.0)
-    var fontScale = 1.0f
+    var fontScale = DANMAKU_DEFAULT_FONT_SCALE
 
     // 字重（1-9；Android 9+ 映射到 100-900，旧系统降级为 normal/bold）
-    var fontWeight = 5
+    var fontWeight = DANMAKU_DEFAULT_FONT_WEIGHT
     
     // 滚动速度因子 (数值越大弹幕越慢)
-    var speedFactor = 1.0f
+    var speedFactor = DANMAKU_DEFAULT_SPEED
 
     // 明确的滚动时长（秒）
-    var scrollDurationSeconds = 7.0f
+    var scrollDurationSeconds = DANMAKU_DEFAULT_SCROLL_DURATION_SECONDS
     
     // 显示区域比例 (0.125 至 1.0，每档增加 0.125)
-    var displayAreaRatio = 0.5f
+    var displayAreaRatio = DANMAKU_DEFAULT_DISPLAY_AREA
 
     // 行高倍率
-    var lineHeight = 1.6f
+    var lineHeight = DANMAKU_DEFAULT_LINE_HEIGHT
     
     // [问题9修复] 描边设置
     var strokeEnabled = true  // 默认开启描边
-    var strokeWidth = 1.5f  // 描边宽度（dp），与字号使用同一系统密度
+    var strokeWidth = DANMAKU_DEFAULT_STROKE_WIDTH  // 描边宽度（dp），与字号使用同一系统密度
+    var darkBgAdaptiveStroke = false // 深色弹幕自动白描边：深色文字自动切换白描边
+    var textColor = 0 // 0=保持原色；1=随背景自动反色；其他非 0=统一覆盖弹幕颜色
+    var adaptiveLightBackground = false
 
     // 静态弹幕停留时长（秒）
-    var staticDurationSeconds = 4.0f
+    var staticDurationSeconds = DANMAKU_DEFAULT_STATIC_DURATION_SECONDS
 
     // 固定速度模式：视口越宽，滚动时长越长，保持像素速度稳定
     var scrollFixedVelocity = false
@@ -56,8 +59,9 @@ class DanmakuConfig {
     
     // [新增] 合并重复弹幕
     var mergeDuplicates = true
-    var duplicateMergeWindowMs = 15_000
-    var duplicateMergeCountThreshold = 2
+    var duplicateMergeWindowMs = DANMAKU_DEFAULT_DUPLICATE_MERGE_WINDOW_MS
+    var duplicateMergeCountThreshold = DANMAKU_DEFAULT_DUPLICATE_MERGE_COUNT_THRESHOLD
+    var duplicateSuppressThreshold = 0
 
     // [新增] 类型屏蔽（与 B 站 blockxxx 语义对齐，true=显示/不屏蔽）
     var allowScroll = true
@@ -74,7 +78,7 @@ class DanmakuConfig {
     
     // 顶部边距（像素）
     var topMarginPx = 0
-    /** 普通模式为顶部计数条预留空间；海量模式只叠加浮层，不改变轨道。 */
+    /** 顶部计数条的固定槽位高度，普通和海量模式均从显示区域中预留。 */
     var hotBarReservedHeightPx = 0f
     
     /** Resolve app settings into the renderer-neutral configuration contract. */
@@ -95,9 +99,12 @@ class DanmakuConfig {
             scrollFixedVelocity = scrollFixedVelocity,
             viewportWidthPx = viewWidth
         )
-        val areaRatio = displayAreaRatio.coerceIn(0.1f, 1f)
+        val areaRatio = resolveEffectiveDanmakuDisplayAreaRatio(
+            displayAreaRatio = displayAreaRatio,
+            fillDisplayArea = viewport.fillDisplayArea,
+        )
         val hotBarSpace = resolveDanmakuHotBarReservedHeightPx(
-            hotBarReservedHeightPx, viewHeight, massiveMode
+            hotBarReservedHeightPx, viewHeight
         )
         val topMargin = hotBarSpace
         val visibleHeightPx = if (viewHeight > 0) {
@@ -119,19 +126,26 @@ class DanmakuConfig {
         val pinnedDuration = resolveDanmakuPinnedDurationMillis(staticDurationSeconds)
         topMarginPx = topMargin.toInt()
 
+        val resolvedPalette = resolveDanmakuTextPalette(
+            configuredTextColor = textColor,
+            lightBackground = adaptiveLightBackground,
+        )
+
         return DanmakuRenderConfig(
             alpha = (opacity * 255).toInt(),
             textSizePx = resolvedTextSize,
             typeface = resolveDanmakuTypeface(fontWeight),
             strokeWidthPx = resolvedStrokeWidth,
-            strokeColor = android.graphics.Color.BLACK,
+            strokeColor = resolvedPalette.strokeColor,
+            adaptiveStrokeColor = darkBgAdaptiveStroke,
             scrollDurationMs = scrollDuration,
             lineHeightPx = layerLineHeightPx,
             lineMarginPx = 0f,
             lineCount = maxLines,
             topMarginPx = topMargin,
             bottomMarginPx = bottomInset,
-            pinnedDurationMs = pinnedDuration
+            pinnedDurationMs = pinnedDuration,
+            textColorOverride = resolvedPalette.textColorOverride,
         )
     }
 
@@ -151,6 +165,11 @@ class DanmakuConfig {
         }
     }
 }
+
+internal fun resolveEffectiveDanmakuDisplayAreaRatio(
+    displayAreaRatio: Float,
+    fillDisplayArea: Boolean,
+): Float = if (fillDisplayArea) 1f else displayAreaRatio.coerceIn(0.1f, 1f)
 
 internal fun resolveDanmakuTypeface(fontWeight: Int): Typeface {
     val normalizedWeight = fontWeight.coerceIn(1, 9) * 100
@@ -193,7 +212,7 @@ internal fun resolveDanmakuScrollDurationMillis(
     viewportWidthPx: Int
 ): Long {
     val baseDurationMillis = (scrollDurationSeconds.coerceIn(1f, 50f) * 1000f).toLong()
-    val scaledBySpeed = baseDurationMillis * speedFactor.coerceIn(0.5f, 2.0f)
+    val scaledBySpeed = baseDurationMillis / speedFactor.coerceIn(0.5f, 3.0f)
     val viewportFactor = if (scrollFixedVelocity && viewportWidthPx > 0) {
         (viewportWidthPx / 1080f).coerceIn(0.75f, 2.5f)
     } else {
@@ -267,9 +286,34 @@ internal fun resolveDanmakuVisibleLineCount(
 internal fun resolveDanmakuHotBarReservedHeightPx(
     requestedHeightPx: Float,
     viewportHeightPx: Int,
-    massiveMode: Boolean,
-): Float = if (massiveMode || !requestedHeightPx.isFinite()) 0f
+): Float = if (!requestedHeightPx.isFinite()) 0f
 else requestedHeightPx.coerceIn(0f, viewportHeightPx.coerceAtLeast(0).toFloat())
+
+/**
+ * One stable band for the counted-danmaku bar. It depends only on layout
+ * inputs, never on the bar's current items, so showing or hiding a banner
+ * cannot reflow the rest of the danmaku layer.
+ */
+internal fun resolveHotDanmakuSlotHeightPx(
+    enabled: Boolean,
+    viewport: DanmakuViewport,
+    fontScale: Float,
+    lineHeightMultiplier: Float,
+    isFullscreen: Boolean,
+    barMinHeightPx: Float,
+): Float {
+    if (!enabled || viewport.heightPx <= 0) return 0f
+    val lineHeightPx = resolveDanmakuLayerLineHeightPx(
+        fontSize = resolveDanmakuTextSizePx(viewport.density, fontScale, isFullscreen),
+        lineHeightMultiplier = lineHeightMultiplier,
+    )
+    val barHeightPx = barMinHeightPx.takeIf { it.isFinite() && it > 0f } ?: 0f
+    val lineHeight = lineHeightPx.takeIf { it.isFinite() && it > 0f } ?: 0f
+    return resolveDanmakuHotBarReservedHeightPx(
+        requestedHeightPx = maxOf(lineHeight, barHeightPx),
+        viewportHeightPx = viewport.heightPx,
+    )
+}
 
 internal fun resolveDanmakuMinimumVisibleLines(displayAreaRatio: Float): Int {
     return when {

@@ -7,6 +7,7 @@ import com.android.purebilibili.core.network.WbiUtils
 import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.core.util.IdUtils
 import com.android.purebilibili.data.model.response.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
@@ -16,6 +17,8 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 internal data class BangumiPlayUrlPayload(
     val code: Int = -1,
@@ -34,7 +37,7 @@ internal fun validateBangumiPlayableVideoInfo(
     videoInfo: BangumiVideoInfo
 ): Result<BangumiVideoInfo> = when {
     videoInfo.isDrm && !videoInfo.hasPlayableWebStream() -> Result.failure(
-        UnsupportedOperationException("该番剧使用 DRM 版权保护，当前版本暂不支持播放")
+        UnsupportedOperationException(localizedString(R.string.w17_bgm_drm_unsupported, "该番剧使用 DRM 版权保护，当前版本暂不支持播放"))
     )
     else -> Result.success(videoInfo)
 }
@@ -223,6 +226,20 @@ private fun mergeBangumiSections(
  */
 object BangumiRepository {
     private val api = NetworkModule.bangumiApi
+    private data class BangumiPlayUrlKey(
+        val accountScope: String,
+        val epId: Long,
+        val qn: Int,
+        val cid: Long = 0L,
+        val bvid: String = "",
+        val seasonId: Long = 0L,
+        val aid: Long = 0L,
+        val isCourse: Boolean = false,
+    )
+    private val bangumiPlayUrlRequests = OnDemandRequestCache<BangumiPlayUrlKey, Result<BangumiVideoInfo>>(
+        maxEntries = 4,
+        maxAgeMs = 0L,
+    )
     
     /**
      * 获取番剧时间表
@@ -243,8 +260,10 @@ object BangumiRepository {
                 val checkedResponseResult = requireNotNull(response.result)
                 Result.success(checkedResponseResult)
             } else {
-                Result.failure(Exception("获取时间表失败: ${response.message}"))
+                Result.failure(Exception(localizedString(R.string.w17_bgm_tl_fail_fmt, "获取时间表失败: ${response.message}", response.message)))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("BangumiRepo", "getTimeline error: ${e.message}")
             Result.failure(e)
@@ -288,8 +307,10 @@ object BangumiRepository {
                 val checkedResponseData = requireNotNull(response.data)
                 Result.success(checkedResponseData)
             } else {
-                Result.failure(Exception("获取番剧列表失败: ${response.message}"))
+                Result.failure(Exception(localizedString(R.string.w17_bgm_list_fail_fmt, "获取番剧列表失败: ${response.message}", response.message)))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("BangumiRepo", "getBangumiIndex error: ${e.message}")
             Result.failure(e)
@@ -299,20 +320,17 @@ object BangumiRepository {
     /**
      * 获取番剧详情
      */
-    /**
-     * 获取番剧详情
-     */
     suspend fun getSeasonDetail(seasonId: Long = 0, epId: Long = 0): Result<BangumiDetail> = withContext(Dispatchers.IO) {
         try {
             //  [修复] 使用 ResponseBody 自行解析，避免大型番剧导致 OOM
-            // 优先使用 epId (因为历史记录中的 seasonId 可能是 AVID，而 epId 是准确的)，如果 epId 为 0 则使用 seasonId
-            val responseBody = if (epId > 0) {
-                api.getSeasonDetail(epId = epId)
-            } else if (seasonId > 0) {
-                api.getSeasonDetail(seasonId = seasonId)
-            } else {
-                return@withContext Result.failure(Exception("参数错误: seasonId 和 epId 不能同时为空"))
+            if (seasonId <= 0L && epId <= 0L) {
+                return@withContext Result.failure(Exception(localizedString(R.string.w17_bgm_empty_ids, "参数错误: seasonId 和 epId 不能同时为空")))
             }
+            // 未播出的分集可能无法单独查询，保留番剧 ID 以获取整季详情。
+            val responseBody = api.getSeasonDetail(
+                seasonId = seasonId.takeIf { it > 0L },
+                epId = epId.takeIf { it > 0L }
+            )
 
             val jsonString = responseBody.string()
             
@@ -329,6 +347,7 @@ object BangumiRepository {
                 val rawDetail = checkedResponseResult
                 val resolvedDetail = if (rawDetail.seasonId > 0L && shouldLoadBangumiSections(rawDetail)) {
                     runCatching { api.getSeasonSections(rawDetail.seasonId) }
+                        .onFailure { if (it is CancellationException) throw it }
                         .getOrNull()
                         ?.takeIf { it.code == 0 }
                         ?.result
@@ -355,13 +374,13 @@ object BangumiRepository {
                 if (pugvResult.isSuccess) {
                     return@withContext pugvResult
                 }
-                Result.failure(Exception("获取番剧详情失败: ${response.message}"))
+                Result.failure(Exception(localizedString(R.string.w17_bgm_det_fail_fmt, "获取番剧详情失败: ${response.message}", response.message)))
             }
         } catch (e: OutOfMemoryError) {
             //  [修复] 捕获 OOM 错误，给出更友好的提示
             android.util.Log.e("BangumiRepo", " getSeasonDetail OOM: 番剧数据过大，内存不足", e)
             System.gc() // 尝试触发 GC 回收内存
-            Result.failure(Exception("加载失败：番剧数据过大，请稍后重试"))
+            Result.failure(Exception(localizedString(R.string.w17_bgm_data_too_big, "加载失败：番剧数据过大，请稍后重试")))
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -384,7 +403,7 @@ object BangumiRepository {
             } else if (seasonId > 0) {
                 api.getPugvSeasonDetail(seasonId = seasonId)
             } else {
-                return@withContext Result.failure(Exception("参数错误: seasonId 和 epId 不能同时为空"))
+                return@withContext Result.failure(Exception(localizedString(R.string.w17_bgm_empty_ids, "参数错误: seasonId 和 epId 不能同时为空")))
             }
 
             val jsonString = responseBody.string()
@@ -400,7 +419,7 @@ object BangumiRepository {
                 android.util.Log.w("BangumiRepo", "getPugvSeasonDetail 成功: seasonId=${detail.seasonId}, title=${detail.title}, episodes=${detail.episodes?.size}")
                 Result.success(detail)
             } else {
-                Result.failure(Exception(response.message.ifBlank { "获取课程详情失败" }))
+                Result.failure(Exception(response.message.ifBlank { localizedString(R.string.w17_course_det_fail, "获取课程详情失败") }))
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -412,35 +431,35 @@ object BangumiRepository {
 
     suspend fun getBangumiMediaInfo(mediaId: Long): Result<BangumiMediaInfo> = withContext(Dispatchers.IO) {
         if (mediaId <= 0L) {
-            return@withContext Result.failure(IllegalArgumentException("mediaId 必须大于 0"))
+            return@withContext Result.failure(IllegalArgumentException(localizedString(R.string.w17_media_id_pos, "mediaId 必须大于 0")))
         }
         runCatching {
             val response = api.getBangumiMediaInfo(mediaId)
             if (response.code != 0) {
-                error("获取剧集基本信息失败: ${response.message}")
+                error(localizedString(R.string.w17_rev_base_fail_fmt, "获取剧集基本信息失败: ${response.message}", response.message))
             }
-            response.result?.media ?: error("剧集基本信息为空")
-        }
+            response.result?.media ?: error(localizedString(R.string.w17_rev_base_empty, "剧集基本信息为空"))
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     suspend fun getSeasonSections(seasonId: Long): Result<BangumiSectionResult> = withContext(Dispatchers.IO) {
         if (seasonId <= 0L) {
-            return@withContext Result.failure(IllegalArgumentException("seasonId 必须大于 0"))
+            return@withContext Result.failure(IllegalArgumentException(localizedString(R.string.w17_season_id_pos, "seasonId 必须大于 0")))
         }
         runCatching {
             val response = api.getSeasonSections(seasonId)
             if (response.code != 0) {
-                error("获取剧集分集失败: ${response.message}")
+                error(localizedString(R.string.w17_bgm_eps_fail_fmt, "获取剧集分集失败: ${response.message}", response.message))
             }
-            response.result ?: error("剧集分集为空")
-        }
+            response.result ?: error(localizedString(R.string.w17_bgm_eps_empty, "剧集分集为空"))
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     suspend fun getSeasonDetailByMediaId(mediaId: Long): Result<BangumiDetail> {
         return getBangumiMediaInfo(mediaId).fold(
             onSuccess = { media ->
                 if (media.seasonId <= 0L) {
-                    Result.failure(IllegalStateException("基本信息未返回 seasonId"))
+                    Result.failure(IllegalStateException(localizedString(R.string.w17_bgm_no_season_id, "基本信息未返回 seasonId")))
                 } else {
                     getSeasonDetail(seasonId = media.seasonId)
                 }
@@ -461,111 +480,133 @@ object BangumiRepository {
         aid: Long = 0L,
         isCourse: Boolean = false
     ): Result<BangumiVideoInfo> = withContext(Dispatchers.IO) {
-        try {
-            android.util.Log.d("BangumiRepo", "📡 getBangumiPlayUrl: epId=$epId, cid=$cid, seasonId=$seasonId, aid=$aid, isCourse=$isCourse, qn=$qn")
-            val baseParams = buildBangumiPlayUrlParams(
-                epId = epId,
-                cid = cid,
-                qn = qn,
-                bvid = bvid,
-                seasonId = seasonId,
-                aid = aid,
-                isCourse = isCourse
-            )
-            val wbiKeys = WbiKeyManager.getWbiKeys().getOrNull()
-                ?: WbiKeyManager.refreshKeys().getOrNull()
-            val signedParams = signBangumiPlayUrlParams(
-                params = baseParams,
-                wbiKeys = wbiKeys,
-                includeRiskFingerprint = isCourse
-            )
-            android.util.Log.d(
-                "BangumiRepo",
-                "📡 getBangumiPlayUrl request params: wbiSigned=${signedParams.containsKey("w_rid")}, keys=${signedParams.keys.sorted()}"
-            )
-            val playbackApi = NetworkModule.playbackBangumiApi()
+        TokenManager.awaitRestore()
+        val accountScope = videoPlaybackAccountScope()
+        val key = BangumiPlayUrlKey(
+            accountScope = accountScope,
+            epId = epId,
+            qn = qn,
+            cid = cid,
+            bvid = bvid?.trim().orEmpty(),
+            seasonId = seasonId ?: 0L,
+            aid = aid,
+            isCourse = isCourse,
+        )
+        val loaded = bangumiPlayUrlRequests.getOrLoad(key) {
+            try {
+                android.util.Log.d("BangumiRepo", "📡 getBangumiPlayUrl: epId=$epId, cid=$cid, seasonId=$seasonId, aid=$aid, isCourse=$isCourse, qn=$qn")
+                val baseParams = buildBangumiPlayUrlParams(
+                    epId = epId,
+                    cid = cid,
+                    qn = qn,
+                    bvid = bvid,
+                    seasonId = seasonId,
+                    aid = aid,
+                    isCourse = isCourse
+                )
+                val wbiKeys = WbiKeyManager.getWbiKeys().getOrNull()
+                    ?: WbiKeyManager.refreshKeys().getOrNull()
+                val signedParams = signBangumiPlayUrlParams(
+                    params = baseParams,
+                    wbiKeys = wbiKeys,
+                    includeRiskFingerprint = isCourse
+                )
+                android.util.Log.d(
+                    "BangumiRepo",
+                    "📡 getBangumiPlayUrl request params: wbiSigned=${signedParams.containsKey("w_rid")}, keys=${signedParams.keys.sorted()}"
+                )
+                val playbackApi = NetworkModule.playbackBangumiApi()
 
-            val finalResponse = if (isCourse) {
-                // 课程优先使用 PUGV playurl
-                val pugvResponse = runCatching {
-                    val pugvRawJson = playbackApi.getPugvPlayUrl(signedParams).string()
-                    decodeBangumiPlayUrlPayload(pugvRawJson)
-                }.getOrNull()
-                if (pugvResponse != null && pugvResponse.code == 0 && pugvResponse.videoInfo != null) {
-                    pugvResponse
+                val finalResponse = if (isCourse) {
+                    // 课程优先使用 PUGV playurl
+                    val pugvResponse = runCatching {
+                        val pugvRawJson = playbackApi.getPugvPlayUrl(signedParams).string()
+                        decodeBangumiPlayUrlPayload(pugvRawJson)
+                    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                    if (pugvResponse != null && pugvResponse.code == 0 && pugvResponse.videoInfo != null) {
+                        pugvResponse
+                    } else {
+                        val primary = runCatching {
+                            decodeBangumiPlayUrlPayload(playbackApi.getBangumiPlayUrl(signedParams).string())
+                        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                        primary?.takeIf { it.code == 0 && it.videoInfo != null }
+                            ?: pugvResponse
+                            ?: BangumiPlayUrlPayload(code = -1, message = localizedString(R.string.w12_pgm_playurl_failed, "获取播放地址失败"), videoInfo = null)
+                    }
                 } else {
-                    val primary = runCatching {
-                        decodeBangumiPlayUrlPayload(playbackApi.getBangumiPlayUrl(signedParams).string())
-                    }.getOrNull()
-                    primary?.takeIf { it.code == 0 && it.videoInfo != null }
-                        ?: pugvResponse
-                        ?: BangumiPlayUrlPayload(code = -1, message = "获取播放地址失败", videoInfo = null)
-                }
-            } else {
-                val primaryResponse = runCatching {
-                    decodeBangumiPlayUrlPayload(
-                        rawJson = playbackApi.getBangumiPlayUrl(
-                            signedParams
-                        ).string()
-                    )
-                }.getOrNull()
-                val response = if (primaryResponse != null && !shouldFallbackToLegacyBangumiPlayUrl(primaryResponse)) {
-                    primaryResponse
-                } else {
-                    runCatching {
+                    val primaryResponse = runCatching {
                         decodeBangumiPlayUrlPayload(
-                            rawJson = playbackApi.getBangumiPlayUrlLegacy(
+                            rawJson = playbackApi.getBangumiPlayUrl(
                                 signedParams
                             ).string()
                         )
-                    }.getOrNull() ?: primaryResponse
+                    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                    val response = if (primaryResponse != null && !shouldFallbackToLegacyBangumiPlayUrl(primaryResponse)) {
+                        primaryResponse
+                    } else {
+                        runCatching {
+                            decodeBangumiPlayUrlPayload(
+                                rawJson = playbackApi.getBangumiPlayUrlLegacy(
+                                    signedParams
+                                ).string()
+                            )
+                        }.onFailure { if (it is CancellationException) throw it }.getOrNull() ?: primaryResponse
+                    }
+                    // 如果常规 PGC playurl 失败（例如 -404 啥都木有，或异常），尝试 PUGV 课堂/课程 playurl
+                    if (response != null && (response.hasPlaybackRestriction ||
+                            (response.code == 0 && response.videoInfo != null))) {
+                        response
+                    } else {
+                        runCatching {
+                            val pugvRawJson = playbackApi.getPugvPlayUrl(signedParams).string()
+                            decodeBangumiPlayUrlPayload(pugvRawJson)
+                        }.onFailure { if (it is CancellationException) throw it }
+                            .getOrNull()?.takeIf { it.code == 0 && it.videoInfo != null }
+                            ?: response
+                            ?: BangumiPlayUrlPayload(code = -1, message = localizedString(R.string.w12_pgm_playurl_failed, "获取播放地址失败"), videoInfo = null)
+                    }
                 }
-                // 如果常规 PGC playurl 失败（例如 -404 啥都木有，或异常），尝试 PUGV 课堂/课程 playurl
-                if (response != null && (response.hasPlaybackRestriction ||
-                        (response.code == 0 && response.videoInfo != null))) {
-                    response
-                } else {
-                    runCatching {
-                        val pugvRawJson = playbackApi.getPugvPlayUrl(signedParams).string()
-                        decodeBangumiPlayUrlPayload(pugvRawJson)
-                    }.getOrNull()?.takeIf { it.code == 0 && it.videoInfo != null }
-                        ?: response
-                        ?: BangumiPlayUrlPayload(code = -1, message = "获取播放地址失败", videoInfo = null)
+                if (accountScope != videoPlaybackAccountScope()) {
+                    throw CancellationException("Playback account changed")
                 }
-            }
-            android.util.Log.d(
-                "BangumiRepo",
-                "📡 getBangumiPlayUrl response: code=${finalResponse.code}, msg=${finalResponse.message}, hasResult=${finalResponse.videoInfo != null}"
-            )
-            
-            if (finalResponse.code == 0 && finalResponse.videoInfo != null) {
-                val result = finalResponse.videoInfo
                 android.util.Log.d(
                     "BangumiRepo",
-                    "📹 PlayUrl: quality=${result.quality}, hasDash=${result.dash != null}, " +
-                        "hasDurl=${!result.durl.isNullOrEmpty()}, preview=${result.isPreview}, " +
-                        "paid=${result.hasPaid}, drm=${result.isDrm}, status=${result.status}"
+                    "📡 getBangumiPlayUrl response: code=${finalResponse.code}, msg=${finalResponse.message}, hasResult=${finalResponse.videoInfo != null}"
                 )
-                validateBangumiPlayableVideoInfo(result)
-            } else {
-                val errorMsg = if (finalResponse.hasPlaybackRestriction) {
-                    finalResponse.message.ifBlank { "当前内容暂不可播放" }
-                } else when (finalResponse.code) {
-                    -10403 -> finalResponse.message.ifBlank { "当前内容暂不可播放，可能受地区或会员权限限制" }
-                    -404 -> "视频或课程不存在"
-                    -101 -> "请先登录后观看"
-                    -400 -> "请求参数错误"
-                    -403 -> finalResponse.message.ifBlank {
-                        if (isCourse) "访问权限不足：该课程需购买后观看" else "访问权限不足"
+
+                if (finalResponse.code == 0 && finalResponse.videoInfo != null) {
+                    val result = finalResponse.videoInfo
+                    android.util.Log.d(
+                        "BangumiRepo",
+                        "📹 PlayUrl: quality=${result.quality}, hasDash=${result.dash != null}, " +
+                            "hasDurl=${!result.durl.isNullOrEmpty()}, preview=${result.isPreview}, " +
+                            "paid=${result.hasPaid}, drm=${result.isDrm}, status=${result.status}"
+                    )
+                    validateBangumiPlayableVideoInfo(result)
+                } else {
+                    val errorMsg = if (finalResponse.hasPlaybackRestriction) {
+                        finalResponse.message.ifBlank { localizedString(R.string.w17_unplayable_now, "当前内容暂不可播放") }
+                    } else when (finalResponse.code) {
+                        -10403 -> finalResponse.message.ifBlank { localizedString(R.string.w17_unplayable_region_vip, "当前内容暂不可播放，可能受地区或会员权限限制") }
+                        -404 -> localizedString(R.string.w17_vid_or_course_404, "视频或课程不存在")
+                        -101 -> localizedString(R.string.w17_login_to_watch, "请先登录后观看")
+                        -400 -> "请求参数错误"
+                        -403 -> finalResponse.message.ifBlank {
+                            if (isCourse) localizedString(R.string.w17_course_buy_req, "访问权限不足：该课程需购买后观看") else localizedString(R.string.w17_access_denied, "访问权限不足")
+                        }
+                        else -> localizedString(R.string.w17_playurl_msg_code_fmt, "获取播放地址失败: ${finalResponse.message} (code=${finalResponse.code})", finalResponse.message, finalResponse.code)
                     }
-                    else -> "获取播放地址失败: ${finalResponse.message} (code=${finalResponse.code})"
+                    Result.failure(Exception(errorMsg))
                 }
-                Result.failure(Exception(errorMsg))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                android.util.Log.e("BangumiRepo", "getBangumiPlayUrl error: ${e.message}", e)
+                Result.failure(e)
             }
-        } catch (e: Exception) {
-            android.util.Log.e("BangumiRepo", "getBangumiPlayUrl error: ${e.message}", e)
-            Result.failure(e)
         }
+        if (accountScope == videoPlaybackAccountScope()) loaded
+        else Result.failure(IllegalStateException(localizedString(R.string.w17_play_acct_sw, "播放账号已切换")))
     }
     
     /**
@@ -573,14 +614,16 @@ object BangumiRepository {
      */
     suspend fun followBangumi(seasonId: Long, isCourse: Boolean = false): Result<Boolean> = withContext(Dispatchers.IO) {
         try {
-            val csrf = TokenManager.csrfCache ?: return@withContext Result.failure(Exception("未登录"))
+            val csrf = TokenManager.csrfCache ?: return@withContext Result.failure(Exception(localizedString(R.string.home_not_logged_in, "未登录")))
             android.util.Log.w("BangumiRepo", "📌 追番/收藏请求: seasonId=$seasonId, isCourse=$isCourse, csrf=${csrf.take(10)}...")
             if (isCourse) {
-                val pugvResponse = runCatching { api.addFavPugv(seasonId = seasonId, csrf = csrf) }.getOrNull()
+                val pugvResponse = runCatching { api.addFavPugv(seasonId = seasonId, csrf = csrf) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull()
                 return@withContext if (pugvResponse?.code == 0) {
                     Result.success(true)
                 } else {
-                    Result.failure(Exception(pugvResponse?.message?.ifBlank { "收藏课程失败" } ?: "收藏课程失败"))
+                    Result.failure(Exception(pugvResponse?.message?.ifBlank { localizedString(R.string.w17_fav_course_fail, "收藏课程失败") } ?: localizedString(R.string.w17_fav_course_fail, "收藏课程失败")))
                 }
             }
             val response = api.followBangumi(seasonId = seasonId, csrf = csrf)
@@ -589,13 +632,17 @@ object BangumiRepository {
                 Result.success(true)
             } else {
                 // 如果常规追番失败，尝试课程收藏接口
-                val pugvResponse = runCatching { api.addFavPugv(seasonId = seasonId, csrf = csrf) }.getOrNull()
+                val pugvResponse = runCatching { api.addFavPugv(seasonId = seasonId, csrf = csrf) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull()
                 if (pugvResponse?.code == 0) {
                     Result.success(true)
                 } else {
-                    Result.failure(Exception("追番/收藏失败: ${response.message}"))
+                    Result.failure(Exception(localizedString(R.string.w17_follow_bgm_fail_fmt, "追番/收藏失败: ${response.message}", response.message)))
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("BangumiRepo", "followBangumi error: ${e.message}")
             Result.failure(e)
@@ -607,13 +654,15 @@ object BangumiRepository {
      */
     suspend fun unfollowBangumi(seasonId: Long, isCourse: Boolean = false): Result<Boolean> = withContext(Dispatchers.IO) {
         try {
-            val csrf = TokenManager.csrfCache ?: return@withContext Result.failure(Exception("未登录"))
+            val csrf = TokenManager.csrfCache ?: return@withContext Result.failure(Exception(localizedString(R.string.home_not_logged_in, "未登录")))
             if (isCourse) {
-                val pugvResponse = runCatching { api.delFavPugv(seasonId = seasonId, csrf = csrf) }.getOrNull()
+                val pugvResponse = runCatching { api.delFavPugv(seasonId = seasonId, csrf = csrf) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull()
                 return@withContext if (pugvResponse?.code == 0) {
                     Result.success(true)
                 } else {
-                    Result.failure(Exception(pugvResponse?.message?.ifBlank { "取消收藏失败" } ?: "取消收藏失败"))
+                    Result.failure(Exception(pugvResponse?.message?.ifBlank { localizedString(R.string.w11_unfavorite_failed, "取消收藏失败") } ?: localizedString(R.string.w11_unfavorite_failed, "取消收藏失败")))
                 }
             }
             val response = api.unfollowBangumi(seasonId = seasonId, csrf = csrf)
@@ -621,13 +670,17 @@ object BangumiRepository {
                 Result.success(true)
             } else {
                 // 如果常规取消追番失败，尝试课程取消收藏接口
-                val pugvResponse = runCatching { api.delFavPugv(seasonId = seasonId, csrf = csrf) }.getOrNull()
+                val pugvResponse = runCatching { api.delFavPugv(seasonId = seasonId, csrf = csrf) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull()
                 if (pugvResponse?.code == 0) {
                     Result.success(true)
                 } else {
-                    Result.failure(Exception("取消追番/收藏失败: ${response.message}"))
+                    Result.failure(Exception(localizedString(R.string.w17_unfollow_bgm_fail_fmt, "取消追番/收藏失败: ${response.message}", response.message)))
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("BangumiRepo", "unfollowBangumi error: ${e.message}")
             Result.failure(e)
@@ -642,7 +695,7 @@ object BangumiRepository {
         status: Int
     ): Result<Boolean> = withContext(Dispatchers.IO) {
         try {
-            val csrf = TokenManager.csrfCache ?: return@withContext Result.failure(Exception("未登录"))
+            val csrf = TokenManager.csrfCache ?: return@withContext Result.failure(Exception(localizedString(R.string.home_not_logged_in, "未登录")))
             val response = api.updateBangumiFollowStatus(
                 seasonId = seasonId,
                 status = status,
@@ -651,8 +704,10 @@ object BangumiRepository {
             if (response.code == 0) {
                 Result.success(true)
             } else {
-                Result.failure(Exception("更新追番状态失败: ${response.message}"))
+                Result.failure(Exception(localizedString(R.string.w17_upd_bgm_stat_fail_fmt, "更新追番状态失败: ${response.message}", response.message)))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("BangumiRepo", "updateBangumiFollowStatus error: ${e.message}")
             Result.failure(e)
@@ -665,10 +720,10 @@ object BangumiRepository {
     ): Result<Boolean> = withContext(Dispatchers.IO) {
         val normalizedIds = seasonIds.asSequence().filter { it > 0L }.distinct().toList()
         if (normalizedIds.isEmpty()) {
-            return@withContext Result.failure(IllegalArgumentException("请选择要更新的番剧"))
+            return@withContext Result.failure(IllegalArgumentException(localizedString(R.string.w17_select_bgm_upd, "请选择要更新的番剧")))
         }
         try {
-            val csrf = TokenManager.csrfCache ?: return@withContext Result.failure(Exception("未登录"))
+            val csrf = TokenManager.csrfCache ?: return@withContext Result.failure(Exception(localizedString(R.string.home_not_logged_in, "未登录")))
             val response = api.updateBangumiFollowStatusBatch(
                 seasonIds = normalizedIds.joinToString(","),
                 status = status,
@@ -677,8 +732,10 @@ object BangumiRepository {
             if (response.code == 0) {
                 Result.success(true)
             } else {
-                Result.failure(Exception("批量更新追番状态失败: ${response.message}"))
+                Result.failure(Exception(localizedString(R.string.w17_batch_bgm_stat_fail_fmt, "批量更新追番状态失败: ${response.message}", response.message)))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("BangumiRepo", "updateBangumiFollowStatuses error: ${e.message}")
             Result.failure(e)
@@ -700,8 +757,10 @@ object BangumiRepository {
                 val checkedResponseData = requireNotNull(response.data)
                 Result.success(checkedResponseData)
             } else {
-                Result.failure(Exception("获取番剧索引条件失败: ${response.message}"))
+                Result.failure(Exception(localizedString(R.string.w17_bgm_idx_cond_fail_fmt, "获取番剧索引条件失败: ${response.message}", response.message)))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("BangumiRepo", "getBangumiIndexConditions error: ${e.message}")
             Result.failure(e)
@@ -732,8 +791,10 @@ object BangumiRepository {
                 val checkedResponseData = requireNotNull(response.data)
                 Result.success(checkedResponseData)
             } else {
-                Result.failure(Exception("获取番剧索引失败: ${response.message}"))
+                Result.failure(Exception(localizedString(R.string.w17_bgm_idx_fail_fmt, "获取番剧索引失败: ${response.message}", response.message)))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("BangumiRepo", "getBangumiIndexPage error: ${e.message}")
             Result.failure(e)
@@ -777,8 +838,10 @@ object BangumiRepository {
                 val checkedResponseData = requireNotNull(response.data)
                 Result.success(checkedResponseData)
             } else {
-                Result.failure(Exception("获取番剧列表失败: ${response.message}"))
+                Result.failure(Exception(localizedString(R.string.w17_bgm_list_fail_fmt, "获取番剧列表失败: ${response.message}", response.message)))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("BangumiRepo", "getBangumiIndexWithFilter error: ${e.message}")
             Result.failure(e)
@@ -799,11 +862,17 @@ object BangumiRepository {
             val searchApi = NetworkModule.searchApi
             val searchType = resolveBangumiSearchTypeForSeasonType(seasonType)
             
-            // 获取 WBI 密钥
-            val navResp = navApi.getNavInfo()
-            val wbiImg = navResp.data?.wbi_img
-            val imgKey = wbiImg?.img_url?.substringAfterLast("/")?.substringBefore(".") ?: ""
-            val subKey = wbiImg?.sub_url?.substringAfterLast("/")?.substringBefore(".") ?: ""
+            // 优先复用 WbiKeyManager 缓存的密钥，未命中时再回退 nav
+            val cachedKeys = WbiKeyManager.getWbiKeys().getOrNull()
+            val (imgKey, subKey) = if (cachedKeys != null) {
+                cachedKeys
+            } else {
+                val navResp = navApi.getNavInfo()
+                val wbiImg = navResp.data?.wbi_img
+                val img = wbiImg?.img_url?.substringAfterLast("/")?.substringBefore(".").orEmpty()
+                val sub = wbiImg?.sub_url?.substringAfterLast("/")?.substringBefore(".").orEmpty()
+                img to sub
+            }
             
             val params = mutableMapOf(
                 "keyword" to keyword,
@@ -813,7 +882,7 @@ object BangumiRepository {
             )
             
             // WBI 签名
-            val signedParams = if (imgKey.isNotEmpty()) WbiUtils.sign(params, imgKey, subKey) else params
+            val signedParams = if (imgKey.isNotEmpty() && subKey.isNotEmpty()) WbiUtils.sign(params, imgKey, subKey) else params
             val response = if (searchType == SearchType.MEDIA_FT) {
                 searchApi.searchMediaFt(signedParams)
             } else {
@@ -824,8 +893,10 @@ object BangumiRepository {
                 val checkedResponseData = requireNotNull(response.data)
                 Result.success(checkedResponseData)
             } else {
-                Result.failure(Exception("搜索番剧失败: ${response.message}"))
+                Result.failure(Exception(localizedString(R.string.w17_bgm_srch_fail_fmt, "搜索番剧失败: ${response.message}", response.message)))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("BangumiRepo", "searchBangumi error: ${e.message}")
             Result.failure(e)
@@ -843,7 +914,7 @@ object BangumiRepository {
         vmid: Long? = null
     ): Result<MyFollowBangumiData> = withContext(Dispatchers.IO) {
         try {
-            val mid = vmid?.takeIf { it > 0L } ?: TokenManager.midCache ?: return@withContext Result.failure(Exception("未登录"))
+            val mid = vmid?.takeIf { it > 0L } ?: TokenManager.midCache ?: return@withContext Result.failure(Exception(localizedString(R.string.home_not_logged_in, "未登录")))
             val response = api.getMyFollowBangumi(
                 vmid = mid,
                 type = type,
@@ -855,8 +926,10 @@ object BangumiRepository {
                 val checkedResponseData = requireNotNull(response.data)
                 Result.success(checkedResponseData)
             } else {
-                Result.failure(Exception("获取追番列表失败: ${response.message}"))
+                Result.failure(Exception(localizedString(R.string.w17_my_bgm_fail_fmt, "获取追番列表失败: ${response.message}", response.message)))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("BangumiRepo", "getMyFollowBangumi error: ${e.message}")
             Result.failure(e)

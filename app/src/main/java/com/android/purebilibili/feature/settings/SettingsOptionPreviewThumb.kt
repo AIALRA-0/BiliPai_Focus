@@ -1,8 +1,14 @@
 package com.android.purebilibili.feature.settings
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -12,15 +18,31 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.android.purebilibili.R
+import com.android.purebilibili.core.store.SettingsIconGlyphs
 import com.android.purebilibili.core.ui.AppContentColors
+import com.android.purebilibili.core.ui.AppSemanticIconFamily
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.ContainerLevel
+import com.android.purebilibili.core.ui.components.AppPreferenceIconPalette
+import com.android.purebilibili.core.ui.currentAppSemanticIconFamily
+import com.android.purebilibili.core.ui.resolveAppBackIcon
+import com.android.purebilibili.core.ui.resolveAppLikeIcon
+import com.android.purebilibili.core.ui.resolveAppSearchGlyphOpticalScale
+import com.android.purebilibili.core.ui.resolveAppSearchIcon
+import com.android.purebilibili.core.ui.resolveAppSettingsIcon
 
 internal sealed interface SettingsOptionPreview {
     data class Feed(val columns: Int, val horizontalCards: Boolean = false) : SettingsOptionPreview
@@ -33,6 +55,9 @@ internal sealed interface SettingsOptionPreview {
 
     /** 界面预设小样:[miuix] 为真示意 Miuix 彩色容器条目,为假示意 MD3 单色条目。 */
     data class UiPreset(val miuix: Boolean) : SettingsOptionPreview
+
+    /** 界面风格小样:[miuix] 为真示意 Miuix 整段底栏指示器,为假示意 MD3 胶囊指示器。 */
+    data class ThemeStyle(val miuix: Boolean) : SettingsOptionPreview
 
     /** 列表条目样式小样:0 跟随预设(双风格)、1 项目自定义、2 原生组件。 */
     data class ListItem(val mode: Int) : SettingsOptionPreview
@@ -55,6 +80,7 @@ internal fun SettingsOptionPreviewThumb(
     val primaryContainer = MaterialTheme.colorScheme.primaryContainer
     val onPrimaryContainer = MaterialTheme.colorScheme.onPrimaryContainer
     val tertiary = MaterialTheme.colorScheme.tertiary
+    val isDark = background.luminance() < 0.5f
     val shape = AppShapes.container(ContainerLevel.Chip)
     Box(
         modifier = modifier
@@ -156,6 +182,26 @@ internal fun SettingsOptionPreviewThumb(
                         tile(15f, y + 5f, 15f, 1.6f, muted)
                     }
                 }
+                is SettingsOptionPreview.ThemeStyle -> {
+                    // 顶部双列内容卡 + 底栏选中指示,区分 MD3 胶囊与 Miuix 分段底栏。
+                    val cardRadius = if (preview.miuix) 2.4f else 1.6f
+                    tile(3f, 3f, 18f, 10f, surface, cardRadius)
+                    tile(23f, 3f, 18f, 10f, surface, cardRadius)
+                    if (preview.miuix) {
+                        tile(3f, 16f, 38f, 11f, surface, 5.5f)
+                        tile(4.5f, 17.5f, 14f, 8f, accent, 4f)
+                        repeat(2) { index ->
+                            drawCircle(muted, 1.4f * unit, Offset((27f + index * 6f) * unit, 21.5f * unit))
+                        }
+                    } else {
+                        tile(3f, 17f, 38f, 9f, surface, 4.5f)
+                        tile(5f, 18.5f, 12f, 6f, accent.copy(alpha = 0.32f), 3f)
+                        drawCircle(accent, 1.5f * unit, Offset(11f * unit, 21.5f * unit))
+                        repeat(2) { index ->
+                            drawCircle(muted, 1.5f * unit, Offset((24f + index * 7f) * unit, 21.5f * unit))
+                        }
+                    }
+                }
                 is SettingsOptionPreview.ListItem -> {
                     // 行小样:0 跟随预设(上行彩色容器 / 下行单色)、1 项目自定义(行容器背景)、2 原生组件。
                     val customRow = preview.mode == 1
@@ -192,12 +238,25 @@ internal fun SettingsOptionPreviewThumb(
                             tile(19f, 11.5f, 6f, 6f, muted, 1.4f)
                         }
                         3 -> {
-                            tile(13f, 5f, 18f, 18f, tertiary.copy(alpha = 0.3f), 4f)
-                            tile(19.5f, 11.5f, 5f, 5f, tertiary, 1.2f)
+                            val softBase = AppPreferenceIconPalette[0]
+                            tile(13f, 5f, 18f, 18f, softBase.copy(alpha = if (isDark) 0.24f else 0.16f), 4f)
+                            drawRoundRect(
+                                color = softBase.copy(alpha = if (isDark) 0.30f else 0.22f),
+                                topLeft = Offset(13f * unit, 5f * unit),
+                                size = Size(18f * unit, 18f * unit),
+                                cornerRadius = CornerRadius(4f * unit),
+                                style = Stroke(0.8f * unit),
+                            )
+                            tile(19.5f, 11.5f, 5f, 5f, if (isDark) Color(0xFF7CC4FA) else Color(0xFF0E74D1), 1.2f)
                         }
                         else -> {
-                            tile(13f, 5f, 18f, 18f, accent, 4f)
-                            tile(19.5f, 11.5f, 5f, 5f, background, 1.2f)
+                            drawRoundRect(
+                                brush = Brush.verticalGradient(listOf(AppPreferenceIconPalette[9], Color(0xFFD13278))),
+                                topLeft = Offset(13f * unit, 5f * unit),
+                                size = Size(18f * unit, 18f * unit),
+                                cornerRadius = CornerRadius(4f * unit),
+                            )
+                            tile(19.5f, 11.5f, 5f, 5f, Color.White, 1.2f)
                         }
                     }
                     tile(8f, 25f, 28f, 1.8f, muted)
@@ -211,6 +270,99 @@ internal fun SettingsOptionPreviewThumb(
                 // 会与对应档位渲染成同一粗细,样例失去区分。
                 fontWeight = preview.weight ?: FontWeight.Normal,
                 maxLines = 1)
+        }
+    }
+}
+
+internal enum class IconGlyphPreviewSample {
+    BACK,
+    SEARCH,
+    LIKE,
+    SETTINGS,
+}
+
+internal data class IconGlyphPreviewSlot(
+    val sample: IconGlyphPreviewSample,
+    @DrawableRes val phosphorResId: Int?,
+    val accentTint: Boolean,
+    val opticalScale: Float = 1f,
+)
+
+internal fun resolveIconGlyphPreviewPlan(
+    glyphs: SettingsIconGlyphs,
+    iconFamily: AppSemanticIconFamily,
+): List<IconGlyphPreviewSlot> {
+    val useGlobalPhosphor = glyphs == SettingsIconGlyphs.PHOSPHOR_GLOBAL
+    val useSettingsPhosphor = glyphs != SettingsIconGlyphs.ORIGINAL
+    val searchScale = if (useGlobalPhosphor) 1f else resolveAppSearchGlyphOpticalScale(iconFamily)
+    return listOf(
+        IconGlyphPreviewSlot(
+            sample = IconGlyphPreviewSample.BACK,
+            phosphorResId = if (useGlobalPhosphor) R.drawable.ph_arrow_left_24 else null,
+            accentTint = useGlobalPhosphor,
+        ),
+        IconGlyphPreviewSlot(
+            sample = IconGlyphPreviewSample.SEARCH,
+            phosphorResId = if (useGlobalPhosphor) R.drawable.ph_magnifying_glass_24 else null,
+            accentTint = useGlobalPhosphor,
+            opticalScale = searchScale,
+        ),
+        IconGlyphPreviewSlot(
+            sample = IconGlyphPreviewSample.LIKE,
+            phosphorResId = if (useGlobalPhosphor) R.drawable.ph_thumbs_up_24 else null,
+            accentTint = useGlobalPhosphor,
+        ),
+        IconGlyphPreviewSlot(
+            sample = IconGlyphPreviewSample.SETTINGS,
+            phosphorResId = if (useSettingsPhosphor) R.drawable.ph_gear_24 else null,
+            accentTint = useSettingsPhosphor,
+        ),
+    )
+}
+
+/**
+ * 图标字形选择项的四枚示例预览（返回、搜索、点赞、设置）。
+ * 直接按选项解析目标矢量，不随当前已启用的全局字形被覆盖。
+ */
+@Composable
+internal fun SettingsIconGlyphPreviewStrip(
+    glyphs: SettingsIconGlyphs,
+    modifier: Modifier = Modifier,
+) {
+    val iconFamily = currentAppSemanticIconFamily()
+    val slots = resolveIconGlyphPreviewPlan(glyphs = glyphs, iconFamily = iconFamily)
+    val neutralTint = AppContentColors.primaryText().copy(alpha = 0.82f)
+    val accentTint = AppContentColors.accent()
+    val shape = AppShapes.container(ContainerLevel.Chip)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(AppSurfaceTokens.background())
+            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .clearAndSetSemantics {},
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        slots.forEach { slot ->
+            val vector: ImageVector = slot.phosphorResId?.let { resId ->
+                ImageVector.vectorResource(resId)
+            } ?: when (slot.sample) {
+                IconGlyphPreviewSample.BACK -> resolveAppBackIcon(iconFamily)
+                IconGlyphPreviewSample.SEARCH -> resolveAppSearchIcon(iconFamily)
+                IconGlyphPreviewSample.LIKE -> resolveAppLikeIcon(iconFamily)
+                IconGlyphPreviewSample.SETTINGS -> resolveAppSettingsIcon(iconFamily)
+            }
+            Icon(
+                imageVector = vector,
+                contentDescription = null,
+                tint = if (slot.accentTint) accentTint else neutralTint,
+                modifier = Modifier
+                    .size(14.dp)
+                    .graphicsLayer {
+                        scaleX = slot.opticalScale
+                        scaleY = slot.opticalScale
+                    },
+            )
         }
     }
 }

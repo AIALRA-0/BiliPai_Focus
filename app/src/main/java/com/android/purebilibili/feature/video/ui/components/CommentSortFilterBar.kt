@@ -4,30 +4,36 @@ import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.theme.LocalAppUiStyle
 import com.android.purebilibili.core.ui.components.AppIcon
+import com.android.purebilibili.core.ui.rememberPlatformIcon
+import com.android.purebilibili.core.ui.components.appActionClickable
 import com.android.purebilibili.core.ui.components.AppSegmentOption
 import com.android.purebilibili.core.ui.components.AppText
-import com.android.purebilibili.core.ui.components.AppTextButton
 import com.android.purebilibili.core.ui.components.AppThemeAdaptiveTabRow
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.rounded.Whatshot
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import com.android.purebilibili.core.ui.components.AppIconButton
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.android.purebilibili.core.ui.AppChromeSizeTokens
 import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.feature.home.components.BottomBarLiquidSegmentedControl
+import com.android.purebilibili.feature.home.components.LocalFloatingBottomBarSingleDragRecoil
 import com.android.purebilibili.feature.video.viewmodel.CommentSortMode
 import top.yukonga.miuix.kmp.blur.Backdrop as MiuixBackdrop
 import kotlin.math.ceil
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 internal data class CommentSortSegmentedControlSpec(
     val itemWidthDp: Int,
@@ -77,7 +83,7 @@ internal fun resolveCommentSortDockViewportOverflowDp(
 @Composable
 fun CommentListHeader(
     count: Int,
-    title: String = "评论",
+    title: String = stringResource(R.string.w10v_comments),
     modifier: Modifier = Modifier,
     liquidGlassEffectsEnabled: Boolean = true,
     compactTypography: Boolean = false,
@@ -109,6 +115,7 @@ internal fun CommentListTitle(
     compactTypography: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     // 紧凑字阶用于玻璃评论栏与详情页共享浮动评论栏；关闭玻璃的原生列表栏默认保持
     // MD3/Miuix 原字阶，只有明确传入 compactTypography 的调用点才跟随紧凑字阶。
     val compact = liquidGlassEnabled || compactTypography
@@ -126,7 +133,7 @@ internal fun CommentListTitle(
         )
         Spacer(modifier = Modifier.width(6.dp))
         AppText(
-            text = FormatUtils.formatStat(count.toLong()),
+            text = com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, count.toLong()),
             style = countStyle,
             fontWeight = FontWeight.Normal,
             color = appearance.secondaryTextColor,
@@ -163,7 +170,7 @@ fun CommentSortHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         CommentListTitle(
-            title = if (uiStyle == AppUiStyle.MIUIX) "评论" else "${sortMode.label}评论",
+            title = if (uiStyle == AppUiStyle.MIUIX) stringResource(R.string.w10v_comments) else stringResource(R.string.w10v_sorted_comments_fmt, sortMode.localizedLabel()),
             count = count,
             liquidGlassEnabled = liquidGlassEnabled,
             compactTypography = compactTypography,
@@ -178,23 +185,56 @@ fun CommentSortHeader(
                     modifier = Modifier.size(spec.heightDp.dp),
                 ) {
                     AppIcon(
-                        imageVector = Icons.Outlined.Search,
-                        contentDescription = "搜索评论",
+                        imageVector = rememberPlatformIcon(Icons.Outlined.Search),
+                        contentDescription = stringResource(R.string.w10v_search_comments),
                         modifier = Modifier.size(18.dp),
                         tint = AppContentColors.secondaryText(),
                     )
                 }
             }
-            if (uiStyle == AppUiStyle.MIUIX) {
+            if (!liquidGlassEnabled) {
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = AppChromeSizeTokens.MinimumTouchTarget)
+                        .appActionClickable(role = Role.Button) {
+                            onSortModeChange(
+                                if (sortMode == CommentSortMode.HOT) CommentSortMode.NEWEST else CommentSortMode.HOT
+                            )
+                        }
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AppIcon(
+                        imageVector = rememberPlatformIcon(
+                            if (sortMode == CommentSortMode.HOT) {
+                                Icons.Rounded.Whatshot
+                            } else {
+                                Icons.Outlined.Schedule
+                            },
+                        ),
+                        contentDescription = stringResource(R.string.w10v_switch_comment_sort),
+                        modifier = Modifier.size(18.dp),
+                        tint = AppContentColors.primaryText(),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    AppText(
+                        text = sortMode.localizedLabel(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AppContentColors.primaryText(),
+                    )
+                }
+            } else {
+                val sortOptions = remember(sortModes) {
+                    sortModes.map { AppSegmentOption(it, it.label) }
+                }
                 Box(
                     modifier = Modifier.width((spec.itemWidthDp * sortModes.size).dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     AppThemeAdaptiveTabRow(
-                        // Glass indicator fills the measured slot; native geometry keeps its defaults.
-                        liquidGlassAdaptIndicatorToLabel = !com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled,
+                        liquidGlassAdaptIndicatorToLabel = false,
                         role = com.android.purebilibili.core.ui.components.AppTabRowRole.FILTER,
-                        options = sortModes.map { AppSegmentOption(it, it.label) },
+                        options = sortOptions,
                         selectedValue = sortMode,
                         onSelectionChange = onSortModeChange,
                         modifier = Modifier.fillMaxWidth(),
@@ -202,25 +242,10 @@ fun CommentSortHeader(
                         indicatorHeight = spec.indicatorHeightDp.dp,
                         labelFontSize = com.android.purebilibili.core.ui.appTabLabelFontSize(),
                         compactMiuixWhenTwoOptions = true,
+                        forceEqualWidth = true,
                         dragSelectionEnabled = true,
                         tapPressRefractionEnabled = false,
                     )
-                }
-            } else {
-                AppTextButton(
-                    onClick = {
-                        onSortModeChange(
-                            if (sortMode == CommentSortMode.HOT) CommentSortMode.NEWEST else CommentSortMode.HOT
-                        )
-                    },
-                ) {
-                    AppIcon(
-                        imageVector = Icons.AutoMirrored.Outlined.Sort,
-                        contentDescription = "切换评论排序",
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    AppText(text = sortMode.label, style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
@@ -257,18 +282,20 @@ fun CommentSortFilterBar(
             ) {
                 AppIcon(
                     imageVector = Icons.Outlined.Search,
-                    contentDescription = "搜索评论",
+                    contentDescription = stringResource(R.string.w10v_search_comments),
                     modifier = Modifier.size(18.dp),
                     tint = AppContentColors.secondaryText(),
                 )
             }
         }
+        val sortCtx = androidx.compose.ui.platform.LocalContext.current
+        val sortLabels = remember(sortModes, sortCtx) { sortModes.map { it.localizedLabel(sortCtx) } }
         Box(
             modifier = Modifier.requiredWidth((spec.itemWidthDp * sortModes.size).dp),
             contentAlignment = Alignment.CenterStart,
         ) {
             CommentSegmentedControl(
-                items = sortModes.map { it.label },
+                items = sortLabels,
                 selectedIndex = sortModes.indexOf(sortMode).coerceAtLeast(0),
                 onScaleChange = { index ->
                     sortModes.getOrNull(index)?.let(onSortModeChange)
@@ -298,23 +325,27 @@ fun CommentSegmentedControl(
     val spec = remember(items.size, liquidGlassEnabled) {
         resolveCommentSortSegmentedControlSpec(items.size, liquidGlassEnabled)
     }
-    BottomBarLiquidSegmentedControl(
-        // Glass indicator fills the measured slot; native geometry keeps its defaults.
-        liquidGlassAdaptIndicatorToLabel = !com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled,
-        items = items,
-        selectedIndex = selectedIndex,
-        onSelected = onScaleChange,
-        itemWidth = spec.itemWidthDp.dp,
-        height = spec.heightDp.dp,
-        indicatorHeight = spec.indicatorHeightDp.dp,
-        labelFontSize = com.android.purebilibili.core.ui.appTabLabelFontSize(),
-        modifier = modifier,
-        miuixBackdrop = miuixBackdrop,
-        liquidGlassEffectsEnabled = liquidGlassEffectsEnabled,
-        dragSelectionEnabled = items.size > 1,
-        tapPressRefractionEnabled = true,
-        // The header and child share this material-specific slot width. Keep native
-        // Miuix evenly divided in its original 66dp slots when the outer track is transparent.
-        forceEqualWidth = true,
-    )
+    // 两格排序指示器保留甩尾，拖动回缩只恢复尺寸。
+    val singleDragRecoil = LocalFloatingBottomBarSingleDragRecoil.current || (liquidGlassEnabled && items.size == 2)
+    CompositionLocalProvider(LocalFloatingBottomBarSingleDragRecoil provides singleDragRecoil) {
+        BottomBarLiquidSegmentedControl(
+            // Glass indicator fills the measured slot; native geometry keeps its defaults.
+            liquidGlassAdaptIndicatorToLabel = !com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled,
+            items = items,
+            selectedIndex = selectedIndex,
+            onSelected = onScaleChange,
+            itemWidth = spec.itemWidthDp.dp,
+            height = spec.heightDp.dp,
+            indicatorHeight = spec.indicatorHeightDp.dp,
+            labelFontSize = com.android.purebilibili.core.ui.appTabLabelFontSize(),
+            modifier = modifier,
+            miuixBackdrop = miuixBackdrop,
+            liquidGlassEffectsEnabled = liquidGlassEffectsEnabled,
+            dragSelectionEnabled = items.size > 1,
+            tapPressRefractionEnabled = true,
+            // The header and child share this material-specific slot width. Keep native
+            // Miuix evenly divided in its original 66dp slots when the outer track is transparent.
+            forceEqualWidth = true,
+        )
+    }
 }

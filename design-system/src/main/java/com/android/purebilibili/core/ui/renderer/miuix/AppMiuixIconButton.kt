@@ -1,5 +1,7 @@
 package com.android.purebilibili.core.ui.renderer.miuix
 
+import com.android.purebilibili.core.ui.LocalAppThemeConfig
+import com.android.purebilibili.core.ui.liquidglass.primitives.withGlassCorners
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -18,11 +20,9 @@ import com.android.purebilibili.core.ui.components.AppIconButtonColors
 import com.android.purebilibili.core.ui.components.AppIconButtonVariant
 import com.android.purebilibili.core.ui.components.LocalAppActionContentColor
 import com.android.purebilibili.core.ui.components.appDesktopFocusableItemVisuals
-import com.android.purebilibili.core.ui.AppChromeSizeTokens
 import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.ButtonDefaults as MiuixButtonDefaults
 import top.yukonga.miuix.kmp.basic.IconButtonDefaults
-import com.android.purebilibili.core.ui.isMiuixNonGlassEnabled
 import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
 import top.yukonga.miuix.kmp.theme.LocalContentColor as MiuixLocalContentColor
 
@@ -72,13 +72,14 @@ internal fun AppMiuixIconButton(
     } else {
         Modifier
     }
-    val cornerRadius = if (isMiuixNonGlassEnabled()) IconButtonDefaults.CornerRadius
-        else AppChromeSizeTokens.MiuixNativeCompactCornerRadiusDp.dp
+    val cornerRadius = IconButtonDefaults.CornerRadius
     // Leave explicit sizes to the caller and default sizing to the native control.
     val nativeModifier = modifier
         .appDesktopFocusableItemVisuals(
             enabled = enabled,
-            shape = RoundedCornerShape(cornerRadius),
+            shape = RoundedCornerShape(cornerRadius).withGlassCorners(
+                LocalAppIconButtonGlassSurfaceProvided.current && LocalAppThemeConfig.current.liquidGlassEnabled,
+            ),
         )
         .then(pointerMirror)
 

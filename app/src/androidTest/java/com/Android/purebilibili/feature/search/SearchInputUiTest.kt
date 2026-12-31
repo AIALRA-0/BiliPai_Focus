@@ -12,6 +12,12 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.platform.LocalFocusManager
 import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -20,6 +26,49 @@ import org.junit.Test
 
 class SearchInputUiTest {
     @get:Rule val rule = createComposeRule()
+
+    @Test
+    fun entryAutoFocusStartsOneImeSessionAndDoesNotReturnAfterDismissal() {
+        val state = TextFieldState()
+        val entryReady = mutableStateOf(false)
+        val consumed = mutableStateOf(false)
+        var sessionStarts = 0
+        lateinit var focusManager: FocusManager
+        val interceptor = PlatformTextInputInterceptor { _, _ ->
+            sessionStarts++
+            awaitCancellation()
+        }
+        rule.setContent {
+            focusManager = LocalFocusManager.current
+            MaterialTheme {
+                InterceptPlatformTextInput(interceptor) {
+                    SearchTopBar(
+                        textFieldState = state,
+                        onBack = {},
+                        onSearch = {},
+                        onClearQuery = {},
+                        onFocusChanged = { if (it) consumed.value = true },
+                        autoFocusEnabled = shouldAutoFocusSearchField(
+                            startupSettled = entryReady.value,
+                            query = state.text.toString(),
+                            autoFocusConsumed = consumed.value,
+                        ),
+                    )
+                }
+            }
+        }
+        rule.runOnIdle { assertEquals(0, sessionStarts) }
+        rule.runOnIdle { entryReady.value = true }
+        rule.waitUntil { sessionStarts == 1 }
+        rule.onNode(hasSetTextAction()).assertIsFocused()
+        rule.runOnIdle {
+            focusManager.clearFocus(force = true)
+            entryReady.value = false
+        }
+        rule.runOnIdle { entryReady.value = true }
+        rule.onNode(hasSetTextAction()).assertIsNotFocused()
+        rule.runOnIdle { assertEquals(1, sessionStarts) }
+    }
 
     @Test
     fun movingSelectionAndUpdatingSuggestionsKeepsTheSameImeSession() {
@@ -47,7 +96,8 @@ class SearchInputUiTest {
                 }
             }
         }
-        rule.onNode(hasSetTextAction()).performClick()
+        rule.onNode(hasSetTextAction()).performTouchInput { click() }
+        rule.onNode(hasSetTextAction()).assertIsFocused()
         rule.waitUntil { connection != null }
         rule.runOnIdle {
             checkNotNull(connection).setSelection(2, 2)

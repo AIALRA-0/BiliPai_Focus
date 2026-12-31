@@ -11,9 +11,19 @@ internal const val AUDIO_COMMIT = "bilipai.audio.COMMIT"
 internal const val AUDIO_RETURN = "bilipai.audio.RETURN"
 internal const val AUDIO_SNAPSHOT = "bilipai.audio.SNAPSHOT"
 internal const val AUDIO_TRANSPORT = "bilipai.audio.TRANSPORT"
+internal const val AUDIO_SLEEP_TIMER = "bilipai.audio.SLEEP_TIMER"
 internal const val AUDIO_CLOSE = "bilipai.audio.CLOSE"
 internal const val AUDIO_PAYLOAD = "payload"
 internal val backgroundAudioJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+@Serializable
+internal sealed interface PlaybackSleepTimer {
+    @Serializable
+    data class Countdown(val minutes: Int, val deadlineMs: Long) : PlaybackSleepTimer
+
+    @Serializable
+    data class AfterCurrent(val bvid: String, val cid: Long) : PlaybackSleepTimer
+}
 
 @Serializable
 internal data class BackgroundAudioSnapshot(
@@ -36,8 +46,15 @@ internal data class BackgroundAudioSnapshot(
     val savedShuffle: Boolean? = null,
     val backgroundPlaybackOverride: Boolean? = null,
     val backgroundOverrideBvid: String? = null,
+    val sleepTimer: PlaybackSleepTimer? = null,
+    val sleepTimerFadeEnabled: Boolean = true,
+    val sleepTimerFadeDurationSec: Int = SLEEP_TIMER_FADE_DURATION_DEFAULT_SEC,
+    val preferredAudioQuality: Int? = null,
+    val preparedAudioQualityPreference: Int? = null,
+    val manualAudioQualityOutputDeviceId: Int? = null,
 ) {
     val current: PlaylistItem? get() = queue.getOrNull(index)
+    val baseAudioQuality: Int get() = preferredAudioQuality ?: audioQuality
 }
 
 /** 恢复记录使用已保存的顺序，临时后台播放只随正在运行的接力传递。 */
@@ -46,6 +63,9 @@ internal fun BackgroundAudioSnapshot.forPersistence(): BackgroundAudioSnapshot =
     shuffle = savedShuffle ?: shuffle,
     backgroundPlaybackOverride = null,
     backgroundOverrideBvid = null,
+    sleepTimer = null,
+    preparedAudioQualityPreference = null,
+    manualAudioQualityOutputDeviceId = null,
 )
 
 internal fun BackgroundAudioSnapshot.toAudioBundle(): Bundle = Bundle().apply {
@@ -64,11 +84,55 @@ internal fun canTransferBackgroundAudio(
     liveOrPip: Boolean,
     hasSeparatePlaybackAccount: Boolean,
     snapshot: BackgroundAudioSnapshot
-): Boolean = listening && !hasPageOwner && !liveOrPip && !hasSeparatePlaybackAccount &&
-    snapshot.queue.isNotEmpty() && snapshot.queue.size <= 128 && snapshot.current != null &&
-    snapshot.queue.none { it.isBangumi || it.bvid.isBlank() } &&
-    snapshot.queue.distinctBy { it.bvid }.size == snapshot.queue.size && snapshot.audioUrl.startsWith("https://") &&
-    snapshot.speed.isFinite() && snapshot.speed in 0.25f..4f
+): Boolean {
+    val current = snapshot.current ?: return false
+    val validAudioUrl = if (current.isLocalAudio) {
+        com.android.purebilibili.core.store.isLocalAudioUri(snapshot.audioUrl) ||
+            com.android.purebilibili.core.store.isLocalAudioUri(current.localAudioUri)
+    } else {
+        snapshot.audioUrl.startsWith("https://")
+    }
+    return listening && !hasPageOwner && !liveOrPip && !hasSeparatePlaybackAccount &&
+        snapshot.queue.isNotEmpty() && snapshot.queue.size <= 128 &&
+        snapshot.queue.none { it.isBangumi || it.bvid.isBlank() } &&
+        snapshot.queue.distinctBy { it.bvid to it.cid }.size == snapshot.queue.size &&
+        validAudioUrl &&
+        snapshot.speed.isFinite() && snapshot.speed in 0.25f..4f
+}
+
+internal fun expandCurrentVideoPagesForBackgroundTransfer(
+    queue: List<PlaylistItem>,
+    index: Int,
+    info: com.android.purebilibili.data.model.response.ViewInfo?,
+    currentBvid: String?,
+    currentCid: Long,
+): Pair<List<PlaylistItem>, Int> {
+    if (index !in queue.indices) return queue to index
+    val updated = queue.toMutableList()
+    updated[index] = updated[index].copy(cid = currentCid)
+    if (info == null || currentBvid.isNullOrBlank() || info.bvid != currentBvid || info.pages.size <= 1) {
+        return updated to index
+    }
+    // 外部队列（如收藏夹/稍后再看）通常只存单条 bvid；交接后台时把当前视频分 P 展开，避免播完当前 P 直接跳过其余分 P。
+    if (updated.count { it.bvid == currentBvid } != 1) return updated to index
+    if (updated.size + info.pages.size - 1 > 128) return updated to index
+    val baseItem = updated[index]
+    val pageItems = info.pages.mapIndexed { pageIdx, page ->
+        PlaylistItem(
+            bvid = currentBvid,
+            cid = page.cid,
+            title = page.part.ifBlank { if (pageIdx == 0) info.title else "P${pageIdx + 1}" },
+            cover = baseItem.cover.ifBlank { info.pic },
+            owner = baseItem.owner.ifBlank { info.owner.name },
+            ownerFace = baseItem.ownerFace.ifBlank { info.owner.face },
+            duration = page.duration,
+        )
+    }
+    updated.removeAt(index)
+    updated.addAll(index, pageItems)
+    val pageOffset = info.pages.indexOfFirst { it.cid == currentCid }.coerceAtLeast(0)
+    return updated to (index + pageOffset)
+}
 
 internal fun nextBackgroundAudioIndex(size: Int, index: Int, mode: PlayMode, shuffle: Boolean): Int? {
     if (index !in 0 until size) return null

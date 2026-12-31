@@ -1,106 +1,114 @@
 package com.android.purebilibili.navigation
 
-import androidx.compose.foundation.pager.PagerState
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.Transition
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.rememberTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.job
-import kotlinx.coroutines.launch
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.android.purebilibili.core.ui.motion.AppTabIndicatorMotion
+import com.android.purebilibili.core.ui.motion.iosMorphTween
 
-/**
- * 底栏 HorizontalPager 状态。点击指示器与内容翻页分别连续运动。
- */
+/** 底栏内容与指示器共用转场；远距离切换只交换两端页面，不穿过中间栏目。 */
 @Stable
 internal class MainBottomPagerState(
-    val pagerState: PagerState,
-    private val coroutineScope: CoroutineScope
+    private val transitionState: MutableTransitionState<Int>,
+    val transition: Transition<Int>,
+    private val indicatorPositionState: State<Float>,
+    private val pageCount: State<Int>,
+    private val reduceMotionState: State<Boolean>,
+    private val snapTargetPageState: androidx.compose.runtime.MutableState<Int?>,
 ) {
-    var selectedPage by mutableIntStateOf(pagerState.currentPage)
-        private set
+    private var lastSettledPage by mutableIntStateOf(transitionState.currentState)
+    val selectedPage: Int get() = transitionState.targetState
+    // Transition 中途改向时 currentState 会变成上一个目标，它不一定真正落位过。
+    val settledPage: Int get() = if (transitionState.isIdle) transitionState.currentState else lastSettledPage
+    val isNavigating: Boolean get() = !transitionState.isIdle
+    val isScrollInProgress: Boolean get() = isNavigating
+    val reduceMotion: Boolean get() = reduceMotionState.value
+    val indicatorPosition: Float get() = indicatorPositionState.value
 
-    var isNavigating by mutableStateOf(false)
-        private set
-
-    var navigationStartPage by mutableIntStateOf(pagerState.currentPage)
-        private set
-
-    /** Continuous position shared by the pager and the bottom-bar indicator. */
-    val indicatorPosition: Float
-        get() = pagerState.tabIndicatorPosition
-
-    /** True for both user-driven and programmatic pager movement. */
-    val isScrollInProgress: Boolean
-        get() = pagerState.isScrollInProgress
-
-    /** Stable adapters for UI components that observe values from snapshotFlow. */
     val indicatorPositionProvider: () -> Float = { indicatorPosition }
     val scrollInProgressProvider: () -> Boolean = { isScrollInProgress }
     val programmaticNavigationProvider: () -> Boolean = { isNavigating }
-    val targetPositionProvider: () -> Float = {
-        (if (isNavigating) selectedPage else pagerState.targetPage).toFloat()
-    }
+    val targetPositionProvider: () -> Float = { selectedPage.toFloat() }
 
-    private var navJob: Job? = null
+    fun shouldSnapTo(targetIndex: Int): Boolean = snapTargetPageState.value == targetIndex
 
-    /**
-     * MainPagerState 目标页切换：
-     * - 先更新 [selectedPage]（底栏指示器跟目标页），并让目标页先完成一次组合；
-     * - 再驱动 Pager 到目标，远距离切换允许跳过中间页，指示器独立连续移动。
-     */
-    fun switchToPage(targetIndex: Int) {
-        val lastPage = pagerState.pageCount - 1
-        if (lastPage < 0) return
-        val safeTargetIndex = targetIndex.coerceIn(0, lastPage)
-        if (safeTargetIndex == selectedPage) return
-
-        navJob?.cancel()
-
-        navigationStartPage = pagerState.currentPage
-        selectedPage = safeTargetIndex
-        isNavigating = true
-
-        navJob = coroutineScope.launch {
-            val myJob = coroutineContext.job
-            try {
-                // 目标页此刻已成为转场参与者并开始组合。先让出一帧把它挂载 / 测量的成本
-                // 付掉，动画再启动，避免动画首帧与冷组合抢同一帧预算而掉帧。
-                awaitPagerTargetPagePrewarm()
-                animatePagerSelection(pagerState, safeTargetIndex)
-            } finally {
-                if (navJob == myJob) {
-                    isNavigating = false
-                    if (pagerState.currentPage != safeTargetIndex) {
-                        selectedPage = pagerState.currentPage
-                    }
-                    navigationStartPage = pagerState.currentPage
-                }
+    fun recordSettledPage() {
+        if (transitionState.isIdle) {
+            lastSettledPage = transitionState.currentState
+            if (snapTargetPageState.value == transitionState.currentState) {
+                snapTargetPageState.value = null
             }
         }
     }
 
-    fun syncPage() {
-        if (!isNavigating && selectedPage != pagerState.currentPage) {
-            selectedPage = pagerState.currentPage
-        }
+    fun switchToPage(targetIndex: Int) {
+        val lastPage = pageCount.value - 1
+        if (lastPage < 0) return
+        // Transition 从正在显示的位置改向；连续点击不取消旧协程再跳回 Pager 的预跳位置。
+        snapTargetPageState.value = null
+        transitionState.targetState = targetIndex.coerceIn(0, lastPage)
+    }
+
+    /** 伴随外层路由弹栈返回 MainHost 时直接落位目标 Tab，避免叠加第二层水平滑页。 */
+    fun snapToPage(targetIndex: Int) {
+        val lastPage = pageCount.value - 1
+        if (lastPage < 0) return
+        val clamped = targetIndex.coerceIn(0, lastPage)
+        snapTargetPageState.value = clamped
+        transitionState.targetState = clamped
     }
 }
 
 @Composable
 internal fun rememberMainBottomPagerState(
-    pagerState: PagerState,
-    coroutineScope: CoroutineScope = rememberCoroutineScope()
+    pageCount: Int,
+    initialPage: Int = 0,
+    reduceMotion: Boolean = false,
 ): MainBottomPagerState {
-    return remember(pagerState, coroutineScope) {
+    val transitionState = rememberSaveable(
+        saver = Saver<MutableTransitionState<Int>, Int>(
+            save = { it.targetState },
+            restore = { MutableTransitionState(it) },
+        ),
+    ) { MutableTransitionState(initialPage) }
+    val snapTargetPageState = remember { mutableStateOf<Int?>(null) }
+    val transition = rememberTransition(transitionState, label = "bottom-tab")
+    val indicatorPosition = transition.animateFloat(
+        transitionSpec = {
+            if (reduceMotion || snapTargetPageState.value == targetState) {
+                snap()
+            } else {
+                iosMorphTween(AppTabIndicatorMotion.DurationMillis)
+            }
+        },
+        label = "bottom-tab-indicator",
+    ) { it.toFloat() }
+    val latestPageCount = rememberUpdatedState(pageCount)
+    val latestReduceMotion = rememberUpdatedState(reduceMotion)
+    val state = remember(transitionState, transition, indicatorPosition, snapTargetPageState) {
         MainBottomPagerState(
-            pagerState = pagerState,
-            coroutineScope = coroutineScope
+            transitionState = transitionState,
+            transition = transition,
+            indicatorPositionState = indicatorPosition,
+            pageCount = latestPageCount,
+            reduceMotionState = latestReduceMotion,
+            snapTargetPageState = snapTargetPageState,
         )
     }
+    SideEffect { state.recordSettledPage() }
+    return state
 }

@@ -1,6 +1,8 @@
 // File: feature/video/ui/components/DanmakuPoolSheet.kt
 package com.android.purebilibili.feature.video.ui.components
 
+import com.android.purebilibili.app.StatusBarScrollableContent
+
 import com.android.purebilibili.core.ui.AppContentColors
 
 import com.android.purebilibili.core.ui.components.appSearchElasticPress
@@ -9,15 +11,19 @@ import com.android.purebilibili.core.ui.components.AppTextButton
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Close
@@ -34,37 +40,42 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.android.purebilibili.core.ui.AppHapticScene
 import com.android.purebilibili.core.ui.AppModalBottomSheet
 import com.android.purebilibili.core.ui.AppAlertDialog
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.ContainerLevel
+import com.android.purebilibili.core.ui.ProvideAppHapticScene
+import com.android.purebilibili.core.ui.components.AppHorizontalDivider
 import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AnimatedCountText
 import com.android.purebilibili.core.ui.components.AppIconButton
-import com.android.purebilibili.core.ui.components.AppOutlinedTextField
 import com.android.purebilibili.core.ui.components.AppSurface
 import com.android.purebilibili.core.ui.components.AppText
-import com.android.purebilibili.core.ui.components.AppTextButton
 import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.danmaku.engine.DanmakuItem
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+import com.android.purebilibili.core.ui.AppStatusPillBus
+import com.android.purebilibili.core.ui.AppDialogAction
 
-// Preserve existing local corner geometry across theme migrations.
-private object DanmakuPoolShapeSpec {
-    const val Radius3Dp = 3
-    const val Radius4Dp = 4
-    const val Radius6Dp = 6
-    const val Radius8Dp = 8
-    const val Radius12Dp = 12
-}
+internal val DANMAKU_POOL_ROW_HORIZONTAL_PADDING = 12.dp
+internal val DANMAKU_POOL_ROW_VERTICAL_PADDING = 8.dp
+internal val DANMAKU_POOL_ROW_INNER_HEIGHT = 24.dp
+internal val DANMAKU_POOL_ROW_MIN_HEIGHT =
+    DANMAKU_POOL_ROW_INNER_HEIGHT + DANMAKU_POOL_ROW_VERTICAL_PADDING * 2
+internal val DANMAKU_POOL_SEARCH_BORDER_WIDTH = 0.5.dp
 
-private enum class DanmakuPoolSortMode(val label: String) {
-    TIME("时间"),
-    HOT("热度"),
+private enum class DanmakuPoolSortMode(val label: String, @androidx.annotation.StringRes val labelRes: Int) {
+    TIME("时间", R.string.w9v_danmaku_pool_sort_time),
+    HOT("热度", R.string.w9v_danmaku_pool_sort_hot),
 }
 
 /**
@@ -136,26 +147,26 @@ fun DanmakuPoolSheet(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AppText(
-                        text = "弹幕列表",
+                        text = stringResource(R.string.w9v_danmaku_list_title),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = AppContentColors.primaryText(),
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     AppText(
-                        text = "共 ${snapshot.size} 条",
+                        text = stringResource(R.string.w9v_danmaku_pool_count_fmt, snapshot.size),
                         style = MaterialTheme.typography.bodySmall,
                         color = AppContentColors.secondaryText(),
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AppTextButton(onClick = { snapshot = (onRefreshSnapshot?.invoke() ?: danmakuList).toList() }) {
-                        AppText("刷新")
+                        AppText(stringResource(R.string.w9v_refresh))
                     }
                     // 排序切换按钮
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(DanmakuPoolShapeSpec.Radius8Dp.dp))
+                            .clip(RoundedCornerShape(8.dp))
                             .background(AppSurfaceTokens.surfaceContainerHigh())
                             .padding(2.dp),
                     ) {
@@ -163,7 +174,7 @@ fun DanmakuPoolSheet(
                             val isSelected = mode == sortMode
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(DanmakuPoolShapeSpec.Radius6Dp.dp))
+                                    .clip(RoundedCornerShape(6.dp))
                                     .background(
                                         if (isSelected) AppContentColors.accent()
                                         else Color.Transparent
@@ -173,7 +184,7 @@ fun DanmakuPoolSheet(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 AppText(
-                                    text = mode.label,
+                                    text = stringResource(mode.labelRes),
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                     color = if (isSelected) AppContentColors.onAccent()
@@ -189,51 +200,18 @@ fun DanmakuPoolSheet(
                     ) {
                         AppIcon(
                             imageVector = Icons.Default.Close,
-                            contentDescription = "关闭",
+                            contentDescription = stringResource(R.string.w9v_close),
                             modifier = Modifier.size(20.dp),
                         )
                     }
                 }
             }
 
-            // 搜索框
-            AppOutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp)
-                    .appSearchElasticPress(),
-                placeholder = {
-                    AppText(
-                        text = "搜索当前已加载的弹幕...",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AppContentColors.secondaryText(),
-                    )
-                },
-                leadingIcon = {
-                    AppIcon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = "搜索",
-                        modifier = Modifier.size(18.dp),
-                        tint = AppContentColors.secondaryText(),
-                    )
-                },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        AppIconButton(
-                            onClick = { searchQuery = "" },
-                            modifier = Modifier.size(28.dp),
-                        ) {
-                            AppIcon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "清空",
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-                },
-                singleLine = true,
+            // 搜索框（紧凑单行，行高与下方弹幕行一致）
+            DanmakuPoolSearchBar(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                modifier = Modifier.fillMaxWidth(),
             )
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -247,12 +225,13 @@ fun DanmakuPoolSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     AppText(
-                        text = if (searchQuery.isNotEmpty()) "未找到包含「$searchQuery」的弹幕" else "暂无弹幕数据",
+                        text = if (searchQuery.isNotEmpty()) stringResource(R.string.w9v_danmaku_pool_search_empty_fmt, searchQuery) else stringResource(R.string.w9v_danmaku_pool_empty),
                         style = MaterialTheme.typography.bodyMedium,
                         color = AppContentColors.secondaryText(),
                     )
                 }
             } else {
+                StatusBarScrollableContent(listState, overlay = true)
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -273,11 +252,9 @@ fun DanmakuPoolSheet(
                                 (upOwnerUserHash != null && item.userHash == upOwnerUserHash),
                             onItemClick = {
                                 onSeekTo(item.showAtTime)
-                                Toast.makeText(
+                                AppStatusPillBus.showOrToast(
                                     context,
-                                    "已跳转至 ${FormatUtils.formatDuration(item.showAtTime)}",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                    context.getString(R.string.w9v_danmaku_jumped_to_fmt, FormatUtils.formatDuration(item.showAtTime)))
                             },
                             onLongClick = {
                                 selectedItemForAction = item
@@ -310,7 +287,7 @@ fun DanmakuPoolSheet(
             },
             title = {
                 AppText(
-                    text = if (showReportReasons) "举报原因" else "弹幕操作",
+                    text = stringResource(if (showReportReasons) R.string.w9v_report_reasons_title else R.string.w9v_danmaku_actions_title),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                 )
@@ -342,7 +319,7 @@ fun DanmakuPoolSheet(
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                        AppHorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
 
                         // 跳转播放
                         Row(
@@ -359,7 +336,7 @@ fun DanmakuPoolSheet(
                             AppIcon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(10.dp))
                             AppText(
-                                text = "跳转到该时间 (${FormatUtils.formatDuration(item.showAtTime)})",
+                                text = stringResource(R.string.w9v_jump_to_time_paren_fmt, FormatUtils.formatDuration(item.showAtTime)),
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                         }
@@ -374,7 +351,7 @@ fun DanmakuPoolSheet(
                             ) {
                                 PiliPlusDanmakuSendIcon(size = 20.dp)
                                 Spacer(modifier = Modifier.width(10.dp))
-                                AppText("发送同款", style = MaterialTheme.typography.bodyMedium)
+                                AppText(stringResource(R.string.w9v_send_same), style = MaterialTheme.typography.bodyMedium)
                             }
                         }
 
@@ -386,7 +363,7 @@ fun DanmakuPoolSheet(
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     val clip = ClipData.newPlainText("danmaku", item.text.orEmpty())
                                     clipboard.setPrimaryClip(clip)
-                                    Toast.makeText(context, "已复制弹幕内容", Toast.LENGTH_SHORT).show()
+                                    AppStatusPillBus.showOrToast(context, context.getString(R.string.w9v_danmaku_copied_toast))
                                     selectedItemForAction = null
                                 }
                                 .padding(vertical = 8.dp),
@@ -394,7 +371,7 @@ fun DanmakuPoolSheet(
                         ) {
                             AppIcon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(10.dp))
-                            AppText(text = "复制弹幕内容", style = MaterialTheme.typography.bodyMedium)
+                            AppText(text = stringResource(R.string.w9v_copy_danmaku_content), style = MaterialTheme.typography.bodyMedium)
                         }
 
                         // 撤回弹幕（仅自己发送的弹幕）
@@ -417,7 +394,7 @@ fun DanmakuPoolSheet(
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 AppText(
-                                    text = "撤回该弹幕",
+                                    text = stringResource(R.string.w9v_recall_this_danmaku),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = AppContentColors.error(),
                                 )
@@ -442,7 +419,7 @@ fun DanmakuPoolSheet(
                                     modifier = Modifier.size(20.dp),
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
-                                AppText(text = "屏蔽发送者", style = MaterialTheme.typography.bodyMedium)
+                                AppText(text = stringResource(R.string.w9v_block_sender), style = MaterialTheme.typography.bodyMedium)
                             }
                         }
 
@@ -463,7 +440,7 @@ fun DanmakuPoolSheet(
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 AppText(
-                                    text = "举报弹幕",
+                                    text = stringResource(R.string.w9v_danmaku_report),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = AppContentColors.error(),
                                 )
@@ -473,13 +450,108 @@ fun DanmakuPoolSheet(
                 }
             },
             confirmButton = {
-                AppTextButton(onClick = {
+                AppDialogAction(onClick = {
                     if (showReportReasons) showReportReasons = false else selectedItemForAction = null
                 }) {
-                    AppText(if (showReportReasons) "返回" else "关闭")
+                    AppText(stringResource(if (showReportReasons) R.string.w9v_back else R.string.w9v_close))
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun DanmakuPoolSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val borderShape = AppShapes.borderedContainer(ContainerLevel.Card)
+    val borderColor = if (isFocused) {
+        AppContentColors.accent().copy(alpha = 0.65f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    }
+    val textColor = AppContentColors.primaryText()
+    val secondaryColor = AppContentColors.secondaryText()
+
+    AppSurface(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = DANMAKU_POOL_ROW_MIN_HEIGHT)
+            .appSearchElasticPress(highlightShape = borderShape),
+        color = AppSurfaceTokens.searchContainer(),
+        shape = borderShape,
+        border = BorderStroke(DANMAKU_POOL_SEARCH_BORDER_WIDTH, borderColor),
+    ) {
+        ProvideAppHapticScene(AppHapticScene.TEXT) {
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                interactionSource = interactionSource,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = textColor),
+                cursorBrush = SolidColor(AppContentColors.accent()),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                decorationBox = { innerTextField ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = DANMAKU_POOL_ROW_MIN_HEIGHT)
+                            .padding(
+                                horizontal = DANMAKU_POOL_ROW_HORIZONTAL_PADDING,
+                                vertical = DANMAKU_POOL_ROW_VERTICAL_PADDING,
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AppIcon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = stringResource(R.string.w9v_search),
+                            modifier = Modifier.size(16.dp),
+                            tint = secondaryColor,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = DANMAKU_POOL_ROW_INNER_HEIGHT),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (query.isEmpty()) {
+                                AppText(
+                                    text = stringResource(R.string.w9v_danmaku_search_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = secondaryColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            innerTextField()
+                        }
+                        if (query.isNotEmpty()) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(DANMAKU_POOL_ROW_INNER_HEIGHT)
+                                    .clip(CircleShape)
+                                    .clickable { onQueryChange("") },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AppIcon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = stringResource(R.string.w9v_clear),
+                                    modifier = Modifier.size(14.dp),
+                                    tint = secondaryColor,
+                                )
+                            }
+                        }
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -511,13 +583,17 @@ private fun DanmakuPoolItemRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .heightIn(min = DANMAKU_POOL_ROW_MIN_HEIGHT)
+                .padding(
+                    horizontal = DANMAKU_POOL_ROW_HORIZONTAL_PADDING,
+                    vertical = DANMAKU_POOL_ROW_VERTICAL_PADDING,
+                ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // 时间胶囊
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(DanmakuPoolShapeSpec.Radius4Dp.dp))
+                    .clip(RoundedCornerShape(4.dp))
                     .background(AppSurfaceTokens.surfaceContainerHigh())
                     .padding(horizontal = 6.dp, vertical = 2.dp),
                 contentAlignment = Alignment.Center,
@@ -554,12 +630,12 @@ private fun DanmakuPoolItemRow(
             if (item.isSelf) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(DanmakuPoolShapeSpec.Radius3Dp.dp))
+                        .clip(RoundedCornerShape(3.dp))
                         .background(AppContentColors.accent().copy(alpha = 0.15f))
                         .padding(horizontal = 4.dp, vertical = 1.dp),
                 ) {
                     AppText(
-                        text = "我的",
+                        text = stringResource(R.string.w9v_mine),
                         style = MaterialTheme.typography.labelSmall,
                         color = AppContentColors.accent(),
                         fontWeight = FontWeight.Bold,
@@ -595,14 +671,14 @@ private fun DanmakuPoolItemRow(
             // 点赞按钮
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(DanmakuPoolShapeSpec.Radius12Dp.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .clickable(onClick = onLikeClick)
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 AppIcon(
                     imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                    contentDescription = "赞同",
+                    contentDescription = stringResource(R.string.w9v_upvote),
                     modifier = Modifier.size(16.dp),
                     tint = if (isLiked) AppContentColors.accent() else AppContentColors.secondaryText(),
                 )

@@ -4,6 +4,7 @@ import android.content.Context
 import com.android.purebilibili.app.PureApplication
 import com.android.purebilibili.core.database.AppDatabase
 import com.android.purebilibili.core.database.entity.CommentFraudRecord
+import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.core.util.Logger
 import com.android.purebilibili.data.model.CommentFraudStatus
 import kotlinx.coroutines.CancellationException
@@ -14,6 +15,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 object CommentFraudRepository {
     private val recordMutex = Mutex()
@@ -90,22 +93,25 @@ object CommentFraudRepository {
         context: Context = PureApplication.instance
     ): Result<CommentFraudStatus> = withContext(Dispatchers.IO) {
         try {
-            require(record.type == 1) { "当前仅支持视频评论可见性检查" }
-            require(com.android.purebilibili.core.store.TokenManager.accountIdentity.value.mid == record.uid && record.uid > 0L) { "请切换到发布评论的账号" }
+            val account = TokenManager.accountIdentity.value
+            require(account.mid == record.uid && record.uid > 0L) { "请切换到发布评论的账号" }
             Logger.d("CommentFraudRepo", "🔄 开始复检历史评论: rpid=${record.rpid}, oid=${record.oid}")
             val result = CommentRepository.checkCommentStatus(
                 aid = record.oid,
                 rpid = record.rpid,
                 rootId = record.root,
-                waitMs = 0L
+                type = record.type,
             )
 
             val newStatus = result.getOrThrow()
-            val updatedRecord = record.copy(
-                status = newStatus.name,
-                timestamp = System.currentTimeMillis()
+            if (account != TokenManager.accountIdentity.value) throw CancellationException("Comment account changed")
+            val updated = getDao(context).updateCheckResult(
+                rpid = record.rpid,
+                uid = record.uid,
+                newStatus = newStatus.takeUnless { it == CommentFraudStatus.UNKNOWN }?.name,
+                checkedAt = System.currentTimeMillis(),
             )
-            getDao(context).insertOrUpdate(updatedRecord)
+            if (updated == 0) throw CancellationException("Comment record no longer current")
             Logger.d("CommentFraudRepo", "✅ 历史评论复检完成: rpid=${record.rpid}, 新状态=$newStatus")
             Result.success(newStatus)
         } catch (e: CancellationException) {
@@ -159,7 +165,7 @@ object CommentFraudRepository {
 
     suspend fun importFromJson(jsonContent: String, context: Context = PureApplication.instance): Result<Int> = withContext(Dispatchers.IO) {
         try {
-            require(jsonContent.toByteArray(Charsets.UTF_8).size <= 8 * 1024 * 1024) { "备份文件不能超过 8 MB" }
+            require(jsonContent.toByteArray(Charsets.UTF_8).size <= 8 * 1024 * 1024) { localizedString(R.string.w8s_cf_backup_too_large, "备份文件不能超过 8 MB") }
             val importedList = decodeCommentBackup(jsonContent)
             // 已有记录保留本地最新的检查状态与元数据，重复导入不会覆盖。
             val inserted = getDao(context).importMissing(importedList.distinctBy { it.rpid })

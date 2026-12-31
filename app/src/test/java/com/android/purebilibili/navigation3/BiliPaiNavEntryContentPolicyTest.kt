@@ -10,7 +10,7 @@ class BiliPaiNavEntryContentPolicyTest {
         assertEquals(BiliPaiNavEntryContentRole.MAIN_HOST, resolveBiliPaiNavEntryContentRole(BiliPaiNavKey.MainHost))
         assertEquals(BiliPaiNavEntryContentRole.HOME, resolveBiliPaiNavEntryContentRole(BiliPaiNavKey.Home))
         assertEquals(BiliPaiNavEntryContentRole.DYNAMIC, resolveBiliPaiNavEntryContentRole(BiliPaiNavKey.Dynamic))
-        assertEquals(BiliPaiNavEntryContentRole.SEARCH, resolveBiliPaiNavEntryContentRole(BiliPaiNavKey.Search))
+        assertEquals(BiliPaiNavEntryContentRole.SEARCH, resolveBiliPaiNavEntryContentRole(BiliPaiNavKey.Search()))
         assertEquals(BiliPaiNavEntryContentRole.SETTINGS, resolveBiliPaiNavEntryContentRole(BiliPaiNavKey.Settings))
         assertEquals(BiliPaiNavEntryContentRole.PROFILE, resolveBiliPaiNavEntryContentRole(BiliPaiNavKey.Profile))
         assertEquals(BiliPaiNavEntryContentRole.HISTORY, resolveBiliPaiNavEntryContentRole(BiliPaiNavKey.History))
@@ -65,6 +65,22 @@ class BiliPaiNavEntryContentPolicyTest {
         assertEquals(BiliPaiNavEntryContentRole.SETTINGS_SHARE, resolveBiliPaiNavEntryContentRole(BiliPaiNavKey.SettingsShare))
         assertEquals(BiliPaiNavEntryContentRole.WEB_DAV_BACKUP, resolveBiliPaiNavEntryContentRole(BiliPaiNavKey.WebDavBackup))
         assertEquals(BiliPaiNavEntryContentRole.TIPS_SETTINGS, resolveBiliPaiNavEntryContentRole(BiliPaiNavKey.TipsSettings))
+        assertEquals(
+            BiliPaiNavEntryContentRole.KEYBOARD_SHORTCUTS_SETTINGS,
+            resolveBiliPaiNavEntryContentRole(BiliPaiNavKey.KeyboardShortcutsSettings)
+        )
+        assertEquals(
+            BiliPaiNavEntryContentRole.GAMEPAD_CONTROL_SETTINGS,
+            resolveBiliPaiNavEntryContentRole(BiliPaiNavKey.GamepadControlSettings)
+        )
+        assertEquals(
+            BiliPaiNavEntryContentRole.BLOCKED_LIST_SETTINGS,
+            resolveBiliPaiNavEntryContentRole(BiliPaiNavKey.BlockedListSettings)
+        )
+        assertEquals(
+            BiliPaiNavEntryContentRole.COMMENT_FRAUD_HISTORY_SETTINGS,
+            resolveBiliPaiNavEntryContentRole(BiliPaiNavKey.CommentFraudHistorySettings)
+        )
     }
 
     @Test
@@ -82,5 +98,18 @@ class BiliPaiNavEntryContentPolicyTest {
             BiliPaiNavEntryContentRole.HOME,
             resolveBiliPaiNavEntryContentRole(BiliPaiNavKey.Unknown("download"))
         )
+    }
+
+    @Test
+    fun liveNavParentStateTracksPrunedParentAndSignalsDeparture() {
+        val videoA = BiliPaiNavKey.VideoDetail("BV1A")
+        val space = BiliPaiNavKey.Space(42L)
+        val videoB = BiliPaiNavKey.VideoDetail("BV1B")
+
+        assertEquals(true to space, resolveLiveNavParentState(videoB, listOf(BiliPaiNavKey.MainHost, videoA, space, videoB)))
+        // Intermediate heavy parent pruned -> parent label updates to the new live parent.
+        assertEquals(true to videoA, resolveLiveNavParentState(videoB, listOf(BiliPaiNavKey.MainHost, videoA, videoB)))
+        // Popped entry signals departure so host freezes the last live parent during exit animation.
+        assertEquals(false to null, resolveLiveNavParentState(videoB, listOf(BiliPaiNavKey.MainHost, videoA)))
     }
 }

@@ -2,6 +2,8 @@ package com.android.purebilibili.feature.download
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DownloadQueuePolicyTest {
@@ -91,27 +93,46 @@ class DownloadQueuePolicyTest {
     }
 
     @Test
-    fun workerCancellationFinishesOnlyForUserStableStates() {
+    fun networkBackoffReleasesSlotAndWakeupWaitsForCapacity() {
+        val failedAttempt = baseTask.copy(status = DownloadStatus.DOWNLOADING, workToken = "transfer", createdAt = 1L)
+        val queued = baseTask.copy(cid = 2L, status = DownloadStatus.QUEUED, createdAt = 2L)
+        val waiting = assertNotNull(failedAttempt.deferAutomaticRetry(nowMs = 10_000L))
+        assertEquals(listOf(queued.id), resolveNextQueuedDownloadTaskIds(listOf(waiting, queued), maxConcurrent = 1))
+        assertTrue(shouldPauseAllInclude(waiting))
+
+        assertNull(waiting.makeRetryReady("older-transfer"))
+        assertNull(waiting.copy(status = DownloadStatus.PAUSED).makeRetryReady("transfer"))
+        val ready = assertNotNull(waiting.makeRetryReady("transfer"))
+        val running = queued.copy(status = DownloadStatus.DOWNLOADING)
+        assertTrue(resolveNextQueuedDownloadTaskIds(listOf(ready, running), maxConcurrent = 1).isEmpty())
         assertEquals(
-            DownloadWorkerCancellationDecision.FINISH,
-            resolveDownloadWorkerCancellationDecision(null)
+            listOf(ready.id),
+            resolveNextQueuedDownloadTaskIds(listOf(ready, running.copy(status = DownloadStatus.COMPLETED)), maxConcurrent = 1),
         )
+    }
+
+    @Test
+    fun prioritizedQueuedTasks_jumpAheadOfOlderQueuedTasks() {
+        val older = baseTask.copy(cid = 1L, status = DownloadStatus.QUEUED, createdAt = 10L, queuePriority = 0L)
+        val newerPrioritized = baseTask.copy(cid = 2L, status = DownloadStatus.QUEUED, createdAt = 20L, queuePriority = 100L)
+
         assertEquals(
-            DownloadWorkerCancellationDecision.FINISH,
-            resolveDownloadWorkerCancellationDecision(DownloadStatus.PAUSED)
+            listOf(newerPrioritized.id),
+            resolveNextQueuedDownloadTaskIds(listOf(older, newerPrioritized), maxConcurrent = 1),
         )
-        assertEquals(
-            DownloadWorkerCancellationDecision.FINISH,
-            resolveDownloadWorkerCancellationDecision(DownloadStatus.COMPLETED)
-        )
-        assertEquals(
-            DownloadWorkerCancellationDecision.RETRY,
-            resolveDownloadWorkerCancellationDecision(DownloadStatus.DOWNLOADING)
-        )
-        assertEquals(
-            DownloadWorkerCancellationDecision.RETRY,
-            resolveDownloadWorkerCancellationDecision(DownloadStatus.PENDING)
-        )
+    }
+
+    @Test
+    fun bandwidthThrottle_pacesLinearlyOnlyWhenLimitEnabled() {
+        val slot = java.util.concurrent.atomic.AtomicLong(0L)
+        val now = 1_000_000_000L
+        assertEquals(0L, computeDownloadThrottlePauseMillis(65536, bytesPerSecLimit = 0L, nowNanos = now, nextSlotNanoTime = slot))
+
+        // 限制为 1 MB/s 时，连续读取两次 512 KB 应累计约 500ms + 500ms - 空闲窗口(250ms) -> 约 750ms
+        val firstWait = computeDownloadThrottlePauseMillis(512 * 1024, bytesPerSecLimit = 1024L * 1024L, nowNanos = now, nextSlotNanoTime = slot)
+        val secondWait = computeDownloadThrottlePauseMillis(512 * 1024, bytesPerSecLimit = 1024L * 1024L, nowNanos = now, nextSlotNanoTime = slot)
+        assertEquals(250L, firstWait)
+        assertEquals(750L, secondWait)
     }
 
     private val baseTask = DownloadTask(

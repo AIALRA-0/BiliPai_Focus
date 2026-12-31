@@ -36,58 +36,26 @@ class ListScopedSearchPolicyTest {
     }
 
     @Test
-    fun hideTopSearchBar_keepsSearchDestinationChrome() {
-        assertTrue(
-            shouldHideListTopSearchBar(
-                bottomBarSearchEnabled = true,
-                listScopedSearchEnabled = true,
-                isSearchDestination = false,
-            )
+    fun `dynamic resolves to its own list scoped search channel`() {
+        assertEquals(
+            ListScopedSearchChannelKind.DYNAMIC,
+            resolveListScopedSearchChannelKind("DYNAMIC"),
         )
-        assertFalse(
-            shouldHideListTopSearchBar(
-                bottomBarSearchEnabled = true,
-                listScopedSearchEnabled = true,
-                isSearchDestination = true,
-            )
+        assertEquals(
+            ListScopedSearchChannelKind.HISTORY,
+            resolveListScopedSearchChannelKind("HISTORY"),
         )
-        assertFalse(
-            shouldHideListTopSearchBar(
-                bottomBarSearchEnabled = false,
-                listScopedSearchEnabled = true,
-                isSearchDestination = false,
-            )
+        assertEquals(
+            ListScopedSearchChannelKind.FAVORITE,
+            resolveListScopedSearchChannelKind("FAVORITE_SUBSCRIBED"),
         )
-    }
-
-    @Test
-    fun activeBar_requiresNonBlankQueryAndEnabledFlags() {
-        assertTrue(
-            shouldShowListScopedSearchActiveBar(
-                bottomBarSearchEnabled = true,
-                listScopedSearchEnabled = true,
-                searchQuery = "  靖  ",
-            )
+        assertEquals(
+            ListScopedSearchChannelKind.WATCH_LATER,
+            resolveListScopedSearchChannelKind("WATCHLATER"),
         )
-        assertFalse(
-            shouldShowListScopedSearchActiveBar(
-                bottomBarSearchEnabled = true,
-                listScopedSearchEnabled = true,
-                searchQuery = "   ",
-            )
+        assertEquals(
+            ListScopedSearchChannelKind.NONE,
+            resolveListScopedSearchChannelKind("HOME"),
         )
-        assertFalse(
-            shouldShowListScopedSearchActiveBar(
-                bottomBarSearchEnabled = true,
-                listScopedSearchEnabled = false,
-                searchQuery = "靖",
-            )
-        )
-    }
-
-    @Test
-    fun activeBarLabel_usesTrimmedQuery() {
-        assertEquals("搜索中：靖", resolveListScopedSearchActiveBarLabel("  靖  "))
-        assertEquals("搜索中", resolveListScopedSearchActiveBarLabel("   "))
     }
 }

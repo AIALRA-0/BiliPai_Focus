@@ -1,6 +1,7 @@
 /** 头像大图的形变、渐进模糊和文字遮罩。 */
 package com.android.purebilibili.feature.profile
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.FlingBehavior
 import androidx.compose.foundation.gestures.Orientation
@@ -21,8 +22,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -33,8 +38,11 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.android.purebilibili.feature.home.UserState
 import com.android.purebilibili.core.ui.components.AppIcon
+import com.android.purebilibili.core.ui.components.appScrollBoundaryHaptics
 import kotlin.math.min
 import kotlin.math.roundToInt
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 @Composable
 internal fun ProfileExpandedAvatar(
@@ -46,6 +54,8 @@ internal fun ProfileExpandedAvatar(
     listState: LazyListState,
     flingBehavior: FlingBehavior,
     onCollapse: () -> Unit,
+    photoScrollConnection: NestedScrollConnection? = null,
+    avatarSourceRect: androidx.compose.runtime.MutableState<androidx.compose.ui.geometry.Rect?>? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -57,11 +67,19 @@ internal fun ProfileExpandedAvatar(
         ImageRequest.Builder(context).data(user.face).size(decodeWidth.coerceAtLeast(1)).build()
     }
     val visible by remember(fractionProvider) { derivedStateOf { fractionProvider() > 0f } }
+    val previewSourceHidden = com.android.purebilibili.feature.dynamic.components.isImagePreviewSourceHidden(
+        bounds = avatarSourceRect?.value,
+        sourceKey = "profile_avatar_${user.mid}",
+    )
     val blurCache = remember { com.android.purebilibili.core.ui.transition.BlurRenderEffectCache() }
     val blurEnabled = com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current &&
         !com.android.purebilibili.core.ui.motion.rememberSystemReduceMotion() &&
         !com.android.purebilibili.core.ui.performance.isLowBlurBudgetForced() &&
         com.android.purebilibili.core.ui.blur.shouldAllowRenderEffectBackedHazeEffect(android.os.Build.VERSION.SDK_INT)
+    fun circularSizeDp(progress: Float): Float {
+        val start = state.entranceSourceSize?.value ?: PROFILE_EXPANDED_AVATAR_SIZE_DP
+        return start + (138f - start) * min(1f, progress * 3f)
+    }
     Layout(
         modifier = modifier,
         content = {
@@ -69,8 +87,8 @@ internal fun ProfileExpandedAvatar(
                 modifier = Modifier
                     .graphicsLayer {
                         val progress = fractionProvider()
-                        val circularSize = (96f + (138f - 96f) * min(1f, progress * 3f))
-                        alpha = if (progress > 0f) 1f else 0f
+                        val circularSize = circularSizeDp(progress)
+                        alpha = if (progress > 0f && !previewSourceHidden) 1f else 0f
                         shadowElevation = 16.dp.toPx() * progress * (1f - progress)
                         shape = RoundedCornerShape((circularSize / 2f * (1f - progress)).dp)
                         clip = true
@@ -101,24 +119,39 @@ internal fun ProfileExpandedAvatar(
                     // Preload the image without any input nodes until the morph is visible.
                     .then(
                         if (visible) Modifier
+                            .then(
+                                if (avatarSourceRect != null) {
+                                    Modifier.onGloballyPositioned { coords ->
+                                        avatarSourceRect.value = coords.boundsInWindow()
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .then(photoScrollConnection?.let { Modifier.nestedScroll(it) } ?: Modifier)
+                            .appScrollBoundaryHaptics(listState)
                             .scrollable(listState, Orientation.Vertical, reverseDirection = true, flingBehavior = flingBehavior)
                             .clickable(onClick = onCollapse)
                         else Modifier.clearAndSetSemantics {},
                     ),
             ) {
-                AsyncImage(
+                PageAwareAsyncImage(
                     model = request,
-                    contentDescription = "${user.name}的头像大图，点按收起",
+                    contentDescription = stringResource(R.string.w14_prof_avatar_collapse_cd_fmt, user.name),
                     contentScale = ContentScale.Crop,
-                    onSuccess = { state.photoReady = true },
-                    onError = { state.photoReady = false; state.reset() },
+                    onLoading = { state.reportPhotoLoad(user.face, ProfileAvatarPhotoLoadStatus.Loading) },
+                    onSuccess = { state.reportPhotoLoad(user.face, ProfileAvatarPhotoLoadStatus.Ready) },
+                    onError = {
+                        state.reportPhotoLoad(user.face, ProfileAvatarPhotoLoadStatus.Failed)
+                        state.reset()
+                    },
                     modifier = Modifier.matchParentSize(),
                 )
                 if (blurEnabled) {
                     // Sample the avatar itself and mask its blurred lower edge with a
                     // 56dp gradient, and composites it over the lower photo region.
                     // This layer never samples the statistics, settings or feed below.
-                    AsyncImage(
+                    PageAwareAsyncImage(
                         model = request,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
@@ -148,7 +181,7 @@ internal fun ProfileExpandedAvatar(
         },
     ) { measurables, constraints ->
         val progress = fractionProvider()
-        val circularSize = (96f + (138f - 96f) * min(1f, progress * 3f)).dp.toPx()
+        val circularSize = circularSizeDp(progress).dp.toPx()
         val imageWidth = (circularSize + (constraints.maxWidth - circularSize) * progress).roundToInt().coerceAtLeast(1)
         val imageHeight = (circularSize + (photoBottomProvider() - circularSize) * progress).roundToInt().coerceAtLeast(1)
         val image = measurables.single().measure(Constraints.fixed(imageWidth, imageHeight))
@@ -164,16 +197,26 @@ internal fun ProfileExpandedAvatar(
 internal fun ProfilePhotoToolbarIcon(
     imageVector: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
-    normalColor: Color,
+    normalColor: Color = Color.Unspecified,
     photoFractionProvider: () -> Float,
     modifier: Modifier = Modifier,
+    normalColorProvider: (() -> Color)? = null,
 ) {
     Box(modifier = modifier) {
-        AppIcon(
-            imageVector, contentDescription,
-            tint = normalColor,
-            modifier = Modifier.graphicsLayer { alpha = 1f - photoFractionProvider() },
-        )
+        if (normalColorProvider != null) {
+            ProfilePhotoToolbarIconTintLeaf(
+                imageVector = imageVector,
+                contentDescription = contentDescription,
+                colorProvider = normalColorProvider,
+                modifier = Modifier.graphicsLayer { alpha = 1f - photoFractionProvider() },
+            )
+        } else {
+            AppIcon(
+                imageVector, contentDescription,
+                tint = normalColor,
+                modifier = Modifier.graphicsLayer { alpha = 1f - photoFractionProvider() },
+            )
+        }
         AppIcon(
             imageVector, null,
             tint = Color.White,
@@ -182,4 +225,19 @@ internal fun ProfilePhotoToolbarIcon(
                 .clearAndSetSemantics {},
         )
     }
+}
+
+@Composable
+private fun ProfilePhotoToolbarIconTintLeaf(
+    imageVector: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    colorProvider: () -> Color,
+    modifier: Modifier = Modifier,
+) {
+    AppIcon(
+        imageVector = imageVector,
+        contentDescription = contentDescription,
+        tint = colorProvider(),
+        modifier = modifier,
+    )
 }

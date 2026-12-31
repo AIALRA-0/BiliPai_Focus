@@ -2,15 +2,10 @@
 // Copyright (C) 2026 BiliPai contributors
 package com.android.purebilibili.navigation3.predictiveback
 
-import android.graphics.RenderEffect as AndroidRenderEffect
-import android.graphics.Shader
-import android.os.Build
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.RenderEffect as ComposeRenderEffect
-import androidx.compose.ui.graphics.asComposeRenderEffect
-import androidx.compose.ui.graphics.graphicsLayer
+import com.android.purebilibili.core.ui.transition.navigationBlurBlend
+import com.android.purebilibili.core.ui.transition.resolveQuantizedNavigationBlurBlendFrame
 import com.android.purebilibili.core.ui.adaptive.MotionTier
-import com.android.purebilibili.core.ui.transition.resolvePredictiveBackBlurFrame
 import top.yukonga.miuix.kmp.nav.transition.NavRole
 import top.yukonga.miuix.kmp.nav.transition.NavTransition
 import top.yukonga.miuix.kmp.nav.transition.NavTransitionScope
@@ -34,6 +29,7 @@ internal fun biliPaiMiuixNavTransition(
         miuixPredictiveBackMaxProgressPercent.coerceIn(0, 100) / 100f
     val baseTransition = when (animation) {
         BiliPaiPredictiveBackAnimationStyle.NONE -> return NoPredictiveBackTransition
+        BiliPaiPredictiveBackAnimationStyle.NO_TRANSITION -> return InstantPageNavTransition
         BiliPaiPredictiveBackAnimationStyle.MIUIX -> if (progressControlEnabled) {
             miuixPredictiveBackProgressTransition(maxPreviewFraction)
         } else {
@@ -42,11 +38,10 @@ internal fun biliPaiMiuixNavTransition(
         BiliPaiPredictiveBackAnimationStyle.AOSP -> AospNavTransition
         BiliPaiPredictiveBackAnimationStyle.SCALE -> scaleNavTransition(exitDirection)
         BiliPaiPredictiveBackAnimationStyle.CLASSIC -> ClassicNavTransition
-        BiliPaiPredictiveBackAnimationStyle.CIRCULAR_REVEAL -> return CircularRevealNavTransition
-        BiliPaiPredictiveBackAnimationStyle.IOS -> return IosPageNavTransition
-        BiliPaiPredictiveBackAnimationStyle.NO_TRANSITION -> return InstantPageNavTransition
-        BiliPaiPredictiveBackAnimationStyle.SIZE -> return SizePageNavTransition
-        BiliPaiPredictiveBackAnimationStyle.SHARED_AXIS -> return SharedAxisPageNavTransition
+        BiliPaiPredictiveBackAnimationStyle.CIRCULAR_REVEAL -> CircularRevealNavTransition
+        BiliPaiPredictiveBackAnimationStyle.IOS -> IosPageNavTransition
+        BiliPaiPredictiveBackAnimationStyle.SIZE -> SizePageNavTransition
+        BiliPaiPredictiveBackAnimationStyle.SHARED_AXIS -> SharedAxisPageNavTransition
         BiliPaiPredictiveBackAnimationStyle.FADE,
         BiliPaiPredictiveBackAnimationStyle.FADE_IN,
         BiliPaiPredictiveBackAnimationStyle.RIGHT_TO_LEFT,
@@ -55,7 +50,7 @@ internal fun biliPaiMiuixNavTransition(
         BiliPaiPredictiveBackAnimationStyle.DOWN_TO_UP,
         BiliPaiPredictiveBackAnimationStyle.RIGHT_TO_LEFT_FADE,
         BiliPaiPredictiveBackAnimationStyle.LEFT_TO_RIGHT_FADE,
-        BiliPaiPredictiveBackAnimationStyle.ZOOM -> return pagePresetNavTransition(animation)
+        BiliPaiPredictiveBackAnimationStyle.ZOOM -> pagePresetNavTransition(animation)
     }
     return realtimeCoveredBlurTransition(
         baseTransition = baseTransition,
@@ -88,59 +83,51 @@ private fun realtimeCoveredBlurTransition(
             }
             // 模糊只作用于被覆盖页；开关关闭或进入/退出的顶层页不挂额外效果图层。
             if (!blurEnabled || scope.role != NavRole.Covered) return transformed
-            val renderEffectCache = MiuixCoveredBlurRenderEffectCache()
-            return transformed.graphicsLayer {
-                val motionTier = motionTierProvider()
-                renderEffect = if (motionTier != MotionTier.Reduced) {
-                    val blurFrame = resolvePredictiveBackBlurFrame(
-                        progress = if (scope.gesture != null || scope.settle != null) {
-                            val coveredDepth = if (
-                                progressControlEnabled && scope.relativeDepth > 0f
-                            ) {
-                                resolveMiuixPredictiveBackCoveredDepth(
-                                    scope = scope,
-                                    maxPreviewFraction = maxPreviewFraction,
-                                )
-                            } else {
-                                scope.relativeDepth
-                            }
-                            resolveMiuixNavCoveredBlurProgress(coveredDepth)
-                        } else {
-                            0f
-                        },
-                        motionTier = motionTier,
-                        isLightBackground = isLightBackground,
-                    )
-                    renderEffectCache.resolve(blurFrame.blurRadiusPx)
-                } else {
-                    null
-                }
+            return transformed.navigationBlurBlend(
+                freezeOpaqueSource = true,
+                isSettledCoveredProvider = {
+                    !scope.isRunning && scope.relativeDepth.isFinite() && scope.relativeDepth >= 1f
+                },
+                keepSessionAliveProvider = {
+                    scope.isGestureActive || scope.isRunning
+                },
+            ) {
+                val progress = if (scope.gesture != null || scope.settle != null) {
+                    val coveredDepth = if (progressControlEnabled && scope.relativeDepth > 0f) {
+                        resolveMiuixPredictiveBackCoveredDepth(scope, maxPreviewFraction)
+                    } else scope.relativeDepth
+                    resolveMiuixNavCoveredBlurProgress(coveredDepth)
+                } else 0f
+                resolveMiuixNavCoveredBlurFrame(
+                    progress = progress,
+                    density = scope.density.density,
+                    motionTier = motionTierProvider(),
+                    isLightBackground = isLightBackground,
+                )
             }
         }
     }
 }
 
+internal fun resolveMiuixNavCoveredBlurFrame(
+    progress: Float,
+    density: Float,
+    motionTier: MotionTier = MotionTier.Normal,
+    isLightBackground: Boolean = false,
+    sdkInt: Int = android.os.Build.VERSION.SDK_INT,
+): com.android.purebilibili.core.ui.transition.NavigationBlurBlendFrame =
+    resolveQuantizedNavigationBlurBlendFrame(
+        progress = progress,
+        density = density,
+        motionTier = motionTier,
+        isLightBackground = isLightBackground,
+        sdkInt = sdkInt,
+        // 侧滑手势与松手回弹全程采用 0.5px 细步长，避免 2dp 阶梯跳档与 6px 尾段文字重影。
+        fineRadiusSteps = true,
+    )
+
 /** Depth 0 is fully revealed; depth 1 is fully covered by the current page. */
 internal fun resolveMiuixNavCoveredBlurProgress(relativeDepth: Float): Float {
-    val coveredDepth = relativeDepth.coerceIn(0f, 1f)
-    return coveredDepth * coveredDepth
-}
-
-private class MiuixCoveredBlurRenderEffectCache {
-    // 半径已由公共策略按 4px 量化，往返手势复用各档效果，避免只缓存上一档反复创建。
-    private val effectsByRadius = mutableMapOf<Float, ComposeRenderEffect>()
-
-    fun resolve(radiusPx: Float): ComposeRenderEffect? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || radiusPx <= 0.5f) {
-            return null
-        }
-        val quantizedRadius = kotlin.math.round(radiusPx * 2f) / 2f
-        return effectsByRadius.getOrPut(quantizedRadius) {
-            AndroidRenderEffect.createBlurEffect(
-                quantizedRadius,
-                quantizedRadius,
-                Shader.TileMode.CLAMP,
-            ).asComposeRenderEffect()
-        }
-    }
+    if (!relativeDepth.isFinite()) return 0f
+    return relativeDepth.coerceIn(0f, 1f)
 }

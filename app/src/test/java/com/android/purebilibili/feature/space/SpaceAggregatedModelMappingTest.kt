@@ -30,6 +30,29 @@ import kotlin.test.assertTrue
 
 class SpaceAggregatedModelMappingTest {
     @Test
+    fun `archive data restores the video tab when the server only lists articles`() {
+        val seed = assertNotNull(
+            resolveSpaceInitialSeedFromAggregate(
+                SpaceAggregateData(
+                    card = SpaceAggregateCard(mid = "24", name = "UP", face = "face"),
+                    archive = SpaceAggregateArchive(count = 1),
+                    defaultTab = "video",
+                    tab2 = listOf(
+                        SpaceAggregateTab(
+                            param = "contribute",
+                            items = listOf(SpaceAggregateTabItem(title = "图文", param = "article")),
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        assertEquals(listOf(SpaceSubTab.VIDEO, SpaceSubTab.ARTICLE), seed.contributionTabs.map { it.subTab })
+        assertEquals(SpaceMainTab.CONTRIBUTION, seed.defaultMainTab)
+        assertEquals(SpaceSubTab.VIDEO, seed.defaultSubTab)
+    }
+
+    @Test
     fun `charging selection keeps ordinary home previews and reservation metadata separate`() {
         val preview = SpaceAggregateArchiveItem(aid = 123L, bvid = "BV1preview", title = "普通视频", goto = "av")
         val reservation = com.android.purebilibili.data.model.response.SpaceReservationItem(sid = 7L, name = "预约")
@@ -286,6 +309,52 @@ class SpaceAggregatedModelMappingTest {
             listOf("视频", "图文"),
             seed?.contributionTabs?.map { it.title }
         )
+    }
+
+    @Test
+    fun `resolveSpaceInitialSeedFromAggregate formats archive duration when length is blank`() {
+        val seed = resolveSpaceInitialSeedFromAggregate(
+            data = SpaceAggregateData(
+                card = SpaceAggregateCard(
+                    mid = "88",
+                    name = "duration-up",
+                    face = "https://i0.hdslb.com/bfs/face/duration.jpg",
+                    levelInfo = SpaceAggregateLevelInfo(currentLevel = 5)
+                ),
+                archive = SpaceAggregateArchive(
+                    count = 3,
+                    item = listOf(
+                        SpaceAggregateArchiveItem(
+                            aid = 1L,
+                            bvid = "BV1short",
+                            title = "短片",
+                            length = "",
+                            duration = 312
+                        ),
+                        SpaceAggregateArchiveItem(
+                            aid = 2L,
+                            bvid = "BV1long",
+                            title = "长片",
+                            length = " ",
+                            duration = 3665
+                        ),
+                        SpaceAggregateArchiveItem(
+                            aid = 3L,
+                            bvid = "BV1explicit",
+                            title = "自带时长",
+                            length = "08:20",
+                            duration = 999
+                        )
+                    )
+                )
+            )
+        )
+
+        assertEquals(
+            listOf("05:12", "01:01:05", "08:20"),
+            seed?.videos?.map { it.length }
+        )
+        assertEquals("", resolveSpaceAggregateVideoLength(SpaceAggregateArchiveItem(length = "", duration = 0)))
     }
 
     @Test

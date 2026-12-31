@@ -1,12 +1,37 @@
 package com.android.purebilibili.feature.cast
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SsdpCastClientTest {
+    @Test
+    fun preparedAndPausedSessionsSurviveTransientStops() {
+        val monitor = CastTransportMonitor()
+        assertFalse(monitor.ended("STOPPED", true, 0))
+        assertFalse(monitor.ended("STOPPED", true, 1000))
+        assertFalse(monitor.ended("PLAYING", true, 2000))
+        assertFalse(monitor.ended("STOPPED", true, 3000))
+        assertFalse(monitor.ended("PAUSED_PLAYBACK", true, 4000))
+        assertFalse(monitor.ended("STOPPED", true, 5000))
+        assertTrue(monitor.ended("STOPPED", true, 6000))
+    }
+
+    @Test
+    fun positionResponseBreaksDisconnectAndReceiverWithoutMediaEndsSession() {
+        val monitor = CastTransportMonitor()
+        assertFalse(monitor.ended(null, false, 0))
+        assertFalse(monitor.ended(null, true, 25000))
+        assertFalse(monitor.ended(null, false, 31000))
+        assertTrue(monitor.ended(null, false, 61000))
+        val empty = CastTransportMonitor()
+        assertFalse(empty.ended("NO_MEDIA_PRESENT", false, 0))
+        assertTrue(empty.ended("NO_MEDIA_PRESENT", false, 1000))
+    }
+
 
     @Test
     fun `device URLBase resolves relative control paths`() {
@@ -296,6 +321,34 @@ class SsdpCastClientTest {
         assertEquals(
             "http://192.168.31.8:8899/MediaRenderer/AVTransport/Control",
             profile?.avTransportEndpoint?.controlUrl
+        )
+    }
+
+    @Test
+    fun `parseAvTransportEndpoint normalizes legacy lebo controlURL starting with _urn`() {
+        val descriptionXml = """
+            <?xml version="1.0"?>
+            <root xmlns="urn:schemas-upnp-org:device-1-0">
+              <device>
+                <serviceList>
+                  <service>
+                    <serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>
+                    <controlURL>_urn:schemas-upnp-org:service:AVTransport_control</controlURL>
+                  </service>
+                </serviceList>
+              </device>
+            </root>
+        """.trimIndent()
+
+        val endpoint = SsdpCastClient.parseAvTransportEndpoint(
+            descriptionXml = descriptionXml,
+            descriptionLocation = "http://192.168.1.55:49152/description.xml"
+        )
+
+        assertNotNull(endpoint)
+        assertEquals(
+            "http://192.168.1.55:49152/_urn:schemas-upnp-org:service:AVTransport_control",
+            endpoint?.controlUrl
         )
     }
 }

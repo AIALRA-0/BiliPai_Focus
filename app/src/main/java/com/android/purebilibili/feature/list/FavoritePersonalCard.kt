@@ -1,8 +1,13 @@
 package com.android.purebilibili.feature.list
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.text.TextStyle
+import com.android.purebilibili.core.ui.LocalUpBadgeVisibility
+import com.android.purebilibili.core.ui.LocalAppThemeConfig
 import com.android.purebilibili.core.ui.components.VideoStatusBadges
 import com.android.purebilibili.core.ui.AppContentColors
+import com.android.purebilibili.core.ui.feedContentTypography
+import com.android.purebilibili.feature.home.components.cards.resolveVideoCardCoverOverlayTextShadow
 
 import coil3.request.crossfade
 
@@ -20,14 +25,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
-import com.android.purebilibili.core.ui.transition.videoCardSourceBoundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import coil3.compose.AsyncImage
+import androidx.compose.ui.unit.dp
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import coil3.request.ImageRequest
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.videoCardTitleMaxLines
@@ -52,6 +56,7 @@ import com.android.purebilibili.core.ui.transition.shouldUseVideoCardShellShared
 import com.android.purebilibili.core.ui.transition.withMeasuredCoverDecodeSize
 import com.android.purebilibili.core.util.CardPositionManager
 import com.android.purebilibili.core.util.FormatUtils
+import com.android.purebilibili.core.util.LocalizedFormatUtils
 import com.android.purebilibili.data.model.response.VideoItem
 import com.android.purebilibili.feature.personal.PersonalCardSelectMask
 import com.android.purebilibili.feature.plugin.rememberSponsorFeedBadgeLabel
@@ -59,14 +64,18 @@ import com.android.purebilibili.feature.personal.rememberPersonalCardVideoTransi
 import com.android.purebilibili.feature.personal.PersonalMediaCardFrame
 import com.android.purebilibili.feature.home.components.cards.HorizontalVideoStatRow
 import com.android.purebilibili.feature.home.components.cards.VideoCardCoverDurationText
+import com.android.purebilibili.feature.home.components.cards.PersonalVideoCardCoverMetadata
 import kotlin.math.roundToInt
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 internal fun resolveFavoriteDateLabel(
     timestampSeconds: Long,
     nowMs: Long = System.currentTimeMillis(),
+    publishTimeFormatter: (Long, Long) -> String = { ts, now -> FormatUtils.formatPublishTime(ts, now) },
 ): String =
-    FormatUtils.formatPublishTime(timestampSeconds, nowMs).takeIf { it.isNotBlank() }
-        ?.let { "${it}收藏" }
+    publishTimeFormatter(timestampSeconds, nowMs).takeIf { it.isNotBlank() }
+        ?.let { com.android.purebilibili.core.util.localizedString(R.string.w13_collected_at_fmt, "${it}收藏", it) }
         .orEmpty()
 
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -74,6 +83,7 @@ internal fun resolveFavoriteDateLabel(
 internal fun FavoritePersonalCard(
     item: VideoItem,
     stacked: Boolean = false,
+    compactStatsOnCover: Boolean = false,
     transitionEnabled: Boolean,
     batchMode: Boolean,
     selected: Boolean,
@@ -83,6 +93,7 @@ internal fun FavoritePersonalCard(
     onRemove: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     val context = LocalContext.current
     val sponsorStatusLabel = rememberSponsorFeedBadgeLabel(item.bvid)
     val cardShape = AppShapes.container(ContainerLevel.Card)
@@ -90,6 +101,7 @@ internal fun FavoritePersonalCard(
         bvid = item.bvid,
         transitionEnabled = transitionEnabled,
         clipShape = cardShape,
+        stacked = stacked,
     )
     val progressState = remember(item.progress, item.duration, item.view_at) {
         resolveVideoDisplayProgressState(
@@ -98,7 +110,7 @@ internal fun FavoritePersonalCard(
             viewAt = item.view_at,
         )
     }
-    val stationaryCoverUrl = remember(item.pic) { FormatUtils.fixImageUrl(item.pic) }
+    val stationaryCoverUrl = com.android.purebilibili.feature.home.rememberPersonalCardCoverUrl(item)
     val stationaryCoverRequest = remember(stationaryCoverUrl) {
         ImageRequest.Builder(context)
             .data(stationaryCoverUrl)
@@ -108,6 +120,22 @@ internal fun FavoritePersonalCard(
             .build()
     }
     val cardCornerRadiusDp = AppShapes.containerCornerDp(ContainerLevel.Card).value.roundToInt()
+    val (view, danmaku) = item.resolvePlaybackCounts()
+    val playText = view?.let { LocalizedFormatUtils.formatStat(lfmtContext, it) }.orEmpty()
+    val danmakuText = danmaku?.let { LocalizedFormatUtils.formatStat(lfmtContext, it) }.orEmpty()
+    val statPlacement = resolvePersonalCardPlaybackStatPlacement(
+        enabled = (view != null || danmaku != null) &&
+            !LocalAppThemeConfig.current.focusViewingHideStatsEnabled,
+        compactOnCover = compactStatsOnCover,
+    )
+    val durationText = if (progressState.progressSec > 0 || progressState.progressSec == -1) {
+        resolveHistoryProgressLabel(progressState.progressSec, item.duration)
+    } else {
+        FormatUtils.formatDuration(item.duration)
+    }
+    val coverStatStyle = feedContentTypography().coverBadge.merge(
+        TextStyle(shadow = resolveVideoCardCoverOverlayTextShadow()),
+    )
     val triggerClick = {
         if (!batchMode) {
             transition.recordPosition(
@@ -116,40 +144,42 @@ internal fun FavoritePersonalCard(
                 sourceCornerDp = cardCornerRadiusDp,
                 chrome = VideoCardSourceChromeSnapshot(
                     title = item.title,
-                    ownerName = item.owner.name.ifBlank { "未知UP主" },
+                    ownerName = item.owner.name.ifBlank { context.getString(R.string.w13_unknown_up) },
                     ownerFaceUrl = item.owner.face,
-                    viewText = FormatUtils.formatStat(item.stat.view.toLong()),
-                    danmakuText = FormatUtils.formatStat(item.stat.danmaku.toLong()),
-                    durationText = FormatUtils.formatDuration(item.duration),
+                    viewText = playText,
+                    danmakuText = danmakuText,
+                    durationText = durationText,
                     infoPresentation = com.android.purebilibili.core.ui.transition
                         .resolveVideoCardSourceInfoPresentation(
-                            publishTimeText = resolveFavoriteDateLabel(item.view_at),
-                            showStatsInInfo = true,
+                            publishTimeText = resolveFavoriteDateLabel(item.view_at) { ts, now -> com.android.purebilibili.core.util.LocalizedFormatUtils.formatPublishTime(context, ts, now) },
+                            showStatsInInfo = statPlacement == PersonalCardPlaybackStatPlacement.INFO,
                             ownerBeforePublish = true,
                             showOverflowMenu = !batchMode && canRemove && onRemove != null,
                         ),
                     coverPresentation = VideoCardSourceCoverPresentation(
+                        showStatsOnCover = statPlacement == PersonalCardPlaybackStatPlacement.COVER,
+                        usePersonalCoverMetadata = true,
                         showDurationOnCover = true,
                         showHistoryProgressBar = progressState.showProgressBar,
                         historyProgressFraction = progressState.progressFraction,
                     ),
                     coverUrl = stationaryCoverUrl,
                     coverCacheKey = stationaryCoverUrl,
-                )
+                ),
+                onClick = onClick,
             )
+        } else {
+            onClick()
         }
-        onClick()
     }
 
     PersonalMediaCardFrame(
         stacked = stacked,
         horizontalCoverMaxWidthDp = com.android.purebilibili.feature.home.components.cards.WIDE_LIST_COVER_MAX_WIDTH_DP,
-        coverModifier = Modifier.onGloballyPositioned {
-            transition.bounds.coverBounds = it.videoCardSourceBoundsInRoot()
-        },
+        coverModifier = transition.bounds.coverModifier,
         modifier = modifier
             .then(transition.shellModifier)
-            .onGloballyPositioned { transition.bounds.cardBounds = it.videoCardSourceBoundsInRoot() },
+            .then(transition.bounds.cardModifier),
         nativeSnapshotModifier = transition.nativeCardSnapshot.modifier,
         coverOverlayModifier = transition.nativeCardSnapshot.coverOverlayModifier,
         headlineContent = {
@@ -163,12 +193,20 @@ internal fun FavoritePersonalCard(
         supportingContent = {
             Column(verticalArrangement = Arrangement.spacedBy(AppSpacingTokens.ExtraSmall)) {
                 UpBadgeName(
-                    name = item.owner.name.ifBlank { "未知UP主" },
+                    name = item.owner.name.ifBlank { stringResource(R.string.w13_unknown_up) },
                     nameStyle = com.android.purebilibili.feature.home.components.cards.horizontalVideoCardTypography().author,
                     nameColor = AppContentColors.secondaryText(),
                     overflow = TextOverflow.Visible,
+                    modifier = Modifier.fillMaxWidth(),
+                    leadingContent = if (
+                        LocalUpBadgeVisibility.current.showAvatars && item.owner.face.isNotBlank()
+                    ) {
+                        { PersonalCardOwnerFace(item.owner.face) }
+                    } else {
+                        null
+                    },
                 )
-                val dateLabel = resolveFavoriteDateLabel(item.view_at)
+                val dateLabel = resolveFavoriteDateLabel(item.view_at) { ts, now -> com.android.purebilibili.core.util.LocalizedFormatUtils.formatPublishTime(context, ts, now) }
                 if (dateLabel.isNotBlank()) {
                     AppText(
                         text = dateLabel,
@@ -177,17 +215,22 @@ internal fun FavoritePersonalCard(
                         overflow = TextOverflow.Visible,
                     )
                 }
-                HorizontalVideoStatRow(
-                    playText = FormatUtils.formatStat(item.stat.view.toLong()),
-                    danmakuText = FormatUtils.formatStat(item.stat.danmaku.toLong()),
-                )
+                if (statPlacement == PersonalCardPlaybackStatPlacement.INFO) {
+                    HorizontalVideoStatRow(
+                        playText = playText,
+                        danmakuText = danmakuText,
+                    )
+                }
             }
         },
         coverContent = {
-            AsyncImage(
+            PageAwareAsyncImage(
+                dimInDarkTheme = true,
                 model = stationaryCoverRequest,
                 contentDescription = item.title,
-                contentScale = ContentScale.Crop,
+                contentScale = com.android.purebilibili.feature.home.resolveHomeFeedCoverContentScale(
+                    com.android.purebilibili.core.ui.nonGridVideoCardCoverAspectRatio()
+                ),
                 modifier = Modifier.fillMaxSize(),
             )
         },
@@ -196,16 +239,18 @@ internal fun FavoritePersonalCard(
                 labels = item.statusLabels + listOfNotNull(sponsorStatusLabel),
                 modifier = Modifier.align(Alignment.TopEnd).padding(AppSpacingTokens.ExtraSmall),
             )
-            VideoCardCoverDurationText(
-                text = if (progressState.progressSec > 0 || progressState.progressSec == -1) {
-                    resolveHistoryProgressLabel(progressState.progressSec, item.duration)
-                } else {
-                    FormatUtils.formatDuration(item.duration)
-                },
+            PersonalVideoCardCoverMetadata(
+                playText = playText.takeIf { statPlacement == PersonalCardPlaybackStatPlacement.COVER }.orEmpty(),
+                danmakuText = danmakuText.takeIf { statPlacement == PersonalCardPlaybackStatPlacement.COVER }.orEmpty(),
+                textStyle = coverStatStyle,
+                stackStatsAboveDuration = stacked,
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
                     .padding(AppSpacingTokens.ExtraSmall),
-            )
+            ) {
+                VideoCardCoverDurationText(text = durationText)
+            }
             if (progressState.showProgressBar) {
                 AppLinearProgressIndicator(
                     progress = { progressState.progressFraction },
@@ -230,14 +275,14 @@ internal fun FavoritePersonalCard(
                         ) {
                             AppIcon(
                                 imageVector = Icons.Rounded.Close,
-                                contentDescription = "移出收藏夹",
+                                contentDescription = stringResource(R.string.w13_remove_from_fav_folder),
                                 tint = AppContentColors.secondaryText(),
                             )
                         }
                     } else {
                         AppIcon(
                             imageVector = Icons.Rounded.Close,
-                            contentDescription = "移出收藏夹",
+                            contentDescription = stringResource(R.string.w13_remove_from_fav_folder),
                             tint = AppContentColors.secondaryText(),
                         )
                     }

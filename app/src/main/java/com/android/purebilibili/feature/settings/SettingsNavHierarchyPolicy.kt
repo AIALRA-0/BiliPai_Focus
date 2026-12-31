@@ -10,7 +10,9 @@ internal const val SETTINGS_SEARCH_ROUTE_BASE = "settings_search"
 internal val SETTINGS_SUBTREE_ROUTE_BASES: Set<String> = setOf(
     SETTINGS_ROUTE_BASE,
     SETTINGS_CATEGORY_ROUTE_BASE,
+    "settings_assistant",
     SETTINGS_SEARCH_ROUTE_BASE,
+    "settings_section",
     "appearance_settings",
     "home_settings",
     "icon_settings",
@@ -20,14 +22,25 @@ internal val SETTINGS_SUBTREE_ROUTE_BASES: Set<String> = setOf(
     "space_privacy_settings",
     "login_activity_settings",
     "message_notification_settings",
+    "custom_push_settings",
     "plugins_settings",
+    "builtin_plugin_settings",
+    "json_plugin_editor",
+    "plugin_skin_catalog",
+    "content_filter_history",
     "js_plugin",
     "external_media",
     "bottom_bar_settings",
     "settings_share",
     "webdav_backup",
     "tips_settings",
+    "keyboard_shortcuts_settings",
+    "gamepad_control_settings",
+    "blocked_list_settings",
+    "comment_fraud_history_settings",
     "open_source_licenses",
+    "process_memory",
+    "performance_history",
 )
 
 private val SETTINGS_DEPTH2_ROUTE_BASES: Set<String> = setOf(
@@ -39,16 +52,28 @@ private val SETTINGS_DEPTH2_ROUTE_BASES: Set<String> = setOf(
     "space_privacy_settings",
     "login_activity_settings",
     "message_notification_settings",
+    "blocked_list_settings",
+    "comment_fraud_history_settings",
     "plugins_settings",
     "bottom_bar_settings",
     "settings_share",
     "webdav_backup",
     "tips_settings",
+    "keyboard_shortcuts_settings",
+    "gamepad_control_settings",
     "open_source_licenses",
+    "process_memory",
+    "performance_history",
 )
 
 private val SETTINGS_DEPTH3_ROUTE_BASES: Set<String> = setOf(
+    "settings_section",
     "icon_settings",
+    "custom_push_settings",
+    "builtin_plugin_settings",
+    "json_plugin_editor",
+    "plugin_skin_catalog",
+    "content_filter_history",
     "js_plugin",
 )
 
@@ -61,6 +86,7 @@ private val SETTINGS_DIRECT_REACH_FROM_ROOT_CHILDREN: Set<String> = SETTINGS_DEP
 
 private val SETTINGS_DIRECT_REACH_PARENTS: Set<String> = setOf(
     SETTINGS_ROUTE_BASE,
+    "settings_assistant",
     SETTINGS_SEARCH_ROUTE_BASE,
     SETTINGS_CATEGORY_ROUTE_BASE,
 )
@@ -73,10 +99,10 @@ internal fun resolveSettingsCategoryDirectTargetKey(
     category: SettingsRootCategory,
 ): BiliPaiNavKey? = when (canonicalSettingsRootCategory(category)) {
     SettingsRootCategory.APPEARANCE_THEME -> BiliPaiNavKey.AppearanceSettings
+    SettingsRootCategory.ANIMATION_HAPTICS -> BiliPaiNavKey.AnimationSettings
     SettingsRootCategory.PLUGINS_EXTENSIONS -> BiliPaiNavKey.PluginsSettings()
     SettingsRootCategory.NAVIGATION_INTERACTION -> BiliPaiNavKey.BottomBarSettings
     SettingsRootCategory.HOME_RECOMMENDATION -> BiliPaiNavKey.HomeSettings
-    SettingsRootCategory.MESSAGE_NOTIFICATION -> BiliPaiNavKey.MessageNotificationSettings
     // 播放设置页同时承载画质与互动评论分组，分类页不再提供二选一入口。
     SettingsRootCategory.PLAYBACK_QUALITY -> BiliPaiNavKey.PlaybackSettings
     else -> null
@@ -90,21 +116,32 @@ internal fun resolveSettingsCategoryNavKey(
 private val ROUTE_TO_CATEGORY: Map<String, SettingsRootCategory> = mapOf(
     "appearance_settings" to SettingsRootCategory.APPEARANCE_THEME,
     "home_settings" to SettingsRootCategory.HOME_RECOMMENDATION,
-    "animation_settings" to SettingsRootCategory.APPEARANCE_THEME,
+    "animation_settings" to SettingsRootCategory.ANIMATION_HAPTICS,
     "icon_settings" to SettingsRootCategory.APPEARANCE_THEME,
     "bottom_bar_settings" to SettingsRootCategory.NAVIGATION_INTERACTION,
     "playback_settings" to SettingsRootCategory.PLAYBACK_QUALITY,
     "permission_settings" to SettingsRootCategory.PRIVACY_PERMISSION,
     "space_privacy_settings" to SettingsRootCategory.PRIVACY_PERMISSION,
     "login_activity_settings" to SettingsRootCategory.PRIVACY_PERMISSION,
-    "message_notification_settings" to SettingsRootCategory.MESSAGE_NOTIFICATION,
+    "message_notification_settings" to SettingsRootCategory.PRIVACY_PERMISSION,
+    "custom_push_settings" to SettingsRootCategory.PRIVACY_PERMISSION,
+    "blocked_list_settings" to SettingsRootCategory.PRIVACY_PERMISSION,
+    "comment_fraud_history_settings" to SettingsRootCategory.PRIVACY_PERMISSION,
     "settings_share" to SettingsRootCategory.STORAGE_BACKUP,
     "webdav_backup" to SettingsRootCategory.STORAGE_BACKUP,
     "plugins_settings" to SettingsRootCategory.PLUGINS_EXTENSIONS,
+    "builtin_plugin_settings" to SettingsRootCategory.PLUGINS_EXTENSIONS,
+    "json_plugin_editor" to SettingsRootCategory.PLUGINS_EXTENSIONS,
+    "plugin_skin_catalog" to SettingsRootCategory.PLUGINS_EXTENSIONS,
+    "content_filter_history" to SettingsRootCategory.PLUGINS_EXTENSIONS,
     "js_plugin" to SettingsRootCategory.PLUGINS_EXTENSIONS,
     "external_media" to SettingsRootCategory.PLUGINS_EXTENSIONS,
+    "gamepad_control_settings" to SettingsRootCategory.PLUGINS_EXTENSIONS,
     "tips_settings" to SettingsRootCategory.SYSTEM_ABOUT,
+    "keyboard_shortcuts_settings" to SettingsRootCategory.SYSTEM_ABOUT,
     "open_source_licenses" to SettingsRootCategory.SYSTEM_ABOUT,
+    "process_memory" to SettingsRootCategory.SYSTEM_ABOUT,
+    "performance_history" to SettingsRootCategory.SYSTEM_ABOUT,
 )
 
 internal fun isSettingsSubtreeRoute(routeBase: String?): Boolean {
@@ -112,13 +149,12 @@ internal fun isSettingsSubtreeRoute(routeBase: String?): Boolean {
     return normalized in SETTINGS_SUBTREE_ROUTE_BASES
 }
 
-internal fun resolveSettingsNavRouteBase(key: BiliPaiNavKey): String = key.routeBase
-
 internal fun resolveSettingsNavDepth(routeBase: String?): Int {
     val normalized = routeBase?.substringBefore("?")?.takeIf { it.isNotBlank() } ?: return -1
     return when (normalized) {
         SETTINGS_ROUTE_BASE -> 0
         SETTINGS_CATEGORY_ROUTE_BASE,
+        "settings_assistant",
         SETTINGS_SEARCH_ROUTE_BASE -> 1
         in SETTINGS_DEPTH2_ROUTE_BASES -> 2
         in SETTINGS_DEPTH3_ROUTE_BASES -> 3
@@ -132,11 +168,14 @@ internal fun resolveSettingsNavParentRoute(childRoute: String?): String? {
     return when (normalized) {
         SETTINGS_ROUTE_BASE -> null
         SETTINGS_CATEGORY_ROUTE_BASE,
+        "settings_assistant",
         SETTINGS_SEARCH_ROUTE_BASE -> SETTINGS_ROUTE_BASE
-        "animation_settings" -> "appearance_settings"
+        "animation_settings" -> SETTINGS_ROUTE_BASE
         in SETTINGS_DEPTH2_ROUTE_BASES -> SETTINGS_CATEGORY_ROUTE_BASE
         "icon_settings" -> "appearance_settings"
-        "js_plugin" -> "plugins_settings"
+        "custom_push_settings" -> "message_notification_settings"
+        "builtin_plugin_settings", "json_plugin_editor", "plugin_skin_catalog",
+        "content_filter_history", "js_plugin" -> "plugins_settings"
         "external_media" -> "js_plugin"
         else -> null
     }
@@ -153,10 +192,10 @@ internal fun resolveSettingsRootCategoryForRoute(routeBase: String?): SettingsRo
 
 internal fun resolveSettingsRootCategoryForNavKey(key: BiliPaiNavKey): SettingsRootCategory? {
     return when (key) {
+        is BiliPaiNavKey.SettingsSection -> resolveSettingsRootCategoryForRoute(key.detail.parent.routeBase)
         is BiliPaiNavKey.SettingsCategory -> when (key.category) {
             SettingsRootCategory.VIDEO_DECODER -> SettingsRootCategory.PLAYBACK_QUALITY
             SettingsRootCategory.PLAYER_DIAGNOSTICS -> SettingsRootCategory.SYSTEM_ABOUT
-            SettingsRootCategory.GLASS_ADVANCED -> SettingsRootCategory.APPEARANCE_THEME
             else -> canonicalSettingsRootCategory(key.category)
         }
         else -> resolveSettingsRootCategoryForRoute(key.routeBase)
@@ -177,6 +216,11 @@ internal fun isSettingsNavHierarchyTransition(
     if (normalizedChild == SETTINGS_ROUTE_BASE && !isSettingsSubtreeRoute(normalizedParent)) {
         return true
     }
+    if (normalizedParent == "settings_assistant" && normalizedChild == "builtin_plugin_settings") return true
+    if (normalizedChild == "settings_section") {
+        return normalizedParent in SETTINGS_DIRECT_REACH_PARENTS || normalizedParent in SETTINGS_DEPTH2_ROUTE_BASES
+    }
+    if (normalizedParent == "settings_section" && normalizedChild == "icon_settings") return true
     if (resolveSettingsNavParentRoute(normalizedChild) == normalizedParent) {
         return true
     }
@@ -237,16 +281,4 @@ internal fun resolveSettingsNavPopTransition(
         toRoute = toKey.routeBase,
         activeMainHostRoute = activeMainHostRoute,
     )
-}
-
-internal fun isSettingsNavPopTransition(
-    fromKey: BiliPaiNavKey?,
-    toKey: BiliPaiNavKey?,
-    activeMainHostRoute: String? = null,
-): Boolean {
-    return resolveSettingsNavPopTransition(
-        fromKey = fromKey,
-        toKey = toKey,
-        activeMainHostRoute = activeMainHostRoute,
-    ) != null
 }

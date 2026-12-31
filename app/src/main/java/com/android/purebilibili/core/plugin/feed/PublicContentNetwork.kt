@@ -7,9 +7,15 @@ import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 /** RSS, extracted articles and their images never inherit an authenticated client. */
-internal val publicContentHttpClient: OkHttpClient by lazy { createPublicContentHttpClient() }
+internal val publicContentHttpClient: OkHttpClient by lazy {
+    createPublicContentHttpClient().also {
+        com.android.purebilibili.core.network.NetworkModule.registerIdleConnectionPool(it.connectionPool)
+    }
+}
 
 internal fun createPublicContentHttpClient(): OkHttpClient = OkHttpClient.Builder()
     .dns(buildAppDns())
@@ -26,20 +32,23 @@ internal fun createPublicContentHttpClient(): OkHttpClient = OkHttpClient.Builde
 
 internal fun sanitizePublicContentUrl(url: HttpUrl): HttpUrl {
     val builder = url.newBuilder().username("").password("")
-    val encodedNames = url.encodedQuery?.split('&')?.map { it.substringBefore('=') }.orEmpty()
-    for (index in 0 until url.querySize) {
-        if (isPublicContentCredential(url.queryParameterName(index))) {
-            builder.removeAllEncodedQueryParameters(encodedNames[index])
+    if (url.querySize > 0) {
+        builder.query(null)
+        for (i in 0 until url.querySize) {
+            val name = url.queryParameterName(i)
+            if (!isPublicContentCredential(name)) {
+                builder.addQueryParameter(name, url.queryParameterValue(i))
+            }
         }
     }
     return builder.build()
 }
 
-internal fun sanitizePublicContentRequest(request: Request): Request {
+internal fun sanitizePublicContentRequest(request: Request, includeBiliImageReferer: Boolean = true): Request {
     val builder = request.newBuilder().url(sanitizePublicContentUrl(request.url))
     request.headers.names().filter { it.lowercase() !in publicContentHeaders }.forEach(builder::removeHeader)
     // Bilibili CDN thumbnails need only a fixed public Referer, never account data.
-    if (request.url.host == "hdslb.com" || request.url.host.endsWith(".hdslb.com")) {
+    if (includeBiliImageReferer && (request.url.host == "hdslb.com" || request.url.host.endsWith(".hdslb.com"))) {
         builder.header("Referer", "https://www.bilibili.com/")
     }
     return builder.build()
@@ -86,7 +95,7 @@ private val multiPartPublicSuffixes = setOf("com", "co", "net", "org", "gov", "e
 internal fun downloadPublicContentToFile(url: String, file: java.io.File) {
     try {
         publicContentImageHttpClient.newCall(Request.Builder().url(url).build()).execute().use { response ->
-            if (!response.isSuccessful) throw java.io.IOException("公开图片请求失败")
+            if (!response.isSuccessful) throw java.io.IOException(localizedString(R.string.w17_pub_img_fail, "公开图片请求失败"))
             response.body.byteStream().use { input -> file.outputStream().use { input.copyTo(it) } }
         }
     } catch (error: Exception) {

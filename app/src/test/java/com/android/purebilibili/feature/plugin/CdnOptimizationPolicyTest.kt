@@ -9,6 +9,27 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class CdnOptimizationPolicyTest {
+    @Test
+    fun `paired ranking defers risky audio and mcdn query even on regular video hosts`() {
+        val candidates = buildPlaybackCdnCandidates(
+            videoUrls = listOf(
+                "https://a.bilivideo.com/v?sign=a",
+                "https://b.bilivideo.com/v?os=mcdn&sign=b",
+                "https://c.bilivideo.com/v?sign=c%2Fd",
+            ),
+            audioUrls = listOf(
+                "https://audio.mcdn.bilivideo.cn/a?sign=d",
+                "https://b.bilivideo.com/a?sign=e",
+                "https://c.bilivideo.com/a?sign=f%2Fg",
+            ),
+        )
+
+        assertEquals(
+            listOf(candidates[2], candidates[0], candidates[1]),
+            sortSafeSignedPlaybackCandidates(candidates, emptyMap()),
+        )
+    }
+
 
     @Test
     fun `safe candidates preserve signed urls and defer risky hosts`() {
@@ -37,6 +58,25 @@ class CdnOptimizationPolicyTest {
     }
 
     @Test
+    fun `nonstandard cdn port or mcdn query is risky even on a regular mirror host`() {
+        assertTrue(
+            isRiskyCdnUrl(
+                "https://upos-sz-mirrorali.bilivideo.com:8082/v1/resource/upgcxcode/a.m4s?os=bcache&sign=a"
+            )
+        )
+        assertTrue(
+            isRiskyCdnUrl(
+                "https://upos-sz-mirrorali.bilivideo.com:4483/upgcxcode/a.m4s?os=mcdn&sign=b"
+            )
+        )
+        assertFalse(
+            isRiskyCdnUrl(
+                "https://cn-example-cm-01-01.bilivideo.com/upgcxcode/a.m4s?os=bcache&sign=c"
+            )
+        )
+    }
+
+    @Test
     fun `prefetch window requires safe buffer and grows in bounded steps`() {
         assertEquals(0, resolveCdnPrefetchSegmentCount(14_999L))
         assertEquals(3, resolveCdnPrefetchSegmentCount(15_000L))
@@ -54,6 +94,18 @@ class CdnOptimizationPolicyTest {
 
         assertEquals(first, second)
         assertNotEquals(first, buildCdnTrackCacheKey("audio", firstMirror))
+    }
+
+    @Test
+    fun `tf proxy cache keys use the original media paths`() {
+        val first = "https://1.2.3.4/v1/resource/first?sign=one"
+        val second = "https://1.2.3.4/v1/resource/second?sign=two"
+        val firstProxy = "https://proxy-tf-all-ws.bilivideo.com?url=https%3A%2F%2F1.2.3.4%2Fv1%2Fresource%2Ffirst%3Fsign%3Done"
+        val secondProxy = "https://proxy-tf-all-ws.bilivideo.com?url=https%3A%2F%2F1.2.3.4%2Fv1%2Fresource%2Fsecond%3Fsign%3Dtwo"
+
+        assertEquals(buildCdnTrackCacheKey("video", first), buildCdnTrackCacheKey("video", firstProxy))
+        assertEquals(buildCdnTrackCacheKey("video", second), buildCdnTrackCacheKey("video", secondProxy))
+        assertNotEquals(buildCdnTrackCacheKey("video", firstProxy), buildCdnTrackCacheKey("video", secondProxy))
     }
 
     @Test

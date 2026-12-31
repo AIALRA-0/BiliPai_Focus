@@ -2,12 +2,13 @@
 
 package com.android.purebilibili.feature.settings.share
 
+import com.android.purebilibili.app.rememberStatusBarLazyListState
+
 import androidx.compose.foundation.clickable
 
 import com.android.purebilibili.core.ui.AppContentColors
 
 import android.content.Intent
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
@@ -44,11 +45,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.android.purebilibili.BuildConfig
 import com.android.purebilibili.R
-import com.android.purebilibili.feature.settings.rememberThemeAwareSettingsIcon
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Report
-import top.yukonga.miuix.kmp.icon.extended.Tasks
 import com.android.purebilibili.feature.settings.SettingsPageScrollHost
+import com.android.purebilibili.feature.settings.rememberOriginalThemeAwareSettingsIcon
+import com.android.purebilibili.feature.settings.rememberSettingsVector
+import com.android.purebilibili.feature.settings.settingsIconResource
 import com.android.purebilibili.feature.settings.ui.SettingsPageScaffold
 import com.android.purebilibili.feature.settings.ui.settingsScrollContentPadding
 import com.android.purebilibili.core.ui.AppAlertDialog
@@ -58,6 +58,12 @@ import com.android.purebilibili.core.ui.components.AppPreferenceDivider
 import com.android.purebilibili.core.ui.components.AppPreferenceGroup
 import com.android.purebilibili.core.ui.components.AppPreferenceSectionTitle
 import com.android.purebilibili.core.ui.components.AppSwitchPreference
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import com.android.purebilibili.core.ui.toCachedImageVector
+import top.yukonga.miuix.kmp.icon.symbol.Report
+import top.yukonga.miuix.kmp.icon.symbol.Tasks
+import com.android.purebilibili.core.util.localizedString
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,6 +84,7 @@ fun SettingsShareScreen(
     var profileName by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
+        com.android.purebilibili.core.util.AnalyticsHelper.logScreenView("SettingsShareScreen")
         viewModel.loadSavedProfiles()
     }
 
@@ -85,6 +92,7 @@ fun SettingsShareScreen(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri != null) {
+            com.android.purebilibili.core.util.AnalyticsHelper.logBackupAction("settings_share", "export")
             viewModel.exportToUri(uri)
         }
     }
@@ -92,6 +100,7 @@ fun SettingsShareScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            com.android.purebilibili.core.util.AnalyticsHelper.logBackupAction("settings_share", "import")
             viewModel.loadImportPreview(uri)
         }
     }
@@ -106,16 +115,16 @@ fun SettingsShareScreen(
             }
             context.startActivity(Intent.createChooser(shareIntent, shareChooserTitle))
         }.onFailure {
-            Toast.makeText(
+            AppStatusPillBus.showOrToast(
                 context,
                 it.message ?: shareOpenFailed,
-                Toast.LENGTH_SHORT
-            ).show()
+            )
         }
-        viewModel.consumeShareUri()
+        viewModel.consumeShareUri(shareUri)
     }
 
     val bottomContentPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    var pendingRestoreProfile by remember { mutableStateOf<SavedSettingsProfile?>(null) }
 
     SettingsPageScaffold(
         title = screenTitle,
@@ -126,17 +135,18 @@ fun SettingsShareScreen(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
+                state = rememberStatusBarLazyListState(),
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = settingsScrollContentPadding(extraBottom = 24.dp),
+                contentPadding = settingsScrollContentPadding(extraBottom = bottomContentPadding + 24.dp),
             ) {
             item {
-                AppPreferenceSectionTitle("当前状态")
+                AppPreferenceSectionTitle(stringResource(R.string.w8s_cf_detail_cur_status))
                 AppPreferenceGroup {
                     // 状态放 subtitle，避免右侧 value 窄列把长文案拆成「操作」单独一行。
                     AppPreference(
-                        icon = if (uiState.isBusy) com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_pending_fill_24) else com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_history_fill_24),
-                        title = if (uiState.isBusy) "正在处理" else "最近状态",
-                        subtitle = uiState.statusMessage ?: "尚未执行导入导出操作",
+                        icon = if (uiState.isBusy) rememberSettingsVector(R.drawable.ph_dots_three_circle_24, R.drawable.ms_pending_fill_24) else rememberSettingsVector(R.drawable.ph_clock_afternoon_24, R.drawable.ms_history_fill_24),
+                        title = if (uiState.isBusy) stringResource(R.string.w16a_processing) else stringResource(R.string.w16a_shr_recent_status),
+                        subtitle = uiState.statusMessage ?: stringResource(R.string.w16a_shr_no_ops),
                         onClick = if (uiState.statusMessage != null) ({ viewModel.clearStatus() }) else null,
                         iconTint = if (uiState.isBusy) AppContentColors.warning() else AppContentColors.success(),
                         showChevron = false
@@ -145,24 +155,21 @@ fun SettingsShareScreen(
             }
 
             item {
-                AppPreferenceSectionTitle("说明")
+                AppPreferenceSectionTitle(stringResource(R.string.w16a_notes_title))
                 AppPreferenceGroup {
                     AppPreference(
-                        icon = rememberThemeAwareSettingsIcon(
-                            materialSymbolResource = R.drawable.ms_task_alt_24,
-                            miuixIcon = MiuixIcons.Tasks,
-                        ),
-                        title = "包含的设置",
-                        subtitle = "外观、播放、手势、弹幕和导航等不含隐私的设置",
+                        icon = rememberSettingsVector(R.drawable.ph_list_checks_24) { rememberOriginalThemeAwareSettingsIcon(R.drawable.ms_task_alt_24, MiuixIcons.Symbol.Tasks.toCachedImageVector()) },
+                        title = stringResource(R.string.w16a_shr_included),
+                        subtitle = stringResource(R.string.w16a_shr_included_desc),
                         onClick = null,
                         iconTint = AppContentColors.secondaryText(),
                         showChevron = false
                     )
                     AppPreferenceDivider(startIndent = 66.dp)
                     AppPreference(
-                        icon = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_lock_fill_24),
-                        title = "不包含的设置",
-                        subtitle = "账号、保存路径、云备份账号、隐私和设备专属配置",
+                        icon = rememberSettingsVector(R.drawable.ph_lock_24, R.drawable.ms_lock_fill_24),
+                        title = stringResource(R.string.w16a_shr_excluded),
+                        subtitle = stringResource(R.string.w16a_shr_excluded_desc),
                         onClick = null,
                         iconTint = AppContentColors.secondaryText(),
                         showChevron = false
@@ -171,24 +178,21 @@ fun SettingsShareScreen(
             }
 
             item {
-                AppPreferenceSectionTitle("导出选项")
+                AppPreferenceSectionTitle(stringResource(R.string.w16a_shr_export_opts))
                 AppPreferenceGroup {
                     AppSwitchPreference(
-                        title = "附带设备信息",
-                        subtitle = "附带安卓版本、界面风格和屏幕信息，便于排查问题；导入时不会应用",
+                        title = stringResource(R.string.w16a_shr_inc_dev_info),
+                        subtitle = stringResource(R.string.w16a_shr_inc_dev_info_desc),
                         checked = uiState.includeDeviceDebug,
                         onCheckedChange = viewModel::setIncludeDeviceDebug,
-                        icon = rememberThemeAwareSettingsIcon(
-                            materialSymbolResource = R.drawable.ms_report_24,
-                            miuixIcon = MiuixIcons.Report,
-                        ),
+                        icon = rememberSettingsVector(R.drawable.ph_flag_24) { rememberOriginalThemeAwareSettingsIcon(R.drawable.ms_report_24, MiuixIcons.Symbol.Report.toCachedImageVector()) },
                         iconTint = AppContentColors.secondaryText(),
                     )
                 }
             }
 
             item {
-                AppPreferenceSectionTitle("操作")
+                AppPreferenceSectionTitle(stringResource(R.string.sm_live_section_actions))
                 if (com.android.purebilibili.core.theme.LocalAppUiStyle.current == com.android.purebilibili.core.theme.AppUiStyle.MATERIAL3) {
                     MaterialSettingsTransferActions(
                         enabled = !uiState.isBusy,
@@ -199,105 +203,96 @@ fun SettingsShareScreen(
                             ))
                         },
                         onShare = { viewModel.prepareShare() },
-                        onImport = { importLauncher.launch(arrayOf("application/json", "text/plain")) },
+                        onImport = { importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
                         onSave = { profileName = ""; showSaveProfileDialog = true },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                 } else                 AppPreferenceGroup {
                     AppPreference(
-                        icon = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_download_fill_24),
-                        title = "导出到文件",
+                        icon = rememberSettingsVector(R.drawable.ph_download_simple_24, R.drawable.ms_download_fill_24),
+                        title = stringResource(R.string.w16a_shr_export_file),
                         subtitle = if (uiState.includeDeviceDebug) {
-                            "保存设置文件，并附带设备排查信息"
+                            stringResource(R.string.w16a_shr_export_file_dbg)
                         } else {
-                            "把可分享设置保存为文件"
+                            stringResource(R.string.w16a_shr_export_file_sub)
                         },
-                        onClick = {
+                        onClick = if (!uiState.isBusy) ({
                             exportLauncher.launch(
                                 buildSettingsShareFileName(
                                     appVersion = BuildConfig.VERSION_NAME,
                                     epochMs = System.currentTimeMillis()
                                 )
                             )
-                        },
+                        }) else null,
                         iconTint = AppContentColors.secondaryText()
                     )
                     AppPreferenceDivider(startIndent = 66.dp)
                     AppPreference(
-                        icon = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_share_fill_24),
-                        title = "分享导出文件",
-                        subtitle = "生成设置文件后打开系统分享面板",
-                        onClick = { viewModel.prepareShare() },
+                        icon = rememberSettingsVector(R.drawable.ph_share_network_24, R.drawable.ms_share_fill_24),
+                        title = stringResource(R.string.w16a_shr_share_file),
+                        subtitle = stringResource(R.string.w16a_shr_share_file_sub),
+                        onClick = if (!uiState.isBusy) ({ viewModel.prepareShare() }) else null,
                         iconTint = AppContentColors.secondaryText()
                     )
                     AppPreferenceDivider(startIndent = 66.dp)
                     AppPreference(
-                        icon = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_upload_file_fill_24),
-                        title = "从文件导入",
-                        subtitle = "先查看会修改哪些内容，确认后再应用",
-                        onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) },
+                        icon = rememberSettingsVector(R.drawable.ph_file_arrow_up_24, R.drawable.ms_upload_file_fill_24),
+                        title = stringResource(R.string.w15_sub_import_file),
+                        subtitle = stringResource(R.string.w16a_shr_import_sub),
+                        onClick = if (!uiState.isBusy) ({ importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }) else null,
                         iconTint = AppContentColors.secondaryText()
                     )
                 }
             }
 
             item {
-                AppPreferenceSectionTitle("本机保存的设置")
+                AppPreferenceSectionTitle(stringResource(R.string.w16a_shr_local_profiles))
                 AppPreferenceGroup {
                     if (com.android.purebilibili.core.theme.LocalAppUiStyle.current != com.android.purebilibili.core.theme.AppUiStyle.MATERIAL3) {
                         AppPreference(
-                            icon = com.android.purebilibili.feature.settings.rememberMaterialSymbol(
-                                com.android.purebilibili.R.drawable.ms_download_fill_24,
-                            ),
-                            title = "保存当前配置",
-                            subtitle = "自定义名称，保存后可一键恢复",
-                            onClick = {
+                            icon = rememberSettingsVector(R.drawable.ph_archive_24, R.drawable.ms_download_fill_24),
+                            title = stringResource(R.string.w16a_shr_save_profile),
+                            subtitle = stringResource(R.string.w16a_shr_save_prof_sub),
+                            onClick = if (!uiState.isBusy) ({
                                 profileName = ""
                                 showSaveProfileDialog = true
-                            },
+                            }) else null,
                             iconTint = AppContentColors.secondaryText(),
                         )
                     }
-                    if (com.android.purebilibili.core.theme.LocalAppUiStyle.current == com.android.purebilibili.core.theme.AppUiStyle.MATERIAL3) {
-                        if (uiState.savedProfiles.isEmpty()) {
-                            com.android.purebilibili.core.ui.components.AppText(
-                                "暂无保存的配置，可使用上方按钮保存。",
-                                modifier = Modifier.padding(16.dp),
-                            )
-                        }
-                        uiState.savedProfiles.forEach { profile ->
-                            androidx.compose.material3.ListItem(
-                                headlineContent = { com.android.purebilibili.core.ui.components.AppText(profile.name) },
-                                supportingContent = { com.android.purebilibili.core.ui.components.AppText("点击恢复此配置") },
-                                modifier = Modifier
-                                    .clickable(enabled = !uiState.isBusy) { viewModel.restoreSavedProfile(profile) },
-                            )
-                        }
-                    } else {
-                        uiState.savedProfiles.forEach { profile ->
+                    if (com.android.purebilibili.core.theme.LocalAppUiStyle.current == com.android.purebilibili.core.theme.AppUiStyle.MATERIAL3 && uiState.savedProfiles.isEmpty()) {
+                        com.android.purebilibili.core.ui.components.AppText(
+                            stringResource(R.string.w16a_shr_no_profiles),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AppContentColors.secondaryText(),
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
+                    uiState.savedProfiles.forEachIndexed { index, profile ->
+                        if (index > 0 || com.android.purebilibili.core.theme.LocalAppUiStyle.current != com.android.purebilibili.core.theme.AppUiStyle.MATERIAL3) {
                             AppPreferenceDivider(startIndent = 66.dp)
-                            AppPreference(
-                                icon = com.android.purebilibili.feature.settings.rememberMaterialSymbol(
-                                    com.android.purebilibili.R.drawable.ms_restore_24,
-                                ),
-                                title = profile.name,
-                                subtitle = "点击立即恢复此配置",
-                                onClick = { viewModel.restoreSavedProfile(profile) },
-                                iconTint = AppContentColors.secondaryText(),
-                            )
                         }
+                        AppPreference(
+                            icon = rememberSettingsVector(
+                                settingsIconResource(R.drawable.ph_arrow_u_down_left_24, R.drawable.ms_restore_24),
+                            ),
+                            title = profile.name,
+                            subtitle = stringResource(R.string.w16a_shr_tap_restore),
+                            onClick = if (!uiState.isBusy) ({ pendingRestoreProfile = profile }) else null,
+                            iconTint = AppContentColors.secondaryText(),
+                        )
                     }
                 }
             }
 
             item {
-                AppPreferenceSectionTitle("文件格式")
+                AppPreferenceSectionTitle(stringResource(R.string.w16a_shr_file_fmt))
                 AppPreferenceGroup {
                     AppPreference(
-                        icon = com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_data_object_fill_24),
-                        title = "设置包（JSON）",
-                        subtitle = "通用文本格式，可直接查看，也可在 BiliPai 中导入",
-                        value = "格式版本 v$SETTINGS_SHARE_SCHEMA_VERSION",
+                        icon = rememberSettingsVector(R.drawable.ph_brackets_curly_24, R.drawable.ms_data_object_fill_24),
+                        title = stringResource(R.string.w16a_shr_json_pkg),
+                        subtitle = stringResource(R.string.w16a_shr_json_pkg_desc),
+                        value = stringResource(R.string.w16a_shr_schema_ver_fmt, SETTINGS_SHARE_SCHEMA_VERSION),
                         onClick = null,
                         iconTint = AppContentColors.secondaryText(),
                         showChevron = false
@@ -321,26 +316,49 @@ fun SettingsShareScreen(
     if (showSaveProfileDialog) {
         AppAlertDialog(
             onDismissRequest = { showSaveProfileDialog = false },
-            title = { AppText("保存配置") },
+            title = { AppText(stringResource(R.string.w16a_shr_save_dlg_title)) },
             text = {
                 AppTextField(
                     value = profileName,
                     onValueChange = { profileName = it },
-                    label = "配置名称",
-                    placeholder = "例如：我的清爽布局",
+                    label = localizedString(R.string.w16a_shr_prof_name_lbl, "配置名称"),
+                    placeholder = stringResource(R.string.w16a_shr_prof_name_hint),
                     singleLine = true,
                 )
             },
             confirmButton = {
                 AppDialogAction(
+                    enabled = profileName.isNotBlank(),
                     onClick = {
                         viewModel.saveCurrentProfile(profileName)
                         showSaveProfileDialog = false
                     },
-                ) { AppText("保存") }
+                ) {
+                    AppText(stringResource(R.string.w11_save))
+                }
             },
             dismissButton = {
                 AppDialogAction(onClick = { showSaveProfileDialog = false }) {
+                    AppText(cancelLabel)
+                }
+            },
+        )
+    }
+    pendingRestoreProfile?.let { profile ->
+        AppAlertDialog(
+            onDismissRequest = { pendingRestoreProfile = null },
+            title = { AppText(profile.name) },
+            text = { AppText(stringResource(R.string.w16a_shr_tap_restore)) },
+            confirmButton = {
+                AppDialogAction(
+                    onClick = {
+                        pendingRestoreProfile = null
+                        viewModel.restoreSavedProfile(profile)
+                    },
+                ) { AppText(stringResource(R.string.w11_confirm)) }
+            },
+            dismissButton = {
+                AppDialogAction(onClick = { pendingRestoreProfile = null }) {
                     AppText(cancelLabel)
                 }
             },
@@ -352,7 +370,7 @@ fun SettingsShareScreen(
             onDismissRequest = { viewModel.dismissImportPreview() },
             title = {
                 AppText(
-                    text = "导入设置",
+                    text = localizedString(R.string.w16a_shr_import_dlg_title, "导入设置"),
                     fontWeight = FontWeight.Bold
                 )
             },
@@ -402,18 +420,18 @@ fun SettingsShareScreen(
 private fun buildImportPreviewSummary(session: SettingsShareImportSession): String {
     val sectionSummary = session.preview.importableSections
         .joinToString(separator = " / ") { it.label }
-        .ifBlank { "无可导入分类" }
+        .ifBlank { localizedString(R.string.w16a_shr_no_import_sec, "无可导入分类") }
     val skippedCount = session.preview.skippedKeys.size
     val skippedSummary = if (skippedCount > 0) {
-        "将跳过 $skippedCount 项本机专属或未知配置"
+        localizedString(R.string.w16a_shr_skip_cnt_fmt, "将跳过 $skippedCount 项本机专属或未知配置", skippedCount)
     } else {
-        "没有需要跳过的项目"
+        localizedString(R.string.w16a_shr_skip_none, "没有需要跳过的项目")
     }
     return buildString {
-        appendLine("配置名：${session.profile.profileName}")
-        appendLine("来源版本：${session.profile.appVersion}")
-        appendLine("导出时间：${session.profile.exportedAtIso}")
-        appendLine("可导入分类：$sectionSummary")
+        appendLine(localizedString(R.string.w16a_shr_prev_name_fmt, "配置名：${session.profile.profileName}", session.profile.profileName))
+        appendLine(localizedString(R.string.w16a_shr_prev_ver_fmt, "来源版本：${session.profile.appVersion}", session.profile.appVersion))
+        appendLine(localizedString(R.string.w16a_shr_prev_time_fmt, "导出时间：${session.profile.exportedAtIso}", session.profile.exportedAtIso))
+        appendLine(localizedString(R.string.w16a_shr_prev_secs_fmt, "可导入分类：$sectionSummary", sectionSummary))
         append(skippedSummary)
     }.trim()
 }

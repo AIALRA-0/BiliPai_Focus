@@ -1,5 +1,10 @@
 package com.android.purebilibili.feature.video.ui.section
 
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.flow.SharedFlow
+import com.android.purebilibili.feature.video.viewmodel.PlaybackEndResult
+import com.android.purebilibili.feature.video.viewmodel.SponsorContributionEditorAction
 import android.os.Bundle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -14,6 +19,7 @@ import com.android.purebilibili.feature.video.player.PlayMode
 import com.android.purebilibili.feature.video.progress.PbpProgressData
 import com.android.purebilibili.feature.video.state.VideoPlayerState
 import com.android.purebilibili.feature.video.subtitle.SubtitleDisplayMode
+import com.android.purebilibili.feature.video.ui.overlay.InlineVideoStatusBarState
 import com.android.purebilibili.feature.video.viewmodel.SponsorContributionUiState
 import com.android.purebilibili.feature.video.viewmodel.VideoPlaybackUiState
 
@@ -23,6 +29,7 @@ import com.android.purebilibili.feature.video.viewmodel.VideoPlaybackUiState
  * Keep the public composable parameter list small. Adding another playback or presentation value
  * here must not add another JVM parameter to the generated Compose entry point.
  */
+@androidx.compose.runtime.Stable
 internal data class VideoPlayerSectionState(
     val playerState: VideoPlayerState,
     val uiState: VideoPlaybackUiState,
@@ -30,9 +37,11 @@ internal data class VideoPlayerSectionState(
     val isFullscreen: Boolean = false,
     val isInPipMode: Boolean = false,
     val contentTopInset: Dp = 0.dp,
+    val statusBarBackdrop: InlineVideoStatusBarState? = null,
     val transitionEnabled: Boolean = true,
     val transitionChromeAlphaProvider: () -> Float = { 1f },
     val danmakuHostActive: Boolean = true,
+    val keepScreenOnEnabled: Boolean = true,
     val suppressTransientOverlaysForTransition: Boolean = false,
     val endDrawerRequestKey: Int = 0,
     val commentStateHandle: androidx.compose.runtime.State<com.android.purebilibili.feature.video.viewmodel.CommentUiState>? = null,
@@ -47,6 +56,7 @@ internal data class VideoPlayerSectionState(
     val danmakuComposerInitialMode: Int = 1,
     val danmakuComposerInitialFontSize: Int = 25,
     val bvid: String = "",
+    val requestCid: Long = 0L,
     val coverUrl: String = "",
     val stationaryListCoverUrl: String = "",
     val stationaryListCoverCacheKey: String = "",
@@ -55,16 +65,19 @@ internal data class VideoPlayerSectionState(
     val sharedElementBvid: String = "",
     val sponsorSegment: SponsorSegment? = null,
     val showSponsorSkipButton: Boolean = false,
+    val sponsorUndoSkipState: com.android.purebilibili.feature.video.viewmodel.SponsorUndoSkipUiState? = null,
+    val sponsorMuteBannerState: com.android.purebilibili.feature.video.viewmodel.SponsorMuteBannerUiState? = null,
     val sponsorContributionState: SponsorContributionUiState = SponsorContributionUiState(),
     val currentCdnIndex: Int = 0,
     val cdnCount: Int = 1,
-    val cdnLineDiagnostics: List<CdnLineDiagnostic> = emptyList(),
+    val cdnLineDiagnostics: ImmutableList<CdnLineDiagnostic> = persistentListOf(),
     val isCdnProbing: Boolean = false,
     val isAudioOnly: Boolean = false,
     val sleepTimerMinutes: Int? = null,
     val videoshotData: VideoshotData? = null,
-    val viewPoints: List<ViewPoint> = emptyList(),
-    val sponsorMarkers: List<SponsorProgressMarker> = emptyList(),
+    val viewPoints: ImmutableList<ViewPoint> = persistentListOf(),
+    val sponsorMarkers: ImmutableList<SponsorProgressMarker> = persistentListOf(),
+    val sponsorSegmentInfo: ImmutableList<SponsorProgressMarker> = persistentListOf(),
     val pbpProgressData: PbpProgressData? = null,
     val isVerticalVideo: Boolean = false,
     val isPortraitFullscreen: Boolean = false,
@@ -74,7 +87,7 @@ internal data class VideoPlayerSectionState(
     val currentAudioQuality: Int = -1,
     val onlineCount: String = "",
     val currentPlayMode: PlayMode = PlayMode.SEQUENTIAL,
-    val relatedVideos: List<RelatedVideo> = emptyList(),
+    val relatedVideos: ImmutableList<RelatedVideo> = persistentListOf(),
     val ugcSeason: UgcSeason? = null,
     val isFollowed: Boolean = false,
     val followStatusKnown: Boolean,
@@ -104,14 +117,16 @@ internal data class VideoPlayerSectionState(
  * Event boundary for the player renderer. Keep callbacks grouped here so new actions do not grow
  * the generated Compose method signature or mix navigation with rendering state.
  */
+@androidx.compose.runtime.Stable
 internal data class VideoPlayerSectionActions(
     val resolveNextWatch: () -> com.android.purebilibili.feature.video.playback.next.NextWatchSuggestion? = { null },
     val playNextWatch: (com.android.purebilibili.feature.video.playback.next.NextWatchSuggestion) -> Boolean = { false },
+    val playbackEnds: SharedFlow<PlaybackEndResult<Pair<String, Long>>>,
     val onToggleFullscreen: () -> Unit,
     val onQualityChange: (Int) -> Unit,
     val onBack: () -> Unit,
     val onHomeClick: (() -> Unit)? = null,
-    val onLandscapeCommentClick: () -> Unit = {},
+    val onLandscapeCommentClick: (() -> Unit)? = null,
     val onDanmakuInputClick: () -> Unit = {},
     val onDismissDanmakuComposer: () -> Unit = {},
     val onSendDanmakuComposer: (
@@ -121,16 +136,21 @@ internal data class VideoPlayerSectionActions(
         fontSize: Int,
         attentionCommand: Boolean,
     ) -> Unit = { _, _, _, _, _ -> },
+    val onSendSameDanmaku: ((String, (Result<Unit>) -> Unit) -> Unit)? = null,
     val onDanmakuComposerDraftChange: (String, Boolean) -> Unit = { _, _ -> },
     val onDanmakuComposerSelectionChange: (Int, Int, Int) -> Unit = { _, _, _ -> },
     val onDoubleTapLike: () -> Unit = {},
     val onSponsorSkip: () -> Unit = {},
+    val onSponsorSegmentSkip: ((String) -> Unit)? = null,
     val onSponsorDismiss: () -> Unit = {},
     val onSponsorVote: (Int) -> Unit = {},
-    val onSponsorContributionMarkBoundary: () -> Unit = {},
+    val onSponsorUndoSkip: () -> Unit = {},
+    val onSponsorUndoSkipDismiss: () -> Unit = {},
+    val onSponsorUndoSkipDownvote: () -> Unit = {},
+    val onSponsorUnmuteNow: () -> Unit = {},
+    val onOpenSponsorContributionEditor: () -> Unit = {},
     val onSponsorContributionMarkWholeVideo: () -> Unit = {},
-    val onSponsorContributionCategoryChange: (String) -> Unit = {},
-    val onSponsorContributionActionTypeChange: (String) -> Unit = {},
+    val onSponsorContributionEdit: (SponsorContributionEditorAction) -> Unit = {},
     val onSponsorContributionSubmit: () -> Unit = {},
     val onSponsorContributionCancel: () -> Unit = {},
     val onReloadVideo: () -> Unit = {},
@@ -148,6 +168,7 @@ internal data class VideoPlayerSectionActions(
     val onPlaybackSpeedChange: (Float) -> Boolean = { false },
     val onAudioLangChange: (String) -> Unit = {},
     val onSaveCover: () -> Unit = {},
+    val onSavePostcardToNote: ((quote: String, moodNote: String, positionMs: Long) -> Unit)? = null,
     val onDownloadAudio: () -> Unit = {},
     val onPlayModeClick: () -> Unit = {},
     val onRelatedVideoClick: (String, Bundle?) -> Unit = { _, _ -> },
@@ -174,4 +195,5 @@ internal data class VideoPlayerSectionActions(
         com.android.purebilibili.feature.video.ui.overlay.PiliPlayerMenuActions(),
     val onQuickFavorite: () -> Unit = {},
     val onMoreMenuRequestConsumed: () -> Unit = {},
+    val moreMenuSource: com.android.purebilibili.core.ui.components.AppGlassMenuSource? = null,
 )

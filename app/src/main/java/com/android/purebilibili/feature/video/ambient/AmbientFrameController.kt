@@ -14,6 +14,9 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
@@ -41,6 +44,7 @@ internal interface AmbientFrameSource {
 internal class ViewAmbientFrameSource(private val view: View) : AmbientFrameSource {
     private var scratch: Bitmap? = null
     private val location = IntArray(2)
+    private val mainHandler = Handler(Looper.getMainLooper())
     override fun boundsInWindow(): androidx.compose.ui.geometry.Rect? {
         if (!view.isAttachedToWindow || view.width <= 0 || view.height <= 0) return null
         view.getLocationInWindow(location)
@@ -66,7 +70,7 @@ internal class ViewAmbientFrameSource(private val view: View) : AmbientFrameSour
                         try {
                             PixelCopy.request(view, destination, { result ->
                                 continuation.resume(destination.takeIf { result == PixelCopy.SUCCESS })
-                            }, Handler(Looper.getMainLooper()))
+                            }, mainHandler)
                         } catch (_: IllegalArgumentException) { continuation.resume(null) }
                     }
                 }
@@ -87,22 +91,29 @@ internal data class AmbientRenderFrame(
     val contentBoundsInWindow: androidx.compose.ui.geometry.Rect? = videoBoundsInWindow,
 )
 
+internal data class AmbientFramePair(
+    val previous: AmbientRenderFrame? = null,
+    val current: AmbientRenderFrame? = null,
+)
+
 @Stable
 internal class AmbientPresentation {
     private var bindingOwner: Any? = null
-    var previous by mutableStateOf<AmbientRenderFrame?>(null)
-    var current by mutableStateOf<AmbientRenderFrame?>(null)
+    var frames by mutableStateOf(AmbientFramePair())
+    val previous: AmbientRenderFrame? get() = frames.previous
+    val current: AmbientRenderFrame? get() = frames.current
     var visible by mutableStateOf(false)
-    var requiredRefresh by mutableStateOf(0)
-    var epoch by mutableStateOf(0L)
+    var requiredRefresh by mutableIntStateOf(0)
+    var epoch by mutableLongStateOf(0L)
     var layoutEnabled by mutableStateOf(false)
     var inlineBoundsInWindow by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     var visibilityGate: () -> Boolean by mutableStateOf({ true })
     var videoBoundsInWindow: () -> androidx.compose.ui.geometry.Rect? by mutableStateOf({ null })
-    var opacity by mutableStateOf(0.30f)
-    var aspectRatio by mutableStateOf(16f / 9f)
+    var videoBoundsRevision by mutableIntStateOf(0)
+    var opacity by mutableFloatStateOf(0.30f)
+    var aspectRatio by mutableFloatStateOf(16f / 9f)
     var failureFadeAt by mutableStateOf<Long?>(null)
-    fun clear() { epoch++; previous = null; current = null; failureFadeAt = null }
+    fun clear() { epoch++; frames = AmbientFramePair(); failureFadeAt = null }
 
     fun claimBinding(owner: Any) { bindingOwner = owner }
 
@@ -125,6 +136,7 @@ internal data class AmbientRunPolicy(
     val saving: Boolean,
     val refreshGeneration: Int,
     val diagnosticLogging: Boolean,
+    val glass: Boolean = false,
 )
 
 /** A stopped sampler owns no timer; only a new observable policy can wake it. */
@@ -143,20 +155,52 @@ internal class AmbientFrameController(
     private var generation = 0L
     fun invalidate() { generation++; presentation.clear() }
 
-    suspend fun run(source: AmbientFrameSource, width: Int, height: Int, policy: () -> AmbientRunPolicy) {
+    suspend fun run(
+        source: AmbientFrameSource,
+        width: Int,
+        height: Int,
+        onFrame: ((ImageBitmap?) -> Unit)? = null,
+        policy: () -> AmbientRunPolicy,
+    ) {
         val session = ++generation
         sessionMutex.withLock {
             val analyzer = AmbientFrameAnalyzer()
-            val (w, h) = ambientSampleSize(width, height)
-            val pixels = IntArray(w * h)
+            var edge = 0
+            var w = 0
+            var h = 0
+            val (aw, ah) = ambientSampleSize(width, height, AMBIENT_ANALYSIS_LONG_EDGE)
+            val analysisPixels = IntArray(aw * ah)
             var failures = 0
             var lastRefresh = -1
             var frames = 0
             var reportAt = clock()
+            var gpuBlurEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+            var gpuBlurSession: AmbientGpuBlurPolicy.Session? = null
+            fun releaseGpuSession() {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    gpuBlurSession?.close()
+                }
+                gpuBlurSession = null
+            }
             try {
                 while (currentCoroutineContext().isActive && generation == session) {
+                    if (!policy().active) {
+                        releaseGpuSession()
+                        source.release()
+                    }
                     // snapshotFlow waits without a timer while hidden or paused on the final frame.
                     val config = awaitAmbientSamplePolicy(lastRefresh, policy)
+                    val nextEdge = ambientSampleEdge(
+                        glass = config.glass,
+                        glow = config.glow,
+                        saving = config.saving,
+                    )
+                    if (edge != nextEdge) {
+                        edge = nextEdge
+                        val size = ambientSampleSize(width, height, edge)
+                        w = size.first
+                        h = size.second
+                    }
                     val started = clock()
                     val capturedBounds = source.boundsInWindow()
                     val sample = try { source.capture(w, h) }
@@ -174,6 +218,7 @@ internal class AmbientFrameController(
                             delay(2000)
                             lastRefresh = -1
                             presentation.clear()
+                            onFrame?.invoke(null)
                         } else {
                             // Surface 暂不可用（全屏切换重建中）：短间隔重试，避免模糊条回落黑底后
                             // 还要等满一个采样周期才恢复。
@@ -181,43 +226,69 @@ internal class AmbientFrameController(
                         }
                         continue
                     } else {
-                        sample.getPixels(pixels, 0, w, 0, 0, w, h)
-                        val raw = sample.copy(Bitmap.Config.ARGB_8888, false) ?: continue
                         val analyzed = withContext(Dispatchers.Default) {
-                            val crop = analyzer.analyze(pixels, w, h, started)
-                            val glow = if (config.glow) {
-                                // HardwareBufferRenderer 仅 API 34+ 可用；失败或低版本回退 CPU 内核。
-                                val gpuGlow = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                                    AmbientGpuBlurPolicy.glow(raw, crop)
-                                } else {
-                                    null
-                                }
-                                gpuGlow ?: Bitmap.createBitmap(
-                                    analyzer.blur(pixels, w, h, crop), w, h, Bitmap.Config.ARGB_8888
-                                )
+                            // source 的复用缓冲在本轮处理完成前不会再次采样。
+                            // 玻璃保留更高分辨率 raw 帧；黑边分析与光晕模糊始终在 <= 96 边小图上运行，
+                            // 避免高分辨率玻璃底图放大模糊开销或改变光晕半径。
+                            val raw = sample.copy(Bitmap.Config.ARGB_8888, false)
+                                ?: return@withContext null
+                            val needsDownscale = w != aw || h != ah
+                            val analysisBitmap = if (needsDownscale) {
+                                Bitmap.createScaledBitmap(raw, aw, ah, true)
                             } else {
                                 raw
                             }
-                            crop to glow
-                        }
-                        val result = analyzed.second
+                            try {
+                                analysisBitmap.getPixels(analysisPixels, 0, aw, 0, 0, aw, ah)
+                                val crop = analyzer.analyze(analysisPixels, aw, ah, started)
+                                val glow = if (config.glow) {
+                                    // HardwareBufferRenderer 仅 API 34+ 可用；一旦本会话失败即锁定回退 CPU，
+                                    // 避免逐帧在 GPU 与 CPU 模糊之间反复切换引起亮度/色差闪烁。
+                                    val gpuGlow = if (gpuBlurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                        val activeSession = gpuBlurSession
+                                            ?: AmbientGpuBlurPolicy.Session().also { gpuBlurSession = it }
+                                        activeSession.glow(analysisBitmap, crop).also {
+                                            if (it == null) {
+                                                gpuBlurEnabled = false
+                                                releaseGpuSession()
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    }
+                                    gpuGlow ?: Bitmap.createBitmap(
+                                        analyzer.blur(analysisPixels, aw, ah, crop), aw, ah, Bitmap.Config.ARGB_8888
+                                    )
+                                } else {
+                                    raw
+                                }
+                                Triple(raw, crop, glow)
+                            } finally {
+                                if (needsDownscale && analysisBitmap !== raw) {
+                                    analysisBitmap.recycle()
+                                }
+                            }
+                        } ?: continue
+                        val raw = analyzed.first
+                        val result = analyzed.third
                         val contentBounds = capturedBounds?.let { bounds ->
-                            val crop = analyzed.first
+                            val crop = analyzed.second
                             androidx.compose.ui.geometry.Rect(
-                                bounds.left + bounds.width * crop.left / w,
-                                bounds.top + bounds.height * crop.top / h,
-                                bounds.left + bounds.width * crop.right / w,
-                                bounds.top + bounds.height * crop.bottom / h,
+                                bounds.left + bounds.width * crop.left / aw,
+                                bounds.top + bounds.height * crop.top / ah,
+                                bounds.left + bounds.width * crop.right / aw,
+                                bounds.top + bounds.height * crop.bottom / ah,
                             )
                         }
                         currentCoroutineContext().ensureActive()
                         if (generation != session || !policy().active || policy().refreshGeneration != config.refreshGeneration) continue
                         // Never recycle published images: Compose/RenderThread may still reference them.
-                        val oldCurrent = presentation.current
-                        val oldPrevious = presentation.previous
+                        val snapshot = presentation.frames
+                        val oldCurrent = snapshot.current
+                        val oldPrevious = snapshot.previous
                         val publishAt = clock()
                         val elapsed = publishAt - (oldCurrent?.atMs ?: 0)
-                        presentation.previous = if (config.glow && oldCurrent != null && oldPrevious != null && elapsed < oldCurrent.transitionMs) {
+                        val nextPrevious = if (config.glow && oldCurrent != null && oldPrevious != null && elapsed < oldCurrent.transitionMs) {
                             val blended = withContext(Dispatchers.Default) {
                                 val a = oldPrevious.glow.asAndroidBitmap()
                                 val b = oldCurrent.glow.asAndroidBitmap()
@@ -244,10 +315,19 @@ internal class AmbientFrameController(
                             if (generation != session || !policy().active || policy().refreshGeneration != config.refreshGeneration) continue
                             oldCurrent.copy(glow = blended.asImageBitmap())
                         } else oldCurrent
-                        presentation.current = AmbientRenderFrame(raw.asImageBitmap(), result.asImageBitmap(), clock(),
-                            if (config.refreshGeneration != lastRefresh) 48L else analyzer.transitionMs,
-                            config.refreshGeneration, capturedBounds,
-                            contentBoundsInWindow = contentBounds)
+                        val rawFrame = raw.asImageBitmap()
+                        val nextCurrent = AmbientRenderFrame(
+                            rawFrame,
+                            result.asImageBitmap(),
+                            clock(),
+                            if (config.refreshGeneration != lastRefresh) 64L else analyzer.transitionMs,
+                            config.refreshGeneration,
+                            capturedBounds,
+                            contentBoundsInWindow = contentBounds,
+                        )
+                        // 单次原子发布 previous + current，消除 Compose 在两次写入之间读到混合帧闪回。
+                        presentation.frames = AmbientFramePair(previous = nextPrevious, current = nextCurrent)
+                        onFrame?.invoke(rawFrame)
                         presentation.failureFadeAt = null
                         failures = 0; frames++
                         lastRefresh = config.refreshGeneration
@@ -257,7 +337,10 @@ internal class AmbientFrameController(
                         android.util.Log.d("VideoAmbient", "fps=${frames * 1000f / (now - reportAt)} sample_ms=${now - started} saving=${config.saving} static=${analyzer.static}")
                         frames = 0; reportAt = now
                     }
-                    val dueAt = started + ambientIntervalMs(config.glow, config.saving, analyzer.static)
+                    val dueAt = started + ambientIntervalMs(
+                        config.glow, config.saving, analyzer.static, config.glass,
+                        sampleCostMs = now - started,
+                    )
                     // Seek/resume/foreground events interrupt the interval, not an in-flight
                     // PixelCopy. Its callback still owns the destination until completion.
                     val remaining = (dueAt - clock()).coerceAtLeast(0L)
@@ -265,12 +348,16 @@ internal class AmbientFrameController(
                         withTimeoutOrNull(remaining) {
                             snapshotFlow { policy() }.first { latest ->
                                 latest.active != config.active || latest.refreshGeneration != config.refreshGeneration ||
-                                    latest.playing != config.playing || latest.saving != config.saving || latest.glow != config.glow
+                                    latest.playing != config.playing || latest.saving != config.saving || latest.glow != config.glow ||
+                                    latest.glass != config.glass
                             }
                         }
                     }
                 }
-            } finally { source.release() }
+            } finally {
+                releaseGpuSession()
+                source.release()
+            }
         }
     }
 }

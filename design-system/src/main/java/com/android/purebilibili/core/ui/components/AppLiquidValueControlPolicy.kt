@@ -1,14 +1,13 @@
 package com.android.purebilibili.core.ui.components
 
 import com.android.purebilibili.core.ui.AppChromeSizeTokens
-import android.os.Build
 import androidx.compose.runtime.Composable
-import com.android.purebilibili.core.ui.LocalAppThemeConfig
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.android.purebilibili.core.theme.AppUiStyle
+import kotlin.math.abs
 
 /** Authored liquid controls keep their capsule identity in either native theme. */
 internal object AppLiquidControlGeometry {
@@ -75,7 +74,29 @@ internal fun resolveAppSliderPointerFraction(
     return if (isLtr) visual else 1f - visual
 }
 
+private const val LiquidSwitchRetractCancelThreshold = 0.15f
+
+/**
+ * 区分点击/轻拨时的短暂手抖与“拉出后再拖回原侧取消”的刻意拖动。
+ * 仅在未越过中线且明显回拉时保持原状态，避免轻点开关时因微幅水平抖动吞掉切换。
+ */
+internal fun resolveLiquidSwitchTargetChecked(
+    initialChecked: Boolean,
+    dragged: Boolean,
+    finalPosition: Float,
+    maxProgressAway: Float,
+): Boolean {
+    if (!dragged) return !initialChecked
+    val start = if (initialChecked) 1f else 0f
+    val progressAway = abs(finalPosition.coerceIn(0f, 1f) - start)
+    if (progressAway >= 0.5f) return !initialChecked
+    val retracted = (maxProgressAway.coerceIn(0f, 1f) - progressAway).coerceAtLeast(0f)
+    return if (retracted >= LiquidSwitchRetractCancelThreshold) initialChecked else !initialChecked
+}
+
 /** Appearance is independent of native theme, enabled state and reduced-motion policy. */
 @Composable
 internal fun useAppLiquidValueControls(): Boolean =
-    LocalAppThemeConfig.current.liquidGlassEnabled && Build.VERSION.SDK_INT >= 33
+    com.android.purebilibili.core.ui.liquidglass.policy.currentLiquidGlassDecision(
+        scene = com.android.purebilibili.core.ui.AppLiquidGlassScene.OTHER_COMPONENTS,
+    ).useGlassSurface

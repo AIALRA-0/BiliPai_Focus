@@ -234,4 +234,3 @@ Expected: BUILD SUCCESSFUL
 - Turn it off and verify representative shared UI surfaces no longer blur.
 - Turn it back on and verify bottom bar, sheets, overlays, and search/common surfaces regain blur when locally allowed.
 - Verify bottom bar liquid glass toggle logic still behaves as before.
-

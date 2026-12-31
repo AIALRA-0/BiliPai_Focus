@@ -1,6 +1,8 @@
 // 文件路径: feature/plugin/AdFilterPlugin.kt
 package com.android.purebilibili.feature.plugin
 
+import com.android.purebilibili.core.filter.recordFilteredVideo
+import com.android.purebilibili.core.store.ContentFilterReason
 import com.android.purebilibili.core.plugin.BuiltinPluginIds
 
 import com.android.purebilibili.core.ui.AppContentColors
@@ -12,7 +14,7 @@ import com.android.purebilibili.core.ui.components.AppHorizontalDivider
 
 import android.content.Context
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
+import com.android.purebilibili.core.ui.components.appCombinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -33,7 +35,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.android.purebilibili.core.plugin.BuiltinPlugin
 import com.android.purebilibili.plugin.sdk.FeedKind
@@ -52,6 +53,10 @@ import com.android.purebilibili.core.ui.AppAlertDialog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -63,6 +68,10 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
+import com.android.purebilibili.core.ui.AppDialogAction
 
 private const val TAG = "AdFilterPlugin"
 private const val AD_FILTER_CUSTOM_LIST_PREVIEW_LIMIT = 3
@@ -85,10 +94,10 @@ internal fun resolveAdFilterCustomListSummary(
     val previewItems = items.take(safePreviewLimit)
     val hiddenCount = (items.size - previewItems.size).coerceAtLeast(0)
     return AdFilterCustomListSummary(
-        countText = "${items.size} 个",
+        countText = localizedString(R.string.w15_ad_count_items_fmt, "${items.size} 个", items.size),
         previewText = if (items.isEmpty()) emptyText else previewItems.joinToString("、"),
         hiddenCountText = if (hiddenCount > 0) {
-            "还有 ${hiddenCount} 个，展开查看全部"
+            localizedString(R.string.w15_ad_hidden_more_fmt, localizedString(R.string.w15_ad_hidden_more_fmt, localizedString(R.string.w15_ad_hidden_more_fmt, localizedString(R.string.w15_ad_hidden_more_fmt, localizedString(R.string.w15_ad_hidden_more_fmt, localizedString(R.string.w15_ad_hidden_more_fmt, localizedString(R.string.w15_ad_hidden_more_fmt, localizedString(R.string.w15_ad_hidden_more_fmt, "还有 ${hiddenCount} 个，展开查看全部", hiddenCount), hiddenCount), hiddenCount), hiddenCount), hiddenCount), hiddenCount), hiddenCount), hiddenCount)
         } else {
             null
         }
@@ -110,6 +119,32 @@ internal fun removeAdFilterCustomListItem(
     return items.filterNot { it == item }
 }
 
+private val sharedVideoTagLookupUpdates = MutableSharedFlow<Unit>(
+    extraBufferCapacity = 1,
+    onBufferOverflow = BufferOverflow.DROP_OLDEST,
+)
+
+internal val videoTagLookupUpdates: Flow<Unit> = sharedVideoTagLookupUpdates
+
+internal fun notifyVideoTagLookupUpdated() {
+    sharedVideoTagLookupUpdates.tryEmit(Unit)
+}
+
+internal fun hasAnyEnabledVideoTagRules(): Boolean =
+    PluginManager.getEnabledPlugin(AdFilterPlugin::class)?.hasVideoTagRules() == true ||
+        PluginManager.getEnabledPlugin(BiliPaiFeedFilterPlugin::class)?.hasVideoTagRules() == true
+
+private fun emitAsyncFeedFilterEffectHint(removedCount: Int, pluginNames: List<String>) {
+    if (removedCount <= 0 || pluginNames.isEmpty()) return
+    com.android.purebilibili.core.plugin.PluginEffectHintBus.tryEmit(
+        com.android.purebilibili.core.plugin.resolveFeedFilterEffectHint(
+            removedCount = removedCount,
+            pluginNames = pluginNames,
+        ),
+        cooldownMs = com.android.purebilibili.core.plugin.PLUGIN_EFFECT_HINT_FEED_COOLDOWN_MS,
+    )
+}
+
 internal suspend fun <T> filterVideoTagMatches(
     items: List<T>,
     bvid: (T) -> String,
@@ -117,8 +152,57 @@ internal suspend fun <T> filterVideoTagMatches(
 ): List<T> {
     if (items.isEmpty()) return items
     PluginManager.awaitPluginReady(BuiltinPluginIds.AD_FILTER)
-    return PluginManager.getEnabledPlugin(AdFilterPlugin::class)
-        ?.filterVideoTags(items, bvid, asVideoItem) ?: items
+    PluginManager.awaitPluginReady(BuiltinPluginIds.FEED_FILTER)
+    val adPlugin = PluginManager.getEnabledPlugin(AdFilterPlugin::class)
+    val feedPlugin = PluginManager.getEnabledPlugin(BiliPaiFeedFilterPlugin::class)
+    val afterAd = adPlugin?.filterVideoTags(items, bvid, asVideoItem) ?: items
+    val afterFeed = feedPlugin?.filterVideoTags(afterAd, bvid, asVideoItem) ?: afterAd
+    val hitPlugins = buildList {
+        if (afterAd.size < items.size && adPlugin != null) add(adPlugin.name)
+        if (afterFeed.size < afterAd.size && feedPlugin != null) add(feedPlugin.name)
+    }
+    emitAsyncFeedFilterEffectHint(items.size - afterFeed.size, hitPlugins)
+    return afterFeed
+}
+
+internal suspend fun <T> filterVideoTagMatchesFromCache(
+    items: List<T>,
+    bvid: (T) -> String,
+    asVideoItem: (T) -> VideoItem,
+): List<T> {
+    if (items.isEmpty()) return items
+    PluginManager.awaitPluginReady(BuiltinPluginIds.AD_FILTER)
+    PluginManager.awaitPluginReady(BuiltinPluginIds.FEED_FILTER)
+    val adPlugin = PluginManager.getEnabledPlugin(AdFilterPlugin::class)
+    val feedPlugin = PluginManager.getEnabledPlugin(BiliPaiFeedFilterPlugin::class)
+    val afterAd = adPlugin?.filterVideoTagsFromCache(items, bvid, asVideoItem) ?: items
+    val afterFeed = feedPlugin?.filterVideoTagsFromCache(afterAd, bvid, asVideoItem) ?: afterAd
+    val hitPlugins = buildList {
+        if (afterAd.size < items.size && adPlugin != null) add(adPlugin.name)
+        if (afterFeed.size < afterAd.size && feedPlugin != null) add(feedPlugin.name)
+    }
+    emitAsyncFeedFilterEffectHint(items.size - afterFeed.size, hitPlugins)
+    return afterFeed
+}
+
+internal suspend fun <T> filterVideoTagMatchesCachedAndPrefetch(
+    items: List<T>,
+    bvid: (T) -> String,
+    asVideoItem: (T) -> VideoItem,
+): List<T> {
+    if (items.isEmpty()) return items
+    PluginManager.awaitPluginReady(BuiltinPluginIds.AD_FILTER)
+    PluginManager.awaitPluginReady(BuiltinPluginIds.FEED_FILTER)
+    val adPlugin = PluginManager.getEnabledPlugin(AdFilterPlugin::class)
+    val feedPlugin = PluginManager.getEnabledPlugin(BiliPaiFeedFilterPlugin::class)
+    val afterAd = adPlugin?.filterVideoTagsCachedAndPrefetch(items, bvid, asVideoItem) ?: items
+    val afterFeed = feedPlugin?.filterVideoTagsCachedAndPrefetch(afterAd, bvid, asVideoItem) ?: afterAd
+    val hitPlugins = buildList {
+        if (afterAd.size < items.size && adPlugin != null) add(adPlugin.name)
+        if (afterFeed.size < afterAd.size && feedPlugin != null) add(feedPlugin.name)
+    }
+    emitAsyncFeedFilterEffectHint(items.size - afterFeed.size, hitPlugins)
+    return afterFeed
 }
 
 /**
@@ -134,10 +218,10 @@ internal suspend fun <T> filterVideoTagMatches(
 class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
 
     override val id = BuiltinPluginIds.AD_FILTER
-    override val name = "去广告增强"
-    override val description = "过滤广告、拉黑UP主、屏蔽标题与视频标签关键词"
+    override val name: String get() = localizedString(R.string.w15_ad_plugin_name, "去广告增强")
+    override val description: String get() = localizedString(R.string.w15_ad_plugin_desc, "过滤广告、拉黑UP主、屏蔽标题与视频标签关键词")
     override val version = "2.0.1"
-    override val author = "BiliPai项目组"
+    override val author: String get() = localizedString(R.string.w15_author_bilipai, "BiliPai项目组")
     override val icon: ImageVector = Icons.Outlined.Close
     override val capabilityManifest: PluginCapabilityManifest = PluginCapabilityManifest(
         pluginId = id,
@@ -155,22 +239,85 @@ class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
 
     @Volatile
     private var config: AdFilterConfig = AdFilterConfig()
-    private var filteredCount = 0
+    private val filteredCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private val _tagLookupUpdates = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    internal val tagLookupUpdates: Flow<Unit> = _tagLookupUpdates
     private val videoTagFilter = VideoTagFilter(
-        loadTags = { bvid ->
-            val response = NetworkModule.api.getVideoTags(bvid)
-            check(response.code == 0) { response.message.ifBlank { "标签加载失败(${response.code})" } }
+        loadTags = { rawId ->
+            val canonicalBvid = com.android.purebilibili.core.util.IdUtils.resolveCanonicalBvid(rawId)
+                ?: return@VideoTagFilter emptyList()
+            val response = try {
+                NetworkModule.api.getVideoTags(canonicalBvid)
+            } catch (http: retrofit2.HttpException) {
+                throw VideoTagLookupException(
+                    code = http.code(),
+                    message = http.message().orEmpty(),
+                )
+            }
+            if (response.code != 0) {
+                throw VideoTagLookupException(
+                    code = response.code,
+                    message = response.message.ifBlank {
+                        localizedString(R.string.w15_ad_tag_load_failed_fmt, "标签加载失败(${response.code})", response.code)
+                    },
+                )
+            }
             response.data.orEmpty().map { it.tag_name }
         },
         onFailure = { bvid, error -> Logger.w(TAG, "视频 $bvid 标签加载失败，保留条目: ${error.message}") },
+        onCacheUpdated = {
+            _tagLookupUpdates.tryEmit(Unit)
+            notifyVideoTagLookupUpdated()
+        },
     )
+
+    internal fun hasVideoTagRules(): Boolean = config.blockedTagKeywords.any(String::isNotBlank)
 
     internal suspend fun <T> filterVideoTags(
         items: List<T>,
         bvid: (T) -> String,
         asVideoItem: (T) -> VideoItem,
-    ): List<T> = videoTagFilter.filter(items, config.blockedTagKeywords, bvid) { item, keyword ->
-        filteredCount++
+    ): List<T> = videoTagFilter.filter(
+        items,
+        config.blockedTagKeywords,
+        bvid = { item ->
+            com.android.purebilibili.core.util.IdUtils.resolveCanonicalBvid(bvid(item), asVideoItem(item).aid).orEmpty()
+        },
+    ) { item, keyword ->
+        filteredCount.incrementAndGet()
+        recordFilteredItem(asVideoItem(item), AdFilterReasonType.TAG_KEYWORD, keyword)
+    }
+
+    internal suspend fun <T> filterVideoTagsFromCache(
+        items: List<T>,
+        bvid: (T) -> String,
+        asVideoItem: (T) -> VideoItem,
+    ): List<T> = videoTagFilter.filterCached(
+        items,
+        config.blockedTagKeywords,
+        bvid = { item ->
+            com.android.purebilibili.core.util.IdUtils.resolveCanonicalBvid(bvid(item), asVideoItem(item).aid).orEmpty()
+        },
+    ) { item, keyword ->
+        filteredCount.incrementAndGet()
+        recordFilteredItem(asVideoItem(item), AdFilterReasonType.TAG_KEYWORD, keyword)
+    }
+
+    internal suspend fun <T> filterVideoTagsCachedAndPrefetch(
+        items: List<T>,
+        bvid: (T) -> String,
+        asVideoItem: (T) -> VideoItem,
+    ): List<T> = videoTagFilter.filterCachedAndPrefetch(
+        items,
+        config.blockedTagKeywords,
+        bvid = { item ->
+            com.android.purebilibili.core.util.IdUtils.resolveCanonicalBvid(bvid(item), asVideoItem(item).aid).orEmpty()
+        },
+    ) { item, keyword ->
+        filteredCount.incrementAndGet()
         recordFilteredItem(asVideoItem(item), AdFilterReasonType.TAG_KEYWORD, keyword)
     }
 
@@ -206,15 +353,17 @@ class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
     )
 
     override suspend fun onEnable() {
-        filteredCount = 0
+        filteredCount.set(0)
         loadConfigSuspend()
+        com.android.purebilibili.core.store.ContentFilterRules.setAdFilteringEnabled(true)
         Logger.d(TAG, " 去广告增强v2.0已启用")
         Logger.d(TAG, " 拉黑UP主: ${config.blockedUpNames.size}个, 屏蔽关键词: ${config.blockedKeywords.size}个")
     }
 
     override suspend fun onDisable() {
-        Logger.d(TAG, "🔴 去广告增强已禁用，本次过滤了 $filteredCount 条内容")
-        filteredCount = 0
+        com.android.purebilibili.core.store.ContentFilterRules.setAdFilteringEnabled(false)
+        videoTagFilter.cancelPending()
+        Logger.d(TAG, "🔴 去广告增强已禁用，本次过滤了 ${filteredCount.getAndSet(0)} 条内容")
     }
 
     override fun shouldShowItem(item: VideoItem, feedKind: FeedKind): Boolean {
@@ -229,7 +378,7 @@ class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
         // 1️⃣ 检查UP主拉黑列表（按名称） - 支持模糊匹配和简繁体
         val blockedName = findBlockedUpName(upName)
         if (blockedName != null) {
-            filteredCount++
+            filteredCount.incrementAndGet()
             recordFilteredItem(
                 item = item,
                 reasonType = AdFilterReasonType.BLOCKED_UP,
@@ -241,7 +390,7 @@ class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
 
         // 2️⃣ 检查UP主拉黑列表（按MID）
         if (config.blockedUpMids.contains(upMid)) {
-            filteredCount++
+            filteredCount.incrementAndGet()
             recordFilteredItem(
                 item = item,
                 reasonType = AdFilterReasonType.BLOCKED_UP,
@@ -255,7 +404,7 @@ class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
         if (config.filterSponsored) {
             val keyword = AD_KEYWORDS.firstOrNull { title.contains(it, ignoreCase = true) }
             if (keyword != null) {
-                filteredCount++
+                filteredCount.incrementAndGet()
                 recordFilteredItem(
                     item = item,
                     reasonType = AdFilterReasonType.SPONSORED,
@@ -270,7 +419,7 @@ class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
         if (config.filterClickbait) {
             val keyword = CLICKBAIT_KEYWORDS.firstOrNull { title.contains(it, ignoreCase = true) }
             if (keyword != null) {
-                filteredCount++
+                filteredCount.incrementAndGet()
                 recordFilteredItem(
                     item = item,
                     reasonType = AdFilterReasonType.CLICKBAIT,
@@ -281,29 +430,14 @@ class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
             }
         }
 
-        // 5️⃣ 检测自定义屏蔽关键词
-        if (config.blockedKeywords.isNotEmpty()) {
-            for (keyword in config.blockedKeywords) {
-                if (keyword.isNotBlank() && title.contains(keyword, ignoreCase = true)) {
-                    filteredCount++
-                    recordFilteredItem(
-                        item = item,
-                        reasonType = AdFilterReasonType.CUSTOM_KEYWORD,
-                        matchedText = keyword
-                    )
-                    Logger.d(TAG, "🚫 自定义屏蔽: $title (关键词: $keyword)")
-                    return false
-                }
-            }
-        }
 
         // 6️⃣ 过滤低质量视频（播放量过低）
         if (config.filterLowQuality && viewCount > 0 && viewCount < config.minViewCount) {
-            filteredCount++
+            filteredCount.incrementAndGet()
             recordFilteredItem(
                 item = item,
                 reasonType = AdFilterReasonType.LOW_VIEW,
-                matchedText = "${viewCount} 播放"
+                matchedText = localizedString(R.string.w15_ad_matched_views_fmt, "${viewCount} 播放", viewCount)
             )
             Logger.d(TAG, "🚫 低播放量: $title (播放: $viewCount)")
             return false
@@ -340,6 +474,15 @@ class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
         reasonType: AdFilterReasonType,
         matchedText: String
     ) {
+        val reason = when (reasonType) {
+            AdFilterReasonType.BLOCKED_UP -> ContentFilterReason.BLOCKED_USER
+            AdFilterReasonType.SPONSORED -> ContentFilterReason.SPONSORED
+            AdFilterReasonType.CLICKBAIT -> ContentFilterReason.CLICKBAIT
+            AdFilterReasonType.CUSTOM_KEYWORD -> ContentFilterReason.AD_TITLE
+            AdFilterReasonType.TAG_KEYWORD -> ContentFilterReason.TAG
+            AdFilterReasonType.LOW_VIEW -> ContentFilterReason.PLAY_COUNT
+        }
+        recordFilteredVideo(item, reason, matchedRule = matchedText)
         val record = buildAdFilterRecord(
             item = item,
             reasonType = reasonType,
@@ -396,48 +539,28 @@ class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
         }.joinToString("")
     }
 
-    //  公开方法：添加UP主到拉黑列表
-    fun blockUploader(name: String, mid: Long) {
-        if (name.isNotBlank() && !config.blockedUpNames.contains(name)) {
-            config = config.copy(blockedUpNames = config.blockedUpNames + name)
-        }
-        if (mid > 0 && !config.blockedUpMids.contains(mid)) {
-            config = config.copy(blockedUpMids = config.blockedUpMids + mid)
-        }
-        saveConfig()
-        Logger.d(TAG, "➕ 已拉黑UP主: $name (MID: $mid)")
+    suspend fun blockUploader(name: String, mid: Long) {
+        com.android.purebilibili.data.repository.BlockedUpRepository.getInstance(PluginManager.getContext())
+            .blockUp(mid, name, "")
     }
 
-    //  公开方法：移除UP主拉黑
-    fun unblockUploader(name: String, mid: Long) {
-        config = config.copy(
-            blockedUpNames = config.blockedUpNames - name,
-            blockedUpMids = config.blockedUpMids - mid
-        )
-        saveConfig()
-        Logger.d(TAG, "➖ 已解除拉黑: $name (MID: $mid)")
-    }
-
-    private fun saveConfig() {
-        ioScope.launch {
-            try {
-                val context = PluginManager.getContext()
-                PluginStore.setConfigJson(context, id, Json.encodeToString(config))
-            } catch (e: Exception) {
-                Logger.e(TAG, "保存配置失败", e)
-            }
-        }
+    suspend fun unblockUploader(name: String, mid: Long) {
+        com.android.purebilibili.data.repository.BlockedUpRepository.getInstance(PluginManager.getContext())
+            .unblockUp(mid)
     }
 
     private suspend fun loadConfigSuspend() {
-        try {
-            val context = PluginManager.getContext()
-            val jsonStr = PluginStore.getConfigJson(context, id)
-            if (jsonStr != null) {
-                config = Json.decodeFromString<AdFilterConfig>(jsonStr)
-            }
-        } catch (e: Exception) {
-            Logger.e(TAG, "加载配置失败", e)
+        val context = PluginManager.getContext()
+        PluginStore.getConfigJson(context, id)?.let { config = Json.decodeFromString<AdFilterConfig>(it) }
+        com.android.purebilibili.core.store.ContentFilterRules.migrateAdKeywords(context, config.blockedKeywords)
+        val users = com.android.purebilibili.data.repository.BlockedUpRepository.getInstance(context)
+        val existing = users.getAllBlockedUps().first().mapTo(hashSetOf()) { it.mid }
+        config.blockedUpMids.forEach { mid ->
+            if (mid > 0L && mid !in existing) users.blockUp(mid, "UID:$mid", "")
+        }
+        if (config.blockedKeywords.isNotEmpty() || config.blockedUpMids.isNotEmpty()) {
+            config = config.copy(blockedKeywords = emptyList(), blockedUpMids = emptyList())
+            PluginStore.setConfigJson(context, id, Json.encodeToString(config))
         }
     }
 
@@ -458,11 +581,17 @@ class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
                     val newConfig = Json.decodeFromString<AdFilterConfig>(jsonStr)
                     // 只有配置真的变了才更新
                     if (newConfig != config) {
+                        val tagRulesChanged = newConfig.blockedTagKeywords != config.blockedTagKeywords
                         config = newConfig
                         configVersion++
+                        if (tagRulesChanged) {
+                            videoTagFilter.cancelPending()
+                        }
                         Logger.d(TAG, " 配置已重载 v$configVersion: 拉黑UP主=${config.blockedUpNames}")
                     }
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
                 // 静默失败，使用现有配置
             }
@@ -477,17 +606,14 @@ class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
         var filterClickbait by remember { mutableStateOf(config.filterClickbait) }
         var filterLowQuality by remember { mutableStateOf(config.filterLowQuality) }
         var blockedUpNames by remember { mutableStateOf(config.blockedUpNames) }
-        var blockedKeywords by remember { mutableStateOf(config.blockedKeywords) }
         var blockedTagKeywords by remember { mutableStateOf(config.blockedTagKeywords) }
         var upListExpanded by remember { mutableStateOf(false) }
-        var keywordListExpanded by remember { mutableStateOf(false) }
         var tagKeywordListExpanded by remember { mutableStateOf(false) }
         var insightRecords by remember { mutableStateOf<List<AdFilterRecord>>(emptyList()) }
         var cachedUpProfiles by remember { mutableStateOf<List<AdFilterUpProfile>>(emptyList()) }
 
         // 输入对话框状态
         var showAddUpDialog by remember { mutableStateOf(false) }
-        var showAddKeywordDialog by remember { mutableStateOf(false) }
         var showAddTagKeywordDialog by remember { mutableStateOf(false) }
         var inputText by remember { mutableStateOf("") }
         fun persistConfig(updatedConfig: AdFilterConfig) {
@@ -502,7 +628,6 @@ class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
             filterClickbait = config.filterClickbait
             filterLowQuality = config.filterLowQuality
             blockedUpNames = config.blockedUpNames
-            blockedKeywords = config.blockedKeywords
             blockedTagKeywords = config.blockedTagKeywords
             insightRecords = AdFilterInsightStore.readRecords(context)
             cachedUpProfiles = AdFilterInsightStore.readUpProfiles(context)
@@ -532,8 +657,8 @@ class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
             // 商业合作过滤
             AppSwitchPreference(
                 icon = Icons.Outlined.Close,
-                title = "过滤广告推广",
-                subtitle = "隐藏商业合作、恰饭、推广等内容",
+                title = stringResource(R.string.w15_ad_filter_promo),
+                subtitle = stringResource(R.string.w15_ad_filter_promo_sub),
                 checked = filterSponsored,
                 onCheckedChange = { newValue ->
                     filterSponsored = newValue
@@ -548,8 +673,8 @@ class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
             // 标题党过滤
             AppSwitchPreference(
                 icon = Icons.Outlined.Star,
-                title = "过滤标题党",
-                subtitle = "隐藏震惊体、夸张标题视频",
+                title = stringResource(R.string.w15_ad_filter_clickbait),
+                subtitle = stringResource(R.string.w15_ad_filter_clickbait_sub),
                 checked = filterClickbait,
                 onCheckedChange = { newValue ->
                     filterClickbait = newValue
@@ -564,8 +689,8 @@ class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
             // 低质量过滤
             AppSwitchPreference(
                 icon = Icons.Outlined.Close,
-                title = "过滤低播放量",
-                subtitle = "隐藏播放量低于1000的视频",
+                title = stringResource(R.string.w15_ad_filter_low_view),
+                subtitle = stringResource(R.string.w15_ad_filter_low_view_sub),
                 checked = filterLowQuality,
                 onCheckedChange = { newValue ->
                     filterLowQuality = newValue
@@ -582,14 +707,14 @@ class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
             Spacer(modifier = Modifier.height(16.dp))
 
             AdFilterCustomListSection(
-                title = "UP主拉黑",
+                title = stringResource(R.string.w15_ad_up_blocklist),
                 items = blockedUpNames,
                 blockedUpProfiles = insightSummary.blockedUpProfiles,
-                emptyText = "暂无拉黑的UP主",
+                emptyText = stringResource(R.string.w15_ad_no_blocked_ups),
                 expanded = upListExpanded,
                 icon = Icons.Outlined.Person,
                 itemIconTint = AppContentColors.error(),
-                addButtonText = "添加UP主拉黑",
+                addButtonText = stringResource(R.string.w15_ad_add_blocked_up),
                 onExpandedChange = { upListExpanded = it },
                 onAddClick = { showAddUpDialog = true },
                 onRemove = { name ->
@@ -600,31 +725,16 @@ class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            AdFilterCustomListSection(
-                title = "自定义屏蔽关键词",
-                items = blockedKeywords,
-                emptyText = "暂无自定义屏蔽词",
-                expanded = keywordListExpanded,
-                icon = Icons.Outlined.Tag,
-                itemIconTint = AppContentColors.error(),
-                addButtonText = "添加屏蔽关键词",
-                onExpandedChange = { keywordListExpanded = it },
-                onAddClick = { showAddKeywordDialog = true },
-                onRemove = { keyword ->
-                    blockedKeywords = removeAdFilterCustomListItem(blockedKeywords, keyword)
-                    persistConfig(config.copy(blockedKeywords = blockedKeywords))
-                }
-            )
+            SharedContentFilterPreferences()
 
-            Spacer(modifier = Modifier.height(16.dp))
             AdFilterCustomListSection(
-                title = "视频标签屏蔽词",
+                title = stringResource(R.string.w15_ad_tag_blocklist),
                 items = blockedTagKeywords,
-                emptyText = "暂无标签屏蔽词",
+                emptyText = stringResource(R.string.w15_ad_no_blocked_tags),
                 expanded = tagKeywordListExpanded,
                 icon = Icons.Outlined.Tag,
                 itemIconTint = AppContentColors.error(),
-                addButtonText = "添加标签屏蔽词",
+                addButtonText = stringResource(R.string.w15_ad_add_blocked_tag),
                 onExpandedChange = { tagKeywordListExpanded = it },
                 onAddClick = { showAddTagKeywordDialog = true },
                 onRemove = { keyword ->
@@ -633,7 +743,7 @@ class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
                 },
             )
             AppText(
-                text = "按视频实际标签匹配，覆盖首页、搜索和详情推荐。刷新后生效；标签请求失败时保留视频。",
+                text = stringResource(R.string.w15_ad_tag_note),
                 style = MaterialTheme.typography.bodySmall,
                 color = AppContentColors.secondaryText(),
             )
@@ -645,19 +755,19 @@ class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
         if (showAddUpDialog) {
             AppAlertDialog(
                 onDismissRequest = { showAddUpDialog = false; inputText = "" },
-                title = { AppText("添加UP主拉黑") },
+                title = { AppText(stringResource(R.string.w15_ad_add_blocked_up)) },
                 text = {
                     AppOutlinedTextField(
                         value = inputText,
                         onValueChange = { inputText = it },
-                        label = { AppText("UP主名称") },
-                        placeholder = { AppText("输入UP主名称") },
+                        label = { AppText(stringResource(R.string.w15_ad_up_name_label)) },
+                        placeholder = { AppText(stringResource(R.string.w15_ad_up_name_hint)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                 },
                 confirmButton = {
-                    AppTextButton(
+                    AppDialogAction(
                         onClick = {
                             if (inputText.isNotBlank()) {
                                 blockedUpNames = blockedUpNames + inputText.trim()
@@ -674,56 +784,49 @@ class AdFilterPlugin : BuiltinPlugin, FeedPlugin<VideoItem> {
                             showAddUpDialog = false
                             inputText = ""
                         }
-                    ) { AppText("添加") }
+                    ) { AppText(stringResource(R.string.w15_add)) }
                 },
                 dismissButton = {
-                    AppTextButton(onClick = { showAddUpDialog = false; inputText = "" }) { AppText("取消") }
+                    AppDialogAction(onClick = { showAddUpDialog = false; inputText = "" }) { AppText(stringResource(R.string.w15_cancel)) }
                 }
             )
         }
 
-        // 标题词与标签词独立保存，共用输入界面。
-        if (showAddKeywordDialog || showAddTagKeywordDialog) {
-            val addingTagKeyword = showAddTagKeywordDialog
+        // 标签词编辑不影响统一管理的标题屏蔽词。
+        if (showAddTagKeywordDialog) {
             fun dismissKeywordDialog() {
-                showAddKeywordDialog = false
                 showAddTagKeywordDialog = false
                 inputText = ""
             }
             AppAlertDialog(
                 onDismissRequest = ::dismissKeywordDialog,
-                title = { AppText(if (addingTagKeyword) "添加标签屏蔽词" else "添加屏蔽关键词") },
+                title = { AppText(stringResource(R.string.w15_ad_add_blocked_tag)) },
                 text = {
                     AppOutlinedTextField(
                         value = inputText,
                         onValueChange = { inputText = it },
-                        label = { AppText(if (addingTagKeyword) "视频标签关键词" else "标题关键词") },
-                        placeholder = { AppText("输入要屏蔽的关键词") },
+                        label = { AppText(stringResource(R.string.w15_ad_tag_kw_label)) },
+                        placeholder = { AppText(stringResource(R.string.w15_ad_tag_kw_hint)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                 },
                 confirmButton = {
-                    AppTextButton(
+                    AppDialogAction(
                         onClick = {
                             if (inputText.isNotBlank()) {
-                                if (addingTagKeyword) {
-                                    val keyword = inputText.trim()
-                                    if (blockedTagKeywords.none { it.equals(keyword, ignoreCase = true) }) {
-                                        blockedTagKeywords = blockedTagKeywords + keyword
-                                        persistConfig(config.copy(blockedTagKeywords = blockedTagKeywords))
-                                    }
-                                } else {
-                                    blockedKeywords = blockedKeywords + inputText.trim()
-                                    persistConfig(config.copy(blockedKeywords = blockedKeywords))
+                                val keyword = inputText.trim()
+                                if (blockedTagKeywords.none { it.equals(keyword, ignoreCase = true) }) {
+                                    blockedTagKeywords = blockedTagKeywords + keyword
+                                    persistConfig(config.copy(blockedTagKeywords = blockedTagKeywords))
                                 }
                             }
                             dismissKeywordDialog()
                         }
-                    ) { AppText("添加") }
+                    ) { AppText(stringResource(R.string.w15_add)) }
                 },
                 dismissButton = {
-                    AppTextButton(onClick = ::dismissKeywordDialog) { AppText("取消") }
+                    AppDialogAction(onClick = ::dismissKeywordDialog) { AppText(stringResource(R.string.w15_cancel)) }
                 }
             )
         }
@@ -843,13 +946,13 @@ private fun AdFilterInsightPanel(summary: AdFilterInsightSummary) {
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 AppText(
-                    text = "过滤效果",
+                    text = stringResource(R.string.w15_ad_filter_effect),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = AppContentColors.primaryText()
                 )
                 AppText(
-                    text = "展示最近实际隐藏的视频",
+                    text = stringResource(R.string.w15_ad_recent_hidden_desc),
                     style = MaterialTheme.typography.labelMedium,
                     color = AppContentColors.secondaryText()
                 )
@@ -859,7 +962,7 @@ private fun AdFilterInsightPanel(summary: AdFilterInsightSummary) {
                 color = AppContentColors.accent().copy(alpha = 0.12f)
             ) {
                 AppText(
-                    text = "${summary.totalFilteredCount} 条",
+                    text = stringResource(R.string.w15_count_records_fmt, summary.totalFilteredCount),
                     style = MaterialTheme.typography.labelMedium,
                     color = AppContentColors.accent(),
                     fontWeight = FontWeight.Medium,
@@ -870,48 +973,48 @@ private fun AdFilterInsightPanel(summary: AdFilterInsightSummary) {
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AdFilterStatTile(
-                title = "UP 拉黑",
+                title = stringResource(R.string.w15_ad_reason_blocked_up),
                 value = "${summary.blockedUpCount}",
                 modifier = Modifier.weight(1f)
             )
             AdFilterStatTile(
-                title = "广告推广",
+                title = stringResource(R.string.w15_ad_reason_sponsored),
                 value = "${summary.sponsoredRecords.size}",
                 modifier = Modifier.weight(1f)
             )
             AdFilterStatTile(
-                title = "标题党",
+                title = stringResource(R.string.w15_ad_reason_clickbait),
                 value = "${summary.clickbaitRecords.size}",
                 modifier = Modifier.weight(1f)
             )
             AdFilterStatTile(
-                title = "低播放",
+                title = stringResource(R.string.w15_ad_low_view_short),
                 value = "${summary.lowViewRecords.size}",
                 modifier = Modifier.weight(1f)
             )
         }
 
         AdFilterRecordSection(
-            title = "过滤广告推广",
-            emptyText = "暂无广告推广过滤记录",
+            title = stringResource(R.string.w15_ad_filter_promo),
+            emptyText = stringResource(R.string.w15_ad_empty_promo),
             records = summary.sponsoredRecords,
             upProfiles = summary.upProfiles
         )
         AdFilterRecordSection(
-            title = "过滤标题党",
-            emptyText = "暂无标题党过滤记录",
+            title = stringResource(R.string.w15_ad_filter_clickbait),
+            emptyText = stringResource(R.string.w15_ad_empty_clickbait),
             records = summary.clickbaitRecords,
             upProfiles = summary.upProfiles
         )
         AdFilterRecordSection(
-            title = "过滤低播放量",
-            emptyText = "暂无低播放量过滤记录",
+            title = stringResource(R.string.w15_ad_filter_low_view),
+            emptyText = stringResource(R.string.w15_ad_empty_low_view),
             records = summary.lowViewRecords,
             upProfiles = summary.upProfiles
         )
         AdFilterRecordSection(
-            title = "自定义标题与标签关键词",
-            emptyText = "暂无关键词过滤记录",
+            title = stringResource(R.string.w15_ad_custom_title_tag),
+            emptyText = stringResource(R.string.w15_ad_empty_kw),
             records = summary.customKeywordRecords,
             upProfiles = summary.upProfiles
         )
@@ -959,7 +1062,7 @@ private fun AdFilterRecordSection(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         AppText(
             text = title,
-            style = MaterialTheme.typography.labelLarge,
+            style = com.android.purebilibili.core.ui.appSectionLabelTextStyle(),
             color = AppContentColors.accent(),
             fontWeight = FontWeight.SemiBold
         )
@@ -996,6 +1099,7 @@ private fun AdFilterRecordCard(
     record: AdFilterRecord,
     upFaceUrl: String
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     val context = LocalContext.current
     var showDetailDialog by remember(record.timestampMs, record.bvid, record.videoTitle) {
         mutableStateOf(false)
@@ -1011,14 +1115,14 @@ private fun AdFilterRecordCard(
             .fillMaxWidth()
             .clip(AppShapes.container(ContainerLevel.Card))
             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
-            .combinedClickable(
+            .appCombinedClickable(
                 onClick = {},
                 onLongClick = { showDetailDialog = true }
             )
             .padding(8.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        AsyncImage(
+        PageAwareAsyncImage(
             model = ImageRequest.Builder(context)
                 .data(FormatUtils.fixImageUrl(record.videoCoverUrl))
                 .crossfade(true)
@@ -1036,7 +1140,7 @@ private fun AdFilterRecordCard(
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             AppText(
-                text = record.videoTitle.ifBlank { "未知视频" },
+                text = record.videoTitle.ifBlank { stringResource(R.string.w15_unknown_video) },
                 style = MaterialTheme.typography.bodyMedium,
                 color = AppContentColors.primaryText(),
                 fontWeight = FontWeight.Medium,
@@ -1047,7 +1151,7 @@ private fun AdFilterRecordCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                AsyncImage(
+                PageAwareAsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(FormatUtils.fixImageUrl(upFaceUrl))
                         .crossfade(true)
@@ -1060,7 +1164,7 @@ private fun AdFilterRecordCard(
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                 )
                 AppText(
-                    text = record.upName.ifBlank { "未知 UP" },
+                    text = record.upName.ifBlank { stringResource(R.string.w15_unknown_up) },
                     style = MaterialTheme.typography.labelMedium,
                     color = AppContentColors.secondaryText(),
                     maxLines = 1,
@@ -1077,7 +1181,7 @@ private fun AdFilterRecordCard(
                 }
             }
             AppText(
-                text = "播放 ${FormatUtils.formatStat(record.viewCount.toLong())}",
+                text = stringResource(R.string.w15_ad_views_fmt, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, record.viewCount.toLong())),
                 style = MaterialTheme.typography.labelSmall,
                 color = AppContentColors.secondaryText()
             )
@@ -1090,27 +1194,28 @@ private fun AdFilterRecordDetailDialog(
     record: AdFilterRecord,
     onDismiss: () -> Unit
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     AppAlertDialog(
         onDismissRequest = onDismiss,
-        title = { AppText("过滤详情") },
+        title = { AppText(stringResource(R.string.w15_ad_detail_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                AdFilterDetailLine("视频", record.videoTitle.ifBlank { "未知视频" })
-                AdFilterDetailLine("UP 主", record.upName.ifBlank { "未知 UP" })
-                AdFilterDetailLine("过滤类型", record.reasonLabel)
+                AdFilterDetailLine(stringResource(R.string.w15_video), record.videoTitle.ifBlank { stringResource(R.string.w15_unknown_video) })
+                AdFilterDetailLine(stringResource(R.string.w15_up_spaced), record.upName.ifBlank { stringResource(R.string.w15_unknown_up) })
+                AdFilterDetailLine(stringResource(R.string.w15_ad_filter_type), record.reasonLabel)
                 if (record.matchedText.isNotBlank()) {
-                    AdFilterDetailLine("命中内容", record.matchedText)
+                    AdFilterDetailLine(stringResource(R.string.w15_ad_matched_text), record.matchedText)
                 }
-                AdFilterDetailLine("播放量", FormatUtils.formatStat(record.viewCount.toLong()))
-                AdFilterDetailLine("过滤时间", formatAdFilterEventTime(record.timestampMs))
+                AdFilterDetailLine(stringResource(R.string.w15_ad_view_count), com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, record.viewCount.toLong()))
+                AdFilterDetailLine(stringResource(R.string.w15_ad_filter_time), formatAdFilterEventTime(record.timestampMs))
                 if (record.bvid.isNotBlank()) {
                     AdFilterDetailLine("BVID", record.bvid)
                 }
             }
         },
         confirmButton = {
-            AppTextButton(onClick = onDismiss) {
-                AppText("知道了")
+            AppDialogAction(onClick = onDismiss) {
+                AppText(stringResource(R.string.w15_got_it))
             }
         }
     )
@@ -1160,7 +1265,7 @@ private fun AdFilterListItemAvatar(
 ) {
     val context = LocalContext.current
     if (faceUrl.isNotBlank()) {
-        AsyncImage(
+        PageAwareAsyncImage(
             model = ImageRequest.Builder(context)
                 .data(FormatUtils.fixImageUrl(faceUrl))
                 .crossfade(true)
@@ -1239,7 +1344,7 @@ private fun AdFilterCustomListSection(
                 } else {
                     Icons.Outlined.KeyboardArrowDown
                 },
-                contentDescription = if (expanded) "收起$title" else "展开$title",
+                contentDescription = stringResource(if (expanded) R.string.w15_collapse_title_fmt else R.string.w15_expand_title_fmt, title),
                 tint = AppContentColors.secondaryText().copy(alpha = 0.68f),
                 modifier = Modifier
                     .padding(start = 6.dp)
@@ -1290,7 +1395,7 @@ private fun AdFilterCustomListSection(
                             )
                             if (blockedUpProfile != null && blockedUpProfile.filteredCount > 0) {
                                 AppText(
-                                    text = "已过滤 ${blockedUpProfile.filteredCount} 条",
+                                    text = stringResource(R.string.w15_ad_filtered_count_fmt, blockedUpProfile.filteredCount),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = AppContentColors.secondaryText()
                                 )
@@ -1302,7 +1407,7 @@ private fun AdFilterCustomListSection(
                         ) {
                             AppIcon(
                                 Icons.Outlined.Close,
-                                contentDescription = "移除$item",
+                                contentDescription = stringResource(R.string.w15_remove_item_fmt, item),
                                 tint = AppContentColors.secondaryText(),
                                 modifier = Modifier.size(16.dp)
                             )

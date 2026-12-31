@@ -17,6 +17,7 @@ import com.android.purebilibili.data.model.response.DynamicDesc
 import com.android.purebilibili.data.model.response.DynamicInteractionItem
 import com.android.purebilibili.data.model.response.DynamicInteractionModule
 import com.android.purebilibili.data.model.response.DynamicOfficialVerify
+import com.android.purebilibili.data.model.response.DynamicTagModule
 import com.android.purebilibili.data.model.response.DynamicVipInfo
 import com.android.purebilibili.data.model.response.DynamicMoreModule
 import com.android.purebilibili.data.model.response.DynamicThreePointItem
@@ -660,6 +661,8 @@ class SpaceDynamicLoadPolicyTest {
                                     title = "空间充电动态",
                                     badge = DynamicMajorBadge(text = "充电专属"),
                                     isChargingArc = true,
+                                    isUpowerExclusive = true,
+                                    isUpowerExclusiveWithQa = true,
                                     elecArcType = 1
                                 )
                             )
@@ -673,7 +676,26 @@ class SpaceDynamicLoadPolicyTest {
 
         assertEquals("充电专属", archive?.badge?.text)
         assertEquals(true, archive?.isChargingArc)
+        assertEquals(true, archive?.isUpowerExclusive)
+        assertEquals(true, archive?.isUpowerExclusiveWithQa)
         assertEquals(1, archive?.elecArcType)
         assertEquals("充电专属", archive?.let(::resolveDynamicArchiveBadgeLabel))
+    }
+
+    @Test
+    fun resolveSpaceDynamicCardItems_preserves_pinned_module_tag() {
+        val mapped = resolveSpaceDynamicCardItems(
+            listOf(
+                SpaceDynamicItem(
+                    id_str = "999",
+                    type = "DYNAMIC_TYPE_WORD",
+                    modules = SpaceDynamicModules(
+                        module_tag = DynamicTagModule(text = "置顶")
+                    )
+                )
+            )
+        ).first()
+
+        assertEquals("置顶", mapped.modules.module_tag?.text)
     }
 }

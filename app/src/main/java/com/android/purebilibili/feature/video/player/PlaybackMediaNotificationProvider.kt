@@ -12,11 +12,13 @@ import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import com.android.purebilibili.R
+import com.android.purebilibili.core.store.SettingsManager
 import com.google.common.collect.ImmutableList
 
 /** 复用标准媒体通知及动作，只保留应用外观和原有的下一曲、播放、上一曲顺序。 */
 internal class PlaybackMediaNotificationProvider(
-    context: Context,
+    private val context: Context,
+    private val onNotificationCreated: (MediaSession) -> Unit,
     private val decorateAppearance: (Notification) -> Notification,
 ) : MediaNotification.Provider {
     private val delegate = object : DefaultMediaNotificationProvider(
@@ -49,10 +51,13 @@ internal class PlaybackMediaNotificationProvider(
         mediaButtonPreferences: ImmutableList<CommandButton>,
         actionFactory: MediaNotification.ActionFactory,
         onNotificationChangedCallback: MediaNotification.Provider.Callback,
-    ): MediaNotification = decorate(delegate.createNotification(
-        mediaSession, mediaButtonPreferences, actionFactory,
-        { updated -> onNotificationChangedCallback.onNotificationChanged(decorate(updated)) },
-    ))
+    ): MediaNotification {
+        delegate.setSmallIcon(resolveNotificationIconRes(SettingsManager.getEffectiveAppIconSync(context)))
+        return decorate(delegate.createNotification(
+            mediaSession, mediaButtonPreferences, actionFactory,
+            { updated -> onNotificationChangedCallback.onNotificationChanged(decorate(updated)) },
+        )).also { onNotificationCreated(mediaSession) }
+    }
 
     private fun decorate(notification: MediaNotification): MediaNotification =
         MediaNotification(notification.notificationId, decorateAppearance(notification.notification))

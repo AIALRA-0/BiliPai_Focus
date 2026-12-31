@@ -1,13 +1,31 @@
 package com.android.purebilibili.feature.personal
 
+import com.android.purebilibili.core.store.HomeFeedCardWidthPreset
+import com.android.purebilibili.core.util.WindowWidthSizeClass
 import com.android.purebilibili.feature.home.components.cards.HORIZONTAL_VIDEO_CARD_COVER_ASPECT_RATIO
 import com.android.purebilibili.feature.home.components.cards.HORIZONTAL_VIDEO_CARD_COVER_WIDTH_DP
+import com.android.purebilibili.feature.home.resolveHomeFeedGridColumns
 import kotlin.math.ceil
-import kotlin.math.max
+
+/** 手机保留入口原有列数；宽屏的视频网格跟随首页卡宽，避免默认单列撑满窗口。 */
+internal fun resolvePersonalListDefaultColumns(
+    contentWidthDp: Int,
+    compactColumns: Int,
+    cardWidthPreset: HomeFeedCardWidthPreset,
+    widthSizeClass: WindowWidthSizeClass,
+): Int = if (widthSizeClass == WindowWidthSizeClass.Compact) compactColumns else {
+    resolveHomeFeedGridColumns(
+        contentWidthDp = contentWidthDp,
+        displayMode = 0,
+        fixedColumnCount = 0,
+        cardWidthPreset = cardWidthPreset,
+        widthSizeClass = widthSizeClass,
+    )
+}
 
 internal const val PERSONAL_LIST_MAX_ITEM_WIDTH_DP = 480f
 internal const val PERSONAL_LIST_BASE_MIN_HEIGHT_DP = 90f
-/** PiliPlus `Style.aspectRatio` for history/later horizontal covers. */
+/** Shared horizontal cover ratio for history and Watch Later. */
 internal const val PERSONAL_LIST_HORIZONTAL_COVER_ASPECT_RATIO =
     HORIZONTAL_VIDEO_CARD_COVER_ASPECT_RATIO
 internal const val PERSONAL_LIST_HORIZONTAL_COVER_WIDTH_DP = HORIZONTAL_VIDEO_CARD_COVER_WIDTH_DP
@@ -39,5 +57,11 @@ internal fun resolvePersonalListItemWidthDp(
     return ((availableWidthDp - totalSpacing) / safeColumns).coerceAtLeast(0f)
 }
 
-internal fun resolvePersonalMediaCardMinHeightDp(fontScale: Float): Float =
-    com.android.purebilibili.feature.home.components.cards.resolveHorizontalVideoCardMinimumHeightDp(fontScale)
+internal fun resolvePersonalMediaCardMinHeightDp(
+    fontScale: Float,
+    coverAspectRatio: Float = PERSONAL_LIST_HORIZONTAL_COVER_ASPECT_RATIO,
+): Float =
+    com.android.purebilibili.feature.home.components.cards.resolveHorizontalVideoCardMinimumHeightDp(
+        fontScale = fontScale,
+        coverAspectRatio = coverAspectRatio,
+    )

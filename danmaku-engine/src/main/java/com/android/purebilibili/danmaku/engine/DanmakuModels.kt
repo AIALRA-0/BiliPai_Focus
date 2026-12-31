@@ -33,6 +33,7 @@ open class DanmakuItem {
     var attr: Int = 0
     var likeCount: Long = 0L
     var isVipGradualColor: Boolean = false
+    var vipGradualColors: IntArray? = null
     var duplicateCount: Int = 0
     var isSelf: Boolean = false
     var isUpOwner: Boolean = false
@@ -60,6 +61,7 @@ open class DanmakuItem {
         target.attr = attr
         target.likeCount = likeCount
         target.isVipGradualColor = isVipGradualColor
+        target.vipGradualColors = vipGradualColors?.copyOf()
         target.duplicateCount = duplicateCount
         target.isSelf = isSelf
         target.isUpOwner = isUpOwner
@@ -78,9 +80,10 @@ data class DanmakuWindow(
 data class DanmakuMaskFrame(
     val startTimeMs: Long,
     val endTimeMs: Long,
-    val path: Path,
+    val path: Path?,
     val sourceWidth: Int,
-    val sourceHeight: Int
+    val sourceHeight: Int,
+    val visibilityPicture: android.graphics.Picture? = null,
 )
 
 enum class DanmakuPlaybackState {
@@ -90,12 +93,19 @@ enum class DanmakuPlaybackState {
     CLOSED
 }
 
+enum class DanmakuMaskScaleMode {
+    FIT_CENTER,
+    CENTER_CROP,
+    FILL,
+}
+
 data class DanmakuRenderConfig(
     val alpha: Int = 255,
     val textSizePx: Float = 48f,
     val typeface: Typeface? = Typeface.DEFAULT,
     val strokeWidthPx: Float = 2.75f,
     val strokeColor: Int = 0x61000000,
+    val adaptiveStrokeColor: Boolean = false,
     val scrollDurationMs: Long = 7_000L,
     val lineHeightPx: Float = 64f,
     val lineMarginPx: Float = 0f,
@@ -104,7 +114,9 @@ data class DanmakuRenderConfig(
     val bottomMarginPx: Float = 0f,
     val pinnedDurationMs: Long = 4_000L,
     val playSpeedPercent: Int = 100,
-    val maskEnabled: Boolean = false
+    val maskEnabled: Boolean = false,
+    val maskScaleMode: DanmakuMaskScaleMode = DanmakuMaskScaleMode.FIT_CENTER,
+    val textColorOverride: Int = 0,
 )
 
 data class DanmakuEngineDiagnostics(

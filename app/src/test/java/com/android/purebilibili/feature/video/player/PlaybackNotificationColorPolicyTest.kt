@@ -79,4 +79,12 @@ class PlaybackNotificationColorPolicyTest {
             ))
         }
     }
+
+    @Test
+    fun colorizedNotificationDisabledOnAndroid11PlusAndDarkTheme() {
+        kotlin.test.assertFalse(shouldColorizePlaybackNotification(sdkInt = 30, darkTheme = false))
+        kotlin.test.assertFalse(shouldColorizePlaybackNotification(sdkInt = 35, darkTheme = true))
+        kotlin.test.assertFalse(shouldColorizePlaybackNotification(sdkInt = 29, darkTheme = true))
+        kotlin.test.assertTrue(shouldColorizePlaybackNotification(sdkInt = 29, darkTheme = false))
+    }
 }

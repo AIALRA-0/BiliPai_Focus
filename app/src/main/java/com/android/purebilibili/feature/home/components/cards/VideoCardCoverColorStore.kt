@@ -2,8 +2,9 @@ package com.android.purebilibili.feature.home.components.cards
 
 import android.content.Context
 import android.graphics.Bitmap
-
 import android.util.LruCache
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.palette.graphics.Palette
 import coil3.BitmapImage
@@ -15,7 +16,11 @@ import coil3.request.allowHardware
 import coil3.request.allowRgb565
 import coil3.size.Precision
 import coil3.size.Scale
+import com.materialkolor.hct.Hct
+import kotlin.math.abs
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -30,55 +35,118 @@ import kotlinx.coroutines.withContext
  */
 internal const val COVER_COLOR_EXTRACTION_PARALLELISM = 2
 
-/**
- * 视频封面代表色提取与缓存管理
- * 复用官方 androidx.palette:palette-ktx 能力，纯异步单向流，严防循环采样。
- */
+internal class CoverCardSurface(
+    val color: Color?,
+    val blurredCover: ImageBitmap,
+)
+
+/** 封面代表色与磨砂底图共用一次磁盘解码和缓存。 */
 object VideoCardCoverColorStore {
-    private const val MAX_CACHE_SIZE = 128
-    private val colorCache = LruCache<String, Color>(MAX_CACHE_SIZE)
+    private const val MAX_CACHE_SIZE = 512
+
+    private data class SurfaceKey(val cover: String, val includeTint: Boolean)
+
+    private val surfaceCache = LruCache<SurfaceKey, CoverCardSurface>(MAX_CACHE_SIZE)
     private val extractionPermits = Semaphore(COVER_COLOR_EXTRACTION_PARALLELISM)
 
-    /** 同步获取已缓存的封面代表色。 */
-    fun getCachedColor(cacheKey: String): Color? {
+    /**
+     * 同一封面的预热和可见卡片共享在途结果。
+     *
+     * 为什么需要：预取预热、卡片自己、返回预热这三路可能对**同一张封面**几乎同时发起提取。
+     * 没有去重时它们会各自走一遍「磁盘读 + 96×96 解码 + Palette 聚类」，既白烧 CPU，
+     * 又互相抢那 2 路许可把真正该先算的卡挤到队尾。
+     *
+     * 用 [ConcurrentHashMap] 而不是 `synchronized` 的 `mutableSet`：标记必须在挂起（抢许可、
+     * await）之前完成，而 `synchronized` 块内不允许挂起，`putIfAbsent` 天然满足"原子抢标记"。
+     */
+    private val inFlight = ConcurrentHashMap<SurfaceKey, CompletableDeferred<CoverCardSurface?>>()
+
+    internal fun getCachedSurface(cacheKey: String, includeTint: Boolean = true): CoverCardSurface? =
+        surfaceCache.get(SurfaceKey(cacheKey, includeTint))
+            ?: if (!includeTint) surfaceCache.get(SurfaceKey(cacheKey, true)) else null
+
+    suspend fun extractColor(context: Context, cacheKey: String, coverUrl: String): Color? {
         if (cacheKey.isBlank()) return null
-        return synchronized(colorCache) {
-            colorCache.get(cacheKey)
-        }
+        getCachedSurface(cacheKey, includeTint = true)?.color?.let { return it }
+        withContext(Dispatchers.IO) {
+            VideoCardCoverColorDiskCache.get(context, cacheKey)
+        }?.let { return it }
+        return extractSurface(context, cacheKey, coverUrl)?.color
     }
 
-    /** The caller owns cancellation; the cache is rechecked after a permit is acquired. */
-    suspend fun extractColor(
+    /**
+     * 提取（或复用）封面代表色。
+     *
+     * 调用方拥有取消权。顺序是：查缓存 → 抢 in-flight 标记 → 拿取色许可 → 再查一次缓存 → 真正算。
+     * 缓存命中不排队，避免一次回前台后的几十张卡片被队首那几张的「磁盘读 + 解码 + 聚类」拖住。
+     */
+    internal suspend fun extractSurface(
         context: Context,
         cacheKey: String,
         coverUrl: String,
-    ): Color? = withContext(Dispatchers.Default) {
+        includeTint: Boolean = true,
+    ): CoverCardSurface? = withContext(Dispatchers.Default) {
         if (cacheKey.isBlank() || coverUrl.isBlank()) return@withContext null
-        // 缓存命中不排队：否则一次回前台后的几十张卡片会因为排在前面那几张的
-        // 「磁盘读 + 解码 + Palette 聚类」而白白串行等待。
-        getCachedColor(cacheKey)?.let { return@withContext it }
-        extractionPermits.withPermit {
-            getCachedColor(cacheKey)?.let { return@withPermit it }
-            extractUncachedColor(context = context, cacheKey = cacheKey, coverUrl = coverUrl)
+        val surfaceKey = SurfaceKey(cacheKey, includeTint)
+        getCachedSurface(cacheKey, includeTint)?.let { return@withContext it }
+
+        // 最多两轮：第一轮若并入别人的在途提取却拿到空结果（对方被取消），第二轮自己当 owner。
+        var attempt = 0
+        while (attempt < 2) {
+            val claim = CompletableDeferred<CoverCardSurface?>()
+            val existing = inFlight.putIfAbsent(surfaceKey, claim)
+            if (existing != null) {
+                val shared = try {
+                    existing.await()
+                } catch (cancelled: CancellationException) {
+                    // 只可能来自"自己所在协程被取消"：共享通道永远不会被 cancel，只会被 complete。
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                shared?.let { return@withContext it }
+                getCachedSurface(cacheKey, includeTint)?.let { return@withContext it }
+                attempt++
+                continue
+            }
+            try {
+                val surface = extractionPermits.withPermit {
+                    // 拿到许可后再查一次：排队期间别人可能已经把颜色算好了。
+                    getCachedSurface(cacheKey, includeTint)
+                        ?: extractUncachedSurface(context = context, surfaceKey = surfaceKey, coverUrl = coverUrl)
+                }
+                claim.complete(surface)
+                return@withContext surface
+            } catch (cancelled: CancellationException) {
+                // 先叫醒等待者再抛：否则并入本 key 的协程会一直挂在一个永不完结的通道上。
+                claim.complete(null)
+                throw cancelled
+            } catch (error: Throwable) {
+                claim.complete(null)
+                throw error
+            } finally {
+                inFlight.remove(surfaceKey, claim)
+            }
         }
+        null
     }
 
     /** 调用方负责持有 [extractionPermits]；进入时已确认缓存未命中。 */
-    private suspend fun extractUncachedColor(
+    private suspend fun extractUncachedSurface(
         context: Context,
-        cacheKey: String,
+        surfaceKey: SurfaceKey,
         coverUrl: String,
-    ): Color? {
+    ): CoverCardSurface? {
         // Reuse the displayed cover's encoded disk entry, never copy its full hardware bitmap.
         // Memory reads/writes are disabled so this software sample is privately owned.
         val request = ImageRequest.Builder(context.applicationContext)
             .data(coverUrl)
-            .diskCacheKey(cacheKey)
+            .diskCacheKey(surfaceKey.cover)
             .size(96, 96)
             .scale(Scale.FIT)
             .precision(Precision.EXACT)
             .allowHardware(false)
-            .allowRgb565(false)
+            .allowRgb565(true)
             .memoryCachePolicy(CachePolicy.DISABLED)
             .build()
         var sample: Bitmap? = null
@@ -86,9 +154,16 @@ object VideoCardCoverColorStore {
             val result = context.imageLoader.execute(request) as? SuccessResult ?: return null
             val bitmap = (result.image as? BitmapImage)?.bitmap ?: return null
             sample = bitmap
-            val color = extractRepresentativeColor(bitmap) ?: return null
-            synchronized(colorCache) { colorCache.put(cacheKey, color) }
-            color
+            val color = if (surfaceKey.includeTint) {
+                VideoCardCoverColorDiskCache.get(context, surfaceKey.cover)
+                    ?: extractRepresentativeColor(bitmap)?.also { extracted ->
+                        VideoCardCoverColorDiskCache.put(context, surfaceKey.cover, extracted)
+                    }
+                    ?: return null
+            } else null
+            val blurred = surfaceCache.get(SurfaceKey(surfaceKey.cover, false))?.blurredCover
+                ?: createBlurredCardImage(bitmap).asImageBitmap()
+            CoverCardSurface(color, blurred).also { surfaceCache.put(surfaceKey, it) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -115,35 +190,44 @@ object VideoCardCoverColorStore {
         }.getOrNull()
     }
 
-    /** Select the largest useful color; saturated color wins only when it also covers area. */
+    /** 相近色相合计面积，避免大片低饱和画面被一小片彩色字幕或角标染色。 */
     internal fun resolveRepresentativeSwatch(
         swatches: List<Palette.Swatch>,
     ): Palette.Swatch? {
-        if (swatches.isEmpty()) return null
-        val useful = swatches.filterNot { swatch ->
-            val rgb = swatch.rgb
-            val red = (rgb ushr 16) and 0xFF
-            val green = (rgb ushr 8) and 0xFF
-            val blue = rgb and 0xFF
-            val brightest = maxOf(red, green, blue)
-            val darkest = minOf(red, green, blue)
-            val saturation = if (brightest == 0) 0f else
-                (brightest - darkest).toFloat() / brightest
-            val brightness = brightest / 255f
-            saturation < 0.08f || brightness < 0.08f || brightness > 0.96f
+        val dominant = swatches.maxByOrNull { it.population } ?: return null
+        val minimumColorPopulation = swatches.sumOf { it.population } * 0.20
+        var neutral: Palette.Swatch? = null
+        val colorful = swatches.mapNotNull { swatch ->
+            val color = Hct.fromInt(swatch.rgb)
+            if (color.chroma < 12.0) {
+                if (swatch.population > (neutral?.population ?: 0)) neutral = swatch
+                null
+            } else if (color.tone in 12.0..94.0) {
+                swatch to color.hue
+            } else null
         }
-        return (useful.ifEmpty { swatches }).maxByOrNull { it.population }
+        var best = neutral ?: dominant
+        var bestPopulation = 0
+        for ((swatch, hue) in colorful) {
+            val population = colorful.sumOf { (neighbor, neighborHue) ->
+                val distance = abs(hue - neighborHue)
+                if (minOf(distance, 360.0 - distance) <= 24.0) neighbor.population else 0
+            }
+            if (population >= minimumColorPopulation &&
+                (population > bestPopulation || (population == bestPopulation && swatch.population > best.population))
+            ) {
+                best = swatch
+                bestPopulation = population
+            }
+        }
+        return best
     }
 
     fun trimToSize(maxSize: Int) {
-        synchronized(colorCache) {
-            colorCache.trimToSize(maxSize)
-        }
+        surfaceCache.trimToSize(maxSize)
     }
 
     fun clear() {
-        synchronized(colorCache) {
-            colorCache.evictAll()
-        }
+        surfaceCache.evictAll()
     }
 }

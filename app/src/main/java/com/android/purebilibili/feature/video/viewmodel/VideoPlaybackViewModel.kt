@@ -2,11 +2,20 @@
 //  [重构] 简化版 VideoPlaybackViewModel - 使用 UseCase 层
 package com.android.purebilibili.feature.video.viewmodel
 
+import com.android.purebilibili.core.filter.keepsVideo
+import com.android.purebilibili.feature.download.downloadAudioBackupUrls
+import com.android.purebilibili.feature.download.downloadAudioForBatch
+import com.android.purebilibili.feature.download.downloadVideoBackupUrls
+import com.android.purebilibili.core.filter.contentFiltered
+import kotlinx.collections.immutable.toImmutableList
+
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.annotation.SuppressLint
-import com.android.purebilibili.feature.video.usecase.*
+import com.android.purebilibili.feature.download.observeDownloadStreamResolution
 
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -15,6 +24,8 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import com.android.purebilibili.core.cache.PlayUrlCache
@@ -26,13 +37,19 @@ import com.android.purebilibili.core.plugin.PlayerPluginSessionEntry
 import com.android.purebilibili.core.plugin.PlayerPluginSessionHost
 import com.android.purebilibili.core.plugin.PluginVideoKey
 import com.android.purebilibili.core.plugin.SponsorBlockSessionApi
+import com.android.purebilibili.feature.plugin.sponsorBlockAllowedActionTypes
+import com.android.purebilibili.core.store.AccountSessionIdentity
+import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.core.store.TodayWatchFeedbackSnapshot
 import com.android.purebilibili.core.store.TodayWatchFeedbackStore
+import com.android.purebilibili.core.coroutines.AppScope
+import com.android.purebilibili.core.store.TodayWatchProgress
 import com.android.purebilibili.core.store.TodayWatchProfileStore
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.util.AnalyticsHelper
 import com.android.purebilibili.core.util.CrashReporter
 import com.android.purebilibili.core.util.Logger
+import com.android.purebilibili.core.util.toUserFriendlyMessage
 import com.android.purebilibili.core.util.NetworkUtils
 import com.android.purebilibili.data.model.VideoLoadError
 import com.android.purebilibili.data.model.response.*
@@ -42,9 +59,14 @@ import com.android.purebilibili.data.repository.VideoNoteRepository
 import com.android.purebilibili.data.repository.VideoNoteSavePayload
 import com.android.purebilibili.data.repository.ViewGrpcRepository
 import com.android.purebilibili.data.repository.resolveVideoPlaybackAuthState
+import com.android.purebilibili.data.repository.advertisedVideoQualityIds
 import com.android.purebilibili.data.repository.isExactRequestedQualitySelected
+import com.android.purebilibili.data.repository.mergeSupplementedDashVideos
+import com.android.purebilibili.data.repository.resolveHdrAutoUpgradeCandidates
 import com.android.purebilibili.data.repository.shouldScheduleHdrAutoUpgrade
+import com.android.purebilibili.data.repository.vipVideoQualityIds
 import com.android.purebilibili.feature.plugin.CdnTransferRuntime
+import com.android.purebilibili.feature.video.state.PlaybackDiagnosticEvent
 import com.android.purebilibili.plugin.sdk.CdnHealthEvent
 import com.android.purebilibili.feature.plugin.CdnDashPrefetchRequest
 import com.android.purebilibili.feature.plugin.CdnDashSegmentPrefetcher
@@ -52,11 +74,20 @@ import com.android.purebilibili.plugin.sdk.CdnLineDiagnostic
 import com.android.purebilibili.plugin.sdk.PlaybackCdnPlugin
 import com.android.purebilibili.feature.plugin.PlaybackCdnPreference
 import com.android.purebilibili.feature.plugin.applyPlaybackCdnPreference
+import com.android.purebilibili.feature.plugin.rebindAdaptiveDashSourceForCdnSelection
 import com.android.purebilibili.feature.plugin.buildPlaybackCdnCacheKeys
 import com.android.purebilibili.feature.plugin.buildCdnLineDiagnostics
 import com.android.purebilibili.feature.plugin.buildCdnTrackCacheKey
+import com.android.purebilibili.feature.plugin.CDN_HEAD_PROBE_BYTES
+import com.android.purebilibili.feature.plugin.CdnByteRange
+import com.android.purebilibili.feature.plugin.hostFromCdnUrl
+import com.android.purebilibili.feature.plugin.isRiskyCdnUrl
+import com.android.purebilibili.feature.plugin.measurePlaybackCdnFallback
+import com.android.purebilibili.feature.plugin.normalizeBiliCdnHost
 import com.android.purebilibili.feature.plugin.parseCdnByteRange
+import com.android.purebilibili.plugin.sdk.PlaybackCdnCandidate
 import com.android.purebilibili.feature.plugin.SponsorBlockInsightStore
+import com.android.purebilibili.feature.plugin.SponsorBlockPlaybackSession
 import com.android.purebilibili.feature.plugin.SponsorBlockSkipTrigger
 import com.android.purebilibili.feature.plugin.SponsorBlockVideoSnapshot
 import com.android.purebilibili.feature.plugin.buildSponsorBlockSkipRecord
@@ -68,7 +99,10 @@ import com.android.purebilibili.feature.video.note.VideoNoteEditorDocument
 import com.android.purebilibili.feature.video.note.VideoNoteLoadStatus
 import com.android.purebilibili.feature.video.note.VideoNotePublicPreview
 import com.android.purebilibili.feature.video.note.VideoNoteUiState
-import com.android.purebilibili.feature.video.note.buildVideoNoteDraftFromAiSummary
+import com.android.purebilibili.feature.video.note.afterPrivateNoteDeleted
+import com.android.purebilibili.feature.video.note.canSubmitVideoNote
+import com.android.purebilibili.feature.video.companion.CompanionTrack
+import com.android.purebilibili.feature.video.companion.companionChapters
 import com.android.purebilibili.feature.video.note.resolveVideoNoteConflictMessage
 import com.android.purebilibili.feature.video.note.resolveVideoNoteEditableDocument
 import com.android.purebilibili.feature.video.note.resolveVideoNoteSaveFeedback
@@ -82,13 +116,18 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -97,6 +136,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.android.purebilibili.feature.audio.player.PlaybackSleepTimer
+import com.android.purebilibili.feature.video.player.PlayerBackgroundPlaybackSessions
 import com.android.purebilibili.feature.video.player.MiniPlayerManager
 import com.android.purebilibili.feature.video.player.ExternalPlaylistSource
 import com.android.purebilibili.feature.video.player.PlaylistManager
@@ -107,14 +148,28 @@ import com.android.purebilibili.feature.video.playback.loader.PlaybackRequest
 import com.android.purebilibili.feature.video.playback.loader.PlaybackLoadConfig
 import com.android.purebilibili.feature.video.playback.loader.PlaybackLoadResult
 import com.android.purebilibili.feature.video.playback.loader.PlaybackLoader
+import com.android.purebilibili.feature.video.playback.loader.readPlaybackLoadPreferences
+import com.android.purebilibili.feature.video.playback.loader.resolveAudioQualityForPlaybackLoad
+import com.android.purebilibili.core.player.audio.AudioOutputDeviceInfo
+import com.android.purebilibili.core.player.audio.AudioOutputRouteMonitor
+import com.android.purebilibili.core.player.audio.resolveRouteAwareAudioQualityPreference
 import com.android.purebilibili.core.player.dash.AdaptiveDashPlaybackSource
+import com.android.purebilibili.core.player.dash.buildLocalDashManifest
+import com.android.purebilibili.core.store.player.PiliPlayerMenuStore
 import com.android.purebilibili.feature.video.playback.audio.AudioFallbackReason
 import com.android.purebilibili.feature.video.playback.audio.AudioQualityOption
 import com.android.purebilibili.feature.video.playback.audio.AUDIO_QUALITY_AUTO
 import com.android.purebilibili.feature.video.playback.audio.AudioStreamKind
 import com.android.purebilibili.feature.video.playback.audio.isPremiumAudioPlaybackFailure
+import com.android.purebilibili.feature.video.playback.audio.resolveAudioStreamSelection
 import com.android.purebilibili.feature.video.playback.audio.resolveRequestedAudioQuality
 import com.android.purebilibili.feature.video.playback.policy.PlaybackPostLoadTask
+import com.android.purebilibili.feature.video.playback.policy.standardAdaptiveDashAudioTracks
+import com.android.purebilibili.feature.video.playback.policy.VideoUiWorkConsumer
+import com.android.purebilibili.feature.video.playback.policy.VideoUiWorkKind
+import com.android.purebilibili.feature.video.playback.policy.VideoUiWorkMedia
+import com.android.purebilibili.feature.video.playback.policy.resolveVideoUiWorkPermission
+import com.android.purebilibili.feature.video.playback.policy.runVisibleVideoUiWork
 import com.android.purebilibili.core.player.policy.PlaybackQualityMode
 import com.android.purebilibili.feature.video.playback.policy.PlaybackHeartbeatSnapshot
 import com.android.purebilibili.feature.video.playback.policy.OnlineCountMediaKey
@@ -140,9 +195,18 @@ import com.android.purebilibili.feature.video.playback.resolver.resolveAudioNext
 import com.android.purebilibili.feature.video.playback.resolver.resolvePlaybackNavigationTargets
 import com.android.purebilibili.feature.video.playback.resolver.resolvePlayInOrderNextSource
 import com.android.purebilibili.feature.video.playback.resolver.resolvePlayInOrderPreviousSource
+import com.android.purebilibili.feature.video.playback.resolver.shouldExternalPlaylistBlockSeason
+import com.android.purebilibili.feature.video.playback.next.NextWatchSuggestion
+import com.android.purebilibili.feature.video.playback.next.inPublishOrder
+import com.android.purebilibili.feature.video.playback.next.isSeasonEpisode
+import com.android.purebilibili.feature.video.playback.next.resolveCollectionNextWatch
+import com.android.purebilibili.feature.video.playback.next.resolvePageWatchTarget
+import com.android.purebilibili.feature.video.playback.next.resolveSeasonWatchTarget
+import com.android.purebilibili.feature.video.playback.session.PlaybackPauseOwner
 import com.android.purebilibili.feature.video.playback.session.PlaybackSessionStore
 import com.android.purebilibili.feature.video.playback.session.PlayerHistorySessions
 import com.android.purebilibili.feature.video.playback.session.PlaybackHistoryProgress
+import com.android.purebilibili.feature.video.state.isPlaybackActiveForLifecycle
 import com.android.purebilibili.feature.video.interaction.InteractiveChoicePanelUiState
 import com.android.purebilibili.feature.video.interaction.InteractiveChoiceUiModel
 import com.android.purebilibili.feature.video.interaction.normalizeInteractiveCountdownMs
@@ -151,7 +215,7 @@ import com.android.purebilibili.feature.video.interaction.resolveInteractiveChoi
 import com.android.purebilibili.feature.video.interaction.resolveInteractiveChoiceEdgeId
 import com.android.purebilibili.feature.video.interaction.resolveInteractiveCountdownUpdateIntervalMs
 import com.android.purebilibili.feature.video.interaction.resolveInteractiveQuestionPollingIntervalMs
-import com.android.purebilibili.feature.video.interaction.resolveInteractiveQuestionTriggerMs
+import com.android.purebilibili.feature.video.interaction.resolveInteractiveQuestionTriggerMsOrNull
 import com.android.purebilibili.feature.video.interaction.applyInteractiveNativeAction
 import com.android.purebilibili.feature.video.interaction.evaluateInteractiveChoiceCondition
 import com.android.purebilibili.feature.video.interaction.shouldTriggerInteractiveQuestion
@@ -164,1372 +228,8 @@ import com.android.purebilibili.feature.video.subtitle.isLikelyAiSubtitleTrack
 import com.android.purebilibili.feature.video.subtitle.mapPlayerInfoSubtitleTracks
 import com.android.purebilibili.feature.video.subtitle.normalizeBilibiliSubtitleUrl
 import com.android.purebilibili.feature.video.subtitle.resolveDefaultSubtitleLanguages
-
-internal const val PLAYBACK_CDN_FIRST_FRAME_FALLBACK_TIMEOUT_MS = 2_500L
-private const val PLAYBACK_STALL_RECOVERY_TIMEOUT_MS = 10_000L
-private const val PLAYBACK_STARTUP_RECOVERY_TIMEOUT_MS = 10_000L
-
-internal fun resolvePlaybackStallRecoveryTimeoutMs(firstFrameRendered: Boolean): Long =
-    if (firstFrameRendered) PLAYBACK_STALL_RECOVERY_TIMEOUT_MS
-    else PLAYBACK_STARTUP_RECOVERY_TIMEOUT_MS
-
-internal fun shouldSchedulePlaybackStallRecovery(
-    playbackState: Int,
-    playWhenReady: Boolean,
-    firstFrameRendered: Boolean,
-    allowNoFirstFrameRecovery: Boolean
-): Boolean {
-    if (!playWhenReady) return false
-    return playbackState == Player.STATE_BUFFERING ||
-        (playbackState == Player.STATE_READY && !firstFrameRendered && allowNoFirstFrameRecovery)
-}
-
-/** 官方客户端把「剩最后 5 秒」也算看完（TfCode.MOBILE_TF_RULES_NO_MATCH_VALUE）。 */
-private const val HISTORY_FINISH_THRESHOLD_MS = 5_000L
-/** 已经上报过「看完」的哨兵值，避免重复请求。 */
-private const val HISTORY_PROGRESS_FINISHED = -2L
-
-internal data class PlaybackStallRecoveryDecision(
-    val nextCdnIndex: Int? = null
-) {
-    val shouldSwitchCdn: Boolean get() = nextCdnIndex != null
-}
-
-internal data class StartupHttpStatusRecoveryState(
-    val hasRenderedFirstFrame: Boolean = false,
-    val startupFailureReported: Boolean = false,
-    val freshPlayUrlRefreshAttempted: Boolean = false
-)
-
-internal data class StartupHttpStatusRecoveryDecision(
-    val attemptedCdnIndexes: Set<Int>,
-    val state: StartupHttpStatusRecoveryState,
-    val nextCdnIndex: Int?,
-    val shouldRefreshPlayUrl: Boolean,
-    val shouldReportExhaustion: Boolean
-)
-
-internal fun shouldUseStartupHttpStatusRecovery(
-    errorCode: Int,
-    state: StartupHttpStatusRecoveryState
-): Boolean = errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS &&
-    !state.hasRenderedFirstFrame
-
-internal fun recordStartupHttpStatusFailure(
-    state: StartupHttpStatusRecoveryState,
-    attemptedCdnIndexes: Set<Int>,
-    currentCdnIndex: Int,
-    cdnCandidateCount: Int
-): StartupHttpStatusRecoveryDecision {
-    if (state.hasRenderedFirstFrame) {
-        return StartupHttpStatusRecoveryDecision(
-            attemptedCdnIndexes = attemptedCdnIndexes,
-            state = state,
-            nextCdnIndex = null,
-            shouldRefreshPlayUrl = false,
-            shouldReportExhaustion = false
-        )
-    }
-
-    val validIndexes = 0 until cdnCandidateCount.coerceAtLeast(0)
-    val attempted = attemptedCdnIndexes.filterTo(mutableSetOf()) { it in validIndexes }
-    if (currentCdnIndex in validIndexes) attempted += currentCdnIndex
-    val nextIndex = resolveNextUntriedPlaybackCdnIndex(
-        currentCdnIndex = currentCdnIndex,
-        cdnCandidateCount = cdnCandidateCount,
-        attemptedCdnIndexes = attempted
-    )
-    val shouldRefreshPlayUrl = nextIndex == null && !state.freshPlayUrlRefreshAttempted
-    val shouldReportExhaustion = nextIndex == null &&
-        !shouldRefreshPlayUrl &&
-        !state.startupFailureReported
-    return StartupHttpStatusRecoveryDecision(
-        attemptedCdnIndexes = attempted,
-        state = state.copy(
-            startupFailureReported = state.startupFailureReported || shouldReportExhaustion,
-            freshPlayUrlRefreshAttempted = state.freshPlayUrlRefreshAttempted || shouldRefreshPlayUrl
-        ),
-        nextCdnIndex = nextIndex,
-        shouldRefreshPlayUrl = shouldRefreshPlayUrl,
-        shouldReportExhaustion = shouldReportExhaustion
-    )
-}
-
-internal fun resolveNextUntriedPlaybackCdnIndex(
-    currentCdnIndex: Int,
-    cdnCandidateCount: Int,
-    attemptedCdnIndexes: Set<Int>
-): Int? {
-    if (cdnCandidateCount <= 0) return null
-    val candidateIndexes = if (currentCdnIndex in 0 until cdnCandidateCount) {
-        (1..cdnCandidateCount).asSequence()
-            .map { offset -> (currentCdnIndex + offset) % cdnCandidateCount }
-    } else {
-        (0 until cdnCandidateCount).asSequence()
-    }
-    return candidateIndexes.firstOrNull { it !in attemptedCdnIndexes }
-}
-
-internal fun markPlaybackCdnFirstFrameRendered(
-    state: StartupHttpStatusRecoveryState
-): StartupHttpStatusRecoveryState = state.copy(
-    hasRenderedFirstFrame = true,
-    startupFailureReported = false
-)
-
-internal fun resetStartupHttpStatusRecoveryForUserAction(
-    state: StartupHttpStatusRecoveryState
-): StartupHttpStatusRecoveryState = state.copy(
-    startupFailureReported = false,
-    freshPlayUrlRefreshAttempted = false
-)
-
-internal fun resolvePlaybackStallRecoveryDecision(
-    playbackState: Int,
-    playWhenReady: Boolean,
-    firstFrameRendered: Boolean,
-    forwardBufferDurationMs: Long,
-    currentCdnIndex: Int,
-    cdnCandidateCount: Int,
-    attemptedCdnIndexes: Set<Int>,
-    usesAdaptivePlayback: Boolean,
-    allowNoFirstFrameRecovery: Boolean = false
-): PlaybackStallRecoveryDecision {
-    if (
-        (playbackState != Player.STATE_BUFFERING &&
-            !(playbackState == Player.STATE_READY && allowNoFirstFrameRecovery && !firstFrameRendered)) ||
-        !playWhenReady ||
-        (!firstFrameRendered && !allowNoFirstFrameRecovery) ||
-        forwardBufferDurationMs > (if (firstFrameRendered) 0L else 500L) ||
-        cdnCandidateCount <= 1 ||
-        (usesAdaptivePlayback && firstFrameRendered)
-    ) {
-        return PlaybackStallRecoveryDecision()
-    }
-
-    val nextIndex = resolveNextUntriedPlaybackCdnIndex(
-        currentCdnIndex = currentCdnIndex,
-        cdnCandidateCount = cdnCandidateCount,
-        attemptedCdnIndexes = attemptedCdnIndexes
-    )
-    return PlaybackStallRecoveryDecision(nextCdnIndex = nextIndex)
-}
-
-data class CommentMentionSearchUiState(
-    val query: String = "",
-    val users: List<MentionSearchUser> = emptyList(),
-    val isLoading: Boolean = false,
-    val errorMessage: String? = null
-)
-
-data class SponsorSkipUiState(
-    val visible: Boolean = false,
-    val segmentId: String? = null,
-    val skipToMs: Long = 0L,
-    val label: String? = null
-)
-
-enum class SponsorContributionPhase {
-    HIDDEN,
-    READY,
-    MARKING,
-    REVIEW,
-    SUBMITTING,
-    SUCCESS,
-}
-
-data class SponsorContributionUiState(
-    val phase: SponsorContributionPhase = SponsorContributionPhase.HIDDEN,
-    val startMs: Long? = null,
-    val endMs: Long? = null,
-    val category: String = SponsorCategory.SPONSOR,
-    val actionType: String = "skip",
-    val serverBaseUrl: String = "",
-    val message: String? = null,
-) {
-    val showsMarkAction: Boolean
-        get() = phase == SponsorContributionPhase.READY || phase == SponsorContributionPhase.MARKING
-
-    val showsReview: Boolean
-        get() = phase == SponsorContributionPhase.REVIEW ||
-            phase == SponsorContributionPhase.SUBMITTING ||
-            phase == SponsorContributionPhase.SUCCESS
-}
-
-private data class SponsorContributionRequest(
-    val plugin: SponsorBlockSessionApi,
-    val entry: PlayerPluginSessionEntry,
-    val bvid: String,
-    val cid: Long,
-    val durationSeconds: Float,
-    val startMs: Long,
-    val endMs: Long,
-)
-
-internal fun reduceSponsorSkipUiState(
-    previous: SponsorSkipUiState,
-    action: SkipAction?
-): SponsorSkipUiState {
-    return when (action) {
-        null -> previous
-        is SkipAction.ShowButton -> SponsorSkipUiState(
-            visible = true,
-            segmentId = action.segmentId,
-            skipToMs = action.skipToMs,
-            label = action.label
-        )
-
-        else -> previous.copy(
-            visible = false,
-            segmentId = null,
-            skipToMs = 0L,
-            label = null
-        )
-    }
-}
-
-internal fun shouldResumePlaybackAfterSponsorBlockSkip(
-    playWhenReadyBeforeSkip: Boolean
-): Boolean {
-    // 空降助手跳过是用户启用的连续播放能力；跳过后保持暂停会让每个片段都需要再点一次播放。
-    return true
-}
-
-private const val PUBLIC_VIDEO_NOTE_PAGE_SIZE = 10
-
-internal fun resolveSponsorBlockSkipTargetPositionMs(
-    requestedPositionMs: Long,
-    durationMs: Long,
-): Long {
-    val safeRequestedPositionMs = requestedPositionMs.coerceAtLeast(0L)
-    if (durationMs <= 0L) return safeRequestedPositionMs
-
-    // 所有类别都可能覆盖视频末尾。跳到实际结尾以进入正常完成流程，
-    // 不再拉回结尾前一秒，避免重播已跳过的尾段或将短视频跳回开头。
-    return safeRequestedPositionMs.coerceAtMost(durationMs)
-}
-
-internal fun buildSponsorBlockVideoSnapshot(currentState: VideoPlaybackUiState): SponsorBlockVideoSnapshot? {
-    val success = currentState as? VideoPlaybackUiState.Success ?: return null
-    val info = success.info
-    return SponsorBlockVideoSnapshot(
-        videoTitle = info.title,
-        bvid = info.bvid,
-        cid = info.cid,
-        videoCoverUrl = info.pic,
-        upName = info.owner.name,
-        upFaceUrl = info.owner.face,
-        upMid = info.owner.mid
-    )
-}
-
-internal data class AudioModePlaylist(
-    val items: List<PlaylistItem>,
-    val startIndex: Int
-)
-
-internal fun resolveUgcSeasonEpisodeIndex(
-    episodes: List<UgcEpisode>,
-    currentBvid: String,
-    currentCid: Long
-): Int {
-    if (currentBvid.isBlank()) return -1
-
-    if (currentCid > 0L) {
-        val exactIndex = episodes.indexOfFirst { episode ->
-            episode.bvid == currentBvid && episode.cid == currentCid
-        }
-        if (exactIndex >= 0) return exactIndex
-    }
-
-    return episodes.indexOfFirst { it.bvid == currentBvid }
-}
-
-internal fun buildAudioModeCollectionPlaylist(
-    episodes: List<UgcEpisode>,
-    currentBvid: String,
-    currentCid: Long
-): AudioModePlaylist? {
-    val playableEpisodes = episodes.filter { it.bvid.isNotBlank() }
-    val items = playableEpisodes
-        .map { episode ->
-            PlaylistItem(
-                bvid = episode.bvid,
-                cid = episode.cid,
-                title = episode.title.ifBlank {
-                    episode.arc?.title?.takeIf { title -> title.isNotBlank() } ?: episode.bvid
-                },
-                cover = episode.arc?.pic.orEmpty(),
-                owner = "",
-                duration = episode.arc?.duration?.toLong() ?: 0L
-            )
-        }
-    if (items.isEmpty()) return null
-
-    val exactIndex = playableEpisodes.indexOfFirst { episode ->
-        episode.bvid == currentBvid &&
-            currentCid > 0L &&
-            episode.cid == currentCid
-    }
-    val fallbackIndex = playableEpisodes.indexOfFirst { it.bvid == currentBvid }
-    val startIndex = when {
-        exactIndex >= 0 -> exactIndex
-        fallbackIndex >= 0 -> fallbackIndex
-        else -> 0
-    }.coerceIn(0, items.lastIndex)
-
-    return AudioModePlaylist(
-        items = items,
-        startIndex = startIndex
-    )
-}
-
-internal fun buildAudioModePagePlaylist(
-    pages: List<com.android.purebilibili.data.model.response.Page>,
-    currentBvid: String,
-    currentCid: Long,
-    videoTitle: String,
-    cover: String,
-    owner: String
-): AudioModePlaylist? {
-    if (pages.size <= 1 || currentBvid.isBlank()) return null
-
-    val items = pages.mapIndexed { index, page ->
-        PlaylistItem(
-            bvid = currentBvid,
-            cid = page.cid,
-            title = page.part.ifBlank { if (index == 0) videoTitle else "P${index + 1}" },
-            cover = cover,
-            owner = owner,
-            duration = page.duration
-        )
-    }
-    val startIndex = pages.indexOfFirst { it.cid == currentCid }
-        .takeIf { it >= 0 }
-        ?: 0
-    return AudioModePlaylist(items = items, startIndex = startIndex)
-}
-
-/** 听视频模式下，收藏夹/稍后再看等外部队列优先于视频自带合集队列。 */
-internal fun shouldApplyAudioModeCollectionPlaylist(
-    isInAudioMode: Boolean,
-    keepExternalPlaylist: Boolean
-): Boolean {
-    return isInAudioMode && !keepExternalPlaylist
-}
-
-internal data class PlaybackCdnFallbackState(
-    val selectedVideoUrl: String = "",
-    val selectedAudioUrl: String? = null,
-    val selectedVideoUrlWasRewritten: Boolean = false,
-    val fallbackVideoUrl: String? = null,
-    val fallbackAudioUrl: String? = null,
-    val fallbackCandidates: List<com.android.purebilibili.plugin.sdk.PlaybackCdnCandidate> = emptyList(),
-    val regionLabel: String? = null,
-    val usesCustomRule: Boolean = false,
-    val fallbackConsumed: Boolean = false
-) {
-    val hasFallbackCandidate: Boolean
-        get() = !fallbackConsumed &&
-            !fallbackVideoUrl.isNullOrBlank() &&
-            (selectedVideoUrl != fallbackVideoUrl || selectedAudioUrl != fallbackAudioUrl)
-
-    fun markFallbackConsumed(): PlaybackCdnFallbackState = copy(fallbackConsumed = true)
-
-    fun advanceFallback(
-        currentFallbackVideoUrl: String,
-        currentFallbackAudioUrl: String?
-    ): PlaybackCdnFallbackState {
-        val currentIndex = fallbackCandidates.indexOfFirst { candidate ->
-            candidate.videoUrl == currentFallbackVideoUrl && candidate.audioUrl == currentFallbackAudioUrl
-        }
-        val next = fallbackCandidates.drop((currentIndex + 1).coerceAtLeast(0)).firstOrNull { candidate ->
-            candidate.videoUrl != currentFallbackVideoUrl || candidate.audioUrl != currentFallbackAudioUrl
-        }
-        return copy(
-            selectedVideoUrl = currentFallbackVideoUrl,
-            selectedAudioUrl = currentFallbackAudioUrl,
-            selectedVideoUrlWasRewritten = false,
-            fallbackVideoUrl = next?.videoUrl,
-            fallbackAudioUrl = next?.audioUrl,
-            usesCustomRule = false,
-            fallbackConsumed = next == null
-        )
-    }
-
-    companion object {
-        val Inactive = PlaybackCdnFallbackState()
-    }
-}
-
-internal fun buildPlaybackCdnFallbackState(
-    selectedVideoUrl: String,
-    selectedAudioUrl: String?,
-    originalVideoUrl: String,
-    originalAudioUrl: String?,
-    regionLabel: String?,
-    selectedVideoUrlWasRewritten: Boolean = false,
-    audioFallbackUrl: String? = null,
-    fallbackCandidates: List<com.android.purebilibili.plugin.sdk.PlaybackCdnCandidate> = emptyList(),
-    usesCustomRule: Boolean = false
-): PlaybackCdnFallbackState {
-    val fallbackAudioUrl = when {
-        selectedAudioUrl != originalAudioUrl -> originalAudioUrl
-        !audioFallbackUrl.isNullOrBlank() -> audioFallbackUrl
-        else -> originalAudioUrl
-    }
-    val candidates = fallbackCandidates.ifEmpty {
-        listOf(
-            com.android.purebilibili.plugin.sdk.PlaybackCdnCandidate(
-                videoUrl = originalVideoUrl,
-                audioUrl = fallbackAudioUrl,
-                source = com.android.purebilibili.plugin.sdk.PlaybackCdnCandidateSource.ORIGINAL
-            )
-        )
-    }
-    // 回退时优先挑非 PCDN 的候选：首次选线（preferredDashUrl）已经排除 PCDN，
-    // 但这里的候选取自原始响应，可能把 mountaintoys 之类的 PCDN 地址捡回来。
-    val nonPcdn = candidates.filterNot {
-        com.android.purebilibili.feature.plugin.isRiskyCdnHost(it.videoUrl)
-    }
-    // 整批都是 PCDN 时不能直接用它回退（这些域名常常解析失败），
-    // 和 preferredDashUrl 一样换成常规 CDN：upgcxcode 路径与签名跨 host 通用。
-    val orderedCandidates = if (nonPcdn.isNotEmpty()) {
-        nonPcdn + candidates.filter { it !in nonPcdn }
-    } else {
-        val selectedHost = hostOf(selectedVideoUrl)
-        candidates.map { candidate ->
-            candidate.copy(
-                videoUrl = rewriteToDefaultCdnHost(candidate.videoUrl, selectedHost),
-                audioUrl = candidate.audioUrl
-                    ?.takeIf { com.android.purebilibili.feature.plugin.isRiskyCdnHost(it) }
-                    ?.let { url -> rewriteToDefaultCdnHost(url, selectedHost) }
-                    ?: candidate.audioUrl,
-            )
-        }
-    }
-    val firstFallback = orderedCandidates.firstOrNull { candidate ->
-        candidate.videoUrl != selectedVideoUrl || candidate.audioUrl != selectedAudioUrl
-    }
-    return PlaybackCdnFallbackState(
-        selectedVideoUrl = selectedVideoUrl,
-        selectedAudioUrl = selectedAudioUrl,
-        selectedVideoUrlWasRewritten = selectedVideoUrlWasRewritten,
-        fallbackVideoUrl = firstFallback?.videoUrl,
-        fallbackAudioUrl = firstFallback?.audioUrl,
-        fallbackCandidates = orderedCandidates,
-        regionLabel = regionLabel,
-        usesCustomRule = usesCustomRule
-    )
-}
-
-/** 把 URL 的 host 换成常规 CDN，保留原路径与签名参数。 */
-private fun rewriteToDefaultCdnHost(url: String, avoidHost: String? = null): String {
-    val path = url.substringAfter("://", "").substringAfter("/", "")
-    if (path.isEmpty()) return url
-    // 避开已经用过的线路（例如设置里选的就是阿里云），否则回退等于原地重试
-    val host = DEFAULT_FALLBACK_CDN_HOSTS.firstOrNull { host ->
-        avoidHost == null || !host.contains(avoidHost, ignoreCase = true)
-    } ?: DEFAULT_FALLBACK_CDN_HOSTS.first()
-    return "$host/$path"
-}
-
-private fun hostOf(url: String): String =
-    url.substringAfter("://", "").substringBefore("/").substringBefore(":")
-
-private val DEFAULT_FALLBACK_CDN_HOSTS = listOf(
-    "https://upos-sz-mirrorali.bilivideo.com",
-    "https://upos-sz-mirrorcos.bilivideo.com",
-    "https://upos-sz-mirrorhw.bilivideo.com",
-)
-
-internal fun buildPlaybackAudioUrlCandidates(
-    audioUrl: String?,
-    cachedDashAudios: List<DashAudio>
-): List<String> {
-    val selectedAudio = audioUrl
-        ?.takeIf { it.isNotBlank() }
-        ?.let { selectedUrl ->
-            cachedDashAudios.firstOrNull { audio ->
-                audio.getValidUrl() == selectedUrl ||
-                    audio.backupUrl.orEmpty().any { backupUrl -> backupUrl == selectedUrl }
-            }
-        }
-
-    return buildList {
-        audioUrl?.takeIf { it.isNotBlank() }?.let(::add)
-        selectedAudio
-            ?.backupUrl
-            .orEmpty()
-            .filter { it.isNotBlank() }
-            .let(::addAll)
-    }.distinct()
-}
-
-internal fun buildPlaybackVideoUrlCandidates(
-    videoUrl: String,
-    quality: Int,
-    cachedDashVideos: List<DashVideo>
-): List<String> {
-    val selectedVideo = cachedDashVideos.firstOrNull { video ->
-        video.id == quality && (
-            video.baseUrl == videoUrl ||
-                video.backupUrl.orEmpty().any { backupUrl -> backupUrl == videoUrl }
-            )
-    }
-
-    return buildList {
-        if (videoUrl.isNotBlank()) {
-            add(videoUrl)
-        }
-        selectedVideo
-            ?.backupUrl
-            .orEmpty()
-            .filter { it.isNotBlank() }
-            .let(::addAll)
-    }.distinct()
-}
-
-internal fun shouldFallbackFromCdnRewrite(
-    state: PlaybackCdnFallbackState,
-    playbackReady: Boolean
-): Boolean {
-    return state.hasFallbackCandidate &&
-        state.selectedVideoUrlWasRewritten &&
-        !playbackReady
-}
-
-internal fun shouldFallbackFromCdnRewrite(
-    state: PlaybackCdnFallbackState,
-    playbackReady: Boolean,
-    expectedAudioTrack: Boolean,
-    hasSelectedAudioTrack: Boolean,
-    audioRendererError: Boolean
-): Boolean {
-    if (!state.hasFallbackCandidate) return false
-    if (!playbackReady) return state.selectedVideoUrlWasRewritten
-    if (audioRendererError) return true
-    return expectedAudioTrack && !hasSelectedAudioTrack
-}
-
-internal fun shouldFallbackFromPlaybackCdnError(
-    state: PlaybackCdnFallbackState
-): Boolean = state.hasFallbackCandidate
-
-internal fun wasPlaybackVideoUrlRewritten(
-    source: com.android.purebilibili.plugin.sdk.PlaybackCdnCandidateSource?,
-    selectedVideoUrl: String,
-    originalVideoUrl: String,
-    hasExplicitHostPreference: Boolean
-): Boolean {
-    return source == com.android.purebilibili.plugin.sdk.PlaybackCdnCandidateSource.CUSTOM ||
-        source == com.android.purebilibili.plugin.sdk.PlaybackCdnCandidateSource.REGION ||
-        (hasExplicitHostPreference && selectedVideoUrl != originalVideoUrl)
-}
-
-internal fun hostForPlaybackLog(url: String?): String {
-    val value = url?.takeIf { it.isNotBlank() } ?: return ""
-    return runCatching { java.net.URI(value).host.orEmpty() }.getOrDefault("")
-}
-
-// ========== UI State ==========
-sealed class VideoPlaybackUiState {
-    enum class RelatedLoadState { LOADING, READY, FAILED }
-    data class Loading(
-        val retryAttempt: Int = 0,
-        val maxAttempts: Int = 4,
-        val message: String = "\u52a0\u8f7d\u4e2d..."
-    ) : VideoPlaybackUiState() {
-        companion object { val Initial = Loading() }
-    }
-    
-    data class Success(
-        val info: ViewInfo,
-        val playUrl: String,
-        val audioUrl: String? = null,
-        val related: List<RelatedVideo> = emptyList(),
-        val relatedLoadState: RelatedLoadState = RelatedLoadState.READY,
-        val currentQuality: Int = 64,
-        val playbackQualityMode: PlaybackQualityMode = PlaybackQualityMode.AUTO,
-        val adaptiveDashSource: AdaptiveDashPlaybackSource? = null,
-        val qualityLabels: List<String> = emptyList(),
-        val qualityIds: List<Int> = emptyList(),
-        val switchableQualityIds: List<Int> = emptyList(),
-        val startPosition: Long = 0L,
-        val pendingPlaybackTransitionPositionMs: Long? = null,
-        /** 「上次看到第 N P」提示：初始加载完成时解析 lastPlayCid，跳转或换视频后清除。 */
-        val partResumeNotice: PartResumeNotice? = null,
-        val cachedDashVideos: List<DashVideo> = emptyList(),
-        val cachedDashAudios: List<DashAudio> = emptyList(),
-        val cachedDash: Dash? = null,
-        val requestedAudioQuality: Int = -1,
-        val selectedAudioQuality: Int = -1,
-        val availableAudioQualities: List<AudioQualityOption> = emptyList(),
-        val audioFallbackReason: AudioFallbackReason? = null,
-        val isQualitySwitching: Boolean = false,
-        val requestedQuality: Int? = null,
-        val isLoggedIn: Boolean = false,
-        val isVip: Boolean = false,
-        val isFollowing: Boolean = false,
-        val isFavorited: Boolean = false,
-        val isLiked: Boolean = false,
-        val likeStatusKnown: Boolean = false,
-        val followStatusKnown: Boolean = false,
-        val relationshipStatusKnown: Boolean = false,
-        val interactionAccountSession: Any = videoEngagementAccountScope(),
-        val isDisliked: Boolean = false,
-        val coinCount: Int = 0,
-        val emoteMap: Map<String, String> = emptyMap(),
-        val isInWatchLater: Boolean = false,  //  稍后再看状态
-        val followingMids: Set<Long> = emptySet(),  //  已关注用户 ID 列表
-        val videoTags: List<VideoTag> = emptyList(),  //  视频标签列表
-        //  CDN 线路切换
-        val currentCdnIndex: Int = 0,  // 当前使用的 CDN 索引 (0=主线路)
-        val allVideoUrls: List<String> = emptyList(),  // 所有可用视频 URL (主+备用)
-        val allAudioUrls: List<String> = emptyList(),   // 所有可用音频 URL (主+备用)
-        val cdnCandidateSources: List<com.android.purebilibili.plugin.sdk.PlaybackCdnCandidateSource> = emptyList(),
-        val cdnLineDiagnostics: List<CdnLineDiagnostic> = emptyList(),
-        val isCdnProbing: Boolean = false,
-        val startupPlaybackFailed: Boolean = false,
-        // 🖼️ [新增] 视频预览图数据（用于进度条拖动预览）
-        val videoshotData: VideoshotData? = null,
-        // 🎞️ [New] Codec & Audio Info
-        val videoCodecId: Int = 0,
-        val audioCodecId: Int = 0,
-        // 👀 [新增] 在线观看人数
-
-        val onlineCount: String = "",
-        // [新增] AI Summary & BGM
-        val aiSummary: AiSummaryData? = null,
-        val aiSummaryPrompt: AiSummaryPromptState? = null,
-        val videoNoteState: VideoNoteUiState = VideoNoteUiState(),
-        // [New] AI Audio Translation
-        val aiAudio: AiAudioInfo? = null,
-        val currentAudioLang: String? = null,
-        val videoDurationMs: Long = 0L,
-        val subtitleEnabled: Boolean = false,
-        val subtitleOwnerBvid: String? = null,
-        val subtitleOwnerCid: Long = 0L,
-        val subtitlePrimaryLanguage: String? = null,
-        val subtitleSecondaryLanguage: String? = null,
-        val subtitlePrimaryTrackKey: String? = null,
-        val subtitleSecondaryTrackKey: String? = null,
-        val subtitleTracks: List<SubtitleTrackMeta> = emptyList(),
-        val subtitlePrimaryLikelyAi: Boolean = false,
-        val subtitleSecondaryLikelyAi: Boolean = false,
-        val subtitlePrimaryCues: List<SubtitleCue> = emptyList(),
-        val subtitleSecondaryCues: List<SubtitleCue> = emptyList(),
-        val ownerFollowerCount: Int? = null,
-        val ownerVideoCount: Int? = null,
-        // SponsorBlock 空降片段生成的标题徽标（如“赞助/恰饭”），空串表示不展示
-        val sponsorVideoLabel: String = ""
-    ) : VideoPlaybackUiState() {
-        val cdnCount: Int get() = allVideoUrls.size.coerceAtLeast(1)
-        val currentCdnLabel: String get() = "线路${currentCdnIndex + 1}"
-    }
-    
-    data class Error(
-        val error: VideoLoadError,
-        val canRetry: Boolean = true
-    ) : VideoPlaybackUiState() {
-        val msg: String get() = error.toUserMessage()
-    }
-}
-
-internal fun resolveCommentReplyTargets(replyRpid: Long?, replyRoot: Long?): Pair<Long, Long> {
-    val parent = replyRpid?.takeIf { it > 0L } ?: 0L
-    if (parent == 0L) return 0L to 0L
-    val root = replyRoot?.takeIf { it > 0L } ?: parent
-    return root to parent
-}
-
-internal fun resolveCommentReplyMessage(
-    message: String,
-    replyName: String?,
-    replyRoot: Long?
-): String {
-    val normalizedMessage = message.trim()
-    val normalizedName = replyName?.trim().orEmpty()
-    return if ((replyRoot ?: 0L) > 0L && normalizedName.isNotEmpty()) {
-        " 回复 @$normalizedName : $normalizedMessage"
-    } else {
-        normalizedMessage
-    }
-}
-
-internal fun resolvePlayerTransientEventChannelCapacity(): Int = Channel.BUFFERED
-
-internal data class FavoriteFolderMutation(
-    val addFolderIds: Set<Long>,
-    val removeFolderIds: Set<Long>
-)
-
-internal data class FavoriteFolderSaveEvent(
-    val aid: Long,
-    val isFavorited: Boolean,
-    val version: Long
-)
-
-internal data class ExternalPlaylistSyncDecision(
-    val keepExternalPlaylist: Boolean,
-    val matchedIndex: Int = -1
-)
-
-internal fun resolveFavoriteFolderMutation(
-    original: Set<Long>,
-    selected: Set<Long>
-): FavoriteFolderMutation {
-    return FavoriteFolderMutation(
-        addFolderIds = selected - original,
-        removeFolderIds = original - selected
-    )
-}
-
-internal fun shouldBootstrapPlayerContext(
-    hasBoundContext: Boolean,
-    hasGlobalContext: Boolean
-): Boolean {
-    return !hasBoundContext && hasGlobalContext
-}
-
-internal fun resolveFavoriteFolderDialogTargetAid(
-    requestedAid: Long?,
-    currentAid: Long?
-): Long? {
-    return requestedAid?.takeIf { it > 0L } ?: currentAid?.takeIf { it > 0L }
-}
-
-internal fun resolveCommentSendTargetAid(
-    requestedAid: Long?,
-    currentAid: Long?
-): Long? {
-    return requestedAid?.takeIf { it > 0L } ?: currentAid?.takeIf { it > 0L }
-}
-
-internal fun shouldSyncFavoriteFolderUiState(
-    targetAid: Long?,
-    currentAid: Long?
-): Boolean {
-    return targetAid != null && currentAid != null && targetAid > 0L && targetAid == currentAid
-}
-
-internal fun shouldApplyVideoLoadResult(
-    activeRequestToken: Long,
-    resultRequestToken: Long,
-    expectedBvid: String,
-    currentBvid: String
-): Boolean {
-    return activeRequestToken == resultRequestToken && expectedBvid == currentBvid
-}
-
-/**
- * When loading a different media identity, halt the attached player immediately so the previous
- * video's audio cannot keep playing under a black/loading surface (collection in-page switch).
- */
-internal fun shouldHaltPlaybackForPendingMediaSwitch(
-    force: Boolean,
-    skipPlayerPrepare: Boolean,
-    requestBvid: String,
-    requestCid: Long,
-    currentBvid: String,
-    currentCid: Long,
-    uiBvid: String?,
-    uiCid: Long
-): Boolean {
-    if (skipPlayerPrepare) return false
-    val effectiveBvid = currentBvid.takeIf { it.isNotBlank() }
-        ?: uiBvid?.takeIf { it.isNotBlank() }
-        ?: return false
-    if (effectiveBvid != requestBvid) return true
-    if (force && requestCid > 0L) {
-        val effectiveCid = when {
-            currentCid > 0L -> currentCid
-            uiCid > 0L -> uiCid
-            else -> 0L
-        }
-        if (effectiveCid > 0L && effectiveCid != requestCid) return true
-    }
-    return false
-}
-
-internal fun resolveRequestedStartPositionMs(
-    cachedPositionMs: Long,
-    fallbackResumePositionMs: Long
-): Long {
-    val safeCachedPositionMs = cachedPositionMs.coerceAtLeast(0L)
-    if (safeCachedPositionMs > 0L) return safeCachedPositionMs
-    return fallbackResumePositionMs.coerceAtLeast(0L)
-}
-
-internal fun resolvePageSwitchStartPositionMs(
-    cachedPositionMs: Long,
-    pageDurationSeconds: Long,
-    ignoreSavedProgress: Boolean,
-    endedRestartThresholdMs: Long = 5_000L
-): Long {
-    if (ignoreSavedProgress) return 0L
-    val safeCachedPositionMs = cachedPositionMs.coerceAtLeast(0L)
-    val durationMs = pageDurationSeconds.coerceAtLeast(0L) * 1000L
-    val restartBoundaryMs = (durationMs - endedRestartThresholdMs.coerceAtLeast(0L)).coerceAtLeast(0L)
-    if (durationMs > 0L && safeCachedPositionMs >= restartBoundaryMs) {
-        return 0L
-    }
-    return safeCachedPositionMs
-}
-
-internal fun resolveInitialPlaybackQualityMode(qualityId: Int): PlaybackQualityMode =
-    PlaybackQualityMode.fromQualityId(qualityId)
-
-internal fun resolvePlaybackQualityModeForQualitySelection(qualityId: Int): PlaybackQualityMode {
-    return PlaybackQualityMode.fromQualityId(qualityId)
-}
-
-internal fun resolveRelatedPlayUrlPreloadCount(
-    relatedCount: Int,
-    isWifi: Boolean
-): Int {
-    if (relatedCount <= 0 || !isWifi) return 0
-    // Avoid speculative playurl/detail requests for videos the user has not opened.
-    return 0
-}
-
-internal fun resolvePlaybackIntentForSourceReplacement(
-    playWhenReady: Boolean,
-    isPlaying: Boolean
-): Boolean {
-    return playWhenReady || isPlaying
-}
-
-internal data class QualitySwitchFailureDialogState(
-    val requestedQualityId: Int,
-    val requestedQualityLabel: String,
-    val title: String,
-    val message: String
-)
-
-internal enum class InitialQualityUnavailableReason {
-    DATA_SAVER,
-    LOGIN_REQUIRED,
-    VIP_REQUIRED,
-    SERVER_DOWNGRADED
-}
-
-internal fun resolveInitialQualityUnavailableReason(
-    requestedQualityId: Int,
-    actualQualityId: Int,
-    isLoggedIn: Boolean,
-    isVip: Boolean,
-    dataSaverLimited: Boolean
-): InitialQualityUnavailableReason? {
-    if (dataSaverLimited && requestedQualityId > 32) {
-        return InitialQualityUnavailableReason.DATA_SAVER
-    }
-    if (requestedQualityId < 80 || actualQualityId >= requestedQualityId) {
-        return null
-    }
-    if (requestedQualityId >= 112 && !isVip) {
-        return InitialQualityUnavailableReason.VIP_REQUIRED
-    }
-    if (requestedQualityId >= 80 && !isLoggedIn) {
-        return InitialQualityUnavailableReason.LOGIN_REQUIRED
-    }
-    return InitialQualityUnavailableReason.SERVER_DOWNGRADED
-}
-
-internal fun resolveInitialQualityWarningTarget(
-    requestedQualityId: Int,
-    isLoggedIn: Boolean,
-    isVip: Boolean,
-    resolvedTargetQuality: Int? = null,
-    dataSaverLimited: Boolean = false
-): Int {
-    if (!dataSaverLimited) {
-        resolvedTargetQuality?.takeIf { it > 0 }?.let { return it }
-    }
-    if (requestedQualityId < 127) return requestedQualityId
-    return when {
-        isVip -> 120
-        isLoggedIn -> 80
-        else -> 64
-    }
-}
-
-internal fun shouldShowInitialQualityUnavailableDialog(
-    unavailableReason: InitialQualityUnavailableReason?,
-    premiumAutoUpgradeScheduled: Boolean
-): Boolean = unavailableReason != null && !premiumAutoUpgradeScheduled
-
-
-internal fun shouldBlockPremiumQualitySwitchDuringCooldown(
-    requestedQualityId: Int,
-    cacheContainsRequestedQuality: Boolean,
-    appApiCooldownRemainingMs: Long
-): Boolean {
-    return requestedQualityId >= 112 &&
-        !cacheContainsRequestedQuality &&
-        appApiCooldownRemainingMs > 0L
-}
-
-internal fun formatQualitySwitchCooldownMessage(
-    requestedQualityLabel: String,
-    remainingMs: Long
-): String {
-    val totalSeconds = (remainingMs / 1000L).coerceAtLeast(1L)
-    val minutes = totalSeconds / 60L
-    val seconds = totalSeconds % 60L
-    val waitHint = if (minutes > 0L) {
-        "大约 ${minutes} 分 ${seconds} 秒后"
-    } else {
-        "大约 ${seconds} 秒后"
-    }
-    return "$requestedQualityLabel 当前受接口风控影响，暂时拿不到可切换轨道。请 $waitHint 再试，或切换网络后重试。"
-}
-
-internal fun resolveQualitySwitchFailureMessage(
-    requestedQualityLabel: String,
-    permissionResult: QualityPermissionResult? = null,
-    loadError: VideoLoadError? = null,
-    hasCachedDashTracks: Boolean = true,
-    cacheContainsRequestedQuality: Boolean = true,
-    qualityRefetchCooldownRemainingMs: Long? = null,
-    initialUnavailableReason: InitialQualityUnavailableReason? = null
-): String {
-    initialUnavailableReason?.let { reason ->
-        return when (reason) {
-            InitialQualityUnavailableReason.DATA_SAVER ->
-                "$requestedQualityLabel 已被省流量模式限制为 480P。关闭省流量模式或切换到不受限网络后会重新请求高画质。"
-            InitialQualityUnavailableReason.LOGIN_REQUIRED ->
-                "$requestedQualityLabel 需要有效登录 Cookie，当前取流接口没有通过登录鉴权，所以服务端只返回了低画质。"
-            InitialQualityUnavailableReason.VIP_REQUIRED ->
-                "$requestedQualityLabel 属于大会员画质，当前账号不是大会员，已自动使用可播放的较低画质。"
-            InitialQualityUnavailableReason.SERVER_DOWNGRADED ->
-                "服务端没有返回 $requestedQualityLabel 的可播放轨道，可能是该分P不支持、接口临时降档或当前 Cookie 已失效。"
-        }
-    }
-
-    permissionResult?.let { permission ->
-        return when (permission) {
-            is QualityPermissionResult.RequiresVip -> "$requestedQualityLabel 需要大会员，当前账号暂时不能切换到这个画质。"
-            is QualityPermissionResult.RequiresLogin -> "$requestedQualityLabel 需要先登录，登录后再试一次就好。"
-            is QualityPermissionResult.UnsupportedByDevice -> "$requestedQualityLabel 需要当前设备支持对应的显示能力或解码能力。"
-            is QualityPermissionResult.Permitted -> ""
-        }
-    }
-
-    loadError?.let { error ->
-        return when (error) {
-            is VideoLoadError.Timeout -> "请求 $requestedQualityLabel 超时了，网络或 CDN 可能正在抖动。"
-            is VideoLoadError.NetworkError -> "请求 $requestedQualityLabel 失败，当前网络连接不稳定。"
-            is VideoLoadError.VipRequired -> "$requestedQualityLabel 需要大会员，服务端没有返回可播放地址。"
-            is VideoLoadError.RegionRestricted -> "$requestedQualityLabel 在当前地区不可用。"
-            is VideoLoadError.PlayUrlEmpty -> "服务端没有返回 $requestedQualityLabel 的可播放地址，可能是接口临时降档。"
-            else -> error.toUserMessage()
-        }
-    }
-
-    qualityRefetchCooldownRemainingMs?.takeIf { it > 0L }?.let { remainingMs ->
-        return formatQualitySwitchCooldownMessage(
-            requestedQualityLabel = requestedQualityLabel,
-            remainingMs = remainingMs
-        )
-    }
-
-    if (!hasCachedDashTracks) {
-        return "当前页面没有缓存到可切换轨道，重新请求目标画质时也没有拿到结果。"
-    }
-    if (!cacheContainsRequestedQuality) {
-        return "当前视频没有返回 $requestedQualityLabel 的可播放轨道，可能是该分P暂不支持或接口临时降档。"
-    }
-    return "$requestedQualityLabel 的轨道已经找到，但播放器没能完成切换。"
-}
-
-internal fun buildQualitySwitchFailureDialogState(
-    requestedQualityId: Int,
-    requestedQualityLabel: String,
-    permissionResult: QualityPermissionResult? = null,
-    loadError: VideoLoadError? = null,
-    hasCachedDashTracks: Boolean = true,
-    cacheContainsRequestedQuality: Boolean = true,
-    qualityRefetchCooldownRemainingMs: Long? = null,
-    initialUnavailableReason: InitialQualityUnavailableReason? = null
-): QualitySwitchFailureDialogState {
-    return QualitySwitchFailureDialogState(
-        requestedQualityId = requestedQualityId,
-        requestedQualityLabel = requestedQualityLabel,
-        title = if (initialUnavailableReason != null) {
-            "未能使用 $requestedQualityLabel"
-        } else {
-            "切换到 $requestedQualityLabel 失败"
-        },
-        message = resolveQualitySwitchFailureMessage(
-            requestedQualityLabel = requestedQualityLabel,
-            permissionResult = permissionResult,
-            loadError = loadError,
-            hasCachedDashTracks = hasCachedDashTracks,
-            cacheContainsRequestedQuality = cacheContainsRequestedQuality,
-            qualityRefetchCooldownRemainingMs = qualityRefetchCooldownRemainingMs,
-            initialUnavailableReason = initialUnavailableReason
-        )
-    )
-}
-
-internal fun shouldApplyPlayerInfoResult(
-    activeRequestToken: Long,
-    resultRequestToken: Long,
-    expectedBvid: String,
-    expectedCid: Long,
-    currentBvid: String,
-    currentCid: Long
-): Boolean {
-    return activeRequestToken == resultRequestToken &&
-        expectedBvid == currentBvid &&
-        expectedCid == currentCid
-}
-
-internal fun shouldApplySubtitleLoadResult(
-    activeSubtitleToken: Long,
-    resultSubtitleToken: Long,
-    expectedBvid: String,
-    expectedCid: Long,
-    currentBvid: String,
-    currentCid: Long
-): Boolean {
-    return activeSubtitleToken == resultSubtitleToken &&
-        expectedBvid == currentBvid &&
-        expectedCid == currentCid
-}
-
-internal fun buildSubtitleTrackBindingKey(
-    subtitleId: Long,
-    subtitleIdStr: String,
-    languageCode: String,
-    subtitleUrl: String = ""
-): String {
-    val idPart = subtitleIdStr.takeIf { it.isNotBlank() }
-        ?: subtitleId.takeIf { it > 0L }?.toString()
-        ?: "no-id"
-    val baseKey = "${idPart}|${languageCode.ifBlank { "unknown" }}"
-    val normalizedUrl = normalizeBilibiliSubtitleUrl(subtitleUrl)
-    if (normalizedUrl.isBlank()) return baseKey
-    val urlPathKey = runCatching {
-        val uri = java.net.URI(normalizedUrl)
-        val host = uri.host?.lowercase().orEmpty()
-        val path = uri.path?.lowercase().orEmpty()
-        when {
-            host.isNotBlank() && path.isNotBlank() -> "$host$path"
-            path.isNotBlank() -> path
-            else -> ""
-        }
-    }.getOrDefault("")
-    if (urlPathKey.isBlank()) return baseKey
-    return "$baseKey|$urlPathKey"
-}
-
-internal fun shouldApplySubtitleTrackBinding(
-    expectedTrackKey: String?,
-    currentTrackKey: String?,
-    expectedLanguage: String?,
-    currentLanguage: String?
-): Boolean {
-    return resolveSubtitleTrackBindingMismatchReason(
-        expectedTrackKey = expectedTrackKey,
-        currentTrackKey = currentTrackKey,
-        expectedLanguage = expectedLanguage,
-        currentLanguage = currentLanguage
-    ) == null
-}
-
-internal fun resolveSubtitleTrackBindingMismatchReason(
-    expectedTrackKey: String?,
-    currentTrackKey: String?,
-    expectedLanguage: String?,
-    currentLanguage: String?
-): String? {
-    val languageMatched = expectedLanguage.isNullOrBlank() || expectedLanguage == currentLanguage
-    if (!languageMatched) {
-        return "language-mismatch expected=$expectedLanguage current=$currentLanguage"
-    }
-    if (expectedTrackKey.isNullOrBlank()) return null
-    if (expectedTrackKey == currentTrackKey) return null
-    return "track-key-mismatch expected=$expectedTrackKey current=$currentTrackKey"
-}
-
-internal fun shouldRetrySubtitleLoadWithPlayerInfo(errorMessage: String?): Boolean {
-    val msg = errorMessage?.lowercase().orEmpty()
-    if (msg.isBlank()) return false
-    return msg.contains("http 401") ||
-        msg.contains("http 403") ||
-        msg.contains("http 404") ||
-        msg.contains("http 410") ||
-        msg.contains("http 412")
-}
-
-internal fun shouldTreatAsSamePlaybackRequest(
-    requestBvid: String,
-    requestCid: Long,
-    currentBvid: String,
-    currentCid: Long,
-    uiBvid: String?,
-    uiCid: Long,
-    miniPlayerBvid: String?,
-    miniPlayerCid: Long,
-    miniPlayerActive: Boolean
-): Boolean {
-    if (requestCid <= 0L) return false
-
-    val effectiveBvid = currentBvid.takeIf { it.isNotBlank() }
-        ?: uiBvid?.takeIf { it.isNotBlank() }
-        ?: miniPlayerBvid?.takeIf { miniPlayerActive && it.isNotBlank() }
-        ?: return false
-
-    if (effectiveBvid != requestBvid) return false
-
-    val effectiveCid = when {
-        currentCid > 0L -> currentCid
-        uiCid > 0L -> uiCid
-        miniPlayerActive && miniPlayerCid > 0L -> miniPlayerCid
-        else -> 0L
-    }
-
-    return effectiveCid > 0L && effectiveCid == requestCid
-}
-
-internal fun shouldRestoreAttachedPlayerFromLoadedUi(
-    force: Boolean,
-    requestBvid: String,
-    requestCid: Long,
-    requestAudioLang: String?,
-    ignoreSavedProgress: Boolean,
-    videoCodecOverride: String?,
-    loadedBvid: String?,
-    loadedCid: Long,
-    loadedAudioLang: String?,
-    loadedDirectPlayUrlAvailable: Boolean,
-    loadedAdaptiveDashSourceAvailable: Boolean,
-    attachedPlayerMediaItemCount: Int,
-): Boolean {
-    return shouldKeepLoadedVideoDetailUiWithoutSkeletonReload(
-        force = force,
-        requestBvid = requestBvid,
-        requestCid = requestCid,
-        requestAudioLang = requestAudioLang,
-        ignoreSavedProgress = ignoreSavedProgress,
-        videoCodecOverride = videoCodecOverride,
-        loadedBvid = loadedBvid,
-        loadedCid = loadedCid,
-        loadedAudioLang = loadedAudioLang,
-        loadedDirectPlayUrlAvailable = loadedDirectPlayUrlAvailable,
-        loadedAdaptiveDashSourceAvailable = loadedAdaptiveDashSourceAvailable,
-    ) && attachedPlayerMediaItemCount == 0
-}
-
-/**
- * 父详情 → 相关视频 → 返回父详情时，ViewModel 往往仍持有 Success，
- * 但播放器被换新实例。此时禁止再走 Loading.Initial 骨架，否则简介/相关列表
- * 被卸掉，滚动位置无法按直觉恢复。
- */
-internal fun shouldKeepLoadedVideoDetailUiWithoutSkeletonReload(
-    force: Boolean,
-    requestBvid: String,
-    requestCid: Long,
-    requestAudioLang: String?,
-    ignoreSavedProgress: Boolean,
-    videoCodecOverride: String?,
-    loadedBvid: String?,
-    loadedCid: Long,
-    loadedAudioLang: String?,
-    loadedDirectPlayUrlAvailable: Boolean = true,
-    loadedAdaptiveDashSourceAvailable: Boolean = false,
-): Boolean {
-    return !force &&
-        !ignoreSavedProgress &&
-        videoCodecOverride == null &&
-        (loadedDirectPlayUrlAvailable || loadedAdaptiveDashSourceAvailable) &&
-        loadedBvid == requestBvid &&
-        (requestCid <= 0L || loadedCid == requestCid) &&
-        (requestAudioLang == null || loadedAudioLang == requestAudioLang)
-}
-
-internal fun resolveExternalPlaylistSyncDecision(
-    isExternalPlaylist: Boolean,
-    playlist: List<PlaylistItem>,
-    currentBvid: String
-): ExternalPlaylistSyncDecision {
-    if (!isExternalPlaylist || currentBvid.isBlank()) {
-        return ExternalPlaylistSyncDecision(keepExternalPlaylist = false)
-    }
-
-    val matchIndex = playlist.indexOfFirst { it.bvid == currentBvid }
-    return if (matchIndex >= 0) {
-        ExternalPlaylistSyncDecision(
-            keepExternalPlaylist = true,
-            matchedIndex = matchIndex
-        )
-    } else {
-        ExternalPlaylistSyncDecision(keepExternalPlaylist = false)
-    }
-}
-
-internal fun clearSubtitleFields(state: VideoPlaybackUiState.Success): VideoPlaybackUiState.Success {
-    return state.copy(
-        subtitleEnabled = false,
-        subtitleOwnerBvid = null,
-        subtitleOwnerCid = 0L,
-        subtitlePrimaryLanguage = null,
-        subtitleSecondaryLanguage = null,
-        subtitlePrimaryTrackKey = null,
-        subtitleSecondaryTrackKey = null,
-        subtitleTracks = emptyList(),
-        subtitlePrimaryLikelyAi = false,
-        subtitleSecondaryLikelyAi = false,
-        subtitlePrimaryCues = emptyList(),
-        subtitleSecondaryCues = emptyList()
-    )
-}
-
-internal fun clearTransientPlaybackPreviewData(state: VideoPlaybackUiState.Success): VideoPlaybackUiState.Success {
-    return if (state.videoshotData == null) state else state.copy(videoshotData = null)
-}
-
-internal fun shouldApplyVideoshotResult(
-    currentState: VideoPlaybackUiState.Success,
-    videoshotBvid: String,
-    videoshotCid: Long
-): Boolean {
-    return currentState.info.bvid == videoshotBvid && currentState.info.cid == videoshotCid
-}
-
-internal data class SubtitleTrackLoadDecision(
-    val primaryLanguage: String?,
-    val secondaryLanguage: String?,
-    val primaryLikelyAi: Boolean,
-    val secondaryLikelyAi: Boolean,
-    val primaryCues: List<SubtitleCue>,
-    val secondaryCues: List<SubtitleCue>
-)
-
-internal fun isLikelyLowQualitySubtitleTrack(
-    cues: List<SubtitleCue>,
-    otherTrackCueCount: Int
-): Boolean {
-    if (cues.isEmpty()) return true
-    if (otherTrackCueCount < 8) return false
-
-    if (cues.size <= 2 && otherTrackCueCount >= 8) {
-        return true
-    }
-
-    if (cues.size == 1) {
-        val only = cues.first()
-        val durationMs = (only.endMs - only.startMs).coerceAtLeast(0L)
-        if (durationMs >= 20_000L && otherTrackCueCount >= 6) {
-            return true
-        }
-    }
-
-    return false
-}
-
-internal fun resolveSubtitleTrackLoadDecision(
-    primaryLanguage: String,
-    primaryCues: List<SubtitleCue>,
-    primaryLikelyAi: Boolean = false,
-    secondaryLanguage: String?,
-    secondaryCues: List<SubtitleCue>,
-    secondaryLikelyAi: Boolean = false
-): SubtitleTrackLoadDecision {
-    if (secondaryLanguage.isNullOrBlank()) {
-        return SubtitleTrackLoadDecision(
-            primaryLanguage = primaryLanguage.takeIf { primaryCues.isNotEmpty() },
-            secondaryLanguage = null,
-            primaryLikelyAi = primaryLikelyAi,
-            secondaryLikelyAi = false,
-            primaryCues = primaryCues,
-            secondaryCues = emptyList()
-        )
-    }
-
-    val primaryLowQuality = isLikelyLowQualitySubtitleTrack(
-        cues = primaryCues,
-        otherTrackCueCount = secondaryCues.size
-    )
-    val secondaryLowQuality = isLikelyLowQualitySubtitleTrack(
-        cues = secondaryCues,
-        otherTrackCueCount = primaryCues.size
-    )
-
-    return when {
-        !primaryLowQuality && !secondaryLowQuality -> SubtitleTrackLoadDecision(
-            primaryLanguage = primaryLanguage.takeIf { primaryCues.isNotEmpty() },
-            secondaryLanguage = secondaryLanguage.takeIf { secondaryCues.isNotEmpty() },
-            primaryLikelyAi = primaryLikelyAi,
-            secondaryLikelyAi = secondaryLikelyAi,
-            primaryCues = primaryCues,
-            secondaryCues = secondaryCues
-        )
-        primaryLowQuality && !secondaryLowQuality -> SubtitleTrackLoadDecision(
-            primaryLanguage = secondaryLanguage.takeIf { secondaryCues.isNotEmpty() },
-            secondaryLanguage = null,
-            primaryLikelyAi = secondaryLikelyAi,
-            secondaryLikelyAi = false,
-            primaryCues = secondaryCues,
-            secondaryCues = emptyList()
-        )
-        !primaryLowQuality && secondaryLowQuality -> SubtitleTrackLoadDecision(
-            primaryLanguage = primaryLanguage.takeIf { primaryCues.isNotEmpty() },
-            secondaryLanguage = null,
-            primaryLikelyAi = primaryLikelyAi,
-            secondaryLikelyAi = false,
-            primaryCues = primaryCues,
-            secondaryCues = emptyList()
-        )
-        else -> {
-            val usePrimary = primaryCues.size >= secondaryCues.size
-            if (usePrimary) {
-                SubtitleTrackLoadDecision(
-                    primaryLanguage = primaryLanguage.takeIf { primaryCues.isNotEmpty() },
-                    secondaryLanguage = null,
-                    primaryLikelyAi = primaryLikelyAi,
-                    secondaryLikelyAi = false,
-                    primaryCues = primaryCues,
-                    secondaryCues = emptyList()
-                )
-            } else {
-                SubtitleTrackLoadDecision(
-                    primaryLanguage = secondaryLanguage.takeIf { secondaryCues.isNotEmpty() },
-                    secondaryLanguage = null,
-                    primaryLikelyAi = secondaryLikelyAi,
-                    secondaryLikelyAi = false,
-                    primaryCues = secondaryCues,
-                    secondaryCues = emptyList()
-                )
-            }
-        }
-    }
-}
-
-internal enum class QualityChangeReason {
-    USER_EXPLICIT,
-    INITIAL_AUTO_UPGRADE
-}
-
-internal fun buildPremiumAutoUpgradePlaybackKey(
-    bvid: String,
-    cid: Long,
-    audioLang: String?
-): String = "$bvid:$cid:${audioLang.orEmpty()}"
-
-internal fun hasExplicitQualitySelectionForPlayback(
-    playbackKey: String,
-    explicitSelectionKeys: Set<String>
-): Boolean = playbackKey in explicitSelectionKeys
-
-internal fun shouldReplacePlaybackSourceForQualityChange(
-    reason: QualityChangeReason,
-    cdnSelectionChangedUrl: Boolean
-): Boolean {
-    return reason == QualityChangeReason.INITIAL_AUTO_UPGRADE || cdnSelectionChangedUrl
-}
+import com.android.purebilibili.core.ui.AppStatusPillBus
+import com.android.purebilibili.R
 
 // ========== ViewModel ==========
 class VideoPlaybackViewModel(application: Application) : AndroidViewModel(application) {
@@ -1545,7 +245,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     private val playbackCdnPreference = SettingsManager
         .getPlaybackCdnPreference(application.applicationContext)
         .map { PlaybackCdnPreference.fromStorageValue(it) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, PlaybackCdnPreference.BASE_URL)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, PlaybackCdnPreference.DEFAULT)
 
     // HDR auto-upgrade state
     private val attemptedUpgradeKeys = mutableSetOf<String>()
@@ -1560,13 +260,22 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     private val playbackSamplingChanges = Channel<Unit>(Channel.CONFLATED)
     private var qualityTelemetryTimeoutJob: Job? = null
     private var playbackCdnFallbackJob: Job? = null
+    private var playbackSourceRecoveryJob: Job? = null
     private var playbackCdnPrefetchJob: Job? = null
     private var playbackCdnFallbackState: PlaybackCdnFallbackState = PlaybackCdnFallbackState.Inactive
+    private var refreshedPlaybackSource: Pair<String, Long>? = null
+    private var recoveryMedia: Triple<String, Long, String>? = null
+    private val failedRecoveryTrackUrls = mutableSetOf<String>()
+    private val missingMediaFiles = mutableSetOf<String>()
+    private var recoveryQualityAttempted = false
+    private var mediaCacheRepairAttempted = false
+    private val _playbackRecoveryUpdate = MutableStateFlow<PlaybackRecoveryUpdate?>(null)
+    internal val playbackRecoveryUpdate = _playbackRecoveryUpdate.asStateFlow()
     private var playbackStallRecoveryJob: Job? = null
     private var playbackStallRecoveryFirstFrameRendered = false
     private var playbackStallRecoveryMediaKey = ""
+    private var playbackRecoverySourceRefreshMediaKey = ""
     private val attemptedPlaybackStallRecoveryCdnIndexes = mutableSetOf<Int>()
-    private var startupHttpStatusRecoveryState = StartupHttpStatusRecoveryState()
     
     // State
     private val _uiState = MutableStateFlow<VideoPlaybackUiState>(VideoPlaybackUiState.Loading.Initial)
@@ -1577,14 +286,17 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     private fun updateSponsorVideoLabel(
         bvid: String,
         cid: Long,
-        segments: List<com.android.purebilibili.data.model.response.SponsorSegment>
+        segments: List<com.android.purebilibili.data.model.response.SponsorSegment>,
+        allowClear: Boolean = false,
     ) {
         val label = segments.resolveSponsorVideoLabel()
         val videoKey = bvid to cid
-        // Preserve known metadata during reloads; disabling the assistant clears it.
+        // Preserve known metadata during reloads; disabling or explicit local removal clears it.
         sponsorVideoLabels.update { labels ->
-            if (label.isEmpty() || labels[videoKey] == label) {
+            if ((!allowClear && label.isEmpty()) || labels[videoKey] == label) {
                 labels
+            } else if (label.isEmpty()) {
+                labels - videoKey
             } else {
                 (labels - videoKey + (videoKey to label)).entries.toList().takeLast(16)
                     .associate { it.key to it.value }
@@ -1604,21 +316,75 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             }
         }
     }
-    val uiState: StateFlow<VideoPlaybackUiState> = combine(_uiState, sponsorVideoLabels) { state, labels ->
-        if (state is VideoPlaybackUiState.Success) {
-            val label = labels[state.info.bvid to state.info.cid].orEmpty()
-            if (state.sponsorVideoLabel == label) state else state.copy(sponsorVideoLabel = label)
-        } else {
-            state
+    private val relatedUiProjection = com.android.purebilibili.core.filter.ContentListProjection<RelatedVideo>()
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val uiState: StateFlow<VideoPlaybackUiState> = combine(
+        _uiState, sponsorVideoLabels, com.android.purebilibili.core.store.ContentFilterRules.current
+    ) { state, labels, rules -> Triple(state, labels, rules) }.mapLatest { (state, labels, rules) ->
+        withContext(Dispatchers.Default) {
+            if (state is VideoPlaybackUiState.Success) {
+                val label = labels[state.info.bvid to state.info.cid].orEmpty()
+                val related = if (rules == null) emptyList() else relatedUiProjection.filter(state.related, rules) {
+                    rules.keepsVideo(
+                        it.bvid, it.aid, it.title, it.owner.mid, it.owner.name,
+                        com.android.purebilibili.core.store.ContentVideoSurface.RELATED,
+                    )
+                }
+                if (state.sponsorVideoLabel == label && related === state.related) state
+                else state.copy(sponsorVideoLabel = label, related = related)
+            } else state
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, _uiState.value)
 
     private val _subjectSnapshot = MutableStateFlow<VideoSubjectSnapshot?>(null)
     val subjectSnapshot = _subjectSnapshot.asStateFlow()
     private val _detailState = MutableStateFlow(VideoDetailUiState())
-    val detailState = _detailState.asStateFlow()
+    private val relatedDetailProjection = com.android.purebilibili.core.filter.ContentListProjection<RelatedVideo>()
+    val detailState = _detailState.contentFiltered(viewModelScope) { state, rules ->
+        state.copy(related = relatedDetailProjection.filter(state.related, rules) {
+            rules.keepsVideo(
+                it.bvid, it.aid, it.title, it.owner.mid, it.owner.name,
+                com.android.purebilibili.core.store.ContentVideoSurface.RELATED,
+            )
+        }.toImmutableList())
+    }
     private val playbackPreparationAllowed = MutableStateFlow(true)
+    private val playbackStartAllowed = MutableStateFlow(true)
     private val relatedPublicationAllowed = MutableStateFlow(true)
+    private val videoUiWorkConsumers = MutableStateFlow<Map<Any, VideoUiWorkConsumer>>(emptyMap())
+
+    internal fun setVideoUiWorkConsumer(owner: Any, consumer: VideoUiWorkConsumer?) {
+        videoUiWorkConsumers.update { if (consumer == null) it - owner else it + (owner to consumer) }
+        if (consumer != null && consumer.kind != VideoUiWorkKind.DETAIL) requestDemandedVideoUiWork()
+    }
+
+    private fun requestDemandedVideoUiWork() {
+        val success = _uiState.value as? VideoPlaybackUiState.Success ?: return
+        val media = VideoUiWorkMedia(success.info.bvid, success.info.cid)
+        val kinds = videoUiWorkConsumers.value.values.filter { it.media == media }.map { it.kind }
+        if (VideoUiWorkKind.AI_SUMMARY in kinds && success.aiSummary == null &&
+            success.aiSummaryPrompt == null && aiSummaryJob?.isActive != true
+        ) loadAiSummary(media.bvid, media.cid, success.info.owner.mid)
+        if (VideoUiWorkKind.SEEK_PREVIEW in kinds && success.videoshotData == null) {
+            loadVideoshot(media.bvid, media.cid)
+        }
+    }
+
+    private suspend fun <T> visibleVideoUiWork(
+        requestToken: Long,
+        media: VideoUiWorkMedia,
+        kind: VideoUiWorkKind? = null,
+        work: suspend () -> T,
+    ): T = runVisibleVideoUiWork(
+        permissions = combine(videoUiWorkConsumers, backgroundStateFlow(), playbackSessionStore.state) { consumers, background, session ->
+            resolveVideoUiWorkPermission(
+                media, requestToken,
+                VideoUiWorkMedia(session.currentBvid, session.currentCid), session.currentLoadRequestToken,
+                consumers.values, background, kind,
+            )
+        }.distinctUntilChanged(),
+        work = work,
+    )
     private var relatedLoadJob: Job? = null
     private var relatedPreloadJob: Job? = null
     private var relatedPlaybackPreparedToken = -1L
@@ -1629,11 +395,34 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
     private fun logVideoLoadStage(stage: VideoLoadStage, requestToken: Long) {
         val elapsedMs = videoLoadTimeline.mark(stage, requestToken) ?: return
+        videoLoadTimeline.clickFor(requestToken)?.let {
+            com.android.purebilibili.core.performance.PerformanceCapture.recordDataEvent("video_detail", stage.name, it)
+        }
         Logger.d("VideoLoadTiming", "bvid=$currentBvid token=$requestToken stage=$stage elapsedMs=$elapsedMs")
     }
 
     fun setPlaybackPreparationAllowed(allowed: Boolean) {
         playbackPreparationAllowed.value = allowed
+        if (!allowed) playbackSourceRecoveryJob?.cancel()
+    }
+
+    fun setPlaybackStartAllowed(allowed: Boolean) {
+        playbackStartAllowed.value = allowed
+    }
+
+    internal fun capturePlaybackIntentBeforeRelatedNavigation(bvid: String, cid: Long) {
+        val player = exoPlayer ?: return
+        if (player.mediaItemCount == 0) return
+        playbackReturnState.suspend(
+            bvid = bvid,
+            cid = cid,
+            playing = isPlaybackActiveForLifecycle(
+                isPlaying = player.isPlaying,
+                playWhenReady = player.playWhenReady,
+                playbackState = player.playbackState,
+            ),
+            owner = PlaybackPauseOwner.NAVIGATION,
+        )
     }
 
     fun setRelatedPublicationAllowed(allowed: Boolean) {
@@ -1647,6 +436,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         relatedLoadJob?.cancel()
         relatedLoadJob = null
         cancelRelatedPreload()
+        cancelNextContinuationPrewarm()
     }
 
     fun cancelRelatedPreload() {
@@ -1654,7 +444,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         relatedPreloadJob = null
     }
 
-    private fun publishVideoDetailInfo(info: ViewInfo, requestBvid: String, requestToken: Long) {
+    private fun publishVideoDetailInfo(info: ViewInfo, requestBvid: String, requestToken: Long, primaryLoad: Job?) {
         if (currentLoadRequestToken != requestToken) return
         logVideoLoadStage(VideoLoadStage.DETAILS_READY, requestToken)
         _detailState.update { state ->
@@ -1674,12 +464,12 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             )
         )
         if (!requestBvid.startsWith("BV", ignoreCase = true) && relatedLoadJob == null) {
-            loadRelatedVideosForRequest(info.bvid, requestToken)
+            loadRelatedVideosForRequest(info.bvid, requestToken, primaryLoad)
         }
     }
     private var subjectGeneration: Long = 0L
     
-    private val _toastEvent = Channel<PlayerToastMessage>()
+    private val _toastEvent = Channel<PlayerToastMessage>(Channel.BUFFERED)
     val toastEvent = _toastEvent.receiveAsFlow()
     private val _qualitySwitchFailureDialog = MutableStateFlow<QualitySwitchFailureDialogState?>(null)
     internal val qualitySwitchFailureDialog = _qualitySwitchFailureDialog.asStateFlow()
@@ -1703,12 +493,149 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         return true
     }
 
+    private fun observePlaybackAudioRoutes(context: android.content.Context) {
+        val media = _uiState.map { state ->
+            (state as? VideoPlaybackUiState.Success)
+                ?.takeIf { it.audioUrl != null && !it.isQualitySwitching && it.currentAudioLang.isNullOrBlank() }
+                ?.let { it.info.bvid to it.info.cid }
+        }.distinctUntilChanged()
+        viewModelScope.launch {
+            combine(
+                AudioOutputRouteMonitor.observeRouteForSession(playbackAudioSessionId),
+                PiliPlayerMenuStore.bluetoothHeadphoneHiResPolicyEnabled(context),
+                media,
+            ) { route, enabled, identity -> Triple(route, enabled, identity) }
+                .collectLatest { (route, enabled, identity) ->
+                    if (route == AudioOutputDeviceInfo.UNKNOWN || identity == null) return@collectLatest
+                    // App and platform callbacks can report several intermediate routes during a handover.
+                    delay(150)
+                    manualAudioQualitySwitchJob?.join()
+                    val player = exoPlayer ?: return@collectLatest
+                    if (AudioOutputRouteMonitor.currentForSession(player.audioSessionId) != route) return@collectLatest
+                    val current = _uiState.value as? VideoPlaybackUiState.Success ?: return@collectLatest
+                    if (current.info.bvid != identity.first || current.info.cid != identity.second ||
+                        current.isQualitySwitching || !current.currentAudioLang.isNullOrBlank() ||
+                        !PlayerHistorySessions.forPlayer(player).isBoundTo(identity.first, identity.second) ||
+                        !player.playWhenReady || player.playbackState == Player.STATE_ENDED ||
+                        premiumAudioFallbackInProgress
+                    ) return@collectLatest
+                    applyAudioQualityForRoute(player, current, route, enabled)
+                    val updated = _uiState.value as? VideoPlaybackUiState.Success
+                    if (updated != null && updated !== current && updated.info.bvid == identity.first &&
+                        updated.info.cid == identity.second
+                    ) {
+                        MiniPlayerManager.getInstance(context).syncCurrentVideoInfo(updated, expectedPlayer = player)
+                    }
+                }
+        }
+    }
+
+    private fun applyAudioQualityForRoute(
+        player: ExoPlayer,
+        current: VideoPlaybackUiState.Success,
+        route: AudioOutputDeviceInfo,
+        enabled: Boolean,
+    ) {
+        val preferredAudioQuality = current.preferredAudioQuality ?: return
+        // An explicit choice takes effect immediately and holds for the current output.
+        val manualDeviceId = current.manualAudioQualityOutputDeviceId
+        if (manualDeviceId == route.deviceId) return
+        if (manualDeviceId != null) {
+            _uiState.update { state ->
+                val latest = state as? VideoPlaybackUiState.Success ?: return@update state
+                if (latest.info.bvid != current.info.bvid || latest.info.cid != current.info.cid) return@update state
+                latest.copy(manualAudioQualityOutputDeviceId = route.deviceId.takeIf { manualDeviceId == 0 })
+            }
+            if (manualDeviceId == 0) return
+        }
+        val requested = resolveRouteAwareAudioQualityPreference(preferredAudioQuality, route, enabled)
+        if (requested == current.requestedAudioQuality) return
+        val dash = current.cachedDash ?: Dash(video = current.cachedDashVideos, audio = current.cachedDashAudios)
+        val dolbyOption = current.availableAudioQualities.firstOrNull { it.kind == AudioStreamKind.DOLBY }
+        val selection = resolveAudioStreamSelection(
+            dash = dash,
+            requestedAudioQuality = requested,
+            playbackSpeed = player.playbackParameters.speed,
+            isDolbyAudioSupported = dolbyOption != null,
+            isDolbyAudioSoftwareDecoded = dolbyOption?.isSoftwareDecoded == true,
+        )
+        val audioTrack = selection.selected?.track ?: return
+        fun updateSelection(state: VideoPlaybackUiState.Success): VideoPlaybackUiState.Success =
+            state.copy(
+                requestedAudioQuality = selection.requestedPreferenceId,
+                selectedAudioQuality = selection.selectedPreferenceId,
+                availableAudioQualities = selection.availableOptions,
+                audioFallbackReason = selection.fallbackReason,
+            )
+        if (selection.selectedPreferenceId == current.selectedAudioQuality) {
+            _uiState.update { state ->
+                val latest = state as? VideoPlaybackUiState.Success ?: return@update state
+                if (latest.info.bvid != current.info.bvid || latest.info.cid != current.info.cid) return@update state
+                updateSelection(latest)
+            }
+            return
+        }
+
+        val audioTracks = if (selection.effectivePreferenceId == AUDIO_QUALITY_AUTO) {
+            standardAdaptiveDashAudioTracks(dash)
+        } else {
+            listOf(audioTrack)
+        }
+        val audioUrl = audioTrack.getValidUrl()
+        val source = current.adaptiveDashSource?.let {
+            it.copy(
+                manifest = buildLocalDashManifest(
+                    durationMs = current.videoDurationMs,
+                    minBufferTimeMs = current.cachedDash?.minBufferTime?.times(1000f)?.toLong() ?: 1500L,
+                    videoTracks = it.videoTracks,
+                    audioTracks = audioTracks,
+                ),
+                audioTracks = audioTracks,
+            )
+        }
+        val cdnSelection = resolvePlaybackCdnCandidateSelection(
+            videoUrl = current.playUrl,
+            audioUrl = audioUrl,
+            quality = current.currentQuality,
+            cachedDashVideos = current.cachedDashVideos,
+            cachedDashAudios = current.cachedDashAudios,
+            adaptiveDashSource = source,
+        )
+        playResolvedPlayback(
+            videoUrl = cdnSelection.playUrl,
+            audioUrl = cdnSelection.audioUrl,
+            adaptiveDashSource = cdnSelection.adaptiveDashSource,
+            startPositionMs = player.currentPosition.coerceAtLeast(0L),
+            playWhenReady = player.playWhenReady,
+            cdnFallbackState = cdnSelection.fallbackState,
+            cdnCacheKeysByUrl = cdnSelection.cdnCacheKeysByUrl,
+            mediaCid = current.info.cid,
+        )
+        _uiState.update { state ->
+            val latest = state as? VideoPlaybackUiState.Success ?: return@update state
+            if (latest.info.bvid != current.info.bvid || latest.info.cid != current.info.cid) return@update state
+            updateSelection(latest).copy(
+                playUrl = cdnSelection.playUrl,
+                audioUrl = cdnSelection.audioUrl,
+                adaptiveDashSource = cdnSelection.adaptiveDashSource,
+                allVideoUrls = cdnSelection.allVideoUrls,
+                allAudioUrls = cdnSelection.allAudioUrls,
+                cdnCandidateSources = cdnSelection.candidateSources,
+                cdnLineDiagnostics = cdnSelection.lineDiagnostics,
+                currentCdnIndex = 0,
+            )
+        }
+    }
+
     private suspend fun refreshPlaybackAudio(
         current: VideoPlaybackUiState.Success,
         audioPreference: Int,
         currentPos: Long,
         playWhenReady: Boolean
     ): Boolean {
+        val player = exoPlayer ?: return false
+        val recoveryGeneration = playbackRecoveryGeneration
+        val initialPlayWhenReady = player.playWhenReady
         val sessionBlockedCodecs = playbackSessionStore.state.value.blockedVideoCodecs
         val videoCodecPreference = resolveEffectiveVideoCodecPreference(
             requestCodecOverride = null,
@@ -1716,13 +643,12 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             sessionBlockedCodecs = sessionBlockedCodecs
         )
         val videoSecondCodecPreference = _videoSecondCodecPreference.value
-        val isHevcSupported = com.android.purebilibili.core.util.MediaUtils.isHevcSupported()
+        val isHevcSupported = com.android.purebilibili.core.util.MediaUtils.isHevcSupportedForPlayback(appContext)
         val isAv1Supported = resolveEffectiveAv1Support(
-            deviceSupportsAv1 = com.android.purebilibili.core.util.MediaUtils.isAv1Supported(),
+            deviceSupportsAv1 = com.android.purebilibili.core.util.MediaUtils.isAv1SupportedForPlayback(appContext),
             sessionBlockedCodecs = sessionBlockedCodecs
         )
-        val dolbyAudioCapabilities =
-            com.android.purebilibili.core.util.MediaUtils.awaitDolbyAudioCapabilities()
+        val currentPlaybackSpeed = player.playbackParameters.speed
         val result = playbackUseCase.changeQualityFromCache(
             qualityId = current.currentQuality,
             cachedVideos = current.cachedDashVideos,
@@ -1732,26 +658,30 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             durationMs = current.videoDurationMs,
             playbackQualityMode = current.playbackQualityMode,
             audioQualityPreference = audioPreference,
+            playbackSpeed = currentPlaybackSpeed,
             videoCodecPreference = videoCodecPreference,
             videoSecondCodecPreference = videoSecondCodecPreference,
             isHevcSupported = isHevcSupported,
             isAv1Supported = isAv1Supported,
-            isDolbyAudioSupported = dolbyAudioCapabilities.isDolbyAudioSupported,
-            isDolbyAudioSoftwareDecoded = dolbyAudioCapabilities.isDolbyAudioSoftwareDecoded,
-            playWhenReady = playWhenReady
+            applyToPlayer = false,
         ) ?: playbackUseCase.changeQualityFromApi(
-            bvid = currentBvid,
-            cid = currentCid,
+            bvid = current.info.bvid,
+            cid = current.info.cid,
             qualityId = current.currentQuality,
             currentPos = currentPos,
             playbackQualityMode = current.playbackQualityMode,
             audioQualityPreference = audioPreference,
+            playbackSpeed = currentPlaybackSpeed,
             videoCodecPreference = videoCodecPreference,
             videoSecondCodecPreference = videoSecondCodecPreference,
             isHevcSupported = isHevcSupported,
             isAv1Supported = isAv1Supported,
-            playWhenReady = playWhenReady
+            applyToPlayer = false,
         ) ?: return false
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if (exoPlayer !== player || recoveryGeneration != playbackRecoveryGeneration ||
+            !isCurrentPlaybackSnapshot(current)
+        ) return false
 
         val nextCachedDashVideos = result.cachedDashVideos.ifEmpty { current.cachedDashVideos }
         val nextCachedDashAudios = result.cachedDashAudios.ifEmpty { current.cachedDashAudios }
@@ -1764,41 +694,43 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             cachedDashAudios = nextCachedDashAudios,
             adaptiveDashSource = result.adaptiveDashSource
         )
-        if (cdnSelection.playUrl != result.videoUrl || cdnSelection.audioUrl != result.audioUrl) {
-            playResolvedPlayback(
-                videoUrl = cdnSelection.playUrl,
-                audioUrl = cdnSelection.audioUrl,
-                adaptiveDashSource = cdnSelection.adaptiveDashSource,
-                startPositionMs = currentPos,
-                playWhenReady = playWhenReady,
-                cdnFallbackState = cdnSelection.fallbackState,
-                cdnCacheKeysByUrl = cdnSelection.cdnCacheKeysByUrl
-            )
-        } else {
-            armPlaybackCdnFallback(cdnSelection.fallbackState, playWhenReady)
-        }
-        _uiState.value = current.copy(
-            playUrl = cdnSelection.playUrl,
+        playResolvedPlayback(
+            videoUrl = cdnSelection.playUrl,
             audioUrl = cdnSelection.audioUrl,
-            currentQuality = result.actualQuality,
             adaptiveDashSource = cdnSelection.adaptiveDashSource,
-            cachedDashVideos = nextCachedDashVideos,
-            cachedDashAudios = nextCachedDashAudios,
-            cachedDash = nextCachedDash,
-            requestedAudioQuality = result.requestedAudioQuality,
-            selectedAudioQuality = result.selectedAudioQuality,
-            availableAudioQualities = result.availableAudioQualities
-                .ifEmpty { current.availableAudioQualities },
-            audioFallbackReason = result.audioFallbackReason,
-            allVideoUrls = cdnSelection.allVideoUrls,
-            allAudioUrls = cdnSelection.allAudioUrls,
-            cdnCandidateSources = cdnSelection.candidateSources,
-            cdnLineDiagnostics = cdnSelection.lineDiagnostics,
-            currentCdnIndex = 0,
-            qualityIds = result.qualityIds.ifEmpty { current.qualityIds },
-            qualityLabels = result.qualityLabels.ifEmpty { current.qualityLabels },
-            switchableQualityIds = result.switchableQualityIds.ifEmpty { current.switchableQualityIds }
+            startPositionMs = player.currentPosition.coerceAtLeast(0L),
+            playWhenReady = if (player.playWhenReady == initialPlayWhenReady) playWhenReady else player.playWhenReady,
+            cdnFallbackState = cdnSelection.fallbackState,
+            cdnCacheKeysByUrl = cdnSelection.cdnCacheKeysByUrl,
+            mediaCid = current.info.cid,
         )
+        _uiState.update { state ->
+            val latest = state as? VideoPlaybackUiState.Success ?: return@update state
+            if (latest.info.bvid != current.info.bvid || latest.info.cid != current.info.cid) return@update latest
+            latest.copy(
+                playUrl = cdnSelection.playUrl,
+                audioUrl = cdnSelection.audioUrl,
+                currentQuality = result.actualQuality,
+                adaptiveDashSource = cdnSelection.adaptiveDashSource,
+                cachedDashVideos = nextCachedDashVideos,
+                cachedDashAudios = nextCachedDashAudios,
+                cachedDash = nextCachedDash,
+                requestedAudioQuality = result.requestedAudioQuality,
+                selectedAudioQuality = result.selectedAudioQuality,
+                availableAudioQualities = result.availableAudioQualities
+                    .ifEmpty { latest.availableAudioQualities },
+                audioFallbackReason = result.audioFallbackReason,
+                allVideoUrls = cdnSelection.allVideoUrls,
+                allAudioUrls = cdnSelection.allAudioUrls,
+                cdnCandidateSources = cdnSelection.candidateSources,
+                cdnLineDiagnostics = cdnSelection.lineDiagnostics,
+                currentCdnIndex = 0,
+                qualityIds = result.qualityIds.ifEmpty { latest.qualityIds },
+                qualityLabels = result.qualityLabels.ifEmpty { latest.qualityLabels },
+                vipQualityIds = if (result.qualityIds.isEmpty()) latest.vipQualityIds else result.vipQualityIds,
+                switchableQualityIds = result.switchableQualityIds.ifEmpty { latest.switchableQualityIds }
+            )
+        }
         return true
     }
     
@@ -1810,10 +742,21 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     private val _currentSponsorSegment = MutableStateFlow<SponsorSegment?>(null)
     val currentSponsorSegment = _currentSponsorSegment.asStateFlow()
     private val _sponsorSkipUiState = MutableStateFlow(SponsorSkipUiState())
+    private val _sponsorUndoSkipUiState = MutableStateFlow<SponsorUndoSkipUiState?>(null)
+    val sponsorUndoSkipUiState = _sponsorUndoSkipUiState.asStateFlow()
+    private val _sponsorMuteBannerUiState = MutableStateFlow<SponsorMuteBannerUiState?>(null)
+    val sponsorMuteBannerUiState = _sponsorMuteBannerUiState.asStateFlow()
+    private var sponsorUndoSkipDismissJob: Job? = null
     private val _sponsorProgressMarkers =
         MutableStateFlow<List<com.android.purebilibili.data.model.response.SponsorProgressMarker>>(emptyList())
     val sponsorProgressMarkers = _sponsorProgressMarkers.asStateFlow()
+    private val _sponsorSegmentInfo = MutableStateFlow<List<SponsorProgressMarker>>(emptyList())
+    val sponsorSegmentInfo = _sponsorSegmentInfo.asStateFlow()
     private var sponsorBlockRetryJob: Job? = null
+    private var sponsorCidReplacementJob: Job? = null
+    private var sponsorCidReplacementEntry: PlayerPluginSessionEntry? = null
+    private var localSponsorRefreshJob: Job? = null
+    private var sponsorRefreshForcesRemote = false
     private var sponsorBlockLoadFailures = 0
     private var playerPluginVideoKey: PluginVideoKey? = null
     private val playerPluginSessionHost = PlayerPluginSessionHost(
@@ -1826,6 +769,12 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     private val _sponsorContributionUiState = MutableStateFlow(SponsorContributionUiState())
     val sponsorContributionUiState = _sponsorContributionUiState.asStateFlow()
     private var sponsorContributionRequest: SponsorContributionRequest? = null
+    private val sponsorContributionDraftMemory = SponsorContributionDraftMemory().apply {
+        bindAccount(TokenManager.accountIdentity.value)
+    }
+    private val sponsorContributionExplicitStarts = mutableSetOf<Int>()
+    private val sponsorContributionExplicitEnds = mutableSetOf<Int>()
+    private var sponsorPreviewJob: Job? = null
     private var sponsorMuteRestoreAtMs: Long? = null
     private var sponsorMutedOriginalVolume: Float? = null
     
@@ -1846,8 +795,26 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     val downloadProgress = _downloadProgress.asStateFlow()
     
     //  [新增] 视频章节/看点数据
+    private data class CompanionSource(
+        val bvid: String,
+        val cid: Long,
+        val account: AccountSessionIdentity,
+        val tracks: List<SubtitleItem>,
+        val chapters: List<ViewPoint>,
+    )
+    private var companionSource: CompanionSource? = null
     private val _viewPoints = MutableStateFlow<List<ViewPoint>>(emptyList())
     val viewPoints = _viewPoints.asStateFlow()
+    private data class BpxSubtitleKey(
+        val bvid: String,
+        val cid: Long,
+        val accountGeneration: Long = TokenManager.accountIdentity.value.generation,
+        val safetyGeneration: Long = com.android.purebilibili.core.plugin.web.PluginSafety.generation,
+        val revision: Long = com.android.purebilibili.core.plugin.bpx.BpxSandboxRuntime.trackRevision,
+    )
+    private val bpxExternalSubtitleCuesByVideo = java.util.concurrent.ConcurrentHashMap<BpxSubtitleKey, List<SubtitleCue>>()
+    private val bpxPlayerControlHost = com.android.purebilibili.feature.plugin.bpx.BpxPlayerControlHost()
+    private var bpxPlayerPositionJob: Job? = null
     private val _pbpProgressData = MutableStateFlow<PbpProgressData?>(null)
     val pbpProgressData = _pbpProgressData.asStateFlow()
     /** 本地弹幕密度兜底的进行中任务与已构建 cid 记录。 */
@@ -1866,17 +833,39 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     private val interactiveHiddenVariables = mutableMapOf<String, Double>()
     private val interactiveEdgeStartPositionMs = mutableMapOf<Long, Long>()
     
-    // [新增] 播放完成选择对话框状态
-    private val _showPlaybackEndedDialog = MutableStateFlow(false)
-    val showPlaybackEndedDialog = _showPlaybackEndedDialog.asStateFlow()
-    
-    fun dismissPlaybackEndedDialog() {
-        _showPlaybackEndedDialog.value = false
+    private val _completionKeepsakePrompt = MutableStateFlow<com.android.purebilibili.feature.personal.CompletionKeepsakePrompt?>(null)
+    val completionKeepsakePrompt = _completionKeepsakePrompt.asStateFlow()
+
+    fun dismissCompletionKeepsake() {
+        val prompt = _completionKeepsakePrompt.value ?: return
+        _completionKeepsakePrompt.value = null
+        val context = appContext ?: return
+        viewModelScope.launch {
+            com.android.purebilibili.feature.personal.CompletionKeepsakeStore.markDismissed(context, prompt.id)
+        }
     }
-    
-    fun showPlaybackEndedDialogIfNeeded() {
-        // UX: 用户关闭“自动播放下一个”后，播放结束不再弹强干扰对话框
-        _showPlaybackEndedDialog.value = false
+
+    fun saveCompletionKeepsake(reflection: String) {
+        val prompt = _completionKeepsakePrompt.value ?: return
+        _completionKeepsakePrompt.value = null
+        val context = appContext ?: return
+        viewModelScope.launch {
+            com.android.purebilibili.feature.personal.CompletionKeepsakeStore.saveRecord(
+                context = context,
+                record = com.android.purebilibili.feature.personal.CompletionKeepsakeRecord(
+                    id = prompt.id,
+                    kind = prompt.kind,
+                    title = prompt.title,
+                    episodeCount = prompt.episodeCount,
+                    coverUrl = prompt.coverUrl,
+                    reflection = reflection,
+                    completedAtMs = System.currentTimeMillis(),
+                    bvid = prompt.bvid,
+                    seasonId = prompt.seasonId,
+                ),
+            )
+            toast(w10bStr(R.string.w10b_added_keepsake, "已收进完结纪念"))
+        }
     }
     
     // [New] Danmaku Input Dialog State (Kept)
@@ -1896,7 +885,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     fun dismissInteractiveChoicePanel() {
         interactiveQuestionMonitorJob?.cancel()
         interactiveCountdownJob?.cancel()
-        _interactiveChoicePanel.value = _interactiveChoicePanel.value.copy(visible = false, remainingMs = null)
+        _interactiveChoicePanel.update { it.copy(visible = false, remainingMs = null) }
         if (interactivePausedByQuestion) {
             exoPlayer?.play()
             interactivePausedByQuestion = false
@@ -1912,30 +901,36 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         isApplyingInteractiveChoice = true
         interactiveQuestionMonitorJob?.cancel()
         interactiveCountdownJob?.cancel()
-        _interactiveChoicePanel.value = _interactiveChoicePanel.value.copy(visible = false, remainingMs = null)
+        _interactiveChoicePanel.update { it.copy(visible = false, remainingMs = null) }
         viewModelScope.launch {
-            selectedChoice?.nativeAction
-                ?.takeIf { it.isNotBlank() }
-                ?.let { action ->
-                    applyInteractiveNativeAction(
-                        nativeAction = action,
-                        variables = interactiveHiddenVariables
-                    )
+            try {
+                selectedChoice?.nativeAction
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { action ->
+                        applyInteractiveNativeAction(
+                            nativeAction = action,
+                            variables = interactiveHiddenVariables
+                        )
+                    }
+                interactiveCurrentEdgeId = resolvedEdgeId
+                val switched = switchToInteractiveCid(
+                    targetCid = cid,
+                    targetEdgeId = resolvedEdgeId
+                )
+                if (switched) {
+                    exoPlayer?.let { player ->
+                        if (interactivePausedByQuestion || player.playbackState == Player.STATE_ENDED || !player.playWhenReady) {
+                            player.playWhenReady = true
+                            player.play()
+                        }
+                    }
+                } else {
+                    toast(w10bStr(R.string.w10b_branch_switch_failed, "互动分支切换失败"))
                 }
-            interactiveCurrentEdgeId = resolvedEdgeId
-            val switched = switchToInteractiveCid(
-                targetCid = cid,
-                targetEdgeId = resolvedEdgeId
-            )
-            if (switched) {
-                if (interactivePausedByQuestion) {
-                    exoPlayer?.play()
-                }
-            } else {
-                toast("互动分支切换失败")
+            } finally {
+                interactivePausedByQuestion = false
+                isApplyingInteractiveChoice = false
             }
-            interactivePausedByQuestion = false
-            isApplyingInteractiveChoice = false
         }
     }
     
@@ -1975,6 +970,64 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     )
     private var pendingQualityTelemetry: PendingQualityTelemetry? = null
     private val playbackAnalyticsTracker = com.android.purebilibili.core.util.PlaybackAnalyticsTracker()
+    private var nextContinuationPrewarmJob: Job? = null
+    private var lastPrewarmedContinuationKey: com.android.purebilibili.feature.video.playback.policy.NextContinuationPrewarmKey? = null
+
+    private fun cancelNextContinuationPrewarm() {
+        nextContinuationPrewarmJob?.cancel()
+        nextContinuationPrewarmJob = null
+    }
+
+    private fun scheduleNextContinuationPrewarm() {
+        cancelNextContinuationPrewarm()
+        val context = appContext ?: return
+        val player = exoPlayer ?: return
+        val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
+        if (!player.isPlaying || _isInAudioMode.value || isPortraitPlaybackSessionActive) return
+        val suggestion = resolveNextWatchSuggestion() ?: return
+        if (!com.android.purebilibili.feature.video.playback.policy.isExplicitContinuationSuggestion(suggestion)) return
+        val durationMs = player.duration.takeIf { it > 0L } ?: current.videoDurationMs
+        val delayMs = com.android.purebilibili.feature.video.playback.policy.resolveNextContinuationPrewarmDelayMs(
+            durationMs = durationMs,
+            positionMs = player.currentPosition.coerceAtLeast(0L),
+            playbackSpeed = player.playbackParameters.speed,
+        ) ?: return
+        val accountScope = com.android.purebilibili.data.repository.videoPlaybackAccountScope()
+        val targetQuality = current.requestedQuality?.takeIf { it > 0 } ?: current.currentQuality
+        val key = com.android.purebilibili.feature.video.playback.policy.NextContinuationPrewarmKey(
+            accountScope = accountScope,
+            sourceBvid = suggestion.sourceBvid,
+            sourceCid = suggestion.sourceCid,
+            targetBvid = suggestion.bvid,
+            targetCid = suggestion.cid,
+            targetQuality = targetQuality,
+        )
+        if (lastPrewarmedContinuationKey == key) return
+        val audioPref = current.requestedAudioQuality
+        val speed = player.playbackParameters.speed
+        val codec = _videoCodecPreference.value
+        val secondCodec = _videoSecondCodecPreference.value
+        nextContinuationPrewarmJob = viewModelScope.launch {
+            if (delayMs > 0L) kotlinx.coroutines.delay(delayMs)
+            val latestPlayer = exoPlayer ?: return@launch
+            if (!latestPlayer.isPlaying || resolveNextWatchSuggestion() != suggestion) return@launch
+            val prewarmed = com.android.purebilibili.feature.video.playback.policy.prewarmNextContinuationPlayback(
+                context = context,
+                suggestion = suggestion,
+                targetQuality = targetQuality,
+                audioQualityPreference = audioPref,
+                playbackSpeed = speed,
+                videoCodecPreference = codec,
+                videoSecondCodecPreference = secondCodec,
+                expectedAccountScope = accountScope,
+                playbackUseCase = playbackUseCase,
+            )
+            if (prewarmed) {
+                lastPrewarmedContinuationKey = key
+            }
+        }
+    }
+
     private var heartbeatJob: Job? = null
     private var heartbeatSessionStartTsSec: Long = 0L
     /** 最近一次成功上报的观看进度；-2 表示已经报过「看完」。 */
@@ -1986,6 +1039,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     private var lastReportedHeartbeatSnapshot: PlaybackHeartbeatSnapshot? = null
     private var lastPluginDispatchPositionMs: Long? = null
     private var appContext: android.content.Context? = null  //  [新增] 保存 Context 用于网络检测
+    private var registeredNavigateNextCallback: (() -> Boolean)? = null
+    private var registeredNavigatePreviousCallback: (() -> Boolean)? = null
+    private var registeredHasNextNavigationCallback: (() -> Boolean)? = null
+    private var registeredHasPreviousNavigationCallback: (() -> Boolean)? = null
     private var hasUserStartedPlayback = false  // 🛡️ [修复] 用户是否主动开始播放（用于区分“加载已看完视频”和“自然播放结束”）
     private var isPortraitPlaybackSessionActive = false
     @Volatile
@@ -2000,7 +1057,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     private var hasFollowingCache: Boolean = false
     private var isFollowingMidsLoading: Boolean = false
     private val followingMidsCacheTtlMs: Long = 10 * 60 * 1000L
-    private var lastCreatorSignalPositionSec: Long = -1L
+    private val creatorWatchProgress = TodayWatchProgress()
 
     private var subtitleLoadToken: Long
         get() = playbackSessionState.subtitleLoadToken
@@ -2035,16 +1092,23 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         return inPageInitiatedPlaybackIdentity?.first
     }
 
-    /** 当前详情播放会话的实时身份，包含不更换导航键的选集和自动连播。 */
-    internal fun peekWindowReturnBvid(): String? = currentBvid.takeIf { it.isNotBlank() }
-
     private fun markInPageInitiatedPlayback(bvid: String, cid: Long) {
         inPageInitiatedPlaybackIdentity = bvid to cid
     }
 
     private var playerInfoJob: Job? = null
+    private val officialVibrationTrackPlayer =
+        com.android.purebilibili.feature.video.haptics.OfficialVibrationTrackPlayer(
+            context = application.applicationContext,
+            scope = viewModelScope,
+            positionProvider = { exoPlayer?.currentPosition },
+            isPlayingProvider = { exoPlayer?.isPlaying == true },
+        )
     private var aiSummaryJob: Job? = null
+    private var videoshotJob: Job? = null
+    private var videoshotRequest: VideoUiWorkMedia? = null
     private var videoNoteJob: Job? = null
+    private var noteAccount = TokenManager.accountIdentity.value
     
     //  Public Player Accessor
     val currentPlayer: Player?
@@ -2092,72 +1156,45 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         isCommentInteractionActive = active
     }
 
-    //  Sleep Timer State
-    private val _sleepTimerMinutes = MutableStateFlow<Int?>(null)
-    val sleepTimerMinutes = _sleepTimerMinutes.asStateFlow()
-    private val _sleepAfterCurrent = MutableStateFlow(false)
-    val sleepAfterCurrent = _sleepAfterCurrent.asStateFlow()
-    private var sleepEndIdentity: Pair<String, Long>? = null
-    private var sleepTimerJob: Job? = null
+    private val sleepTimerManager = MiniPlayerManager.getInstance(application)
+    private val sleepTimerPlayer = MutableStateFlow<ExoPlayer?>(null)
+    private val playerSleepTimer = combine(sleepTimerManager.sleepTimer, sleepTimerPlayer) { timer, player ->
+        timer?.takeIf { it.player === player }?.timer
+    }
+    val sleepTimerMinutes = playerSleepTimer
+        .map { (it as? PlaybackSleepTimer.Countdown)?.minutes }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val sleepAfterCurrent = playerSleepTimer
+        .map { it is PlaybackSleepTimer.AfterCurrent }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    /**
-     * 设置定时关闭
-     * @param minutes 分钟数，null 表示关闭定时
-     */
     fun setSleepTimer(minutes: Int?) {
-        sleepTimerJob?.cancel()
-        _sleepAfterCurrent.value = false
-        sleepEndIdentity = null
-        _sleepTimerMinutes.value = minutes
-        
-        if (minutes != null) {
-            sleepTimerJob = viewModelScope.launch {
-                Logger.d("PlayerVM", "⏰ 定时关闭已启动: ${minutes}分钟")
-                toast("将在 ${minutes} 分钟后停止播放")
-                delay(minutes * 60 * 1000L)
-                
-                // 定时结束
-                withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
-                    exoPlayer?.pause()
-                    toast("⏰ 定时结束，已暂停播放")
-                    _sleepTimerMinutes.value = null
-                    // 如果需要关闭应用或退出页面，可以在这里添加逻辑
-                }
-            }
-        } else {
-            Logger.d("PlayerVM", "⏰ 定时关闭已取消")
-            toast("定时关闭已取消")
+        val player = exoPlayer ?: return
+        val timer = minutes?.let {
+            PlaybackSleepTimer.Countdown(it, android.os.SystemClock.elapsedRealtime() + it * 60_000L)
         }
+        sleepTimerManager.setSleepTimer(player, timer)
+        toast(if (minutes == null) w10bStr(R.string.w10b_sleep_timer_cancelled, "定时关闭已取消") else w10bStr(R.string.w10b_sleep_timer_minutes_fmt, "将在 ${minutes} 分钟后停止播放", minutes))
     }
 
     fun setSleepAfterCurrent(enabled: Boolean) {
-        sleepTimerJob?.cancel()
-        sleepTimerJob = null
-        _sleepTimerMinutes.value = null
-        sleepEndIdentity = if (enabled && currentBvid.isNotBlank()) currentBvid to currentCid else null
-        _sleepAfterCurrent.value = sleepEndIdentity != null
-        if (_sleepAfterCurrent.value) exoPlayer?.repeatMode = Player.REPEAT_MODE_OFF
-        toast(if (_sleepAfterCurrent.value) "播完当前内容后暂停" else "定时关闭已取消")
+        val player = exoPlayer ?: return
+        val timer = currentBvid.takeIf { enabled && it.isNotBlank() }
+            ?.let { PlaybackSleepTimer.AfterCurrent(it, currentCid) }
+        sleepTimerManager.setSleepTimer(player, timer)
+        toast(if (timer != null) w10bStr(R.string.w10b_sleep_timer_after_current, "播完当前内容后暂停") else w10bStr(R.string.w10b_sleep_timer_cancelled, "定时关闭已取消"))
     }
 
     private fun cancelSleepAfterCurrentForSwitch(bvid: String, cid: Long) {
-        val target = sleepEndIdentity ?: return
-        if (target.first != bvid || (cid > 0L && target.second != cid)) {
-            sleepEndIdentity = null
-            _sleepAfterCurrent.value = false
-        }
+        exoPlayer?.let { sleepTimerManager.cancelSleepAfterCurrentForSwitch(it, bvid, cid) }
     }
 
     private fun finishSleepAfterCurrent(): Boolean {
-        if (!_sleepAfterCurrent.value || !shouldStopAfterCurrentPlayback(sleepEndIdentity, currentBvid, currentCid)) return false
-        sleepEndIdentity = null
-        _sleepAfterCurrent.value = false
-        exoPlayer?.pause()
-        _showPlaybackEndedDialog.value = false
-        toast("当前内容播放结束，已暂停")
+        val player = exoPlayer ?: return false
+        if (!sleepTimerManager.finishSleepAfterCurrent(player, currentBvid, currentCid)) return false
         return true
     }
-    
+
     // ========== 收藏夹相关状态 ==========
     private val _favoriteFolderDialogVisible = MutableStateFlow(false)
     val favoriteFolderDialogVisible = _favoriteFolderDialogVisible.asStateFlow()
@@ -2176,6 +1213,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
     private val _favoriteFolderSaveEvent = MutableStateFlow<FavoriteFolderSaveEvent?>(null)
     internal val favoriteFolderSaveEvent = _favoriteFolderSaveEvent.asStateFlow()
+
+    internal fun consumeFavoriteFolderSaveEvent(version: Long) {
+        _favoriteFolderSaveEvent.update { if (it?.version == version) null else it }
+    }
 
     private var lastSavedFavoriteFolderIds: Set<Long> = emptySet()
     private var favoriteFoldersBoundAid: Long? = null
@@ -2268,7 +1309,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     )
                 },
                 onFailure = { e ->
-                    toast("加载收藏夹失败: ${e.message}")
+                    val detail = e.toUserFriendlyMessage(w10bStr(R.string.w10b_please_retry_later, "请稍后重试"))
+                    toast(w10bStr(R.string.w10b_fav_folders_failed_fmt, "加载收藏夹失败: $detail", detail))
                 }
             )
             _isFavoriteFoldersLoading.value = false
@@ -2307,7 +1349,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
         if (mutation.addFolderIds.isEmpty() && mutation.removeFolderIds.isEmpty()) {
             dismissFavoriteFolderDialog()
-            toast("收藏夹未变更")
+            toast(w10bStr(R.string.w10b_fav_folders_unchanged, "收藏夹未变更"))
             return
         }
 
@@ -2341,9 +1383,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     version = favoriteFolderSaveEventVersion
                 )
                 dismissFavoriteFolderDialog()
-                toast(if (selectedFolderIds.isEmpty()) "已取消收藏" else "收藏设置已保存")
+                toast(if (selectedFolderIds.isEmpty()) w10bStr(R.string.w10b_unfavorited, "已取消收藏") else w10bStr(R.string.w10b_fav_saved, "收藏设置已保存"))
             }.onFailure { e ->
-                toast("收藏失败: ${e.message}")
+                val detail = e.toUserFriendlyMessage(w10bStr(R.string.w10b_please_retry_later, "请稍后重试"))
+                toast(w10bStr(R.string.w10b_fav_failed_fmt, "收藏失败: $detail", detail))
             }
             _isSavingFavoriteFolders.value = false
         }
@@ -2390,10 +1433,11 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch {
             val result = com.android.purebilibili.data.repository.ActionRepository.createFavFolder(title, intro, isPrivate)
             result.onSuccess {
-                toast("创建收藏夹成功")
+                toast(w10bStr(R.string.w10b_folder_created, "创建收藏夹成功"))
                 loadFavoriteFolders(aid = favoriteFoldersBoundAid, keepCurrentSelection = true)
             }.onFailure { e ->
-                toast("创建失败: ${e.message}")
+                val detail = e.toUserFriendlyMessage(w10bStr(R.string.w10b_please_retry_later, "请稍后重试"))
+                toast(w10bStr(R.string.w10b_create_failed_fmt, "创建失败: $detail", detail))
             }
         }
     }
@@ -2428,10 +1472,11 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 )
                 .onSuccess {
                     dismissFollowGroupDialog()
-                    toast("分组设置已保存")
+                    toast(w10bStr(R.string.w10b_group_saved, "分组设置已保存"))
                 }
                 .onFailure { e ->
-                    toast("分组设置失败: ${e.message}")
+                    val detail = e.toUserFriendlyMessage(w10bStr(R.string.w10b_please_retry_later, "请稍后重试"))
+                    toast(w10bStr(R.string.w10b_group_save_failed_fmt, "分组设置失败: $detail", detail))
                 }
             _isSavingFollowGroups.value = false
         }
@@ -2449,7 +1494,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 _followGroupTags.value = tags.filter { it.tagid != 0L }
             }.onFailure { e ->
                 _followGroupTags.value = emptyList()
-                toast("加载分组失败: ${e.message}")
+                val detail = e.toUserFriendlyMessage(w10bStr(R.string.w10b_please_retry_later, "请稍后重试"))
+                toast(w10bStr(R.string.w10b_group_load_failed_fmt, "加载分组失败: $detail", detail))
             }
 
             userGroupResult.onSuccess { groupIds ->
@@ -2473,21 +1519,30 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
         appContext = applicationContext  //  [新增] 保存应用 Context
         observeOnlineCount(applicationContext)
+        observePlaybackAudioRoutes(applicationContext)
         playbackUseCase.initWithContext(context)
 
         val miniPlayerManager = MiniPlayerManager.getInstance(applicationContext)
-        miniPlayerManager.onNavigateNextCallback = {
+        val navigateNextCallback: () -> Boolean = {
             playNextPageOrRecommended(ignoreSavedProgress = false)
         }
-        miniPlayerManager.onNavigatePreviousCallback = {
+        val navigatePreviousCallback: () -> Boolean = {
             playPreviousPageOrRecommended(ignoreSavedProgress = false)
         }
-        miniPlayerManager.onHasNextNavigationCallback = {
+        val hasNextCallback: () -> Boolean = {
             hasNextPageOrRecommended()
         }
-        miniPlayerManager.onHasPreviousNavigationCallback = {
+        val hasPreviousCallback: () -> Boolean = {
             hasPreviousPageOrRecommended()
         }
+        registeredNavigateNextCallback = navigateNextCallback
+        registeredNavigatePreviousCallback = navigatePreviousCallback
+        registeredHasNextNavigationCallback = hasNextCallback
+        registeredHasPreviousNavigationCallback = hasPreviousCallback
+        miniPlayerManager.onNavigateNextCallback = navigateNextCallback
+        miniPlayerManager.onNavigatePreviousCallback = navigatePreviousCallback
+        miniPlayerManager.onHasNextNavigationCallback = hasNextCallback
+        miniPlayerManager.onHasPreviousNavigationCallback = hasPreviousCallback
         
         // 🎧 Start observing settings preferences
         viewModelScope.launch {
@@ -2537,34 +1592,60 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     
     @SuppressLint("UnsafeOptInUsageError")
     fun attachPlayer(player: ExoPlayer) {
-        val changed = exoPlayer !== player
-        if (changed) playbackRecoveryGeneration++
+        if (exoPlayer === player) {
+            // 重进活跃会话仍需解除临时静音，已有的监听器和历史会话继续使用。
+            com.android.purebilibili.core.player.PlayerVolumeController.applyPreferredVolume(player)
+            signalPlaybackTaskChanges()
+            return
+        }
+        com.android.purebilibili.core.ui.transition.VideoCardTransitionDiagnostics.measureWork("player_attach") {
+            attachPlayerInternal(player)
+        }
+    }
+
+    @SuppressLint("UnsafeOptInUsageError")
+    private fun attachPlayerInternal(player: ExoPlayer) {
+        playbackRecoveryGeneration++
         val previousPlayer = exoPlayer
 
-        if (changed && previousPlayer != null) {
+        if (previousPlayer != null) {
             cancelPlaybackStallRecovery()
             playbackStallRecoveryFirstFrameRendered = false
             flushPlaybackHeartbeatSnapshot(reason = "replace_player")
             saveCurrentPosition()
             // 切换播放器时立即停止旧实例，避免转场期间双播
+            sleepTimerManager.setSleepTimer(previousPlayer, null)
             previousPlayer.removeListener(playbackEndListener)
             previousPlayer.playWhenReady = false
             previousPlayer.pause()
         }
 
         exoPlayer = player
+        sleepTimerPlayer.value = player
+        playbackAudioSessionId.value = player.audioSessionId
         playbackUseCase.attachPlayer(player)
         PlayerHistorySessions.forPlayer(player)
-        com.android.purebilibili.core.player.PlayerVolumeController.applyPreferredVolume(player)
-        
-        // 防止重复添加同一个 listener（同一 player 多次 attach 的场景）
-        player.removeListener(playbackEndListener)
         player.addListener(playbackEndListener)
         signalPlaybackTaskChanges()
     }
 
+    private fun keepServiceForPlaybackContinuation(load: Job?) {
+        val player = exoPlayer ?: return
+        val context = appContext ?: return
+        if (load != null && player.playbackState == Player.STATE_ENDED) {
+            MiniPlayerManager.getInstance(context).keepServiceForVideoContinuation(player, load)
+        }
+    }
+
+    private val _playbackEnds = MutableSharedFlow<PlaybackEndResult<Pair<String, Long>>>(extraBufferCapacity = 1)
+    internal val playbackEnds = _playbackEnds.asSharedFlow()
+
     //  [新增] 播放完成监听器
     private val playbackEndListener = object : Player.Listener {
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            playbackAudioSessionId.value = audioSessionId
+        }
+
         override fun onEvents(player: Player, events: Player.Events) {
             signalPlaybackTaskChanges()
             refreshSponsorContributionAvailability()
@@ -2573,21 +1654,30 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         override fun onPlaybackStateChanged(playbackState: Int) {
             pollQualitySwitchTelemetry()
             if (playbackState == Player.STATE_READY) {
+                if (playbackStallRecoveryFirstFrameRendered) completePlaybackRecoveryOnFirstFrame()
+                recoveryQualityAttempted = false
+                refreshedPlaybackSource = null
                 if (playbackStallRecoveryFirstFrameRendered) {
-                    cancelPlaybackStallRecovery()
-                } else {
-                    schedulePlaybackStallRecovery()
+                    clearMediaSourceFailure()
                 }
                 // 播放就绪后同步当前媒体的实际时长，补齐加载阶段缺少分 P 时长的情况。
                 syncPlaybackDurationFromPlayer()
                 maybeAnnounceRestoredPlaybackPosition()
+                if (playbackStallRecoveryFirstFrameRendered) {
+                    cancelPlaybackStallRecovery()
+                }
                 markPlaybackCdnReadyIfMediaReady()
                 recordCurrentCdnHealthEvent(CdnHealthEvent.PLAYBACK_READY)
                 scheduleCdnDashPrefetch()
+                if (!playbackStallRecoveryFirstFrameRendered && exoPlayer?.playWhenReady == true) {
+                    schedulePlaybackStallRecovery()
+                }
             } else if (playbackState == Player.STATE_BUFFERING) {
                 playbackCdnPrefetchJob?.cancel()
                 playbackCdnPrefetchJob = null
-                recordCurrentCdnHealthEvent(CdnHealthEvent.BUFFERING)
+                if (playbackStallRecoveryFirstFrameRendered) {
+                    recordCurrentCdnHealthEvent(CdnHealthEvent.BUFFERING)
+                }
                 schedulePlaybackStallRecovery()
             } else if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
                 playbackCdnPrefetchJob?.cancel()
@@ -2595,6 +1685,9 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 cancelPlaybackStallRecovery()
             }
             if (playbackState == Player.STATE_ENDED) {
+                dispatchBpxPlayerEvent("player.ended")
+                bpxPlayerPositionJob?.cancel()
+                bpxPlayerPositionJob = null
                 playbackTransitionMonitorJob?.cancel()
                 playbackTransitionMonitorJob = null
                 _uiState.update { state ->
@@ -2605,9 +1698,26 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     }
                 }
                 samplePlaybackAnalytics(ended = true)
-                if (finishSleepAfterCurrent()) return
+                val endedIdentity = currentBvid to currentCid
+                // 对齐 PiliPlus：互动视频播完时若有待选剧情分支，直接展示选项并拦截自动连播/循环。
+                val pendingInteractive = _interactiveChoicePanel.value
+                if (pendingInteractive.choices.isNotEmpty()) {
+                    interactiveQuestionMonitorJob?.cancel()
+                    if (!pendingInteractive.visible) {
+                        showInteractiveChoicePanel(
+                            durationMs = pendingInteractive.remainingMs,
+                            pauseVideo = false
+                        )
+                    }
+                    _playbackEnds.tryEmit(PlaybackEndResult(endedIdentity, false))
+                    return
+                }
+                if (finishSleepAfterCurrent()) {
+                    _playbackEnds.tryEmit(PlaybackEndResult(endedIdentity, false))
+                    return
+                }
                 if (shouldSuppressPlaybackCompletionForCommentInteraction(isCommentInteractionActive)) {
-                    _showPlaybackEndedDialog.value = false
+                    _playbackEnds.tryEmit(PlaybackEndResult(endedIdentity, false))
                     Logger.d("PlayerVM", "评论交互进行中，保持当前视频结束态")
                     return
                 }
@@ -2615,6 +1725,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 // �️ [修复] 仅当用户主动开始播放后才触发自动连播
                 // 防止从历史记录加载已看完视频时立即跳转
                 if (!hasUserStartedPlayback) {
+                    _playbackEnds.tryEmit(PlaybackEndResult(endedIdentity, false))
                     Logger.d("PlayerVM", "🛡️ STATE_ENDED but user hasn't started playback, skip auto-play")
                     return
                 }
@@ -2628,15 +1739,14 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                         .getExternalPlaylistAutoContinueSync(context)
 
                 if (isPortraitPlaybackSessionActive) {
+                    _playbackEnds.tryEmit(PlaybackEndResult(endedIdentity, false))
                     Logger.d("PlayerVM", "📱 STATE_ENDED in portrait session, handled by portrait pager")
                     return
                 }
 
                 if (_isInAudioMode.value) {
-                    val didContinue = handleAudioModePlaybackEnded(ignoreSavedProgress = true)
-                    if (!didContinue) {
-                        _showPlaybackEndedDialog.value = false
-                    }
+                    _playbackEnds.tryEmit(PlaybackEndResult(endedIdentity, false))
+                    handleAudioModePlaybackEnded(ignoreSavedProgress = true)
                     return
                 }
 
@@ -2644,7 +1754,15 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     .getPlaybackCompletionBehaviorSync(context)
                 // 与 UI/Flow 同源策略对齐后，再写回 ExoPlayer，避免残留 REPEAT_MODE_ONE。
                 exoPlayer?.repeatMode = resolvePlaybackCompletionRepeatMode(behavior)
-                val (hasNextPage, hasNextSeasonEpisode, _) = resolveCurrentNextAvailability()
+                val info = (_uiState.value as? VideoPlaybackUiState.Success)?.info
+                val blocksSeason = shouldExternalPlaylistBlockSeason(
+                    isExternalPlaylist = PlaylistManager.isExternalPlaylist.value,
+                    externalPlaylistSource = PlaylistManager.externalPlaylistSource.value
+                )
+                val hasNextPage = info?.let { resolvePageWatchTarget(it) } != null
+                val hasNextSeasonEpisode = !hasNextPage && !blocksSeason && info?.let {
+                    resolveSeasonWatchTarget(it, respectDisplayOrder = false)
+                } != null
                 val action = playbackCoordinator.resolvePlaybackEnded(
                     behavior = behavior,
                     autoPlayEnabled = autoPlayEnabled,
@@ -2653,7 +1771,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     hasNextPage = hasNextPage,
                     hasNextSeasonEpisode = hasNextSeasonEpisode
                 )
-                val outcome = playbackCoordinator.executePlaybackEndAction(
+                val continued = playbackCoordinator.executePlaybackEndAction(
                     action = action,
                     repeatCurrent = {
                         exoPlayer?.seekTo(0)
@@ -2671,12 +1789,43 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                         )
                     },
                     autoContinue = { ignoreSavedProgress, autoPlay ->
-                        playNextPageOrRecommended(ignoreSavedProgress = ignoreSavedProgress, autoPlay = autoPlay)
+                        playNextInOrder(ignoreSavedProgress = ignoreSavedProgress, autoPlay = autoPlay)
                     }
                 )
-                if (outcome.shouldHidePlaybackEndedDialog) {
-                    // 自动播放关闭或后续无法连播：保持结束态，不弹窗打断
-                    _showPlaybackEndedDialog.value = false
+                _playbackEnds.tryEmit(PlaybackEndResult(endedIdentity, continued))
+                if (!hasNextPage && !hasNextSeasonEpisode) {
+                    if (info != null) {
+                        val season = info.ugc_season
+                        val seasonEpisodeBvids = season?.sections
+                            ?.flatMap { it.episodes }
+                            .orEmpty()
+                            .map { it.bvid }
+                        val keepsakePrompt = com.android.purebilibili.feature.personal.resolveVideoSeriesCompletionKeepsake(
+                            bvid = info.bvid,
+                            title = info.title,
+                            coverUrl = info.pic,
+                            cid = info.cid,
+                            pageCids = info.pages.map { it.cid },
+                            seasonId = season?.id,
+                            seasonTitle = season?.title,
+                            seasonEpisodeBvids = seasonEpisodeBvids,
+                        )
+                        if (keepsakePrompt != null) {
+                            viewModelScope.launch {
+                                val promptEnabled = com.android.purebilibili.core.store.SettingsManager
+                                    .isCompletionKeepsakePromptEnabled(context)
+                                if (
+                                    com.android.purebilibili.feature.personal.shouldAttemptCompletionKeepsakePrompt(
+                                        promptEnabled = promptEnabled,
+                                        prompt = keepsakePrompt,
+                                    ) &&
+                                    com.android.purebilibili.feature.personal.CompletionKeepsakeStore.shouldPrompt(context, keepsakePrompt.id)
+                                ) {
+                                    _completionKeepsakePrompt.value = keepsakePrompt
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2690,6 +1839,15 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             if (isPlaying) {
                 // 🛡️ [修复] 用户开始播放时设置标志
                 hasUserStartedPlayback = true
+                scheduleSponsorCidReplacement()
+                scheduleNextContinuationPrewarm()
+                dispatchBpxPlayerEvent("player.started")
+                startBpxPlayerPositionPollingIfNeeded()
+            } else {
+                cancelNextContinuationPrewarm()
+                bpxPlayerPositionJob?.cancel()
+                bpxPlayerPositionJob = null
+                dispatchBpxPlayerEvent("player.paused")
             }
         }
 
@@ -2697,24 +1855,47 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             playbackReturnState.recordPlaybackIntent(currentBvid, currentCid, playWhenReady)
             if (!playWhenReady) {
                 cancelPlaybackStallRecovery()
-            } else if (exoPlayer?.playbackState == Player.STATE_BUFFERING) {
-                schedulePlaybackStallRecovery()
+            } else {
+                exoPlayer?.let { player ->
+                    if (shouldSchedulePlaybackStallRecovery(
+                            playbackState = player.playbackState,
+                            playWhenReady = player.playWhenReady,
+                            firstFrameRendered = playbackStallRecoveryFirstFrameRendered,
+                        )
+                    ) {
+                        schedulePlaybackStallRecovery()
+                    }
+                }
             }
+        }
+
+        override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+            dispatchBpxPlayerEvent("player.rateChanged")
         }
 
         override fun onRenderedFirstFrame() {
             maybeAnnounceRestoredPlaybackPosition()
+            scheduleSponsorCidReplacement()
+            val wasWaitingForFirstFrame = !playbackStallRecoveryFirstFrameRendered
             playbackStallRecoveryFirstFrameRendered = true
-            _uiState.update { state ->
-                if (state is VideoPlaybackUiState.Success && state.startupPlaybackFailed) {
-                    state.copy(startupPlaybackFailed = false)
-                } else state
-            }
-            val current = _uiState.value as? VideoPlaybackUiState.Success
-            if (current != null) {
-                preparePlaybackCdnRecoveryForMedia(current.info.bvid, current.info.cid)
+            completePlaybackRecoveryOnFirstFrame()
+            if (wasWaitingForFirstFrame) {
+                playbackRecoverySourceRefreshMediaKey = ""
                 attemptedPlaybackStallRecoveryCdnIndexes.clear()
-                startupHttpStatusRecoveryState = markPlaybackCdnFirstFrameRendered(startupHttpStatusRecoveryState)
+                clearMediaSourceFailure()
+                cancelPlaybackStallRecovery()
+                exoPlayer?.let { player ->
+                    if (shouldSchedulePlaybackStallRecovery(
+                            playbackState = player.playbackState,
+                            playWhenReady = player.playWhenReady,
+                            firstFrameRendered = true,
+                        )
+                    ) {
+                        schedulePlaybackStallRecovery()
+                    }
+                }
+            }
+            if (_uiState.value is VideoPlaybackUiState.Success) {
                 logVideoLoadStage(VideoLoadStage.FIRST_FRAME, currentLoadRequestToken)
             }
         }
@@ -2735,6 +1916,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             lastPluginDispatchPositionMs = null
             // Rebase on every position jump, including source replacement and plugin skips.
             samplePlaybackAnalytics(discontinuity = true, positionMs = newPosition.positionMs)
+            if (exoPlayer?.isPlaying == true) scheduleNextContinuationPrewarm()
         }
 
         override fun onMediaItemTransition(
@@ -2742,6 +1924,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             reason: Int
         ) {
             cancelPlaybackStallRecovery()
+            cancelNextContinuationPrewarm()
             playbackStallRecoveryFirstFrameRendered = false
         }
 
@@ -2775,122 +1958,330 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 fallbackFromPremiumAudioPlaybackError()
                 return
             }
-            if (current != null) {
-                preparePlaybackCdnRecoveryForMedia(current.info.bvid, current.info.cid)
-                if (shouldUseStartupHttpStatusRecovery(error.errorCode, startupHttpStatusRecoveryState)) {
-                    if (playbackCdnFallbackState.selectedVideoUrlWasRewritten &&
-                        playbackCdnFallbackState.hasFallbackCandidate
-                    ) {
-                        fallbackFromCdnRewrite(reason = "player_error")
-                        return
-                    }
-                    val decision = recordStartupHttpStatusFailure(
-                        state = startupHttpStatusRecoveryState,
-                        attemptedCdnIndexes = attemptedPlaybackStallRecoveryCdnIndexes,
-                        currentCdnIndex = current.currentCdnIndex,
-                        cdnCandidateCount = current.cdnCount
-                    )
-                    startupHttpStatusRecoveryState = decision.state
-                    attemptedPlaybackStallRecoveryCdnIndexes.clear()
-                    attemptedPlaybackStallRecoveryCdnIndexes.addAll(decision.attemptedCdnIndexes)
-                    recordCurrentCdnHealthEvent(CdnHealthEvent.PLAYER_ERROR)
-                    val nextCdnIndex = decision.nextCdnIndex
-                    if (nextCdnIndex != null) {
-                        attemptedPlaybackStallRecoveryCdnIndexes += nextCdnIndex
-                        Logger.w(
-                            "PlayerVM",
-                            "Startup HTTP status recovery: CDN ${current.currentCdnIndex + 1} failed; " +
-                                "trying untried CDN ${nextCdnIndex + 1}/${current.cdnCount}"
-                        )
-                        switchCdnToForRecovery(nextCdnIndex)
-                    } else if (decision.shouldRefreshPlayUrl) {
-                        Logger.w(
-                            "PlayerVM",
-                            "Startup HTTP status recovery exhausted CDN candidates; refreshing play URL once"
-                        )
-                        attemptedPlaybackStallRecoveryCdnIndexes.clear()
-                        _uiState.update { state ->
-                            if (state is VideoPlaybackUiState.Success &&
-                                state.info.bvid == current.info.bvid && state.info.cid == current.info.cid
-                            ) state.copy(startupPlaybackFailed = false) else state
-                        }
-                        refreshPlayUrlAfterStartupHttpStatusFailure(current)
-                    } else if (decision.shouldReportExhaustion) {
-                        Logger.w("PlayerVM", "Startup HTTP status recovery exhausted all CDN candidates")
-                        _uiState.update { state ->
-                            if (state is VideoPlaybackUiState.Success &&
-                                state.info.bvid == current.info.bvid && state.info.cid == current.info.cid
-                            ) state.copy(startupPlaybackFailed = true) else state
-                        }
-                        toast("所有播放线路都无法启动，请稍后重试")
-                    }
-                    return
-                }
+            if (
+                com.android.purebilibili.core.player.isDecoderLikeFailure(
+                    errorMessage = error.message,
+                    causeClassName = error.cause?.javaClass?.name,
+                    errorCode = error.errorCode,
+                )
+            ) {
+                Logger.w(
+                    "PlayerVM",
+                    "Decoder error (${error.errorCodeName}), skipping CDN fallback so safe codec fallback can run"
+                )
+                return
             }
-            fallbackFromCdnRewrite(reason = "player_error")
+            if (
+                com.android.purebilibili.core.player.isPlayerTimeoutFailure(
+                    errorMessage = error.message,
+                    causeClassName = error.cause?.javaClass?.name,
+                    causeMessage = error.cause?.message,
+                    errorCode = error.errorCode,
+                )
+            ) {
+                Logger.w(
+                    "PlayerVM",
+                    "Player timeout error (${error.errorCodeName}: ${error.cause?.message ?: error.message}), skipping CDN fallback"
+                )
+                return
+            }
+            if (
+                com.android.purebilibili.core.player.isNetworkPlaybackError(error.errorCode) ||
+                isTruncatedMediaCacheFailure(error)
+            ) {
+                recoverPlaybackSource(error)
+            } else {
+                fallbackFromCdnRewrite(reason = "player_error")
+            }
         }
     }
 
-    internal fun isStartupHttpStatusRecoveryActive(errorCode: Int): Boolean {
-        if (errorCode != PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) return false
-        val current = _uiState.value as? VideoPlaybackUiState.Success ?: return false
-        preparePlaybackCdnRecoveryForMedia(current.info.bvid, current.info.cid)
-        return shouldUseStartupHttpStatusRecovery(errorCode, startupHttpStatusRecoveryState)
-    }
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun recoverPlaybackSource(error: PlaybackException) {
+        val player = exoPlayer ?: return
+        val mediaItem = player.currentMediaItem
+        val generation = playbackRecoveryGeneration
+        val accountScope = com.android.purebilibili.data.repository.videoPlaybackAccountScope()
+        fun isCurrentFailure(): Boolean =
+            playbackPreparationAllowed.value && generation == playbackRecoveryGeneration && exoPlayer === player &&
+                player.currentMediaItem === mediaItem && player.playerError === error &&
+                com.android.purebilibili.data.repository.videoPlaybackAccountScope() == accountScope
 
-    private fun preparePlaybackCdnRecoveryForMedia(bvid: String, cid: Long) {
-        val mediaKey = "$bvid:$cid"
-        if (playbackStallRecoveryMediaKey != mediaKey) {
-            playbackStallRecoveryMediaKey = mediaKey
-            attemptedPlaybackStallRecoveryCdnIndexes.clear()
-            startupHttpStatusRecoveryState = StartupHttpStatusRecoveryState()
+        // 在本轮监听器通知结束后切源，防止旧媒体的回调覆盖新状态。
+        playbackSourceRecoveryJob?.cancel()
+        playbackSourceRecoveryJob = viewModelScope.launch(Dispatchers.Main) {
+            if (!isCurrentFailure()) return@launch
+            val current = _uiState.value as? VideoPlaybackUiState.Success ?: return@launch
+            if (pendingPageSwitchCid != null || current.isQualitySwitching) return@launch
+            val recoveryKey = Triple(current.info.bvid, current.info.cid, accountScope)
+            if (recoveryMedia != recoveryKey) {
+                refreshedPlaybackSource = null
+                resetNetworkRecoveryAttempts()
+                recoveryMedia = recoveryKey
+            }
+            val media = current.info.bvid to current.info.cid
+            val mediaKey = "${current.info.bvid}:${current.info.cid}"
+            if (playbackRecoverySourceRefreshMediaKey != mediaKey) {
+                playbackRecoverySourceRefreshMediaKey = ""
+            }
+            val startupSourceRefreshAlreadyAttempted = !playbackStallRecoveryFirstFrameRendered &&
+                playbackRecoverySourceRefreshMediaKey == mediaKey
+            playbackCdnFallbackJob?.cancel()
+            if (!mediaCacheRepairAttempted && isTruncatedMediaCacheFailure(error)) {
+                mediaCacheRepairAttempted = true
+                Logger.w("PlayerVM", "Playback cache is shorter than the media, clearing cached tracks: ${error.errorCodeName}")
+                removeCachedTracks(current)
+                // A plain reload resets mediaCacheRepairAttempted, which would let a still-failing repair loop.
+                if (isCurrentFailure()) retryPlayback(refreshingMediaSource = true)
+                return@launch
+            }
+            val responseFailure = generateSequence(error.cause) { it.cause }
+                .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+                .firstOrNull()
+            // 长时间后台后签名地址过期：403 时直接重取 playurl，不先试同样过期的备用线路。
+            val expiredPlaybackUrl = responseFailure?.responseCode == 403 &&
+                com.android.purebilibili.core.cache.isPlayUrlDeadlineExpired(
+                    listOfNotNull(current.playUrl, current.audioUrl)
+                )
+            if (expiredPlaybackUrl && refreshedPlaybackSource != media && !startupSourceRefreshAlreadyAttempted) {
+                refreshedPlaybackSource = media
+                playbackRecoverySourceRefreshMediaKey = mediaKey
+                attemptedPlaybackStallRecoveryCdnIndexes.clear()
+                playbackStallRecoveryFirstFrameRendered = false
+                publishPlaybackRecovery(current, w10bStr(R.string.w10b_recovery_url_expired, "播放地址已过期，正在重新获取"))
+                Logger.w("PlayerVM", "Playback URL expired (HTTP 403), refreshing playurl")
+                retryPlayback(refreshingMediaSource = true)
+                return@launch
+            }
+            val failedRequest = generateSequence(error.cause) { it.cause }
+                .filterIsInstance<HttpDataSource.HttpDataSourceException>()
+                .firstOrNull()
+                ?.dataSpec
+                ?.takeIf { it.httpMethod == DataSpec.HTTP_METHOD_GET }
+            if (!expiredPlaybackUrl) {
+                responseFailure
+                    ?.takeIf { isMissingMediaFileStatus(it.responseCode) }
+                    ?.let { mediaFileKey(it.dataSpec.uri.toString()) }
+                    ?.let(missingMediaFiles::add)
+            }
+            if (failedRequest != null && recoverFailedTrack(current, failedRequest.uri.toString())) return@launch
+            if (failedRequest != null && playbackCdnFallbackState.usesCdnRewrite) {
+                publishPlaybackRecovery(current, w10bStr(R.string.w10b_recovery_checking_backup, "播放请求失败，正在检查备用线路"))
+            }
+            val measured = failedRequest?.let {
+                measureCurrentPlaybackFallback(it.uri.toString(), it.position, it.length, playbackCdnFallbackState)
+            }
+            if (!isCurrentFailure()) return@launch
+            if (fallbackFromCdnRewrite(reason = "player_error", measured = measured)) return@launch
+
+            if (refreshedPlaybackSource != media && !startupSourceRefreshAlreadyAttempted) {
+                refreshedPlaybackSource = media
+                playbackRecoverySourceRefreshMediaKey = mediaKey
+                attemptedPlaybackStallRecoveryCdnIndexes.clear()
+                playbackStallRecoveryFirstFrameRendered = false
+                publishPlaybackRecovery(current, w10bStr(R.string.w10b_recovery_refetching, "备用线路未能恢复，正在重新获取播放地址"))
+                Logger.w("PlayerVM", "Playback CDN candidates exhausted, refreshing playurl")
+                retryPlayback(refreshingMediaSource = true)
+            } else {
+                val lowerQuality = current.switchableQualityIds
+                    .ifEmpty { current.cachedDashVideos.filter { it.getValidUrl().isNotBlank() }.map { it.id } }
+                    .filter { it > 0 && it < current.currentQuality }
+                    .maxOrNull()
+                if (!recoveryQualityAttempted && lowerQuality != null) {
+                    recoveryQualityAttempted = true
+                    publishPlaybackRecovery(current, w10bStr(R.string.w10b_recovery_trying_fmt, "正在尝试 ${qualityManager.getQualityLabel(lowerQuality)}", qualityManager.getQualityLabel(lowerQuality)))
+                    requestQuality(lowerQuality, source = "network_recovery")
+                    return@launch
+                }
+                Logger.w("PlayerVM", "Playback CDN candidates exhausted after playurl refresh")
+                finishNetworkRecoveryFailure(current)
+            }
         }
     }
 
-    private fun resetStartupHttpStatusRecoveryBudgetForUserAction() {
-        attemptedPlaybackStallRecoveryCdnIndexes.clear()
-        startupHttpStatusRecoveryState = resetStartupHttpStatusRecoveryForUserAction(startupHttpStatusRecoveryState)
-        _uiState.update { state ->
-            if (state is VideoPlaybackUiState.Success && state.startupPlaybackFailed) {
-                state.copy(startupPlaybackFailed = false)
-            } else state
-        }
+    private fun resetNetworkRecoveryAttempts() {
+        recoveryMedia = null
+        failedRecoveryTrackUrls.clear()
+        recoveryQualityAttempted = false
+        mediaCacheRepairAttempted = false
     }
 
-    private fun refreshPlayUrlAfterStartupHttpStatusFailure(
-        current: VideoPlaybackUiState.Success
-    ) {
-        val player = exoPlayer
-        val currentPositionMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
-        val resumePlayback = player?.let {
-            resolvePlaybackIntentForSourceReplacement(
-                playWhenReady = it.playWhenReady,
-                isPlaying = it.isPlaying
-            )
-        } ?: true
-        loadVideo(
-            bvid = current.info.bvid,
-            aid = current.info.aid,
-            force = true,
-            autoPlay = resumePlayback,
-            audioLang = current.currentAudioLang,
-            cid = current.info.cid,
-            fallbackResumePositionMs = currentPositionMs
+    private suspend fun removeCachedTracks(current: VideoPlaybackUiState.Success) {
+        val context = appContext ?: return
+        val keysByUrl = buildPlaybackCdnCacheKeys(
+            listOf(PlaybackCdnCandidate(current.playUrl, current.audioUrl, com.android.purebilibili.plugin.sdk.PlaybackCdnCandidateSource.ORIGINAL)),
+            current.adaptiveDashSource,
         )
+        // Explicit track keys come from the CDN path, URL-derived keys from the other players and prefetch.
+        val keys = keysByUrl.values + keysByUrl.keys.map { com.android.purebilibili.core.player.buildPlaybackCacheKey(rawUri = it, explicitKey = null) }
+        withContext(Dispatchers.IO) { com.android.purebilibili.core.player.PlaybackMediaCache.removeResources(context, keys) }
+    }
+
+    private fun publishPlaybackRecovery(
+        current: VideoPlaybackUiState.Success,
+        message: String,
+        finished: Boolean = false,
+        successMessage: String = w10bStr(R.string.w10b_resumed_playback, "已恢复播放"),
+    ) {
+        val bvid = current.info.bvid
+        val cid = current.info.cid
+        val account = com.android.purebilibili.data.repository.videoPlaybackAccountScope()
+        val now = android.os.SystemClock.elapsedRealtime()
+        _playbackRecoveryUpdate.update { previous ->
+            if (previous != null && previous.bvid == bvid && previous.cid == cid && previous.accountScope == account) {
+                previous.advance(message, now, finished).copy(successMessage = successMessage)
+            } else {
+                PlaybackRecoveryUpdate(bvid, cid, account, message, finished, successMessage, now)
+            }
+        }
+    }
+
+    private fun completePlaybackRecoveryOnFirstFrame() {
+        val accountScope = com.android.purebilibili.data.repository.videoPlaybackAccountScope()
+        val renderedAtMs = android.os.SystemClock.elapsedRealtime()
+        _playbackRecoveryUpdate.update { update ->
+            update?.takeIf {
+                !it.finished && it.bvid == currentBvid && it.cid == currentCid && it.accountScope == accountScope
+            }?.let {
+                it.advance(it.successMessage, renderedAtMs, finished = true)
+            } ?: update
+        }
+    }
+
+    private fun finishNetworkRecoveryFailure(
+        current: VideoPlaybackUiState.Success,
+        message: String = w10bStr(R.string.w10b_recovery_backups_exhausted, "可用的备用线路已试完"),
+    ) {
+        publishPlaybackRecovery(current, message, finished = true)
+        _uiState.update {
+            (it as? VideoPlaybackUiState.Success)?.copy(mediaSourceFailed = true) ?: it
+        }
+    }
+
+    private fun recoverFailedTrack(current: VideoPlaybackUiState.Success, failedUrl: String): Boolean {
+        val audioFailed = when (failedUrl) {
+            current.audioUrl -> true
+            current.playUrl -> false
+            else -> return false
+        }
+        val alternatives = if (audioFailed) {
+            buildPlaybackAudioUrlCandidates(current.audioUrl, current.cachedDashAudios)
+        } else {
+            buildPlaybackVideoUrlCandidates(current.playUrl, current.currentQuality, current.cachedDashVideos)
+        }
+        failedRecoveryTrackUrls += failedUrl
+        val backup = alternatives.firstOrNull {
+            it !in failedRecoveryTrackUrls && !isMissingMediaFile(it, missingMediaFiles) && it.startsWith("https://") &&
+                normalizeBiliCdnHost(hostFromCdnUrl(it)) != null && !isRiskyCdnUrl(it)
+        } ?: return false
+        val videoUrl = if (audioFailed) current.playUrl else backup
+        val audioUrl = if (audioFailed) backup else current.audioUrl
+        val adaptive = rebindAdaptiveDashSourceForCdnSelection(
+            current.adaptiveDashSource, current.playUrl, current.audioUrl, videoUrl, audioUrl
+        )
+        val player = exoPlayer ?: return false
+        val trackLabel = if (audioFailed) w10bStr(R.string.w10b_track_audio, "音频") else w10bStr(R.string.w10b_track_video, "视频")
+        publishPlaybackRecovery(
+            current, w10bStr(R.string.w10b_recovery_track_switching_fmt, "${trackLabel}请求失败，正在切换${trackLabel}线路", trackLabel, trackLabel),
+            successMessage = w10bStr(R.string.w10b_recovery_track_switched_fmt, "${trackLabel}线路已切换，播放已恢复", trackLabel),
+        )
+        val fallback = playbackCdnFallbackState
+        playResolvedPlayback(
+            videoUrl = videoUrl,
+            audioUrl = audioUrl,
+            adaptiveDashSource = adaptive,
+            startPositionMs = player.currentPosition.coerceAtLeast(0L),
+            playWhenReady = resolvePlaybackIntentForSourceReplacement(player.playWhenReady, player.isPlaying),
+            cdnFallbackState = fallback.copy(selectedVideoUrl = videoUrl, selectedAudioUrl = audioUrl),
+            cdnCacheKeysByUrl = buildPlaybackCdnCacheKeys(
+                fallback.fallbackCandidates + PlaybackCdnCandidate(
+                    videoUrl, audioUrl, com.android.purebilibili.plugin.sdk.PlaybackCdnCandidateSource.ORIGINAL
+                ),
+                adaptive,
+            ),
+        )
+        _uiState.update {
+            (it as? VideoPlaybackUiState.Success)?.copy(playUrl = videoUrl, audioUrl = audioUrl, adaptiveDashSource = adaptive) ?: it
+        }
+        return true
+    }
+
+    private suspend fun measureCurrentPlaybackFallback(
+        failedUrl: String,
+        position: Long,
+        requestedLength: Long,
+        state: PlaybackCdnFallbackState,
+    ): PlaybackCdnCandidate? {
+        if (!state.usesCdnRewrite || playbackCdnPreference.value != PlaybackCdnPreference.AUTO ||
+            BackgroundManager.isInBackground
+        ) return null
+        val useAudio = when (failedUrl) {
+            state.selectedVideoUrl -> false
+            state.selectedAudioUrl -> true
+            else -> return null
+        }
+        val alternatives = state.fallbackCandidates.mapNotNull { candidate ->
+            if (candidate.videoUrl in failedRecoveryTrackUrls ||
+                candidate.audioUrl?.let { it in failedRecoveryTrackUrls } == true ||
+                isMissingMediaFile(candidate.videoUrl, missingMediaFiles) ||
+                isMissingMediaFile(candidate.audioUrl, missingMediaFiles)
+            ) return@mapNotNull null
+            val url = if (useAudio) candidate.audioUrl else candidate.videoUrl
+            url?.takeIf {
+                it != failedUrl && it.startsWith("https://") && !isRiskyCdnUrl(it) &&
+                    normalizeBiliCdnHost(hostFromCdnUrl(it)) != null
+            }?.let { candidate to it }
+        }.distinctBy { hostFromCdnUrl(it.second) }.take(2)
+        if (alternatives.size < 2) return null
+
+        val connectivity = appContext?.getSystemService(ConnectivityManager::class.java) ?: return null
+        val network = connectivity.activeNetwork ?: return null
+        if (connectivity.getNetworkCapabilities(network)
+                ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true
+        ) return null
+        val length = if (requestedLength == C.LENGTH_UNSET.toLong()) {
+            CDN_HEAD_PROBE_BYTES
+        } else {
+            minOf(requestedLength, CDN_HEAD_PROBE_BYTES)
+        }
+        if (length <= 0 || position > Long.MAX_VALUE - (length - 1)) return null
+        val range = CdnByteRange(position, position + (length - 1))
+        val measured = measurePlaybackCdnFallback(
+            client = com.android.purebilibili.feature.plugin.CdnPlaybackDataSource.rangeClient,
+            candidates = alternatives,
+            range = range,
+        )
+        return measured?.takeIf {
+            connectivity.activeNetwork == network && playbackCdnPreference.value == PlaybackCdnPreference.AUTO
+        }
+    }
+
+    private fun clearMediaSourceFailure() {
+        _uiState.update {
+            if (it is VideoPlaybackUiState.Success && it.mediaSourceFailed) {
+                it.copy(mediaSourceFailed = false)
+            } else {
+                it
+            }
+        }
     }
 
     private fun schedulePlaybackStallRecovery() {
         val scheduledPlayer = exoPlayer ?: return
         val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
+        if (current.mediaSourceFailed) return
         if (!shouldSchedulePlaybackStallRecovery(
                 playbackState = scheduledPlayer.playbackState,
                 playWhenReady = scheduledPlayer.playWhenReady,
                 firstFrameRendered = playbackStallRecoveryFirstFrameRendered,
-                allowNoFirstFrameRecovery = playbackCdnFallbackState.hasFallbackCandidate
             )
         ) return
         val mediaKey = "${current.info.bvid}:${current.info.cid}"
-        preparePlaybackCdnRecoveryForMedia(current.info.bvid, current.info.cid)
+        if (playbackStallRecoveryMediaKey != mediaKey) {
+            playbackStallRecoveryMediaKey = mediaKey
+            attemptedPlaybackStallRecoveryCdnIndexes.clear()
+            playbackRecoverySourceRefreshMediaKey = ""
+        }
         if (playbackStallRecoveryJob?.isActive == true) return
         val ticket = playbackRecoveryGeneration
 
@@ -2898,11 +2289,15 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             delay(resolvePlaybackStallRecoveryTimeoutMs(playbackStallRecoveryFirstFrameRendered))
             val latestPlayer = exoPlayer ?: return@launch
             val latest = _uiState.value as? VideoPlaybackUiState.Success ?: return@launch
-            if (ticket != playbackRecoveryGeneration || latestPlayer !== scheduledPlayer ||
+            if (!com.android.purebilibili.feature.video.state.shouldApplyPlaybackRecoveryResult(
+                    capturedGeneration = ticket,
+                    currentGeneration = playbackRecoveryGeneration,
+                ) || latestPlayer !== scheduledPlayer ||
                 "${latest.info.bvid}:${latest.info.cid}" != mediaKey
             ) {
                 return@launch
             }
+            val fallbackState = playbackCdnFallbackState
 
             attemptedPlaybackStallRecoveryCdnIndexes += latest.currentCdnIndex
             val decision = resolvePlaybackStallRecoveryDecision(
@@ -2912,22 +2307,60 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 forwardBufferDurationMs = (latestPlayer.bufferedPosition - latestPlayer.currentPosition)
                     .coerceAtLeast(0L),
                 currentCdnIndex = latest.currentCdnIndex,
-                cdnCandidateCount = latest.cdnCount,
+                cdnCandidateCount = latest.allVideoUrls.size,
                 attemptedCdnIndexes = attemptedPlaybackStallRecoveryCdnIndexes,
                 usesAdaptivePlayback = latest.playbackQualityMode == PlaybackQualityMode.AUTO &&
                     latest.adaptiveDashSource != null,
-                allowNoFirstFrameRecovery = playbackCdnFallbackState.hasFallbackCandidate
+                playbackSourceRefreshAttempted = playbackRecoverySourceRefreshMediaKey == mediaKey,
             )
-            val nextCdnIndex = decision.nextCdnIndex ?: return@launch
-            attemptedPlaybackStallRecoveryCdnIndexes += nextCdnIndex
-            playbackStallRecoveryJob = null
-            Logger.w(
-                "PlayerVM",
-                "Playback stall recovery: media=$mediaKey, " +
-                    "cdn=${latest.currentCdnIndex + 1}->${nextCdnIndex + 1}, " +
-                    "position=${latestPlayer.currentPosition}"
-            )
-            switchCdnToForRecovery(nextCdnIndex)
+            if (fallbackState.usesCdnRewrite) {
+                val reason = if (playbackStallRecoveryFirstFrameRendered) "buffering_timeout" else "first_frame_timeout"
+                if (fallbackFromCdnRewrite(reason)) {
+                    playbackStallRecoveryJob = null
+                    return@launch
+                }
+            }
+            val nextCdnIndex = decision.nextCdnIndex
+            if (nextCdnIndex != null) {
+                playbackStallRecoveryJob = null
+                attemptedPlaybackStallRecoveryCdnIndexes += nextCdnIndex
+                Logger.w(
+                    "PlayerVM",
+                    "Playback stall recovery: media=$mediaKey, " +
+                        "cdn=${latest.currentCdnIndex + 1}->${nextCdnIndex + 1}, " +
+                        "position=${latestPlayer.currentPosition}"
+                )
+                switchCdnTo(nextCdnIndex, announce = false)
+                return@launch
+            }
+
+            if (decision.shouldRefreshPlayUrl) {
+                playbackStallRecoveryJob = null
+                playbackRecoverySourceRefreshMediaKey = mediaKey
+                attemptedPlaybackStallRecoveryCdnIndexes.clear()
+                recoveryMedia = Triple(
+                    latest.info.bvid,
+                    latest.info.cid,
+                    com.android.purebilibili.data.repository.videoPlaybackAccountScope(),
+                )
+                refreshedPlaybackSource = latest.info.bvid to latest.info.cid
+                playbackStallRecoveryFirstFrameRendered = false
+                publishPlaybackRecovery(
+                    latest,
+                    w10bStr(R.string.w10b_recovery_refetching, "播放线路仍未显示画面，正在重新获取播放地址"),
+                )
+                Logger.w("PlayerVM", "Playback stall recovery exhausted CDN routes; refreshing play URL once")
+                retryPlayback(refreshingMediaSource = true)
+                return@launch
+            }
+
+            if (decision.shouldReportFailure) {
+                playbackStallRecoveryJob = null
+                finishNetworkRecoveryFailure(
+                    latest,
+                    w10bStr(R.string.w10b_recovery_backups_exhausted, "播放线路已试完，点按重试重新加载视频"),
+                )
+            }
         }
     }
 
@@ -2958,35 +2391,53 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
      *  [新增] 自动播放推荐视频（使用 PlaylistManager）
      */
     /** Read-only lookahead. Explicit order/loop behavior matches the existing end coordinator. */
-    internal fun resolveNextWatchSuggestion(): com.android.purebilibili.feature.video.playback.next.NextWatchSuggestion? {
+    internal fun resolveNextWatchSuggestion(): NextWatchSuggestion? {
         val current = _uiState.value as? VideoPlaybackUiState.Success ?: return null
         val context = appContext ?: return null
-        if (isPortraitPlaybackSessionActive || _isInAudioMode.value || _sleepTimerMinutes.value != null || _sleepAfterCurrent.value) return null
+        if (isPortraitPlaybackSessionActive || _isInAudioMode.value || exoPlayer?.let(sleepTimerManager::sleepTimerFor) != null) return null
         val behavior = SettingsManager.getPlaybackCompletionBehaviorSync(context)
         if (behavior == com.android.purebilibili.core.store.PlaybackCompletionBehavior.REPEAT_ONE) return null
         val info = current.info
         val external = PlaylistManager.isExternalPlaylist.value
+        val blocksSeason = shouldExternalPlaylistBlockSeason(external, PlaylistManager.externalPlaylistSource.value)
+        val loopAtEnd = behavior == com.android.purebilibili.core.store.PlaybackCompletionBehavior.LOOP_PLAYLIST
         fun suggestion(bvid: String, cid: Long, title: String, cover: String, label: String,
                        page: Int? = null, queue: Int? = null) =
-            com.android.purebilibili.feature.video.playback.next.NextWatchSuggestion(
+            NextWatchSuggestion(
                 info.bvid, info.cid, bvid, cid, title, cover, label, page, queue)
-        // External queues keep same-video parts, but never enter the video's season.
-        if (external) {
-            com.android.purebilibili.feature.video.playback.next.resolvePageWatchTarget(info)?.let { return it }
-        } else if (behavior != com.android.purebilibili.core.store.PlaybackCompletionBehavior.LOOP_PLAYLIST) {
-            com.android.purebilibili.feature.video.playback.next.resolveCollectionNextWatch(info)?.let { return it }
+        // 片尾提示与自动续播共用合集的发布时间顺序，收藏夹等外部队列仍拥有跨视频的顺序。
+        resolvePageWatchTarget(info)?.let { return it }
+        var continuingSpaceAfterSeason = false
+        if (!blocksSeason && info.isSeasonEpisode()) {
+            val seasonTarget = resolveSeasonWatchTarget(info, loopAtEnd = loopAtEnd, respectDisplayOrder = false)
+            if (seasonTarget != null) return seasonTarget
+            continuingSpaceAfterSeason = external &&
+                PlaylistManager.externalPlaylistSource.value == ExternalPlaylistSource.SPACE &&
+                SettingsManager.getSpaceCollectionContinueToUploadsSync(context)
+            if (!continuingSpaceAfterSeason) return null
         }
         if (external || behavior == com.android.purebilibili.core.store.PlaybackCompletionBehavior.PLAY_IN_ORDER ||
-            behavior == com.android.purebilibili.core.store.PlaybackCompletionBehavior.LOOP_PLAYLIST) {
+            loopAtEnd) {
             val items = PlaylistManager.playlist.value
             val index = resolveCurrentPlaylistIndex(items)
             // Do not guess a future item before the queue has adopted this playback identity.
-            if (items.getOrNull(index)?.bvid != info.bvid) return null
-            val nextIndex = if (index < items.lastIndex) index + 1 else if (
-                behavior == com.android.purebilibili.core.store.PlaybackCompletionBehavior.LOOP_PLAYLIST) 0 else -1
+            val currentQueuedBvid = items.getOrNull(index)?.bvid
+            val isAdoptedInSeason = continuingSpaceAfterSeason &&
+                !currentQueuedBvid.isNullOrBlank() &&
+                info.ugc_season?.sections?.any { section ->
+                    section.episodes.any { it.bvid == currentQueuedBvid }
+                } == true
+            if (currentQueuedBvid != info.bvid && !isAdoptedInSeason) return null
+            val nextIndex = resolveNextPlaylistIndexForContinuation(
+                items = items,
+                currentIndex = index,
+                info = info,
+                loopAtEnd = loopAtEnd,
+                skipSeasonBvids = continuingSpaceAfterSeason,
+            )
             val next = items.getOrNull(nextIndex) ?: return null
             if (next.isBangumi || next.bvid.isBlank() || (next.bvid == info.bvid && next.cid == info.cid)) return null
-            return suggestion(next.bvid, next.cid, next.title, next.cover, "接下来观看", queue = nextIndex)
+            return suggestion(next.bvid, next.cid, next.title, next.cover, w10bStr(R.string.w10b_up_next, "接下来观看"), queue = nextIndex)
         }
         // Ordinary single videos do not auto-play recommendations; this is an explicit click offer.
         val feedback = com.android.purebilibili.core.store.TodayWatchFeedbackStore.getSnapshot(context)
@@ -2995,10 +2446,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 it.owner.mid !in feedback.dislikedCreatorMids &&
                 feedback.dislikedKeywords.none { keyword -> keyword.isNotBlank() && it.title.contains(keyword, ignoreCase = true) }
         } ?: return null
-        return suggestion(next.bvid, 0L, next.title, next.pic, "推荐观看")
+        return suggestion(next.bvid, 0L, next.title, next.pic, w10bStr(R.string.w10b_rec_watch, "推荐观看"))
     }
 
-    internal fun playNextWatchSuggestion(target: com.android.purebilibili.feature.video.playback.next.NextWatchSuggestion): Boolean {
+    internal fun playNextWatchSuggestion(target: NextWatchSuggestion): Boolean {
         if (resolveNextWatchSuggestion() != target) return false
         if (target.pageIndex != null) {
             switchPage(target.pageIndex, ignoreSavedProgress = true)
@@ -3016,7 +2467,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         
         if (nextItem != null) {
             viewModelScope.launch {
-                toast("正在播放: ${nextItem.title}")
+                toast(w10bStr(R.string.w10b_now_playing_fmt, "正在播放: ${nextItem.title}", nextItem.title))
             }
             // 续播和用户主动切换都由调用方指定是否立即播放。
             markInPageInitiatedPlayback(nextItem.bvid, nextItem.cid)
@@ -3031,13 +2482,13 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             // 根据播放模式显示不同提示
             val mode = PlaylistManager.playMode.value
             when (mode) {
-                PlayMode.SEQUENTIAL -> toast(" 播放列表结束")
+                PlayMode.SEQUENTIAL -> toast(w10bStr(R.string.w10b_playlist_ended, "播放列表结束"))
                 PlayMode.REPEAT_ONE -> {
                     // 单曲循环：重新播放当前视频
                     exoPlayer?.seekTo(0)
                     exoPlayer?.play()
                 }
-                else -> toast("没有更多视频")
+                else -> toast(w10bStr(R.string.w10b_no_more_videos, "没有更多视频"))
             }
             return false
         }
@@ -3047,35 +2498,75 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         val currentInfo = (_uiState.value as? VideoPlaybackUiState.Success)?.info
         return PlaylistManager.currentIndex.value
             .takeIf { it in items.indices }
-            ?: currentInfo?.bvid?.let { bvid ->
-                items.indexOfFirst { it.bvid == bvid }.takeIf { it >= 0 }
+            ?: currentInfo?.let { info ->
+                items.indexOfFirst { it.bvid == info.bvid && info.cid > 0L && it.cid == info.cid }
+                    .takeIf { it >= 0 }
+                    ?: items.indexOfFirst { it.bvid == info.bvid }.takeIf { it >= 0 }
             }
             ?: 0
     }
 
-    private fun hasNextInPlaylist(loopAtEnd: Boolean): Boolean {
+    private fun resolveNextPlaylistIndexForContinuation(
+        items: List<PlaylistItem>,
+        currentIndex: Int,
+        info: ViewInfo?,
+        loopAtEnd: Boolean,
+        skipSeasonBvids: Boolean,
+    ): Int {
+        if (items.isEmpty() || currentIndex !in items.indices) return -1
+        if (!skipSeasonBvids) {
+            return if (currentIndex < items.lastIndex) currentIndex + 1 else if (loopAtEnd) 0 else -1
+        }
+        val seasonBvids = info?.ugc_season?.sections
+            ?.flatMap { it.episodes }
+            ?.mapTo(HashSet()) { it.bvid }
+            .orEmpty()
+        return ((currentIndex + 1)..items.lastIndex).firstOrNull { candidate ->
+            items[candidate].bvid.isNotBlank() && items[candidate].bvid !in seasonBvids
+        } ?: if (loopAtEnd) {
+            (0..currentIndex).firstOrNull { candidate ->
+                items[candidate].bvid.isNotBlank() && items[candidate].bvid !in seasonBvids
+            } ?: -1
+        } else -1
+    }
+
+    private fun hasNextInPlaylist(
+        loopAtEnd: Boolean,
+        skipSeasonBvids: Boolean = false,
+    ): Boolean {
         val items = PlaylistManager.playlist.value
         if (items.isEmpty()) return false
 
         val currentIndex = resolveCurrentPlaylistIndex(items)
-        return currentIndex < items.lastIndex || loopAtEnd
+        val info = (_uiState.value as? VideoPlaybackUiState.Success)?.info
+        return resolveNextPlaylistIndexForContinuation(
+            items = items,
+            currentIndex = currentIndex,
+            info = info,
+            loopAtEnd = loopAtEnd,
+            skipSeasonBvids = skipSeasonBvids,
+        ) >= 0
     }
 
     private fun playNextFromPlaylist(
         loopAtEnd: Boolean,
         ignoreSavedProgress: Boolean = false,
         autoPlay: Boolean = true,
+        skipSeasonBvids: Boolean = false,
     ): Boolean {
         val items = PlaylistManager.playlist.value
         if (items.isEmpty()) return false
 
         val currentIndex = resolveCurrentPlaylistIndex(items)
-
-        val nextIndex = when {
-            currentIndex < items.lastIndex -> currentIndex + 1
-            loopAtEnd -> 0
-            else -> return false
-        }
+        val info = (_uiState.value as? VideoPlaybackUiState.Success)?.info
+        val nextIndex = resolveNextPlaylistIndexForContinuation(
+            items = items,
+            currentIndex = currentIndex,
+            info = info,
+            loopAtEnd = loopAtEnd,
+            skipSeasonBvids = skipSeasonBvids,
+        )
+        if (nextIndex !in items.indices) return false
 
         val target = PlaylistManager.playAt(nextIndex) ?: return false
         markInPageInitiatedPlayback(target.bvid, target.cid)
@@ -3117,10 +2608,14 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
     private fun resolveCurrentNextAvailability(): Triple<Boolean, Boolean, Boolean> {
         val current = _uiState.value as? VideoPlaybackUiState.Success
+        val blocksSeason = shouldExternalPlaylistBlockSeason(
+            isExternalPlaylist = PlaylistManager.isExternalPlaylist.value,
+            externalPlaylistSource = PlaylistManager.externalPlaylistSource.value
+        )
         val hasNextPage = current?.info?.let {
             com.android.purebilibili.feature.video.playback.next.resolvePageWatchTarget(it)
         } != null
-        val hasNextSeasonEpisode = !hasNextPage && !PlaylistManager.isExternalPlaylist.value && current?.info?.let {
+        val hasNextSeasonEpisode = !hasNextPage && !blocksSeason && current?.info?.let {
             com.android.purebilibili.feature.video.playback.next.resolveSeasonWatchTarget(it)
         } != null
 
@@ -3129,52 +2624,82 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
     private fun resolveCurrentPreviousAvailability(): Triple<Boolean, Boolean, Boolean> {
         val current = _uiState.value as? VideoPlaybackUiState.Success
+        val blocksSeason = shouldExternalPlaylistBlockSeason(
+            isExternalPlaylist = PlaylistManager.isExternalPlaylist.value,
+            externalPlaylistSource = PlaylistManager.externalPlaylistSource.value
+        )
         val hasPreviousPage = current?.info?.let {
             com.android.purebilibili.feature.video.playback.next.resolvePageWatchTarget(it, forward = false)
         } != null
-        val hasPreviousSeasonEpisode = !hasPreviousPage && !PlaylistManager.isExternalPlaylist.value && current?.info?.let {
+        val hasPreviousSeasonEpisode = !hasPreviousPage && !blocksSeason && current?.info?.let {
             com.android.purebilibili.feature.video.playback.next.resolveSeasonWatchTarget(it, forward = false)
         } != null
 
         return Triple(hasPreviousPage, hasPreviousSeasonEpisode, hasPreviousInPlaylist())
     }
 
-    private fun playNextInOrder(
+    internal fun playNextInOrder(
         ignoreSavedProgress: Boolean = false,
         autoPlay: Boolean = true,
-        loopAtEnd: Boolean = false
+        loopAtEnd: Boolean = false,
     ): Boolean {
-        if (loopAtEnd && !PlaylistManager.isExternalPlaylist.value) {
-            return playNextFromPlaylist(loopAtEnd = true, ignoreSavedProgress = ignoreSavedProgress, autoPlay = autoPlay)
+        val info = (_uiState.value as? VideoPlaybackUiState.Success)?.info ?: return false
+        val external = PlaylistManager.isExternalPlaylist.value
+        val externalSource = PlaylistManager.externalPlaylistSource.value
+        val blocksSeason = shouldExternalPlaylistBlockSeason(external, externalSource)
+        val inSeason = !blocksSeason && info.isSeasonEpisode()
+        val continueSpaceAfterSeason = inSeason &&
+            external &&
+            externalSource == ExternalPlaylistSource.SPACE &&
+            appContext?.let { SettingsManager.getSpaceCollectionContinueToUploadsSync(it) } == true
+        val target = if (inSeason) {
+            resolveCollectionNextWatch(info, loopAtEnd = loopAtEnd, respectSeasonDisplayOrder = false)
+        } else {
+            resolvePageWatchTarget(info)
         }
-        val (hasNextPage, hasNextSeasonEpisode, hasNextPlaylistItem) = resolveCurrentNextAvailability()
-        return when (
-            resolvePlayInOrderNextSource(
-                isExternalPlaylist = PlaylistManager.isExternalPlaylist.value,
-                hasNextPage = hasNextPage,
-                hasNextSeasonEpisode = hasNextSeasonEpisode,
-                hasNextPlaylistItem = hasNextPlaylistItem || (loopAtEnd && hasNextInPlaylist(loopAtEnd = true))
-            )
-        ) {
+        return when (resolvePlayInOrderNextSource(
+            isExternalPlaylist = external,
+            externalPlaylistSource = externalSource,
+            hasNextPage = target?.pageIndex != null,
+            hasNextSeasonEpisode = target != null && target.pageIndex == null,
+            hasNextPlaylistItem = (!inSeason || continueSpaceAfterSeason) &&
+                hasNextInPlaylist(loopAtEnd = loopAtEnd, skipSeasonBvids = continueSpaceAfterSeason),
+        )) {
             PlayInOrderNextSource.PAGE_OR_SEASON ->
-                playNextPageOrSeason(ignoreSavedProgress = ignoreSavedProgress, autoPlay = autoPlay)
+                playPageOrSeasonTarget(requireNotNull(target), ignoreSavedProgress, autoPlay)
             PlayInOrderNextSource.PLAYLIST ->
                 playNextFromPlaylist(
                     loopAtEnd = loopAtEnd,
+                    ignoreSavedProgress = ignoreSavedProgress,
                     autoPlay = autoPlay,
-                    ignoreSavedProgress = ignoreSavedProgress
+                    skipSeasonBvids = continueSpaceAfterSeason,
                 )
             PlayInOrderNextSource.NONE -> false
         }
     }
 
-    private fun playNextPageOrSeason(ignoreSavedProgress: Boolean = false, autoPlay: Boolean = true): Boolean {
+    private fun playNextPageOrSeason(
+        ignoreSavedProgress: Boolean = false,
+        autoPlay: Boolean = true,
+    ): Boolean {
         val current = _uiState.value as? VideoPlaybackUiState.Success ?: return false
-        val target = com.android.purebilibili.feature.video.playback.next.resolvePageWatchTarget(current.info)
-            ?: if (!PlaylistManager.isExternalPlaylist.value) {
-                com.android.purebilibili.feature.video.playback.next.resolveSeasonWatchTarget(current.info)
-            } else null
-        if (target == null) return false
+        val blocksSeason = shouldExternalPlaylistBlockSeason(
+            isExternalPlaylist = PlaylistManager.isExternalPlaylist.value,
+            externalPlaylistSource = PlaylistManager.externalPlaylistSource.value
+        )
+        val target = if (blocksSeason) {
+            resolvePageWatchTarget(current.info)
+        } else {
+            resolveCollectionNextWatch(current.info)
+        }
+        return target?.let { playPageOrSeasonTarget(it, ignoreSavedProgress, autoPlay) } ?: false
+    }
+
+    private fun playPageOrSeasonTarget(
+        target: NextWatchSuggestion,
+        ignoreSavedProgress: Boolean,
+        autoPlay: Boolean,
+    ): Boolean {
         if (target.pageIndex != null) {
             switchPage(target.pageIndex, ignoreSavedProgress = ignoreSavedProgress, autoPlay = autoPlay)
         } else {
@@ -3190,6 +2715,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         return when (
             resolvePlayInOrderPreviousSource(
                 isExternalPlaylist = PlaylistManager.isExternalPlaylist.value,
+                externalPlaylistSource = PlaylistManager.externalPlaylistSource.value,
                 hasPreviousPage = hasPreviousPage,
                 hasPreviousSeasonEpisode = hasPreviousSeasonEpisode,
                 hasPreviousPlaylistItem = hasPreviousPlaylistItem
@@ -3205,9 +2731,12 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
     private fun playPreviousPageOrSeason(ignoreSavedProgress: Boolean = false): Boolean {
         val current = _uiState.value as? VideoPlaybackUiState.Success ?: return false
-
+        val blocksSeason = shouldExternalPlaylistBlockSeason(
+            isExternalPlaylist = PlaylistManager.isExternalPlaylist.value,
+            externalPlaylistSource = PlaylistManager.externalPlaylistSource.value
+        )
         val target = com.android.purebilibili.feature.video.playback.next.resolvePageWatchTarget(current.info, forward = false)
-            ?: if (!PlaylistManager.isExternalPlaylist.value) {
+            ?: if (!blocksSeason) {
                 com.android.purebilibili.feature.video.playback.next.resolveSeasonWatchTarget(current.info, forward = false)
             } else null
         if (target == null) return false
@@ -3241,13 +2770,21 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
     private fun hasNextPageOrRecommended(): Boolean {
         val (hasNextPage, hasNextSeasonEpisode, hasNextPlaylistItem) = resolveCurrentNextAvailability()
-        return hasNextPage || (!PlaylistManager.isExternalPlaylist.value && hasNextSeasonEpisode) || hasNextPlaylistItem
+        val blocksSeason = shouldExternalPlaylistBlockSeason(
+            isExternalPlaylist = PlaylistManager.isExternalPlaylist.value,
+            externalPlaylistSource = PlaylistManager.externalPlaylistSource.value
+        )
+        return hasNextPage || (!blocksSeason && hasNextSeasonEpisode) || hasNextPlaylistItem
     }
 
     private fun hasPreviousPageOrRecommended(): Boolean {
         val (hasPreviousPage, hasPreviousSeasonEpisode, hasPreviousPlaylistItem) =
             resolveCurrentPreviousAvailability()
-        return hasPreviousPage || (!PlaylistManager.isExternalPlaylist.value && hasPreviousSeasonEpisode) || hasPreviousPlaylistItem
+        val blocksSeason = shouldExternalPlaylistBlockSeason(
+            isExternalPlaylist = PlaylistManager.isExternalPlaylist.value,
+            externalPlaylistSource = PlaylistManager.externalPlaylistSource.value
+        )
+        return hasPreviousPage || (!blocksSeason && hasPreviousSeasonEpisode) || hasPreviousPlaylistItem
     }
 
     /**
@@ -3295,7 +2832,11 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
      *  [新增] 播放上一个视频，优先分P/合集，最后回退到推荐队列
      */
     fun playPreviousPageOrRecommended(ignoreSavedProgress: Boolean = false): Boolean {
-        if (PlaylistManager.isExternalPlaylist.value) {
+        if (shouldExternalPlaylistBlockSeason(
+                isExternalPlaylist = PlaylistManager.isExternalPlaylist.value,
+                externalPlaylistSource = PlaylistManager.externalPlaylistSource.value
+            )
+        ) {
             return playPreviousInOrder(ignoreSavedProgress = ignoreSavedProgress)
         }
         val previousStrategy = resolveAudioNextPlaybackStrategy(
@@ -3327,18 +2868,32 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         return playPreviousPageOrRecommended(ignoreSavedProgress = ignoreSavedProgress)
     }
 
-    fun playNextAudioModeTrack(ignoreSavedProgress: Boolean = false): Boolean {
-        return playAudioModePlaylistItem(
-            item = PlaylistManager.playNext(),
-            emptyMessage = "播放列表结束",
-            ignoreSavedProgress = ignoreSavedProgress
-        )
-    }
+    fun playNextAudioModeTrack(ignoreSavedProgress: Boolean = false): Boolean =
+        stepAudioModeTrack(forward = true, ignoreSavedProgress = ignoreSavedProgress)
 
-    fun playPreviousAudioModeTrack(ignoreSavedProgress: Boolean = false): Boolean {
+    fun playPreviousAudioModeTrack(ignoreSavedProgress: Boolean = false): Boolean =
+        stepAudioModeTrack(forward = false, ignoreSavedProgress = ignoreSavedProgress)
+
+    private fun stepAudioModeTrack(
+        forward: Boolean,
+        ignoreSavedProgress: Boolean
+    ): Boolean {
+        val currentInfo = (_uiState.value as? VideoPlaybackUiState.Success)?.info
+        val shouldCheckPartFirst = currentInfo != null &&
+            !(forward && PlaylistManager.hasQueuedNext) &&
+            PlaylistManager.playMode.value != PlayMode.REPEAT_ONE &&
+            PlaylistManager.playMode.value != PlayMode.SHUFFLE &&
+            !PlaylistManager.shuffleEnabled.value
+        if (shouldCheckPartFirst && currentInfo != null) {
+            val pageTarget = resolvePageWatchTarget(currentInfo, forward = forward)
+            if (pageTarget?.pageIndex != null) {
+                switchPage(pageTarget.pageIndex, ignoreSavedProgress = ignoreSavedProgress, autoPlay = true)
+                return true
+            }
+        }
         return playAudioModePlaylistItem(
-            item = PlaylistManager.playPrevious(),
-            emptyMessage = "没有上一个视频",
+            item = if (forward) PlaylistManager.playNext() else PlaylistManager.playPrevious(),
+            emptyMessage = if (forward) w10bStr(R.string.w10b_playlist_ended, "播放列表结束") else w10bStr(R.string.w10b_no_prev_video, "没有上一个视频"),
             ignoreSavedProgress = ignoreSavedProgress
         )
     }
@@ -3362,8 +2917,16 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             toast(emptyMessage)
             return false
         }
+        val currentInfo = (_uiState.value as? VideoPlaybackUiState.Success)?.info
+        if (currentInfo != null && item.bvid == currentInfo.bvid && item.cid > 0L && item.cid != currentInfo.cid) {
+            val pageIndex = currentInfo.pages.indexOfFirst { it.cid == item.cid }
+            if (pageIndex >= 0) {
+                switchPage(pageIndex, ignoreSavedProgress = ignoreSavedProgress, autoPlay = true)
+                return true
+            }
+        }
         viewModelScope.launch {
-            toast("正在播放: ${item.title}")
+            toast(w10bStr(R.string.w10b_now_playing_fmt, "正在播放: ${item.title}", item.title))
         }
         markInPageInitiatedPlayback(item.bvid, item.cid)
         loadVideo(
@@ -3380,7 +2943,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
         if (prevItem != null) {
             viewModelScope.launch {
-                toast("正在播放: ${prevItem.title}")
+                toast(w10bStr(R.string.w10b_now_playing_fmt, "正在播放: ${prevItem.title}", prevItem.title))
             }
             markInPageInitiatedPlayback(prevItem.bvid, prevItem.cid)
             loadVideo(
@@ -3392,14 +2955,17 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             return true
         }
 
-        toast("没有上一个视频")
+        toast(w10bStr(R.string.w10b_no_prev_video, "没有上一个视频"))
         return false
     }
     
     fun reloadVideo() {
         val bvid = currentBvid.takeIf { it.isNotBlank() } ?: return
+        val current = _uiState.value
+        val retryingMediaSource = (current is VideoPlaybackUiState.Success && current.mediaSourceFailed) ||
+            (current is VideoPlaybackUiState.Error && current.mediaSourceRefreshFailed)
+        refreshedPlaybackSource = null
         val currentPos = exoPlayer?.currentPosition ?: 0L
-        resetStartupHttpStatusRecoveryBudgetForUserAction()
 
         // 💾 [修复] 在清除状态前明确保存进度，防止 loadVideo 读取到 0
         if (currentPos > 0) {
@@ -3410,7 +2976,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         // 设置标志位，确保 loadVideo 不会跳过
         loadVideo(
             bvid, force = true, autoPlay = true, cid = currentCid,
-            fallbackResumePositionMs = currentPos.coerceAtLeast(0L)
+            fallbackResumePositionMs = currentPos.coerceAtLeast(0L),
+            refreshingMediaSource = retryingMediaSource,
         )
     }
 
@@ -3424,6 +2991,192 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         )
     }
     
+    private var hasAppliedLinkStartPosition = false
+
+    private fun loadLocalAudioTrack(
+        trackId: String,
+        force: Boolean,
+        autoPlay: Boolean?,
+        ignoreSavedProgress: Boolean,
+        fallbackResumePositionMs: Long,
+    ) {
+        cancelSleepAfterCurrentForSwitch(trackId, 0L)
+        bootstrapContextIfNeeded()
+        val context = appContext ?: com.android.purebilibili.core.network.NetworkModule.appContext
+        val player = exoPlayer
+        val currentSuccess = _uiState.value as? VideoPlaybackUiState.Success
+        val miniPlayerManager = context?.let { MiniPlayerManager.getInstance(it) }
+        val isPlayerHealthy = player != null &&
+            player.playbackState in listOf(Player.STATE_READY, Player.STATE_BUFFERING) &&
+            player.playerError == null
+        val reuseActiveLocalPlayback = shouldReuseActiveLocalAudioPlayback(
+            trackId = trackId,
+            force = force,
+            ignoreSavedProgress = ignoreSavedProgress,
+            isPlayerHealthy = isPlayerHealthy,
+            currentBvid = currentBvid,
+            uiBvid = currentSuccess?.info?.bvid,
+            miniPlayerBvid = miniPlayerManager?.currentBvid,
+            miniPlayerActive = miniPlayerManager?.isActive == true,
+            isRemoteBackgroundAudioActive = miniPlayerManager?.isRemoteAudioActive == true,
+        )
+        if (reuseActiveLocalPlayback && currentSuccess != null && currentSuccess.info.bvid == trackId &&
+            currentBvid == trackId && player != null
+        ) {
+            val shouldAutoPlay = autoPlay ?: (player.playWhenReady || player.isPlaying)
+            com.android.purebilibili.core.player.PlayerVolumeController.applyPreferredVolume(player)
+            if (shouldAutoPlay && !player.isPlaying) player.play() else if (!shouldAutoPlay) player.pause()
+            return
+        }
+
+        if (currentBvid.isNotEmpty() && currentBvid != trackId) {
+            flushPlaybackHeartbeatSnapshot(reason = "switch_video")
+            recordCreatorWatchProgressSnapshot()
+            saveCurrentPosition()
+        }
+        if (currentBvid != trackId && !reuseActiveLocalPlayback) {
+            haltPlaybackForPendingMediaSwitch()
+        }
+
+        playbackRecoveryGeneration++
+        playbackSourceRecoveryJob?.cancel()
+        pageSwitchJob?.cancel()
+        pageSwitchJob = null
+        pendingPageSwitchCid = null
+        aiSummaryJob?.cancel()
+        videoshotJob?.cancel()
+        videoNoteJob?.cancel()
+        relatedLoadJob?.cancel()
+        relatedLoadJob = null
+        cancelRelatedPreload()
+        playerInfoJob?.cancel()
+        activeLoadJob?.cancel()
+
+        val playbackRequest = PlaybackRequest.create(
+            bvid = trackId,
+            aid = 0L,
+            cid = 0L,
+            force = force,
+            autoPlay = autoPlay,
+            ignoreSavedProgress = ignoreSavedProgress,
+        )
+        val requestContext = playbackSessionStore.beginLoadRequest(playbackRequest)
+        val requestToken = requestContext.requestToken
+        currentBvid = trackId
+        currentCid = 0L
+        _detailState.update { details ->
+            details.forNewRequest(
+                bvid = trackId,
+                cid = 0L,
+                token = requestToken,
+                playbackState = _uiState.value,
+            )
+        }
+
+        activeLoadJob = viewModelScope.launch {
+            _uiState.value = VideoPlaybackUiState.Loading.Initial
+            val queueMatch = com.android.purebilibili.feature.video.player.PlaylistManager.playlist.value
+                .firstOrNull { it.bvid == trackId }
+            val storedTrack = context?.let {
+                com.android.purebilibili.feature.audio.local.LocalAudioRepository.getTrackById(it, trackId)
+            }
+            if (currentLoadRequestToken != requestToken) return@launch
+
+            val contentUri = storedTrack?.contentUri?.takeIf { it.isNotBlank() }
+                ?: queueMatch?.localAudioUri?.takeIf { it.isNotBlank() }
+                ?: ""
+            val readable = context != null && contentUri.isNotBlank() &&
+                com.android.purebilibili.feature.audio.local.LocalAudioRepository.isUriReadable(context, contentUri)
+            if (currentLoadRequestToken != requestToken) return@launch
+
+            if (!readable) {
+                val msg = context?.getString(R.string.local_audio_file_unreadable)
+                    ?: "本地音频文件无法读取，可能已被移动、删除或权限已失效"
+                _uiState.value = VideoPlaybackUiState.Error(
+                    error = com.android.purebilibili.data.model.VideoLoadError.UnknownError(IllegalStateException(msg)),
+                    canRetry = true,
+                )
+                return@launch
+            }
+
+            val title = storedTrack?.title?.ifBlank { null }
+                ?: queueMatch?.title?.ifBlank { null }
+                ?: trackId
+            val artist = storedTrack?.artist?.ifBlank { null }
+                ?: queueMatch?.owner.orEmpty()
+            val album = storedTrack?.album?.ifBlank { null }
+                ?: queueMatch?.localAlbum.orEmpty()
+            val durationMs = storedTrack?.durationMs?.takeIf { it > 0L }
+                ?: (queueMatch?.duration?.times(1_000L) ?: 0L)
+            val coverUri = storedTrack?.displayCoverModel
+                ?: queueMatch?.cover?.takeIf { it.isNotBlank() }
+                ?: com.android.purebilibili.core.store.buildLocalAudioCoverUri(trackId)
+            val formatLabel = storedTrack?.formatLabel.orEmpty()
+            val desc = com.android.purebilibili.feature.audio.local.formatLocalAudioSubtitle(
+                artist = artist,
+                album = album,
+                formatLabel = formatLabel,
+                durationMs = durationMs,
+                unknownArtistLabel = context.getString(R.string.local_audio_unknown_artist),
+            )
+            val syntheticInfo = ViewInfo(
+                bvid = trackId,
+                aid = 0L,
+                cid = 0L,
+                title = title,
+                desc = desc,
+                pic = coverUri,
+                owner = Owner(mid = 0L, name = artist, face = ""),
+            )
+            val activePlayer = exoPlayer
+            val stillReusingActiveLocalPlayback = reuseActiveLocalPlayback &&
+                activePlayer != null &&
+                activePlayer.playbackState in listOf(Player.STATE_READY, Player.STATE_BUFFERING) &&
+                activePlayer.playerError == null &&
+                miniPlayerManager?.isActive == true &&
+                miniPlayerManager.currentBvid == trackId &&
+                !miniPlayerManager.isRemoteAudioActive
+            val cachedPosition = if (ignoreSavedProgress) 0L else playbackUseCase.getCachedPosition(trackId, 0L)
+            val startPos = if (stillReusingActiveLocalPlayback && activePlayer != null) {
+                activePlayer.currentPosition.coerceAtLeast(0L)
+            } else if (ignoreSavedProgress) {
+                0L
+            } else {
+                fallbackResumePositionMs.takeIf { it > 0L } ?: cachedPosition.coerceAtLeast(0L)
+            }
+            val shouldAutoPlay = autoPlay ?: true
+            val successState = VideoPlaybackUiState.Success(
+                info = syntheticInfo,
+                playUrl = contentUri,
+                audioUrl = null,
+                startPosition = startPos,
+                videoDurationMs = durationMs,
+            )
+            relatedPlaybackPreparedToken = requestToken
+            _detailState.update { state ->
+                if (state.requestToken == requestToken) state.copy(info = syntheticInfo) else state
+            }
+            publishSubjectSnapshot(successState)
+            _uiState.value = successState
+            if (activePlayer != null) {
+                PlayerHistorySessions.forPlayer(activePlayer).bindMedia(trackId, 0L, preserveStarted = true)
+            }
+            if (stillReusingActiveLocalPlayback && activePlayer != null) {
+                com.android.purebilibili.core.player.PlayerVolumeController.applyPreferredVolume(activePlayer)
+                val keepPlaying = autoPlay ?: (activePlayer.playWhenReady || activePlayer.isPlaying)
+                if (keepPlaying && !activePlayer.isPlaying) {
+                    activePlayer.play()
+                }
+            } else {
+                playbackUseCase.playVideo(
+                    url = contentUri,
+                    seekTo = startPos,
+                    playWhenReady = shouldAutoPlay,
+                )
+            }
+        }
+    }
+
     // [修复] 添加 aid 参数支持，用于移动端推荐流（可能只返回 aid）
     // [Added] autoPlay override: null = use settings, true/false = force
     fun loadVideo(
@@ -3435,23 +3188,31 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         audioLang: String? = null,
         videoCodecOverride: String? = null,
         cid: Long = 0L,
-        fallbackResumePositionMs: Long = 0L
+        fallbackResumePositionMs: Long = 0L,
+        linkStartPositionMs: Long? = null,
+        refreshingMediaSource: Boolean = false,
+        entryClickNs: Long? = null,
     ) {
         if (bvid.isBlank()) return
+        if (com.android.purebilibili.core.store.isLocalAudioId(bvid)) {
+            loadLocalAudioTrack(
+                trackId = bvid,
+                force = force,
+                autoPlay = autoPlay,
+                ignoreSavedProgress = ignoreSavedProgress,
+                fallbackResumePositionMs = fallbackResumePositionMs,
+            )
+            return
+        }
+        // 详情恢复和转场解锁可能再次加载同一媒体，链接定位只消费一次。
+        val explicitStartPosition = linkStartPositionMs.takeUnless { hasAppliedLinkStartPosition }
         cancelSleepAfterCurrentForSwitch(bvid, cid)
-        playbackRecoveryGeneration++
-        // A full media load supersedes an in-place page switch. Without this, a slow page request
-        // can replace the player after navigation has already started loading another subject.
-        pageSwitchJob?.cancel()
-        pageSwitchJob = null
-        pendingPageSwitchCid = null
-        pageSwitchGeneration += 1L
         if (bvid != currentBvid || (cid > 0L && cid != currentCid)) {
             cancelPlaybackStallRecovery()
             playbackStallRecoveryFirstFrameRendered = false
             playbackStallRecoveryMediaKey = "$bvid:$cid"
+            playbackRecoverySourceRefreshMediaKey = ""
             attemptedPlaybackStallRecoveryCdnIndexes.clear()
-            startupHttpStatusRecoveryState = StartupHttpStatusRecoveryState()
         }
         val playbackRequest = PlaybackRequest.create(
             bvid = bvid,
@@ -3459,10 +3220,25 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             cid = cid,
             force = force,
             autoPlay = autoPlay,
-            ignoreSavedProgress = ignoreSavedProgress,
+            ignoreSavedProgress = ignoreSavedProgress || explicitStartPosition != null,
             audioLang = audioLang,
             videoCodecOverride = videoCodecOverride
         )
+        loadVideoAttempt(
+            playbackRequest, explicitStartPosition, ignoreSavedProgress, fallbackResumePositionMs,
+            refreshingMediaSource, entryClickNs, retriedScopeChange = false,
+        )
+    }
+
+    private fun loadVideoAttempt(
+        playbackRequest: PlaybackRequest,
+        explicitStartPosition: Long?,
+        ignoreSavedProgress: Boolean,
+        fallbackResumePositionMs: Long,
+        refreshingMediaSource: Boolean,
+        entryClickNs: Long?,
+        retriedScopeChange: Boolean,
+    ) {
         playbackCoordinator.dismissResumeSuggestion()
         bootstrapContextIfNeeded()
         Logger.d(
@@ -3480,9 +3256,6 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             Logger.d("PlayerVM", " Already loading ${playbackRequest.bvid}, skip")
             return
         }
-        aiSummaryJob?.cancel()
-        videoNoteJob?.cancel()
-        
         //  [修复] 更智能的重复检测：只有播放器真正在播放同一视频时才跳过
         // 如果播放器已停止、出错或处于空闲状态，应该重新加载
         val player = exoPlayer
@@ -3529,11 +3302,11 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 loadedDirectPlayUrlAvailable = currentSuccess.playUrl.isNotBlank(),
                 loadedAdaptiveDashSourceAvailable = currentSuccess.adaptiveDashSource != null,
             )
-        Logger.w(
+        Logger.d(
             "VideoReturnTrace",
-            "load request=${playbackRequest.bvid}/${playbackRequest.cid}, " +
+            "加载视频请求：request=${playbackRequest.bvid}/${playbackRequest.cid}, " +
                 "loaded=${currentSuccess?.info?.bvid}/${currentSuccess?.info?.cid}, " +
-                "keepLoadedUi=$keepLoadedUi, playerAttached=${player != null}"
+                "复用已加载界面=$keepLoadedUi, 已绑定播放器=${player != null}"
         )
 
         if (keepLoadedUi) {
@@ -3543,7 +3316,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 _detailState.update { it.copy(requestToken = currentLoadRequestToken) }
                 loadRelatedVideosForRequest(currentSuccess.info.bvid, currentLoadRequestToken)
             }
-            Logger.w("VideoReturnTrace", "keep Success UI for ${playbackRequest.bvid}")
+            Logger.d("VideoReturnTrace", "复用已加载的视频界面：bvid=${playbackRequest.bvid}")
             // 小横条可能缓存了标签请求完成前的详情；快速恢复不会执行完整的后加载计划。
             if (currentSuccess.videoTags.isEmpty()) {
                 loadVideoTags(playbackRequest.bvid)
@@ -3620,7 +3393,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             return
         }
 
-        if (!playbackRequest.force && isPlayerPlayingSameVideo && isUiLoaded) {
+        if (!playbackRequest.force && explicitStartPosition == null && isPlayerPlayingSameVideo && isUiLoaded) {
             Logger.d("PlayerVM", "🎯 ${playbackRequest.bvid} already playing healthy + UI loaded, skip reload")
             if (currentSuccess.videoTags.isEmpty()) {
                 loadVideoTags(playbackRequest.bvid)
@@ -3645,8 +3418,30 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             return
         }
 
+        // 仅真正开始整片加载时取代分 P 切换；CID 提交后的页面同步不能取消切换任务。
+        if (!refreshingMediaSource) {
+            resetNetworkRecoveryAttempts()
+            _playbackRecoveryUpdate.value = null
+        }
+        playbackRecoveryGeneration++
+        playbackSourceRecoveryJob?.cancel()
+        val refreshedMedia = refreshedPlaybackSource
+        if (refreshedMedia != null &&
+            (refreshedMedia.first != playbackRequest.bvid ||
+                (playbackRequest.cid > 0L && refreshedMedia.second != playbackRequest.cid))
+        ) {
+            refreshedPlaybackSource = null
+        }
+        pageSwitchJob?.cancel()
+        pageSwitchJob = null
+        pendingPageSwitchCid = null
+        pageSwitchGeneration += 1L
+        aiSummaryJob?.cancel()
+        videoshotJob?.cancel()
+        videoNoteJob?.cancel()
+
         // 如果播放器正在播放目标视频，但 UI 未加载（新 ViewModel），我们需要获取信息但跳过播放器重置
-        val shouldSkipPlayerPrepare = !playbackRequest.force && isPlayerPlayingSameVideo
+        val shouldSkipPlayerPrepare = !playbackRequest.force && explicitStartPosition == null && isPlayerPlayingSameVideo
         if (shouldSkipPlayerPrepare) {
             Logger.d("PlayerVM", "🎯 ${playbackRequest.bvid} already playing but UI missing (New VM). Fetching info, skipping player prepare.")
         }
@@ -3687,25 +3482,30 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             "SUB_DBG loadVideo request resolved progressCid=$progressCid for request=${playbackRequest.bvid}/${playbackRequest.cid}"
         )
         val cachedPosition = playbackUseCase.getCachedPosition(playbackRequest.bvid, progressCid)
-        val requestedStartPositionMs = resolveRequestedStartPositionMs(
+        val requestedStartPositionMs = explicitStartPosition ?: resolveRequestedStartPositionMs(
             cachedPositionMs = cachedPosition,
             fallbackResumePositionMs = fallbackResumePositionMs
         )
         clearInteractiveChoiceRuntime()
-        lastCreatorSignalPositionSec = requestedStartPositionMs / 1000L
+        creatorWatchProgress.reset(TodayWatchProfileStore.currentSession(), requestedStartPositionMs / 1000L)
         onlineCountRequest.value = null
         val loadRequestContext = playbackSessionStore.beginLoadRequest(playbackRequest)
         val requestToken = loadRequestContext.requestToken
+        val loadAccount = com.android.purebilibili.data.repository.videoPlaybackAccountScope()
         pendingPlaybackResumeNotice = null
-        videoLoadTimeline.start(requestToken)
+        videoLoadTimeline.start(requestToken, entryClickNs)
+        entryClickNs?.let {
+            com.android.purebilibili.core.performance.PerformanceCapture.recordDataEvent("video_detail", "load_started", it)
+        }
         relatedPlaybackPreparedToken = -1L
         playerInfoJob?.cancel()
         activeLoadJob?.cancel()
         activeLoadAutoPlay = playbackRequest.autoPlay
+        val timerVersionAtLoadStart = exoPlayer?.let(PlayerBackgroundPlaybackSessions::timerPauseVersion) ?: 0L
         relatedLoadJob?.cancel()
         relatedLoadJob = null
         cancelRelatedPreload()
-        if (playbackRequest.force) {
+        if (playbackRequest.force && !retriedScopeChange) {
             VideoRepository.invalidateVideoLoadCaches(playbackRequest.bvid, playbackRequest.aid, playbackRequest.cid)
         }
         _detailState.update { details ->
@@ -3719,19 +3519,21 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         val canStartDataLoad = PlaybackCooldownManager.getCooldownStatus(playbackRequest.bvid) is
             com.android.purebilibili.core.cooldown.CooldownStatus.Ready
         
-        activeLoadJob = viewModelScope.launch {
+        // 先登记任务再启动，缓存同步返回时也能准确识别当前请求。
+        val loadJob = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             if (!shouldApplyVideoLoadResult(
                     activeRequestToken = currentLoadRequestToken,
                     resultRequestToken = requestToken,
-                    expectedBvid = bvid,
+                    expectedBvid = playbackRequest.bvid,
                     currentBvid = currentBvid
                 )
             ) {
                 Logger.d("PlayerVM", "⏭️ Skip stale load request before start: bvid=${playbackRequest.bvid} token=$requestToken")
                 return@launch
             }
-            Logger.w("VideoReturnTrace", "show Loading.Initial for ${playbackRequest.bvid}")
+            Logger.d("VideoReturnTrace", "显示首次加载状态：bvid=${playbackRequest.bvid}")
             _uiState.value = VideoPlaybackUiState.Loading.Initial
+            val primaryLoad = coroutineContext[Job]
             val videoInfoDeferred = async {
                 if (!canStartDataLoad) {
                     return@async Result.failure<ViewInfo>(IllegalStateException("Playback request is in cooldown"))
@@ -3742,61 +3544,51 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     requestedCid = playbackRequest.cid
                 ).also { result ->
                     result.onSuccess { info ->
-                        publishVideoDetailInfo(info, playbackRequest.bvid, requestToken)
+                        publishVideoDetailInfo(info, playbackRequest.bvid, requestToken, primaryLoad)
                     }
                 }
             }
             if (canStartDataLoad && playbackRequest.bvid.startsWith("BV", ignoreCase = true)) {
-                loadRelatedVideosForRequest(playbackRequest.bvid, requestToken)
+                loadRelatedVideosForRequest(playbackRequest.bvid, requestToken, primaryLoad)
             }
+            var provisionalCid = 0L
             var provisionalPlayer: ExoPlayer? = null
             var provisionalMediaItem: androidx.media3.common.MediaItem? = null
             var provisionalVideoUrl: String? = null
             var provisionalAudioUrl: String? = null
             var provisionalSource: AdaptiveDashPlaybackSource? = null
             var provisionalConfirmed = false
-            val preparationAccount = com.android.purebilibili.data.repository.videoPlaybackAccountScope()
+            val preparationGeneration = TokenManager.accountIdentity.value.generation
+            val preparationAccount = loadAccount
+            val playbackMid = VideoRepository.playbackAccount()?.mid
             
             try {
+                val loadPreferences = appContext?.let {
+                    readPlaybackLoadPreferences(it, exoPlayer?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET)
+                }
                 val isLoggedIn = com.android.purebilibili.data.repository.VideoRepository.isPlaybackLoggedIn()
-                var storedQualityForWarning = 64
-                var autoHighestQualityEnabledForLoad = false
-                val defaultQuality = appContext?.let { context ->
-                    val storedQuality = NetworkUtils.getDefaultQualityId(context)
-                    val autoHighestEnabled = com.android.purebilibili.core.store.SettingsManager
-                        .getAutoHighestQualitySync(context)
-                    storedQualityForWarning = storedQuality
-                    autoHighestQualityEnabledForLoad = autoHighestEnabled
+                val storedQualityForWarning = loadPreferences?.storedQuality ?: 64
+                val autoHighestQualityEnabledForLoad = loadPreferences?.autoHighestQuality ?: false
+                val defaultQuality = loadPreferences?.let { preferences ->
                     // 首帧前只读取当前账号缓存；实际可用画质由取流结果决定。
                     val effectiveVip = VideoRepository.isPlaybackVip()
                     com.android.purebilibili.core.util.resolvePlaybackDefaultQualityId(
-                        storedQuality = storedQuality,
-                        autoHighestEnabled = autoHighestEnabled,
+                        storedQuality = preferences.storedQuality,
+                        autoHighestEnabled = preferences.autoHighestQuality,
                         isLoggedIn = isLoggedIn,
                         isVip = effectiveVip
                     )
                 } ?: 64
                 //  [新增] 获取音频/视频偏好
-                val audioQualityPreference = appContext?.let { context ->
-                    resolveRequestedAudioQuality(
-                        defaultAudioQuality = com.android.purebilibili.core.store.player.PlayerSettingsStore
-                            .getCachedDefaultAudioQuality(context),
-                        rememberedAudioQuality = com.android.purebilibili.core.store.player.PlayerSettingsStore
-                            .getCachedLastSelectedAudioQuality(context)
-                    )
-                } ?: -1
-                val settingsCodecPreference = appContext?.let {
-                    com.android.purebilibili.core.store.SettingsManager.getVideoCodecSync(it)
-                } ?: HEVC_CODEC_KEY
+                val audioQualityPreference = loadPreferences?.routeAudioQuality ?: AUDIO_QUALITY_AUTO
+                val settingsCodecPreference = loadPreferences?.videoCodec ?: HEVC_CODEC_KEY
                 val sessionBlockedCodecs = playbackSessionStore.state.value.blockedVideoCodecs
                 val videoCodecPreference = resolveEffectiveVideoCodecPreference(
                     requestCodecOverride = playbackRequest.videoCodecOverride,
                     settingsCodecPreference = settingsCodecPreference,
                     sessionBlockedCodecs = sessionBlockedCodecs
                 )
-                val settingsSecondCodecPreference = appContext?.let {
-                    com.android.purebilibili.core.store.SettingsManager.getVideoSecondCodecSync(it)
-                } ?: AVC_CODEC_KEY
+                val settingsSecondCodecPreference = loadPreferences?.secondVideoCodec ?: AVC_CODEC_KEY
                 val videoSecondCodecPreference = resolveEffectiveVideoSecondCodecPreference(
                     requestCodecOverride = playbackRequest.videoCodecOverride,
                     settingsSecondCodecPreference = settingsSecondCodecPreference
@@ -3804,9 +3596,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 
                 // [Added] Determine auto-play behavior
                 // If autoPlay arg is present, use it. Otherwise reset to "Click to Play" setting
-                val shouldAutoPlay = playbackRequest.autoPlay ?: appContext?.let {
-                    com.android.purebilibili.core.store.SettingsManager.getClickToPlaySync(it)
-                } ?: true
+                val shouldAutoPlay = playbackRequest.autoPlay ?: loadPreferences?.clickToPlay ?: true
                 
                 Logger.d(
                     "VideoPlaybackViewModel",
@@ -3816,10 +3606,9 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             // 📉 [省流量] 省流量模式逻辑：
             // - ALWAYS: 任何网络都限制 480P
             // - MOBILE_ONLY: 仅移动数据时限制 480P（WiFi不受限）
-            val isOnMobileNetwork = appContext?.let { NetworkUtils.isMobileData(it) } ?: false
-            val dataSaverMode = appContext?.let { 
-                com.android.purebilibili.core.store.SettingsManager.getDataSaverModeSync(it) 
-            } ?: com.android.purebilibili.core.store.SettingsManager.DataSaverMode.MOBILE_ONLY
+            val isOnMobileNetwork = loadPreferences?.isOnMobileNetwork ?: false
+            val dataSaverMode = loadPreferences?.dataSaverMode
+                ?: com.android.purebilibili.core.store.SettingsManager.DataSaverMode.MOBILE_ONLY
             
             //  判断是否应该限制画质
             val shouldLimitQuality = when (dataSaverMode) {
@@ -3837,78 +3626,71 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             
                 val capabilityContext = appContext
                 val loadQuality = finalQuality
-                val playbackSpeed = exoPlayer?.playbackParameters?.speed ?: capabilityContext?.let {
-                    com.android.purebilibili.core.store.SettingsManager.getPreferredPlaybackSpeedSync(it)
-                }
-                val loadConfig = withContext(Dispatchers.Default) {
-                    PlaybackLoadConfig(
-                        defaultQuality = loadQuality,
-                        audioQualityPreference = audioQualityPreference,
-                        videoCodecPreference = videoCodecPreference,
-                        videoSecondCodecPreference = videoSecondCodecPreference,
-                        playWhenReady = shouldAutoPlay,
-                        isAv1Supported = resolveEffectiveAv1Support(
-                            deviceSupportsAv1 = com.android.purebilibili.core.util.MediaUtils.isAv1Supported(),
-                            sessionBlockedCodecs = sessionBlockedCodecs
+                val playbackSpeed = exoPlayer?.playbackParameters?.speed ?: loadPreferences?.preferredPlaybackSpeed
+                // 设备/显示能力仅在当前请求内共享，提前准备与正式选流使用同一份结果。
+                val (isAv1Supported, isHdrSupported, isDolbyVisionSupported) = withContext(Dispatchers.Default) {
+                    Triple(
+                        resolveEffectiveAv1Support(
+                            deviceSupportsAv1 = com.android.purebilibili.core.util.MediaUtils.isAv1SupportedForPlayback(capabilityContext),
+                            sessionBlockedCodecs = sessionBlockedCodecs,
                         ),
-                        isHdrSupported = com.android.purebilibili.core.util.MediaUtils
-                            .isHdrSupported(capabilityContext),
-                        isDolbyVisionSupported = com.android.purebilibili.core.util.MediaUtils
-                            .isDolbyVisionSupported(capabilityContext),
-                        // videoInfoDeferred publishes as soon as metadata arrives.
-                        videoInfoLoader = { videoInfoDeferred.await() },
-                        onPlaybackDataReady = { preparedCid, data ->
-                            // 仅显式分 P 可以提前准备；静音暂停等待详情确认，不提前播放。
-                            if (!shouldSkipPlayerPrepare && !_isInAudioMode.value &&
-                                preparedCid == playbackRequest.cid && playbackRequest.cid > 0L
-                            ) withContext(Dispatchers.Main.immediate) {
-                                playbackPreparationAllowed.first { it }
-                                if (currentLoadRequestToken == requestToken &&
-                                    preparationAccount == com.android.purebilibili.data.repository.videoPlaybackAccountScope()
-                                ) {
-                                    val target = if (loadQuality >= 127) playbackUseCase.resolveAutoHighestTargetQuality(
-                                        data.dash?.video.orEmpty().map { it.id },
-                                        com.android.purebilibili.core.util.MediaUtils.isHdrSupported(capabilityContext),
-                                        com.android.purebilibili.core.util.MediaUtils.isDolbyVisionSupported(capabilityContext),
-                                    ) else loadQuality
-                                    val selection = playbackUseCase.resolvePlaybackSelection(
-                                        playUrlData = data,
-                                        targetQuality = target,
-                                        audioQualityPreference = audioQualityPreference,
-                                        playbackSpeed = playbackSpeed ?: 1f,
-                                        videoCodecPreference = videoCodecPreference,
-                                        videoSecondCodecPreference = videoSecondCodecPreference,
-                                        isAv1Supported = resolveEffectiveAv1Support(
-                                            deviceSupportsAv1 = com.android.purebilibili.core.util.MediaUtils.isAv1Supported(),
-                                            sessionBlockedCodecs = sessionBlockedCodecs,
-                                        ),
-                                        lockSelectedQuality = true,
-                                    )
-                                    val player = exoPlayer
-                                    if (selection != null && player != null) {
-                                        val cdn = resolvePlaybackCdnCandidateSelection(
-                                            videoUrl = selection.videoUrl, audioUrl = selection.audioUrl,
-                                            quality = selection.actualQuality,
-                                            cachedDashVideos = selection.cachedDashVideos,
-                                            cachedDashAudios = selection.cachedDashAudios,
-                                            adaptiveDashSource = selection.adaptiveDashSource,
-                                        )
-                                        provisionalPlayer = player
-                                        provisionalVideoUrl = cdn.playUrl
-                                        provisionalAudioUrl = cdn.audioUrl
-                                        provisionalSource = cdn.adaptiveDashSource
-                                        playResolvedPlayback(cdn.playUrl, cdn.audioUrl, cdn.adaptiveDashSource,
-                                            requestedStartPositionMs, playWhenReady = false,
-                                            cdnFallbackState = cdn.fallbackState,
-                                            cdnCacheKeysByUrl = cdn.cdnCacheKeysByUrl)
-                                        provisionalMediaItem = player.currentMediaItem
-                                    }
-                                }
-                            }
-                        },
-                        playbackSpeed = playbackSpeed
+                        com.android.purebilibili.core.util.MediaUtils.isHdrSupported(capabilityContext),
+                        com.android.purebilibili.core.util.MediaUtils.isDolbyVisionSupported(capabilityContext),
                     )
                 }
+                val loadConfig = PlaybackLoadConfig(
+                    defaultQuality = loadQuality,
+                    audioQualityPreference = audioQualityPreference,
+                    videoCodecPreference = videoCodecPreference,
+                    videoSecondCodecPreference = videoSecondCodecPreference,
+                    playWhenReady = shouldAutoPlay,
+                    isAv1Supported = isAv1Supported,
+                    isHdrSupported = isHdrSupported,
+                    isDolbyVisionSupported = isDolbyVisionSupported,
+                    onDataLoadStage = { stage ->
+                        val timelineStage = when (stage) {
+                            PlaybackDataLoadStage.PLAY_URL_READY -> VideoLoadStage.PLAY_URL_READY
+                            PlaybackDataLoadStage.HISTORY_REQUEST_STARTED -> VideoLoadStage.HISTORY_REQUEST_STARTED
+                            PlaybackDataLoadStage.HISTORY_REQUEST_FINISHED -> VideoLoadStage.HISTORY_REQUEST_FINISHED
+                        }
+                        logVideoLoadStage(timelineStage, requestToken)
+                    },
+                    // videoInfoDeferred publishes as soon as metadata arrives.
+                    videoInfoLoader = { videoInfoDeferred.await() },
+                    onPlaybackSelectionReady = { preparedCid, selection ->
+                        // 仅当前请求可暂停准备，等待入场期间仍可能离页、切片或切账号。
+                        if (!shouldSkipPlayerPrepare && !_isInAudioMode.value && preparedCid > 0L) {
+                            withContext(Dispatchers.Main.immediate) provisional@{
+                                playbackPreparationAllowed.first { it }
+                                if (!playbackPreparationAllowed.value || shouldSkipPlayerPrepare ||
+                                    _isInAudioMode.value || currentLoadRequestToken != requestToken ||
+                                    preparationAccount != com.android.purebilibili.data.repository.videoPlaybackAccountScope()
+                                ) return@provisional
+                                val player = exoPlayer ?: return@provisional
+                                val cdn = resolvePlaybackCdnCandidateSelection(
+                                    videoUrl = selection.videoUrl, audioUrl = selection.audioUrl,
+                                    quality = selection.actualQuality,
+                                    cachedDashVideos = selection.cachedDashVideos,
+                                    cachedDashAudios = selection.cachedDashAudios,
+                                    adaptiveDashSource = selection.adaptiveDashSource,
+                                )
+                                provisionalCid = preparedCid
+                                provisionalPlayer = player
+                                provisionalVideoUrl = cdn.playUrl
+                                provisionalAudioUrl = cdn.audioUrl
+                                provisionalSource = cdn.adaptiveDashSource
+                                playResolvedPlayback(cdn.playUrl, cdn.audioUrl, cdn.adaptiveDashSource,
+                                    if (ignoreSavedProgress) 0L else requestedStartPositionMs,
+                                    playWhenReady = false,
+                                    cdnCacheKeysByUrl = cdn.cdnCacheKeysByUrl,
+                                    mediaCid = preparedCid)
+                                provisionalMediaItem = player.currentMediaItem
+                                logVideoLoadStage(VideoLoadStage.PLAYER_PREBUFFER_REQUESTED, requestToken)
+                            }
+                        }
+                    },
+                    playbackSpeed = playbackSpeed
+                )
                 // 🛡️ [修复] 增加超时保护，防止加载无限挂起
                 val initialLoadResult = kotlinx.coroutines.withTimeout(15000L) {
                     playbackLoader.load(
@@ -3942,6 +3724,49 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 when (loadResult) {
                     is PlaybackLoadResult.Success -> {
                         val result = loadResult.payload
+                        logVideoLoadStage(VideoLoadStage.PLAYBACK_DATA_READY, requestToken)
+                        val cdnSelection = resolvePlaybackCdnCandidateSelection(
+                            videoUrl = result.playUrl,
+                            audioUrl = result.audioUrl,
+                            quality = result.quality,
+                            cachedDashVideos = result.cachedDashVideos,
+                            cachedDashAudios = result.cachedDashAudios,
+                            adaptiveDashSource = result.adaptiveDashSource
+                        )
+                        // 媒体已经暂停准备；进度确认后仍等待入场许可，避免转场中出声。
+                        // 若未走 provisional 预缓冲且仍在等待入场动画结束，趁飞行窗口把首段码流
+                        // 预拉进 SimpleCache；动画结束或离页时立刻取消，不与正式播放抢带宽。
+                        if (!shouldSkipPlayerPrepare) {
+                            val prefetchTargets = appContext?.let { context ->
+                                com.android.purebilibili.feature.video.playback.policy
+                                    .resolveEntryPlaybackHeadPrefetchTargets(
+                                        videoUrl = cdnSelection.playUrl,
+                                        audioUrl = cdnSelection.audioUrl,
+                                        cdnCacheKeysByUrl = cdnSelection.cdnCacheKeysByUrl,
+                                        hasProvisionalPlayer = provisionalPlayer != null,
+                                        playbackStartAllowed = playbackStartAllowed.value,
+                                        isDataSaverActive = com.android.purebilibili.core.store.SettingsManager
+                                            .isDataSaverActive(context),
+                                        isAudioOnlyMode = _isInAudioMode.value,
+                                    )
+                            }.orEmpty()
+                            val entryHeadPrefetchJob = if (prefetchTargets.isNotEmpty()) {
+                                val context = appContext
+                                if (context != null) {
+                                    launch(Dispatchers.IO) {
+                                        com.android.purebilibili.feature.video.playback.policy
+                                            .prefetchEntryPlaybackHead(context, prefetchTargets, entryHead = true)
+                                    }
+                                } else null
+                            } else null
+                            try {
+                                playbackStartAllowed.first { it }
+                            } finally {
+                                entryHeadPrefetchJob?.cancel()
+                            }
+                            // 与 PLAYBACK_DATA_READY 的差值表示数据就绪后等待起播许可的时间。
+                            logVideoLoadStage(VideoLoadStage.ENTRY_PREPARATION_RELEASED, requestToken)
+                        }
                         if (!shouldApplyVideoLoadResult(
                                 activeRequestToken = currentLoadRequestToken,
                                 resultRequestToken = requestToken,
@@ -3961,7 +3786,6 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                                 result.info.bvid, result.info.cid, preserveStarted = shouldSkipPlayerPrepare
                             )
                         }
-                        logVideoLoadStage(VideoLoadStage.PLAY_URL_READY, requestToken)
                         Logger.d(
                             "PlayerVM",
                             "SUB_DBG loadVideo success: requested=${playbackRequest.bvid}/${playbackRequest.cid}, loaded=${result.info.bvid}/${result.info.cid}, token=$requestToken"
@@ -3971,60 +3795,72 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                         // 若上次已看完，则从头开始播放，避免立即触发 STATE_ENDED 导致循环跳转
                         val videoDuration = result.duration
                         var startPos = when {
+                            explicitStartPosition != null -> explicitStartPosition
                             playbackRequest.ignoreSavedProgress -> 0L
                             fallbackResumePositionMs > 0L -> fallbackResumePositionMs
                             else -> loadResult.cachedPositionMs
                         }
-                        if (videoDuration > 0 && startPos >= videoDuration - 5000) {
+                        if (explicitStartPosition == null && videoDuration > 0 && startPos >= videoDuration - 5000) {
                              Logger.d("PlayerVM", "🛡️ Previous position at end ($startPos / $videoDuration), restarting from 0")
                              startPos = 0
                         }
 
-                        val cdnSelection = resolvePlaybackCdnCandidateSelection(
-                            videoUrl = result.playUrl,
-                            audioUrl = result.audioUrl,
-                            quality = result.quality,
-                            cachedDashVideos = result.cachedDashVideos,
-                            cachedDashAudios = result.cachedDashAudios,
-                            adaptiveDashSource = result.adaptiveDashSource
-                        )
-
-                        // Play video
+                        // A timer may have expired while the media request was in flight.
+                        if (refreshingMediaSource && loadAccount ==
+                            com.android.purebilibili.data.repository.videoPlaybackAccountScope()
+                        ) {
+                            val loadedAtMs = android.os.SystemClock.elapsedRealtime()
+                            _playbackRecoveryUpdate.update { update ->
+                                if (update != null && update.bvid == result.info.bvid &&
+                                    update.cid == result.info.cid && update.accountScope == loadAccount && !update.finished
+                                ) {
+                                    update.advance(w10bStr(R.string.w10b_recovery_got_new_url, "已获取新的播放地址，正在尝试播放"), loadedAtMs)
+                                } else update
+                            }
+                        }
+                        val startPlayback = (activeLoadAutoPlay ?: shouldAutoPlay) &&
+                            (exoPlayer?.let(PlayerBackgroundPlaybackSessions::timerPauseVersion) ?: 0L) == timerVersionAtLoadStart
                         if (!shouldSkipPlayerPrepare) {
-                            playbackPreparationAllowed.first { it }
                             relatedPlaybackPreparedToken = requestToken
                             val prepared = provisionalPlayer
                             if (prepared != null && prepared === exoPlayer &&
-                                result.info.cid == playbackRequest.cid &&
+                                result.info.cid == provisionalCid &&
                                 preparationAccount == com.android.purebilibili.data.repository.videoPlaybackAccountScope() &&
                                 provisionalVideoUrl == cdnSelection.playUrl && provisionalAudioUrl == cdnSelection.audioUrl &&
                                 provisionalSource == cdnSelection.adaptiveDashSource &&
+                                prepared.currentMediaItem === provisionalMediaItem &&
                                 prepared.playerError == null && prepared.mediaItemCount > 0
                             ) {
-                                prepared.seekTo(startPos)
-                                val playWhenReady = activeLoadAutoPlay ?: shouldAutoPlay
-                                armPlaybackCdnFallback(cdnSelection.fallbackState, playWhenReady)
-                                prepared.playWhenReady = playWhenReady
+                                if (prepared.currentPosition != startPos) {
+                                    com.android.purebilibili.feature.video.playback.session.PlaybackFirstFrameTracker
+                                        .resetForStartupSeek(prepared)
+                                    prepared.seekTo(startPos)
+                                }
+                                armPlaybackCdnFallback(
+                                    cdnSelection.fallbackState,
+                                    startPlayback,
+                                )
+                                prepared.playWhenReady = startPlayback
                             } else playResolvedPlayback(
                                 videoUrl = cdnSelection.playUrl,
                                 audioUrl = cdnSelection.audioUrl,
                                 adaptiveDashSource = cdnSelection.adaptiveDashSource,
                                 startPositionMs = startPos,
-                                playWhenReady = activeLoadAutoPlay ?: shouldAutoPlay,
+                                playWhenReady = startPlayback,
                                 cdnFallbackState = cdnSelection.fallbackState,
                                 cdnCacheKeysByUrl = cdnSelection.cdnCacheKeysByUrl
                             )
                             logVideoLoadStage(VideoLoadStage.PLAYER_PREPARE_REQUESTED, requestToken)
                             provisionalConfirmed = true
+                            if (explicitStartPosition != null) hasAppliedLinkStartPosition = true
                         } else {
                              relatedPlaybackPreparedToken = requestToken
                              Logger.d("PlayerVM", "🎯 Skipping player preparation (reuse intent=$shouldAutoPlay)")
                              exoPlayer?.let { p ->
                                  PlayerHistorySessions.forPlayer(p).onIsPlayingChanged(p.isPlaying)
                                  com.android.purebilibili.core.player.PlayerVolumeController.applyPreferredVolume(p)
-                                 val autoPlayNow = activeLoadAutoPlay ?: shouldAutoPlay
-                                 if (autoPlayNow && !p.isPlaying) p.play()
-                                 else if (!autoPlayNow) p.pause()
+                                 if (startPlayback && !p.isPlaying) p.play()
+                                 else if (!startPlayback) p.pause()
                              }
                         }
                         
@@ -4038,7 +3874,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                                 cachedPositionMs = loadResult.cachedPositionMs,
                                 startPositionMs = startPos,
                                 fallbackResumePositionMs = fallbackResumePositionMs,
-                                ignoreSavedProgress = ignoreSavedProgress,
+                                ignoreSavedProgress = playbackRequest.ignoreSavedProgress,
                                 skipPlayerPrepare = shouldSkipPlayerPrepare,
                             )
                         ) {
@@ -4069,10 +3905,12 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                             adaptiveDashSource = cdnSelection.adaptiveDashSource,
                             qualityIds = result.qualityIds,
                             qualityLabels = result.qualityLabels,
+                            vipQualityIds = result.vipQualityIds,
                             switchableQualityIds = result.switchableQualityIds,
                             cachedDashVideos = result.cachedDashVideos,
                             cachedDashAudios = result.cachedDashAudios,
                             cachedDash = result.cachedDash,
+                            preferredAudioQuality = loadPreferences?.preferredAudioQuality ?: AUDIO_QUALITY_AUTO,
                             requestedAudioQuality = result.requestedAudioQuality,
                             selectedAudioQuality = result.selectedAudioQuality,
                             availableAudioQualities = result.availableAudioQualities,
@@ -4103,11 +3941,27 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                             videoDurationMs = result.duration
                         )
                         _uiState.value = readyState
-                        // prepare() 可能先报告 BUFFERING，随后才发布 Success。新视频状态就绪后
-                        // 再启动现有的有界恢复计时，避免首帧一直不出现时漏掉备用线路。
-                        if (!shouldSkipPlayerPrepare && shouldAutoPlay && !playbackStallRecoveryFirstFrameRendered) {
-                            schedulePlaybackStallRecovery()
+                        result.vibrationFileUrl?.let { vibrationUrl ->
+                            officialVibrationTrackPlayer.load(
+                                bvid = result.info.bvid,
+                                cid = result.info.cid,
+                                rawUrl = vibrationUrl,
+                            )
                         }
+                        result.qualitySupplement?.let { supplement ->
+                            applyQualitySupplement(supplement, requestToken, preparationAccount, preparationGeneration, readyState)
+                        }
+                        // 同一预缓冲媒体可能在进度确认前已出帧，启动跳转会先清除旧帧标记。
+                        if (!shouldSkipPlayerPrepare && provisionalPlayer != null &&
+                            provisionalPlayer === exoPlayer && provisionalPlayer?.currentMediaItem === provisionalMediaItem &&
+                            provisionalMediaItem != null &&
+                            com.android.purebilibili.feature.video.playback.session.PlaybackFirstFrameTracker
+                                .observe(requireNotNull(provisionalPlayer)).value
+                        ) {
+                            logVideoLoadStage(VideoLoadStage.FIRST_FRAME, requestToken)
+                        }
+                        // prepare 的 BUFFERING 回调可能早于 Success 发布，补齐首次起播保护。
+                        schedulePlaybackStallRecovery()
                         publishSubjectSnapshot(readyState)
                         maybeAnnounceRestoredPlaybackPosition()
                         // Do not wait for the foreground Compose collector to mirror this state.
@@ -4123,20 +3977,18 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                         }
 
                         // Schedule non-blocking HDR auto-upgrade after SDR fast-start
-                        val initialDashVideoIds = result.cachedDashVideos
-                            .filter { it.getValidUrl().isNotEmpty() }
-                            .map { it.id }
-                            .distinct()
-                        val hasToken = !com.android.purebilibili.core.store.TokenManager.accessTokenCache.isNullOrEmpty()
+                        val hasToken = !VideoRepository.playbackAccessToken().isNullOrBlank()
                         val premiumAutoUpgradeScheduled = scheduleHdrAutoUpgradeIfNeeded(
                             bvid = result.info.bvid,
                             cid = result.info.cid,
                             audioLang = result.curAudioLang,
-                            playableDashVideoIds = initialDashVideoIds,
+                            advertisedQualityIds = result.qualityIds,
                             isAutoHighestQuality = autoHighestQualityEnabledForLoad,
                             isVip = result.isVip,
                             isMobileData = isOnMobileNetwork,
                             hasAccessToken = hasToken,
+                            isHdrSupported = isHdrSupported,
+                            isDolbyVisionSupported = isDolbyVisionSupported,
                             initialQuality = result.quality
                         )
 
@@ -4186,10 +4038,15 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                             isLoggedIn = result.isLoggedIn,
                             requestToken = requestToken
                         )
-                        loadVideoNote(
-                            loadedBvid = result.info.bvid,
-                            loadedAid = result.info.aid
-                        )
+                        val videoNoteEnabled = appContext?.let {
+                            com.android.purebilibili.core.store.SettingsManager.getVideoNoteEnabledSync(it)
+                        } ?: true
+                        if (shouldLoadVideoNote(videoNoteEnabled, result.info.aid)) {
+                            loadVideoNote(
+                                loadedBvid = result.info.bvid,
+                                loadedAid = result.info.aid
+                            )
+                        }
 
                         //  [新增] 更新播放列表
                         updatePlaylist(result.info, readyState.related)
@@ -4220,7 +4077,12 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                             "PlayerVM",
                             "SUB_DBG loadVideo error: requested=${playbackRequest.bvid}/${playbackRequest.cid}, token=$requestToken, error=${loadResult.error}"
                         )
-                        _uiState.value = VideoPlaybackUiState.Error(loadResult.error, loadResult.canRetry)
+                        _uiState.value = VideoPlaybackUiState.Error(
+                            error = loadResult.error,
+                            canRetry = loadResult.canRetry,
+                            mediaSourceRefreshFailed = refreshingMediaSource &&
+                                loadResult.error !is VideoLoadError.BangumiRedirect,
+                        )
                     }
                 }
             } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
@@ -4237,9 +4099,37 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 AnalyticsHelper.logVideoError("timeout", "load")
                 Logger.e("PlayerVM", "⚠️ Video load timed out for ${playbackRequest.bvid}")
                 PlaybackCooldownManager.recordFailure(playbackRequest.bvid, "timeout")
-                _uiState.value = VideoPlaybackUiState.Error(VideoLoadError.Timeout)
+                _uiState.value = VideoPlaybackUiState.Error(
+                    VideoLoadError.Timeout,
+                    mediaSourceRefreshFailed = refreshingMediaSource,
+                )
             } catch (e: CancellationException) {
                 Logger.d("PlayerVM", "loadVideo canceled: bvid=${playbackRequest.bvid} token=$requestToken")
+                if (primaryLoad?.isActive != true || activeLoadJob !== primaryLoad ||
+                    currentLoadRequestToken != requestToken || _uiState.value !is VideoPlaybackUiState.Loading
+                ) throw e
+
+                val retry = playbackRequest.retryAfterScopeChange(
+                    scopeChanged = preparationAccount != com.android.purebilibili.data.repository.videoPlaybackAccountScope(),
+                    sameSession = preparationGeneration == TokenManager.accountIdentity.value.generation &&
+                        playbackMid == VideoRepository.playbackAccount()?.mid,
+                    alreadyRetried = retriedScopeChange,
+                    latestAutoPlay = activeLoadAutoPlay,
+                )
+                if (retry != null) {
+                    Logger.w("PlayerVM", "Playback account scope changed during load, reloading token=$requestToken")
+                    loadVideoAttempt(
+                        retry, explicitStartPosition, ignoreSavedProgress, fallbackResumePositionMs,
+                        refreshingMediaSource, entryClickNs, retriedScopeChange = true,
+                    )
+                    return@launch
+                }
+                // 当前任务仍活跃，但内部取流已取消。保留手动重试入口，继续传递取消。
+                _uiState.value = VideoPlaybackUiState.Error(
+                    error = VideoLoadError.UnknownError(e),
+                    canRetry = true,
+                    mediaSourceRefreshFailed = refreshingMediaSource,
+                )
                 throw e
             } catch (e: Exception) {
                 if (!shouldApplyVideoLoadResult(
@@ -4256,8 +4146,25 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     com.android.purebilibili.core.util.loadErrorCategory(VideoLoadError.fromException(e)), "load"
                 )
                 Logger.e("PlayerVM", "⚠️ Unexpected load exception", e)
-                _uiState.value = VideoPlaybackUiState.Error(VideoLoadError.UnknownError(e))
+                _uiState.value = VideoPlaybackUiState.Error(
+                    VideoLoadError.UnknownError(e),
+                    mediaSourceRefreshFailed = refreshingMediaSource,
+                )
             } finally {
+                if (refreshingMediaSource && currentLoadRequestToken == requestToken &&
+                    loadAccount == com.android.purebilibili.data.repository.videoPlaybackAccountScope() &&
+                    (_uiState.value as? VideoPlaybackUiState.Error)?.mediaSourceRefreshFailed == true
+                ) {
+                    val failedAtMs = android.os.SystemClock.elapsedRealtime()
+                    _playbackRecoveryUpdate.update { update ->
+                        if (update != null && update.bvid == playbackRequest.bvid &&
+                            update.accountScope == loadAccount &&
+                            (playbackRequest.cid <= 0 || update.cid == playbackRequest.cid)
+                        ) {
+                            update.advance(w10bStr(R.string.w10b_recovery_refetching, "重新获取播放地址失败"), failedAtMs, finished = true)
+                        } else update
+                    }
+                }
                 if (!provisionalConfirmed && provisionalPlayer != null &&
                     provisionalPlayer === exoPlayer && provisionalMediaItem != null &&
                     provisionalPlayer?.currentMediaItem === provisionalMediaItem
@@ -4271,12 +4178,61 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 }
             }
         }
+        activeLoadJob = loadJob
+        loadJob.start()
+        keepServiceForPlaybackContinuation(activeLoadJob)
     }
+
+    private fun applyQualitySupplement(
+        supplement: kotlinx.coroutines.Deferred<PlayUrlData?>,
+        requestToken: Long,
+        accountScope: String,
+        generation: Long,
+        initial: VideoPlaybackUiState.Success,
+    ) {
+        viewModelScope.launch {
+            val data = try {
+                supplement.await()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Logger.w("PlayerVM", "Quality supplement failed", error)
+                null
+            } ?: return@launch
+            if (currentLoadRequestToken != requestToken ||
+                generation != TokenManager.accountIdentity.value.generation ||
+                accountScope != com.android.purebilibili.data.repository.videoPlaybackAccountScope()
+            ) return@launch
+            val videos = data.dash?.video.orEmpty()
+            val allowPremium = !VideoRepository.isAppApiCoolingDown()
+            _uiState.update { state ->
+                val current = state as? VideoPlaybackUiState.Success ?: return@update state
+                if (current.info.bvid != initial.info.bvid || current.info.cid != initial.info.cid ||
+                    current.currentAudioLang != initial.currentAudioLang
+                ) return@update state
+                val merged = mergeSupplementedDashVideos(current.cachedDashVideos, videos)
+                if (merged == current.cachedDashVideos) return@update state
+                val selection = playbackUseCase.buildQualitySelectionState(
+                    apiQualities = (current.qualityIds + data.advertisedVideoQualityIds()).distinct(),
+                    dashVideoIds = merged.map { it.id },
+                    allowPremiumApiOnlyQualities = allowPremium,
+                )
+                current.copy(
+                    cachedDashVideos = merged,
+                    cachedDash = (current.cachedDash ?: data.dash)?.copy(video = merged),
+                    qualityIds = selection.qualityIds,
+                    qualityLabels = selection.qualityLabels,
+                    switchableQualityIds = selection.switchableQualityIds,
+                    vipQualityIds = current.vipQualityIds + data.vipVideoQualityIds(),
+                )
+            }
+        }
+    }
+
     /**
      * Schedule a non-blocking HDR auto-upgrade after SDR fast-start playback.
      *
-     * Only invoked for INITIAL requests. The APP access_token API is called in a
-     * viewModelScope coroutine — it never blocks the first-frame or the UI thread.
+     * Only invoked for INITIAL requests. Exact play URL lookups run after SDR playback starts.
      *
      * Per the plan: same video & same page & same audio language → at most once.
      */
@@ -4284,11 +4240,13 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         bvid: String,
         cid: Long,
         audioLang: String?,
-        playableDashVideoIds: List<Int>,
+        advertisedQualityIds: List<Int>,
         isAutoHighestQuality: Boolean,
         isVip: Boolean,
         isMobileData: Boolean,
         hasAccessToken: Boolean,
+        isHdrSupported: Boolean,
+        isDolbyVisionSupported: Boolean,
         initialQuality: Int
     ): Boolean {
         val playbackKey = buildPremiumAutoUpgradePlaybackKey(bvid, cid, audioLang)
@@ -4301,61 +4259,47 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 isVip = isVip,
                 isMobileData = isMobileData,
                 hasAccessToken = hasAccessToken,
-                currentPlayableDashVideoIds = playableDashVideoIds,
+                initialQuality = initialQuality,
                 userHasExplicitQualitySelection = hasExplicitQualitySelectionForPlayback(
                     playbackKey = playbackKey,
                     explicitSelectionKeys = explicitQualitySelectionKeys
                 ),
-                upgradeAlreadyAttempted = attemptedUpgradeKeys.contains(playbackKey)
+                upgradeAlreadyAttempted = attemptedUpgradeKeys.contains(playbackKey),
+                isHdrSupported = isHdrSupported,
+                isDolbyVisionSupported = isDolbyVisionSupported,
             )
         ) {
             return false
         }
+
+        val candidateQualities = resolveHdrAutoUpgradeCandidates(
+            advertisedQualityIds = advertisedQualityIds,
+            isHdrSupported = isHdrSupported,
+            isDolbyVisionSupported = isDolbyVisionSupported,
+        )
+        if (candidateQualities.isEmpty()) return false
 
         attemptedUpgradeKeys.add(playbackKey)
 
         Logger.d(
             "PlayerVM",
             "PLAY_DIAG premium_upgrade_schedule playbackKey=$playbackKey " +
-                "target=125 currentActual=$initialQuality " +
+                "targets=$candidateQualities currentActual=$initialQuality " +
                 "hasAccessToken=$hasAccessToken reason=INITIAL_SDR_FAST_START"
         )
 
+        val selectionGenerationAtStart = explicitQualitySelectionGeneration
+        val playbackAccountScope = com.android.purebilibili.data.repository.videoPlaybackAccountScope()
         hdrAutoUpgradeJob = viewModelScope.launch {
-            val selectionGenerationAtStart = explicitQualitySelectionGeneration
-
-            val hdrData = VideoRepository.getExactPremiumPlayUrl(
-                bvid = bvid,
-                cid = cid,
-                targetQn = 125,
-                audioLang = audioLang
-            )
-
-            if (!isUpgradeResultStillApplicable(playbackKey, selectionGenerationAtStart)) {
-                Logger.d(
-                    "PlayerVM",
-                    "PLAY_DIAG premium_upgrade_cancel playbackKey=$playbackKey reason=STALE_RESULT"
-                )
-                return@launch
+            for (targetQn in candidateQualities) {
+                val hdrData = VideoRepository.getExactPremiumPlayUrl(bvid, cid, targetQn, audioLang)
+                if (playbackAccountScope != com.android.purebilibili.data.repository.videoPlaybackAccountScope() ||
+                    !isUpgradeResultStillApplicable(playbackKey, selectionGenerationAtStart)
+                ) return@launch
+                if (hdrData != null && applyHdrUpgrade(playbackKey, targetQn, hdrData, isDolbyVisionSupported)) {
+                    return@launch
+                }
             }
-
-            if (hdrData == null) {
-                return@launch
-            }
-
-            val hdrDashIds = hdrData.dash?.video?.map { it.id }?.distinct().orEmpty()
-            Logger.d(
-                "PlayerVM",
-                "PLAY_DIAG premium_upgrade_response playbackKey=$playbackKey target=125 " +
-                    "source=APP returnedQuality=${hdrData.quality} dashIds=$hdrDashIds " +
-                    "exactTargetFound=${125 in hdrDashIds}"
-            )
-
-            if (125 !in hdrDashIds) {
-                return@launch
-            }
-
-            applyHdrUpgrade(playbackKey, hdrData)
         }
         return true
     }
@@ -4406,8 +4350,13 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
      * Preserves current position and play/pause state.
      * Reuses the existing [playResolvedPlayback] infrastructure.
      */
-    private suspend fun applyHdrUpgrade(playbackKey: String, hdrData: PlayUrlData) {
-        val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
+    private fun applyHdrUpgrade(
+        playbackKey: String,
+        targetQn: Int,
+        hdrData: PlayUrlData,
+        isDolbyVisionSupported: Boolean,
+    ): Boolean {
+        val current = _uiState.value as? VideoPlaybackUiState.Success ?: return false
         val currentPos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
         val wasPlaying = exoPlayer?.isPlaying ?: false
 
@@ -4418,21 +4367,19 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 "PLAY_DIAG premium_upgrade_failed playbackKey=$playbackKey " +
                     "reason=NO_DASH_VIDEO_DATA"
             )
-            return
+            return false
         }
 
         val videoCodecPreference = _videoCodecPreference.value
         val videoSecondCodecPreference = _videoSecondCodecPreference.value
-        val isHevcSupported = com.android.purebilibili.core.util.MediaUtils.isHevcSupported()
-        val isAv1Supported = com.android.purebilibili.core.util.MediaUtils.isAv1Supported()
-        val dolbyAudioCapabilities =
-            com.android.purebilibili.core.util.MediaUtils.awaitDolbyAudioCapabilities()
+        val isHevcSupported = com.android.purebilibili.core.util.MediaUtils.isHevcSupportedForPlayback(appContext)
+        val isAv1Supported = com.android.purebilibili.core.util.MediaUtils.isAv1SupportedForPlayback(appContext)
         val audioQualityPreference = current.requestedAudioQuality
-        val hdrPlaybackQualityMode = PlaybackQualityMode.LOCKED(125)
+        val hdrPlaybackQualityMode = PlaybackQualityMode.LOCKED(targetQn)
 
         val selection = playbackUseCase.resolvePlaybackSelection(
             playUrlData = hdrData,
-            targetQuality = 125,
+            targetQuality = targetQn,
             audioQualityPreference = audioQualityPreference,
             playbackSpeed = exoPlayer?.playbackParameters?.speed ?: 1.0f,
             videoCodecPreference = videoCodecPreference,
@@ -4440,25 +4387,25 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             playbackQualityMode = hdrPlaybackQualityMode,
             isHevcSupported = isHevcSupported,
             isAv1Supported = isAv1Supported,
-            isDolbyAudioSupported = dolbyAudioCapabilities.isDolbyAudioSupported,
-            isDolbyAudioSoftwareDecoded = dolbyAudioCapabilities.isDolbyAudioSoftwareDecoded
+            isDolbyVisionSupported = isDolbyVisionSupported,
         ) ?: run {
             Logger.d(
                 "PlayerVM",
                 "PLAY_DIAG premium_upgrade_failed playbackKey=$playbackKey " +
                     "reason=RESOLVE_SELECTION_NULL"
             )
-            return
+            return false
         }
 
-        if (!isExactRequestedQualitySelected(125, selection.actualQuality)) {
+        if (!isExactRequestedQualitySelected(targetQn, selection.actualQuality)) {
             Logger.d(
                 "PlayerVM",
                 "PLAY_DIAG premium_upgrade_failed playbackKey=$playbackKey " +
                     "reason=ACTUAL_QUALITY_MISMATCH actual=${selection.actualQuality}"
             )
-            return
+            return false
         }
+        if (!current.audioUrl.isNullOrBlank() && selection.audioUrl.isNullOrBlank()) return false
 
         val cdnSelection = resolvePlaybackCdnCandidateSelection(
             videoUrl = selection.videoUrl,
@@ -4491,6 +4438,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 audioFallbackReason = selection.audioFallbackReason,
                 qualityIds = selection.qualityIds,
                 qualityLabels = selection.qualityLabels,
+                vipQualityIds = selection.vipQualityIds,
                 switchableQualityIds = selection.switchableQualityIds,
                 wasFallback = false,
                 currentPos = currentPos,
@@ -4504,8 +4452,9 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         Logger.d(
             "PlayerVM",
             "PLAY_DIAG premium_upgrade_applied playbackKey=$playbackKey " +
-                "quality=125 position=$currentPos wasPlaying=$wasPlaying"
+                "quality=$targetQn position=$currentPos wasPlaying=$wasPlaying"
         )
+        return true
     }
     
     /**
@@ -4528,7 +4477,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
      */
     fun likeDanmaku(dmid: Long) {
         if (dmid <= 0L) {
-            viewModelScope.launch { toast("当前弹幕不支持点赞") }
+            toast(w10bStr(R.string.w10b_danmaku_like_unsupported, "当前弹幕不支持点赞"), PlayerToastPresentation.LikeFeedback)
             return
         }
 
@@ -4571,9 +4520,15 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             playlist = currentPlaylist,
             currentBvid = currentInfo.bvid
         )
+        val yieldSpaceToAudioCollection = shouldYieldSpaceQueueToAudioModeCollection(
+            isInAudioMode = _isInAudioMode.value,
+            externalPlaylistSource = PlaylistManager.externalPlaylistSource.value,
+            info = currentInfo
+        )
+        val keepExternalPlaylist = externalDecision.keepExternalPlaylist && !yieldSpaceToAudioCollection
 
-        // 🔒 外部队列（收藏夹、稍后再看等）始终优先，听视频模式也不应被合集/分P 队列覆盖。
-        if (externalDecision.keepExternalPlaylist) {
+        // 🔒 收藏夹、稍后再看等外部队列优先；来自 UP 主空间的视频在听视频且含分P/合集时优先播分P与合集。
+        if (keepExternalPlaylist) {
             val matchIndex = externalDecision.matchedIndex
             if (matchIndex in currentPlaylist.indices) {
                 PlaylistManager.playAt(matchIndex)
@@ -4587,32 +4542,46 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 keepExternalPlaylist = false
             )
         ) {
-            val audioPlaylist = if (currentInfo.pages.size > 1) {
-                buildAudioModePagePlaylist(
-                    pages = currentInfo.pages,
+            val seasonEpisodes = currentInfo.ugc_season?.sections?.flatMap { it.episodes }.orEmpty()
+            val audioPlaylist = buildAudioModeCollectionAndPagePlaylist(
+                episodes = seasonEpisodes,
+                pages = currentInfo.pages,
+                currentBvid = currentInfo.bvid,
+                currentCid = currentInfo.cid,
+                videoTitle = currentInfo.title,
+                cover = currentInfo.pic,
+                owner = currentInfo.owner.name
+            )
+            if (audioPlaylist != null) {
+                val includeRemainingSpaceUploads = yieldSpaceToAudioCollection &&
+                    appContext?.let { SettingsManager.getSpaceCollectionContinueToUploadsSync(it) } == true
+                val resolvedItems = appendRemainingSpaceItemsAfterAudioCollection(
+                    collectionItems = audioPlaylist.items,
+                    spacePlaylist = currentPlaylist,
                     currentBvid = currentInfo.bvid,
-                    currentCid = currentInfo.cid,
-                    videoTitle = currentInfo.title,
-                    cover = currentInfo.pic,
-                    owner = currentInfo.owner.name
+                    includeRemainingSpaceUploads = includeRemainingSpaceUploads,
                 )
-            } else {
-                currentInfo.ugc_season?.let { season ->
-                    buildAudioModeCollectionPlaylist(
-                        episodes = season.sections.flatMap { it.episodes },
-                        currentBvid = currentInfo.bvid,
-                        currentCid = currentInfo.cid
+                val keepAsSpaceExternal = includeRemainingSpaceUploads &&
+                    resolvedItems.size > audioPlaylist.items.size
+                if (keepAsSpaceExternal) {
+                    PlaylistManager.setExternalPlaylist(
+                        items = resolvedItems,
+                        startIndex = audioPlaylist.startIndex,
+                        source = ExternalPlaylistSource.SPACE,
+                    )
+                } else if (!PlaylistManager.isExternalPlaylist.value && currentPlaylist == resolvedItems) {
+                    if (PlaylistManager.currentIndex.value != audioPlaylist.startIndex) {
+                        PlaylistManager.playAt(audioPlaylist.startIndex)
+                    }
+                } else {
+                    PlaylistManager.setPlaylist(
+                        items = resolvedItems,
+                        startIndex = audioPlaylist.startIndex
                     )
                 }
-            }
-            if (audioPlaylist != null) {
-                PlaylistManager.setPlaylist(
-                    items = audioPlaylist.items,
-                    startIndex = audioPlaylist.startIndex
-                )
                 Logger.d(
                     "PlayerVM",
-                    "🎵 听视频分集队列: ${audioPlaylist.items.size} 项, 当前=${audioPlaylist.startIndex}"
+                    "🎵 听视频分集队列: ${resolvedItems.size} 项, 当前=${audioPlaylist.startIndex}"
                 )
                 return
             }
@@ -4676,9 +4645,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             Logger.d("PlayerVM", "🎵 播放列表已重置: 1 + ${relatedItems.size} 项")
         }
         
+        val isWifi = appContext?.let { com.android.purebilibili.core.store.DataSaverState.get(it).isOnWifi } ?: false
         val preloadCount = resolveRelatedPlayUrlPreloadCount(
             relatedCount = related.size,
-            isWifi = appContext?.let { NetworkUtils.isWifi(it) } ?: false
+            isWifi = isWifi
         )
         if (preloadCount > 0) {
             preloadRelatedPlayUrls(related.take(preloadCount))
@@ -4693,55 +4663,46 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         cancelRelatedPreload()
         if (videos.isEmpty()) return
         val context = appContext ?: return
-        if (!NetworkUtils.isWifi(context)) {
+        if (!com.android.purebilibili.core.store.DataSaverState.get(context).isOnWifi) {
             Logger.d("PlayerVM", "🚀 Skip preload on non-WiFi")
             return
         }
         
         relatedPreloadJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            // 仅在批次开始前解析一次默认画质，并通过 getVideoDetails(targetQuality) 复用
+            // OnDemandRequestCache 在途合并与 PlayUrlCache 写入，避免每个相关视频请求两次 playurl。
+            val isLoggedIn = com.android.purebilibili.data.repository.VideoRepository.isPlaybackLoggedIn()
+            val storedQuality = com.android.purebilibili.core.util.NetworkUtils
+                .getDefaultQualityId(context)
+            val autoHighestEnabled = com.android.purebilibili.core.store.SettingsManager
+                .getAutoHighestQualitySync(context)
+            val effectiveVip = com.android.purebilibili.data.repository.VideoRepository
+                .refreshVipStatusForPreferredQualityIfNeeded(
+                    isLoggedIn = isLoggedIn,
+                    cachedIsVip = com.android.purebilibili.data.repository.VideoRepository.isPlaybackVip(),
+                    storedQuality = storedQuality,
+                    autoHighestEnabled = autoHighestEnabled
+                )
+            val baseDefaultQuality = com.android.purebilibili.core.util.resolvePlaybackDefaultQualityId(
+                storedQuality = storedQuality,
+                autoHighestEnabled = autoHighestEnabled,
+                isLoggedIn = isLoggedIn,
+                isVip = effectiveVip
+            )
+            val defaultQuality = if (
+                com.android.purebilibili.core.store.SettingsManager.isDataSaverActive(context) &&
+                baseDefaultQuality > 32
+            ) {
+                32
+            } else {
+                baseDefaultQuality
+            }
             for (video in videos) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 try {
-                    // 获取视频详情（主要是为了获取 cid）
-                    // getVideoDetails 返回 Pair<ViewInfo, PlayUrlData>
-                    val detailResult = com.android.purebilibili.data.repository.VideoRepository.getVideoDetails(video.bvid)
-                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    val (viewInfo, _) = detailResult.getOrNull() ?: continue
-                    
-                    // 检查 PlayUrl 是否已缓存
-                    if (com.android.purebilibili.core.cache.PlayUrlCache.get(video.bvid, viewInfo.cid) != null) {
-                        Logger.d("PlayerVM", "🚀 Preload skip (cached): ${video.bvid}")
-                        continue
-                    }
-                    
-                    // 获取默认画质
-                    val isLoggedIn = com.android.purebilibili.data.repository.VideoRepository.isPlaybackLoggedIn()
-                    val defaultQuality = appContext?.let { context ->
-                        val storedQuality = com.android.purebilibili.core.util.NetworkUtils
-                            .getDefaultQualityId(context)
-                        val autoHighestEnabled = com.android.purebilibili.core.store.SettingsManager
-                            .getAutoHighestQualitySync(context)
-                        val effectiveVip = com.android.purebilibili.data.repository.VideoRepository
-                            .refreshVipStatusForPreferredQualityIfNeeded(
-                                isLoggedIn = isLoggedIn,
-                                cachedIsVip = com.android.purebilibili.data.repository.VideoRepository.isPlaybackVip(),
-                                storedQuality = storedQuality,
-                                autoHighestEnabled = autoHighestEnabled
-                            )
-                        com.android.purebilibili.core.util.resolvePlaybackDefaultQualityId(
-                            storedQuality = storedQuality,
-                            autoHighestEnabled = autoHighestEnabled,
-                            isLoggedIn = isLoggedIn,
-                            isVip = effectiveVip
-                        )
-                    } ?: 64
-                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-
-                    // 预加载 PlayUrl（会自动缓存到 PlayUrlCache）
-                    com.android.purebilibili.data.repository.VideoRepository.getPlayUrlData(
-                        video.bvid, 
-                        viewInfo.cid, 
-                        defaultQuality
+                    com.android.purebilibili.data.repository.VideoRepository.getVideoDetails(
+                        bvid = video.bvid,
+                        targetQuality = defaultQuality
                     )
                     Logger.d("PlayerVM", "🚀 Preloaded PlayUrl: ${video.bvid}")
                 } catch (e: CancellationException) {
@@ -4754,13 +4715,26 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         }
     }
     
-    fun retry() = retryCurrentVideo(resetStartupCdnBudget = true)
+    fun retry() {
+        clearMediaSourceFailure()
+        refreshedPlaybackSource = null
+        playbackStallRecoveryFirstFrameRendered = false
+        playbackRecoverySourceRefreshMediaKey = ""
+        playbackStallRecoveryMediaKey = ""
+        attemptedPlaybackStallRecoveryCdnIndexes.clear()
+        retryPlayback()
+    }
 
-    internal fun retryForRecovery() = retryCurrentVideo(resetStartupCdnBudget = false)
-
-    private fun retryCurrentVideo(resetStartupCdnBudget: Boolean) {
-        val bvid = currentBvid.takeIf { it.isNotBlank() } ?: return
-        if (resetStartupCdnBudget) resetStartupHttpStatusRecoveryBudgetForUserAction()
+    private fun retryPlayback(refreshingMediaSource: Boolean = false) {
+        val currentSuccess = _uiState.value as? VideoPlaybackUiState.Success
+        val bvid = currentSuccess?.info?.bvid?.takeIf { it.isNotBlank() }
+            ?: currentBvid.takeIf { it.isNotBlank() }
+            ?: return
+        // 403 可能来自旧播放器实例，优先用当前成功态的 cid。
+        val targetCid = currentSuccess?.info?.cid?.takeIf { it > 0L }
+            ?: currentCid.takeIf { it > 0L }
+            ?: _detailState.value.info?.cid?.takeIf { it > 0L }
+            ?: 0L
         val fallbackResumePositionMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
         val resumePlaybackAfterRetry = exoPlayer?.let { player ->
             resolvePlaybackIntentForSourceReplacement(
@@ -4768,7 +4742,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 isPlaying = player.isPlaying
             )
         } ?: true
-        val currentAudioLang = (_uiState.value as? VideoPlaybackUiState.Success)?.currentAudioLang
+        val currentAudioLang = currentSuccess?.currentAudioLang
         
         //  检查当前错误类型，如果是全局冷却则清除所有冷却
         val currentState = _uiState.value
@@ -4780,23 +4754,26 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             PlaybackCooldownManager.clearForVideo(bvid)
         }
         
-        PlayUrlCache.invalidate(bvid, currentCid)
+        PlayUrlCache.invalidate(bvid, targetCid)
         playbackSessionStore.clearCurrentMedia()
         loadVideo(
             bvid = bvid,
             autoPlay = resumePlaybackAfterRetry,
-            cid = currentCid,
+            cid = targetCid,
             audioLang = currentAudioLang,
-            fallbackResumePositionMs = fallbackResumePositionMs
+            fallbackResumePositionMs = fallbackResumePositionMs,
+            force = true,
+            refreshingMediaSource = refreshingMediaSource,
         )
     }
 
     /**
      * 解码类错误时按用户的次选编码重试，次选不可用或再次失败时再使用 AVC。
      */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     fun retryWithCodecFallback() {
         val current = _uiState.value as? VideoPlaybackUiState.Success ?: run {
-            retryForRecovery()
+            retry()
             return
         }
 
@@ -4808,10 +4785,13 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 isPlaying = player.isPlaying
             )
         } ?: true
+        val activeVideoFormat = exoPlayer?.videoFormat
         val failedCodec = resolvePlaybackVideoCodec(
             videoUrl = current.playUrl,
             cachedDashVideos = current.cachedDashVideos
-        ) ?: normalizeCodecFamilyKey(_videoCodecPreference.value)
+        ) ?: normalizeCodecFamilyKey(activeVideoFormat?.codecs)
+            ?: normalizeCodecFamilyKey(activeVideoFormat?.sampleMimeType?.substringAfter('/'))
+            ?: normalizeCodecFamilyKey(_videoCodecPreference.value)
         val sessionBlockedCodecs = playbackSessionStore.state.value.blockedVideoCodecs
         val secondaryCodecPreference = appContext?.let { context ->
             com.android.purebilibili.core.store.SettingsManager.getVideoSecondCodecSync(context)
@@ -4819,9 +4799,9 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         val fallbackCodec = resolveNextVideoCodecFallback(
             failedCodec = failedCodec,
             secondaryCodecPreference = secondaryCodecPreference,
-            isHevcSupported = com.android.purebilibili.core.util.MediaUtils.isHevcSupported(),
+            isHevcSupported = com.android.purebilibili.core.util.MediaUtils.isHevcSupportedForPlayback(appContext),
             isAv1Supported = resolveEffectiveAv1Support(
-                deviceSupportsAv1 = com.android.purebilibili.core.util.MediaUtils.isAv1Supported(),
+                deviceSupportsAv1 = com.android.purebilibili.core.util.MediaUtils.isAv1SupportedForPlayback(appContext),
                 sessionBlockedCodecs = sessionBlockedCodecs
             )
         ) ?: run {
@@ -4837,6 +4817,16 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         PlaybackCooldownManager.clearForVideo(bvid)
         PlayUrlCache.invalidate(bvid, current.info.cid)
         playbackSessionStore.clearCurrentMedia()
+        // 先安全停止异常的解码器实例，避免在后台无有效 Surface 时带着损坏状态继续切换流。
+        exoPlayer?.let { player ->
+            if (player.playerError != null) {
+                val isInPip = appContext?.let { MiniPlayerManager.getInstance(it).isSystemPipActive } == true
+                if (BackgroundManager.isInBackground && !isInPip) {
+                    player.clearVideoSurface()
+                }
+                player.stop()
+            }
+        }
         Logger.w(
             "PlayerVM",
             "Codec fallback: ${failedCodec ?: "unknown"} -> $fallbackCodec, reason=decoder_error"
@@ -4863,32 +4853,28 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
      *  切换 CDN 线路
      * 在当前画质下切换到下一个 CDN
      */
-    fun switchCdn() = switchCdn(automatic = false)
-
-    internal fun switchCdnForRecovery() = switchCdn(automatic = true)
-
-    private fun switchCdn(automatic: Boolean) {
+    fun switchCdn() {
         playbackRecoveryGeneration++
         cancelPlaybackStallRecovery()
+        playbackRecoverySourceRefreshMediaKey = ""
+        attemptedPlaybackStallRecoveryCdnIndexes.clear()
         val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
 
-        if (playbackCdnFallbackState.hasFallbackCandidate) {
-            if (!automatic) resetStartupHttpStatusRecoveryBudgetForUserAction()
-            fallbackFromCdnRewrite(reason = "manual_switch")
+        if (playbackCdnFallbackState.usesCdnRewrite) {
+            fallbackFromCdnRewrite(reason = "player_error")
             return
         }
         
         if (current.cdnCount <= 1) {
-            viewModelScope.launch { toast("没有其他可用线路") }
+            viewModelScope.launch { toast(w10bStr(R.string.w10b_no_other_cdn, "没有其他可用线路")) }
             return
         }
-
-        if (!automatic) resetStartupHttpStatusRecoveryBudgetForUserAction()
         
         // 计算下一个 CDN 索引（循环）
         val nextIndex = (current.currentCdnIndex + 1) % current.cdnCount
         val nextVideoUrl = current.allVideoUrls.getOrNull(nextIndex) ?: return
         val nextAudioUrl = current.allAudioUrls.getOrNull(nextIndex)
+        playbackStallRecoveryFirstFrameRendered = false
         
         val currentPos = exoPlayer?.currentPosition ?: 0L
         val playWhenReadyAfterSwitch = exoPlayer?.let { player ->
@@ -4898,6 +4884,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             )
         } ?: true
         
+        val expectedBvid = current.info.bvid
+        val expectedCid = current.info.cid
         viewModelScope.launch {
             Logger.d("PlayerVM", "📡 切换线路: ${current.currentCdnIndex + 1} → ${nextIndex + 1}")
             
@@ -4910,39 +4898,49 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 playWhenReady = playWhenReadyAfterSwitch
             )
             
-            // 更新状态
-            _uiState.value = current.copy(
-                playUrl = nextVideoUrl,
-                audioUrl = nextAudioUrl,
-                adaptiveDashSource = null,
-                currentCdnIndex = nextIndex
-            )
+            // 基于最新状态原子更新，避免覆盖挂起期间并发写入的点赞/字幕/相关视频字段
+            _uiState.update { state ->
+                val latest = state as? VideoPlaybackUiState.Success ?: return@update state
+                if (latest.info.bvid != expectedBvid || latest.info.cid != expectedCid) {
+                    state
+                } else {
+                    latest.copy(
+                        playUrl = nextVideoUrl,
+                        audioUrl = nextAudioUrl,
+                        adaptiveDashSource = null,
+                        currentCdnIndex = nextIndex
+                    )
+                }
+            }
             
-            toast("已切换到线路${nextIndex + 1}")
+            toast(w10bStr(R.string.w10b_switched_to_line_fmt, "已切换到线路${nextIndex + 1}", nextIndex + 1))
         }
     }
     
     /**
      *  切换到指定 CDN 线路
      */
-    fun switchCdnTo(index: Int) = switchCdnTo(index, automatic = false)
+    fun switchCdnTo(index: Int) {
+        playbackRecoverySourceRefreshMediaKey = ""
+        attemptedPlaybackStallRecoveryCdnIndexes.clear()
+        switchCdnTo(index, announce = true)
+    }
 
-    internal fun switchCdnToForRecovery(index: Int) = switchCdnTo(index, automatic = true)
-
-    private fun switchCdnTo(index: Int, automatic: Boolean) {
+    private fun switchCdnTo(index: Int, announce: Boolean) {
         cancelPlaybackStallRecovery()
         val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
         
         if (index < 0 || index >= current.cdnCount) return
         if (index == current.currentCdnIndex) {
-            viewModelScope.launch { toast("已是当前线路") }
+            viewModelScope.launch { toast(w10bStr(R.string.w10b_already_current_line, "已是当前线路")) }
             return
         }
         
         val nextVideoUrl = current.allVideoUrls.getOrNull(index) ?: return
-        val nextAudioUrl = current.allAudioUrls.getOrNull(index)
-        if (!automatic) resetStartupHttpStatusRecoveryBudgetForUserAction()
-        playbackRecoveryGeneration++
+        val nextAudioUrl = current.allAudioUrls.getOrNull(index)?.takeIf { it.isNotBlank() }
+        playbackStallRecoveryFirstFrameRendered = false
+        val generation = ++playbackRecoveryGeneration
+        val account = com.android.purebilibili.data.repository.videoPlaybackAccountScope()
         
         val currentPos = exoPlayer?.currentPosition ?: 0L
         val playWhenReadyAfterSwitch = exoPlayer?.let { player ->
@@ -4952,7 +4950,15 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             )
         } ?: true
         
+        val expectedBvid = current.info.bvid
+        val expectedCid = current.info.cid
         viewModelScope.launch {
+            if (generation != playbackRecoveryGeneration || !isCurrentPlaybackSnapshot(current) ||
+                account != com.android.purebilibili.data.repository.videoPlaybackAccountScope()
+            ) return@launch
+            if (!announce) {
+                publishPlaybackRecovery(current, w10bStr(R.string.w10b_recovery_line_unavail_switch_fmt, "播放线路不可用，正在切换到线路${index + 1}", index + 1))
+            }
             Logger.d("PlayerVM", "📡 切换到线路: ${index + 1}")
             
             playResolvedPlayback(
@@ -4963,14 +4969,21 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 playWhenReady = playWhenReadyAfterSwitch
             )
             
-            _uiState.value = current.copy(
-                playUrl = nextVideoUrl,
-                audioUrl = nextAudioUrl,
-                adaptiveDashSource = null,
-                currentCdnIndex = index
-            )
+            _uiState.update { state ->
+                val latest = state as? VideoPlaybackUiState.Success ?: return@update state
+                if (latest.info.bvid != expectedBvid || latest.info.cid != expectedCid) {
+                    state
+                } else {
+                    latest.copy(
+                        playUrl = nextVideoUrl,
+                        audioUrl = nextAudioUrl,
+                        adaptiveDashSource = null,
+                        currentCdnIndex = index
+                    )
+                }
+            }
             
-            toast("已切换到线路${index + 1}")
+            if (announce) toast(w10bStr(R.string.w10b_switched_to_line_fmt, "已切换到线路${index + 1}", index + 1))
         }
     }
     
@@ -4989,7 +5002,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         require(com.android.purebilibili.feature.video.ui.overlay.isEditablePlaybackUrl(videoUrl))
         require(com.android.purebilibili.feature.video.ui.overlay.isEditablePlaybackUrl(audioUrl, allowEmpty = true))
         val player = exoPlayer ?: return false
-        check(!current.isQualitySwitching) { "正在切换画质，请稍后再编辑播放地址" }
+        check(!current.isQualitySwitching) { w10bStr(R.string.w10b_editing_while_quality_switching, "正在切换画质，请稍后再编辑播放地址") }
         explicitQualitySelectionGeneration++
         hdrAutoUpgradeJob?.cancel()
         val position = player.currentPosition.coerceAtLeast(0L)
@@ -5002,20 +5015,27 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             startPositionMs = position,
             playWhenReady = player.playWhenReady
         )
-        _uiState.value = current.copy(
-            playUrl = normalizedVideoUrl,
-            audioUrl = normalizedAudioUrl,
-            adaptiveDashSource = null,
-            startPosition = position,
-            isQualitySwitching = false,
-            requestedQuality = null,
-            currentCdnIndex = 0,
-            allVideoUrls = listOf(normalizedVideoUrl),
-            allAudioUrls = listOf(normalizedAudioUrl.orEmpty()),
-            cdnCandidateSources = emptyList(),
-            cdnLineDiagnostics = emptyList(),
-            isCdnProbing = false
-        )
+        _uiState.update { state ->
+            val latest = state as? VideoPlaybackUiState.Success ?: return@update state
+            if (!com.android.purebilibili.feature.video.ui.overlay.matchesPiliPlaybackIdentity(
+                    expectedBvid, expectedCid, latest.info.bvid, latest.info.cid
+                )
+            ) return@update latest
+            latest.copy(
+                playUrl = normalizedVideoUrl,
+                audioUrl = normalizedAudioUrl,
+                adaptiveDashSource = null,
+                startPosition = position,
+                isQualitySwitching = false,
+                requestedQuality = null,
+                currentCdnIndex = 0,
+                allVideoUrls = listOf(normalizedVideoUrl),
+                allAudioUrls = listOf(normalizedAudioUrl.orEmpty()),
+                cdnCandidateSources = emptyList(),
+                cdnLineDiagnostics = emptyList(),
+                isCdnProbing = false
+            )
+        }
         return true
     }
 
@@ -5067,7 +5087,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                         showFollowGroupDialogForUser(current.info.owner.mid)
                     }
                 }
-                .onFailure { toast(it.message ?: "\u64cd\u4f5c\u5931\u8d25") }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    toast(it.message ?: "\u64cd\u4f5c\u5931\u8d25")
+                }
         }
     }
 
@@ -5091,7 +5114,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                         showFollowGroupDialogForUser(mid)
                     }
                 }
-                .onFailure { toast(it.message ?: "操作失败") }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    toast(it.message ?: w10bStr(R.string.w10b_op_failed, "操作失败"))
+                }
         }
     }
     
@@ -5132,9 +5158,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     isFavorited = favorited,
                     version = favoriteFolderSaveEventVersion
                 )
-                toast(if (favorited) "已收藏" else "已取消收藏")
+                toast(if (favorited) w10bStr(R.string.w10b_favorited, "已收藏") else w10bStr(R.string.w10b_unfavorited, "已取消收藏"))
             }.onFailure { e ->
-                toast(e.message ?: "收藏操作失败")
+                if (e is CancellationException) throw e
+                toast(e.message ?: w10bStr(R.string.w10b_favorite_failed, "收藏操作失败"))
             }
         }
     }
@@ -5158,38 +5185,44 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch {
             interactionUseCase.toggleLike(aid, currentlyLiked, bvid)
                 .onSuccess { liked ->
-                    val current = _uiState.value as? VideoPlaybackUiState.Success
-                    if (current != null && current.info.aid == aid && current.info.bvid == bvid) {
+                    _uiState.update { state ->
+                        val current = state as? VideoPlaybackUiState.Success ?: return@update state
+                        if (current.info.aid != aid || current.info.bvid != bvid) return@update current
                         val newStat = current.info.stat.copy(
                             like = (current.info.stat.like + if (liked) 1 else -1).coerceAtLeast(0)
                         )
-                        _uiState.value = current.copy(
+                        current.copy(
                             info = current.info.copy(stat = newStat),
                             isLiked = liked
                         )
                     }
                     onResult?.invoke(liked)
-                    //  彩蛋：使用趣味消息（如果设置开启）
-                    val message = if (liked && appContext?.let { ctx -> SettingsManager.getEasterEggEnabled(ctx).first() } == true) {
-                        com.android.purebilibili.core.util.EasterEggs.getLikeMessage()
-                    } else {
-                        if (liked) "已点赞" else "已取消点赞"
+                    if (appContext?.let(com.android.purebilibili.core.store.SettingsManager::isLikeFeedbackBannerEnabledSync) == true) {
+                        //  彩蛋：使用趣味消息（如果设置开启）
+                        val message = if (liked && appContext?.let { ctx -> com.android.purebilibili.core.store.SettingsManager.isEasterEggEnabledSync(ctx) } == true) {
+                            com.android.purebilibili.core.util.EasterEggs.getLikeMessage()
+                        } else {
+                            if (liked) w10bStr(R.string.w10b_liked, "已点赞") else w10bStr(R.string.w10b_unliked, "已取消点赞")
+                        }
+                        toast(message, PlayerToastPresentation.LikeFeedback)
                     }
-                    toast(message)
                 }
-                .onFailure { toast(it.message ?: "操作失败") }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    toast(it.message ?: w10bStr(R.string.w10b_op_failed, "操作失败"), PlayerToastPresentation.LikeFeedback)
+                }
         }
     }
 
     fun markVideoNotInterested() {
         val current = _uiState.value as? VideoPlaybackUiState.Success
         if (current == null) {
-            toast("视频未加载")
+            toast(w10bStr(R.string.w10b_video_not_loaded, "视频未加载"))
             return
         }
         val context = appContext
         if (context == null) {
-            toast("暂时无法记录反馈")
+            toast(w10bStr(R.string.w10b_feedback_unavail_temp, "暂时无法记录反馈"))
             return
         }
         viewModelScope.launch(Dispatchers.Default) {
@@ -5206,7 +5239,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 "Recorded not interested feedback: bvid=${current.info.bvid}, mid=${current.info.owner.mid}"
             )
             withContext(Dispatchers.Main.immediate) {
-                toast("已减少此类推荐")
+                toast(w10bStr(R.string.w10b_feedback_reduced_similar, "已减少此类推荐"))
             }
         }
     }
@@ -5303,7 +5336,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         if (com.android.purebilibili.data.repository.DanmakuRepository
                 .isDanmakuServerDisabled(currentCid)
         ) {
-            viewModelScope.launch { toast("UP主已关闭弹幕") }
+            viewModelScope.launch { toast(w10bStr(R.string.w10b_up_disabled_danmaku, "UP主已关闭弹幕")) }
             return false
         }
         // 对齐 PiliPlus：发弹幕时暂停播放，关闭后恢复
@@ -5337,7 +5370,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         replyRpid: Long?,
         text: String,
         imageUris: List<Uri>,
-        syncToDynamic: Boolean
+        syncToDynamic: Boolean,
+        mentions: List<CommentMention> = emptyList(),
     ) {
         val currentVideoId = (_uiState.value as? VideoPlaybackUiState.Success)?.info?.bvid.orEmpty()
         if (videoId.isBlank() || (currentVideoId.isNotBlank() && currentVideoId != videoId)) return
@@ -5352,7 +5386,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 comments = state.comments.update(
                     sessionId,
                     replyRpid,
-                    CommentComposerDraft(text, imageUris, syncToDynamic)
+                    CommentComposerDraft(text, imageUris, syncToDynamic, mentions)
                 )
             )
         }
@@ -5372,23 +5406,36 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         mode: Int = 1,
         fontSize: Int = 25,
         attentionCommand: Boolean = false
+    ) = submitDanmaku(message, color, mode, fontSize, attentionCommand)
+
+    fun sendSameDanmaku(message: String, onResult: (Result<Unit>) -> Unit) =
+        submitDanmaku(message, 16777215, 1, 25, attentionCommand = false, onResult = onResult)
+
+    private fun submitDanmaku(
+        message: String,
+        color: Int,
+        mode: Int,
+        fontSize: Int,
+        attentionCommand: Boolean,
+        onResult: ((Result<Unit>) -> Unit)? = null,
     ) {
-        if (_isSendingDanmaku.value) return
-        val requestCid = currentCid
-        val current = _uiState.value as? VideoPlaybackUiState.Success ?: run {
-            viewModelScope.launch { toast("视频未加载") }
+        fun reject(reason: String) {
+            if (onResult != null) onResult(Result.failure(IllegalStateException(reason)))
+            else toast(reason)
+        }
+        if (_isSendingDanmaku.value) {
+            if (onResult != null) reject(w10bStr(R.string.w10b_sending_danmaku, "正在发送弹幕"))
             return
         }
-        
-        if (currentCid == 0L) {
-            viewModelScope.launch { toast("视频未加载") }
+        val requestCid = currentCid
+        val current = _uiState.value as? VideoPlaybackUiState.Success
+        if (current == null || requestCid == 0L) {
+            reject(w10bStr(R.string.w10b_video_not_loaded, "视频未加载"))
             return
         }
 
-        if (com.android.purebilibili.data.repository.DanmakuRepository
-                .isDanmakuServerDisabled(currentCid)
-        ) {
-            viewModelScope.launch { toast("UP主已关闭弹幕") }
+        if (com.android.purebilibili.data.repository.DanmakuRepository.isDanmakuServerDisabled(requestCid)) {
+            reject(w10bStr(R.string.w10b_up_disabled_danmaku, "UP主已关闭弹幕"))
             return
         }
         
@@ -5397,9 +5444,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             color == com.android.purebilibili.feature.video.ui.components.DANMAKU_SEND_VIP_GRADUAL_COLOR
         val actualColor = if (isVipGradualColor) 16777215 else color
         
+        val sendAccount = TokenManager.accountIdentity.value
         _isSendingDanmaku.value = true
         viewModelScope.launch {
-            try {
+            val outcome = try {
                 val result = if (attentionCommand) {
                     com.android.purebilibili.data.repository.DanmakuRepository
                         .sendAttentionCommandDanmaku(
@@ -5425,32 +5473,39 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 }
                 result
                     .onSuccess {
-                        if (currentCid != requestCid) return@onSuccess
-                        toast("发送成功")
-                        hideDanmakuSendDialog()
-                        _composerDrafts.update {
-                            it.copy(danmaku = DanmakuComposerDraft())
+                        if (currentCid != requestCid || sendAccount != TokenManager.accountIdentity.value) return@onSuccess
+                        toast(w10bStr(R.string.w10b_send_success, "发送成功"))
+                        if (onResult == null) {
+                            hideDanmakuSendDialog()
+                            _composerDrafts.update {
+                                it.copy(danmaku = DanmakuComposerDraft())
+                            }
                         }
                     
                         // 本地即时显示弹幕
                         // 注意：这需要在 Composable 中通过 DanmakuManager 调用
                         // 这里只发送事件通知
                         if (!attentionCommand) {
-                            _danmakuSentEvent.trySend(DanmakuSentData(message, actualColor, mode, fontSize, isVipGradualColor))
+                            _danmakuSentEvent.trySend(
+                                DanmakuSentData(requestCid, sendAccount, message, actualColor, mode, fontSize, isVipGradualColor)
+                            )
                         }
                     }
                     .onFailure { error ->
-                        toast(error.message ?: "发送失败")
+                        if (onResult == null) toast(error.message ?: w10bStr(R.string.w10b_send_failed, "发送失败"))
                     }
             
             } finally {
                 _isSendingDanmaku.value = false
             }
+            onResult?.invoke(outcome)
         }
     }
     
     // 弹幕发送成功事件（用于本地显示）
     data class DanmakuSentData(
+        val cid: Long,
+        val account: AccountSessionIdentity,
         val text: String,
         val color: Int,
         val mode: Int,
@@ -5509,7 +5564,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun hideDanmakuMenu() {
-        _danmakuMenuState.value = _danmakuMenuState.value.copy(visible = false)
+        _danmakuMenuState.update { it.copy(visible = false) }
         // 恢复播放?
     }
 
@@ -5561,7 +5616,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
      */
     fun recallDanmaku(dmid: Long) {
         if (currentCid == 0L) {
-            viewModelScope.launch { toast("视频未加载") }
+            viewModelScope.launch { toast(w10bStr(R.string.w10b_video_not_loaded, "视频未加载")) }
             return
         }
         
@@ -5569,10 +5624,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             com.android.purebilibili.data.repository.DanmakuRepository
                 .recallDanmaku(cid = currentCid, dmid = dmid)
                 .onSuccess { message ->
-                    toast(message.ifEmpty { "撤回成功" })
+                    toast(message.ifEmpty { w10bStr(R.string.w10b_recall_success, "撤回成功") })
                 }
                 .onFailure { error ->
-                    toast(error.message ?: "撤回失败")
+                    toast(error.message ?: w10bStr(R.string.w10b_recall_failed, "撤回失败"))
                 }
         }
     }
@@ -5585,11 +5640,11 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
      */
     fun likeDanmaku(dmid: Long, like: Boolean = true) {
         if (currentCid == 0L) {
-            viewModelScope.launch { toast("视频未加载") }
+            toast(w10bStr(R.string.w10b_video_not_loaded, "视频未加载"), PlayerToastPresentation.LikeFeedback)
             return
         }
         if (dmid <= 0L) {
-            viewModelScope.launch { toast("当前弹幕不支持点赞") }
+            toast(w10bStr(R.string.w10b_danmaku_like_unsupported, "当前弹幕不支持点赞"), PlayerToastPresentation.LikeFeedback)
             return
         }
 
@@ -5638,16 +5693,22 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                                 )
                             }
                         }
-                        toast(if (confirmedLike) "已点赞" else "已取消点赞")
+                        if (appContext?.let(com.android.purebilibili.core.store.SettingsManager::isLikeFeedbackBannerEnabledSync) == true) {
+                            toast(
+                                if (confirmedLike) w10bStr(R.string.w10b_liked, "已点赞") else w10bStr(R.string.w10b_unliked, "已取消点赞"),
+                                PlayerToastPresentation.LikeFeedback,
+                            )
+                        }
                     }
                     .onFailure { error ->
+                        if (error is CancellationException) throw error
                         if (currentCid != requestCid) return@onFailure
                         _likedDanmakuIds.update { if (wasLiked) it + dmid else it - dmid }
                         _danmakuMenuState.update { current ->
                             if (!current.visible || current.dmid != dmid) current
                             else current.copy(voteLoading = false)
                         }
-                        toast(error.message ?: "操作失败")
+                        toast(error.message ?: w10bStr(R.string.w10b_op_failed, "操作失败"), PlayerToastPresentation.LikeFeedback)
                     }
             } finally {
                 pendingDanmakuLikes.remove(requestKey)
@@ -5663,7 +5724,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
      */
     fun reportDanmaku(dmid: Long, reason: Int, content: String = "") {
         if (currentCid == 0L) {
-            viewModelScope.launch { toast("视频未加载") }
+            viewModelScope.launch { toast(w10bStr(R.string.w10b_video_not_loaded, "视频未加载")) }
             return
         }
         
@@ -5671,10 +5732,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             com.android.purebilibili.data.repository.DanmakuRepository
                 .reportDanmaku(cid = currentCid, dmid = dmid, reason = reason, content = content)
                 .onSuccess {
-                    toast("举报成功")
+                    toast(w10bStr(R.string.w10b_report_success, "举报成功"))
                 }
                 .onFailure { error ->
-                    toast(error.message ?: "举报失败")
+                    toast(error.message ?: w10bStr(R.string.w10b_report_failed, "举报失败"))
                 }
         }
     }
@@ -5735,7 +5796,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                             it.copy(
                                 users = emptyList(),
                                 isLoading = false,
-                                errorMessage = error.message ?: "搜索@好友失败"
+                                errorMessage = error.message ?: w10bStr(R.string.w10b_search_friends_failed, "搜索@好友失败")
                             )
                         } else {
                             it
@@ -5772,7 +5833,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         val message = _commentInput.value.trim()
         
         if (message.isEmpty() && imageUris.isEmpty()) {
-            viewModelScope.launch { toast("请输入评论内容") }
+            viewModelScope.launch { toast(w10bStr(R.string.w10b_enter_comment_content, "请输入评论内容")) }
             return
         }
 
@@ -5800,19 +5861,21 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     replyRoot = replyTo?.root
                 )
                 val picturesResult = uploadCommentPictures(imageUris)
+                if (sendAccount != com.android.purebilibili.core.store.TokenManager.accountIdentity.value) return@launch
                 val pictures = picturesResult.getOrElse { uploadError ->
                     Logger.e(
                         "PlayerVM",
                         "Comment image upload failed: aid=$sendAid, imageCount=${imageUris.size}, message=${uploadError.message}",
                         uploadError
                     )
-                    toast(uploadError.message ?: "图片上传失败")
+                    toast(uploadError.message ?: w10bStr(R.string.w10b_image_upload_failed, "图片上传失败"))
                     return@launch
                 }
 
                 com.android.purebilibili.data.repository.CommentRepository
                     .addComment(
                         aid = sendAid,
+                        atNameToMid = sentDraft.mentionIdsFor(message),
                         message = outgoingMessage,
                         root = root,
                         parent = parent,
@@ -5821,7 +5884,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     )
                     .onSuccess { reply ->
                         if (sendAccount != com.android.purebilibili.core.store.TokenManager.accountIdentity.value) return@onSuccess
-                        toast(if (replyTo != null) "回复成功" else "评论成功")
+                        toast(if (replyTo != null) w10bStr(R.string.w10b_reply_success, "回复成功") else w10bStr(R.string.w10b_comment_success, "评论成功"))
                         val currentVideoId = (_uiState.value as? VideoPlaybackUiState.Success)
                             ?.info?.bvid.orEmpty()
                         val isSameVideo = currentVideoId.isBlank() || currentVideoId == sendVideoId
@@ -5859,12 +5922,13 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                         ))
                     }
                     .onFailure { error ->
+                        if (sendAccount != com.android.purebilibili.core.store.TokenManager.accountIdentity.value) return@onFailure
                         Logger.e(
                             "PlayerVM",
                             "Comment send failed: aid=$sendAid, root=$root, parent=$parent, pictureCount=${pictures.size}, message=${error.message}",
                             error
                         )
-                        toast(error.message ?: "发送失败")
+                        toast(error.message ?: w10bStr(R.string.w10b_send_failed, "发送失败"))
                     }
             } finally {
                 _isSendingComment.value = false
@@ -5874,7 +5938,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
     private suspend fun uploadCommentPictures(imageUris: List<Uri>): Result<List<ReplyPicture>> {
         if (imageUris.isEmpty()) return Result.success(emptyList())
-        val context = appContext ?: return Result.failure(Exception("应用上下文不可用"))
+        val context = appContext ?: return Result.failure(Exception(w10bStr(R.string.w10b_app_context_unavailable, "应用上下文不可用")))
         val selectedUris = imageUris.take(9)
         return withContext(Dispatchers.IO) {
             runCatching {
@@ -5933,6 +5997,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     private val _audioQualityPreference = MutableStateFlow(-1)
     val audioQualityPreference = _audioQualityPreference.asStateFlow()
     private var premiumAudioFallbackInProgress = false
+    private val playbackAudioSessionId = MutableStateFlow(C.AUDIO_SESSION_ID_UNSET)
+    private var manualAudioQualitySwitchJob: Job? = null
     
     fun setVideoCodec(codec: String) {
         _videoCodecPreference.value = codec // Optimistic update
@@ -5957,10 +6023,12 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
     fun setAudioQuality(audioQuality: Int) {
         playbackRecoveryGeneration++
+        manualAudioQualitySwitchJob?.cancel()
         val previousAudioQuality = _audioQualityPreference.value
         _audioQualityPreference.value = audioQuality
         Logger.d("VideoPlaybackViewModel", "🎵 setAudioQuality called with: $audioQuality")
-        viewModelScope.launch {
+        manualAudioQualitySwitchJob = viewModelScope.launch {
+            val recoveryGeneration = playbackRecoveryGeneration
             val current = _uiState.value as? VideoPlaybackUiState.Success
             val player = exoPlayer
             if (current == null || player == null) {
@@ -5970,6 +6038,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 return@launch
             }
 
+            val selectedOnRoute = AudioOutputRouteMonitor.currentForSession(player.audioSessionId)
             val switched = refreshPlaybackAudio(
                 current = current,
                 audioPreference = audioQuality,
@@ -5978,11 +6047,24 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             )
             if (!switched) {
                 _audioQualityPreference.value = previousAudioQuality
-                toast("音质切换失败，请稍后重试")
+                if (recoveryGeneration != playbackRecoveryGeneration || !isCurrentPlaybackSnapshot(current)) return@launch
+                toast(w10bStr(R.string.w10b_audio_quality_switch_failed, "音质切换失败，请稍后重试"))
                 return@launch
             }
 
+            _uiState.update { state ->
+                val latest = state as? VideoPlaybackUiState.Success ?: return@update state
+                if (latest.info.bvid != current.info.bvid || latest.info.cid != current.info.cid) return@update state
+                latest.copy(
+                    preferredAudioQuality = audioQuality,
+                    manualAudioQualityOutputDeviceId = selectedOnRoute.deviceId,
+                )
+            }
             appContext?.let {
+                val updated = _uiState.value as? VideoPlaybackUiState.Success
+                if (updated != null && updated.info.bvid == current.info.bvid && updated.info.cid == current.info.cid) {
+                    MiniPlayerManager.getInstance(it).syncCurrentVideoInfo(updated, expectedPlayer = player)
+                }
                 com.android.purebilibili.core.store.SettingsManager.setAudioQuality(it, audioQuality)
             }
             val nextState = _uiState.value as? VideoPlaybackUiState.Success
@@ -5990,20 +6072,20 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 ?.firstOrNull { it.preferenceId == nextState.selectedAudioQuality }
                 ?.label
                 ?: when (nextState?.selectedAudioQuality) {
-                    30250 -> "杜比全景声"
-                    30251 -> "Hi-Res 无损"
+                    30250, 30255 -> w10bStr(R.string.w10b_audio_atmos, "杜比全景声")
+                    30251 -> w10bStr(R.string.w10b_audio_hires, "Hi-Res 无损")
                     else -> "AAC"
                 }
             val message = when (nextState?.audioFallbackReason) {
                 AudioFallbackReason.SPEED_INCOMPATIBLE ->
-                    "当前倍速暂不支持所选音质，已临时使用 $selectedLabel"
+                    w10bStr(R.string.w10b_audio_fallback_speed_fmt, "当前倍速暂不支持所选音质，已临时使用 $selectedLabel", selectedLabel)
                 AudioFallbackReason.REQUESTED_UNAVAILABLE ->
-                    "当前视频不支持所选音质，已使用 $selectedLabel"
+                    w10bStr(R.string.w10b_audio_fallback_video_fmt, "当前视频不支持所选音质，已使用 $selectedLabel", selectedLabel)
                 AudioFallbackReason.DECODER_ERROR ->
-                    "当前设备无法稳定解码所选音质，已临时使用 $selectedLabel"
+                    w10bStr(R.string.w10b_audio_fallback_device_fmt, "当前设备无法稳定解码所选音质，已临时使用 $selectedLabel", selectedLabel)
                 AudioFallbackReason.NO_PLAYABLE_AUDIO ->
-                    "当前视频没有可用音轨"
-                null -> "✓ 已切换至 $selectedLabel"
+                    w10bStr(R.string.w10b_no_audio_track, "当前视频没有可用音轨")
+                null -> w10bStr(R.string.w10b_switched_badge_fmt, "✓ 已切换至 $selectedLabel", selectedLabel)
             }
             toast(message, PlayerToastPresentation.CenteredHighlight)
         }
@@ -6020,12 +6102,13 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         if (!hasStandardAudio) {
             player.pause()
             viewModelScope.launch {
-                toast("当前设备无法解码该 Hi-Res 音轨，且没有可回退的 AAC 音轨")
+                toast(w10bStr(R.string.w10b_hires_decode_no_aac, "当前设备无法解码该 Hi-Res 音轨，且没有可回退的 AAC 音轨"))
             }
             return
         }
 
         val requestedAudioQuality = current.requestedAudioQuality
+        val recoveryGeneration = playbackRecoveryGeneration
         val currentPos = player.currentPosition.coerceAtLeast(0L)
         val playWhenReady = resolvePlaybackIntentForSourceReplacement(
             playWhenReady = player.playWhenReady,
@@ -6044,26 +6127,40 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     currentPos = currentPos,
                     playWhenReady = playWhenReady
                 )
-                val updated = _uiState.value as? VideoPlaybackUiState.Success
-                val selectedKind = updated?.availableAudioQualities
-                    ?.firstOrNull { it.preferenceId == updated.selectedAudioQuality }?.kind
-                if (switched && selectedKind == AudioStreamKind.STANDARD) {
-                    _uiState.value = updated.copy(
-                        requestedAudioQuality = requestedAudioQuality,
-                        audioFallbackReason = AudioFallbackReason.DECODER_ERROR
-                    )
+                var fallbackSucceeded = false
+                if (switched) {
+                    _uiState.update { state ->
+                        val updated = state as? VideoPlaybackUiState.Success ?: return@update state
+                        val selectedKind = updated.availableAudioQualities
+                            .firstOrNull { it.preferenceId == updated.selectedAudioQuality }?.kind
+                        if (selectedKind == AudioStreamKind.STANDARD) {
+                            fallbackSucceeded = true
+                            updated.copy(
+                                requestedAudioQuality = requestedAudioQuality,
+                                audioFallbackReason = AudioFallbackReason.DECODER_ERROR
+                            )
+                        } else {
+                            updated
+                        }
+                    }
+                }
+                if (fallbackSucceeded) {
                     toast(
-                        "当前设备无法稳定解码 Hi-Res，已临时切换至 AAC",
+                        w10bStr(R.string.w10b_hires_fallback_aac, "当前设备无法稳定解码 Hi-Res，已临时切换至 AAC"),
                         PlayerToastPresentation.CenteredHighlight
                     )
-                } else {
+                } else if ((switched || recoveryGeneration == playbackRecoveryGeneration) && isCurrentPlaybackSnapshot(current)) {
                     player.pause()
-                    toast("Hi-Res 解码失败，AAC 回退也未能完成")
+                    toast(w10bStr(R.string.w10b_hires_aac_both_failed, "Hi-Res 解码失败，AAC 回退也未能完成"))
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
                 Logger.w("PlayerVM", "Hi-Res audio fallback failed: ${error.message}")
-                player.pause()
-                toast("Hi-Res 解码失败，AAC 回退也未能完成")
+                if (recoveryGeneration == playbackRecoveryGeneration && isCurrentPlaybackSnapshot(current)) {
+                    player.pause()
+                    toast(w10bStr(R.string.w10b_hires_aac_both_failed, "Hi-Res 解码失败，AAC 回退也未能完成"))
+                }
             } finally {
                 premiumAudioFallbackInProgress = false
             }
@@ -6085,9 +6182,9 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                             latest.copy(isInWatchLater = inWatchLater)
                         } else latest
                     }
-                    toast(if (inWatchLater) "已添加到稍后再看" else "已从稍后再看移除")
+                    toast(if (inWatchLater) w10bStr(R.string.w10b_watch_later_added, "已添加到稍后再看") else w10bStr(R.string.w10b_removed_watch_later, "已从稍后再看移除"))
                 }
-                .onFailure { toast(it.message ?: "操作失败") }
+                .onFailure { toast(it.message ?: w10bStr(R.string.w10b_op_failed, "操作失败")) }
         }
     }
 
@@ -6251,6 +6348,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         if (com.android.purebilibili.core.store.TokenManager.sessDataCache.isNullOrEmpty()) return
         val session = repository.interactionSession()
         val requestToken = currentLoadRequestToken
+        val media = VideoUiWorkMedia(currentBvid, currentCid)
         val request = session to requestToken
         val followingRevision = repository.followingStatusRevision(session) ?: return
         if (followingMidsRequest == request) return
@@ -6283,7 +6381,9 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 for (page in 1..4) {
                     if (currentLoadRequestToken != requestToken || repository.interactionSession() != session ||
                         repository.followingStatusRevision(session) != followingRevision) return@launch
-                    val result = com.android.purebilibili.core.network.NetworkModule.api.getFollowings(loginMid, page, pageSize)
+                    val result = visibleVideoUiWork(requestToken, media) {
+                        com.android.purebilibili.core.network.NetworkModule.api.getFollowings(loginMid, page, pageSize)
+                    }
                     if (result.code != 0 || result.data == null) return@launch
                     val list = requireNotNull(result.data).list.orEmpty()
                     allMids.addAll(list.map { it.mid })
@@ -6316,6 +6416,13 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     }
     
     //  异步加载视频标签
+    private val _coverSavedShareEvents = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 4)
+    val coverSavedShareEvents: SharedFlow<Pair<String, String>> = _coverSavedShareEvents.asSharedFlow()
+
+    fun notifyCoverSaved(title: String, coverUrl: String) {
+        _coverSavedShareEvents.tryEmit(title to coverUrl)
+    }
+
     /**
      *  保存封面到相册
      */
@@ -6326,8 +6433,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         
         viewModelScope.launch {
             val success = com.android.purebilibili.feature.download.DownloadManager.saveImageToGallery(context, coverUrl, title)
-            if (success) toast("封面已保存到相册")
-            else toast("保存失败")
+            if (success) notifyCoverSaved(title, coverUrl)
+            else toast(w10bStr(R.string.w10b_save_failed, "保存失败"))
         }
     }
 
@@ -6336,29 +6443,47 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
      */
     fun downloadAudio(context: android.content.Context) {
         val current = _uiState.value as? VideoPlaybackUiState.Success ?: run {
-            toast("无法获取视频信息")
+            toast(w10bStr(R.string.w10b_video_info_unavailable, "无法获取视频信息"))
             return
         }
         val audioUrl = current.audioUrl
         if (audioUrl.isNullOrEmpty()) {
-            toast("无法获取音频地址")
+            toast(w10bStr(R.string.w10b_audio_url_missing, "无法获取音频地址"))
             return
         }
         
+        val candidate = com.android.purebilibili.feature.download.resolveBatchDownloadCandidate(
+            info = current.info,
+            targetBvid = current.info.bvid,
+            targetCid = current.info.cid,
+        )
         val task = com.android.purebilibili.feature.download.DownloadTask(
+            aid = current.info.aid,
             bvid = current.info.bvid,
             cid = current.info.cid,
             title = current.info.title,
+            episodeLabel = candidate?.label?.takeIf { it.isNotBlank() && it != current.info.title },
+            groupKey = candidate?.groupKey?.takeIf { it.isNotBlank() }?.let { "$it:audio" },
+            groupTitle = candidate?.groupTitle?.takeIf { it.isNotBlank() },
+            episodeSortIndex = candidate?.episodeSortIndex ?: 0,
+            episodeCount = candidate?.episodeCount ?: 1,
             cover = current.info.pic,
             ownerName = current.info.owner.name,
             ownerFace = current.info.owner.face,
-            duration = exoPlayer?.duration?.toInt()?.div(1000) ?: 0,
+            duration = candidate?.durationSeconds
+                ?: exoPlayer?.duration?.toInt()?.div(1000)?.coerceAtLeast(0)
+                ?: 0,
             quality = 0,
-            qualityDesc = "音频",
+            qualityDesc = w10bStr(R.string.w10b_track_audio, "音频"),
             videoUrl = "",
             audioUrl = audioUrl,
+            audioBackupUrls = current.cachedDashAudios.downloadAudioBackupUrls(audioUrl),
             isAudioOnly = true,
-            isVerticalVideo = false
+            isVerticalVideo = current.info.dimension?.isVertical == true,
+            options = com.android.purebilibili.feature.download.DownloadOptions(
+                includeDanmaku = false,
+                includeSubtitle = false,
+            ),
         )
         
         enqueueAudioDownload(task)
@@ -6368,9 +6493,9 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch {
             val started = com.android.purebilibili.feature.download.DownloadManager.addTask(task)
             if (started) {
-                toast("已开始下载音频")
+                toast(w10bStr(R.string.w10b_audio_download_started, "已开始下载音频"))
             } else {
-                toast("该任务已在下载中或已完成")
+                toast(w10bStr(R.string.w10b_download_already_running_or_done, "该任务已在下载中或已完成"))
             }
         }
     }
@@ -6381,8 +6506,11 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     ) {
         if (ownerMid <= 0L) return
         val requestToken = currentLoadRequestToken
+        val media = VideoUiWorkMedia(bvid, currentCid)
         viewModelScope.launch {
-            VideoRepository.getCreatorCardStats(ownerMid).onSuccess { stats ->
+            visibleVideoUiWork(requestToken, media) {
+                VideoRepository.getCreatorCardStats(ownerMid)
+            }.onSuccess { stats ->
                 _uiState.update { current ->
                     if (current is VideoPlaybackUiState.Success && current.info.bvid == bvid &&
                         current.info.owner.mid == ownerMid && currentLoadRequestToken == requestToken) {
@@ -6399,9 +6527,16 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     }
 
     private fun loadVideoTags(bvid: String) {
+        val requestToken = currentLoadRequestToken
+        val media = VideoUiWorkMedia(bvid, currentCid)
         viewModelScope.launch {
             try {
-                val response = com.android.purebilibili.core.network.NetworkModule.api.getVideoTags(bvid)
+                val response = visibleVideoUiWork(requestToken, media) {
+                    com.android.purebilibili.core.network.NetworkModule.api.getVideoTags(
+                        bvid = bvid,
+                        cid = currentCid.takeIf { it > 0L },
+                    )
+                }
                 if (response.code == 0 && response.data != null) {
                     val checkedResponseData = requireNotNull(response.data)
                     _uiState.update { current ->
@@ -6412,6 +6547,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     MiniPlayerManager.getInstance(getApplication<Application>()).updateCachedVideoTags(bvid, checkedResponseData)
                     Logger.d("PlayerVM", "🏷️ Loaded ${checkedResponseData.size} video tags")
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Logger.d("PlayerVM", " Failed to load video tags: ${e.message}")
             }
@@ -6420,12 +6557,20 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     
     // 🖼️ 异步加载视频预览图数据（用于进度条拖动预览）
     private fun loadVideoshot(bvid: String, cid: Long) {
-        viewModelScope.launch {
+        val media = VideoUiWorkMedia(bvid, cid)
+        if (videoshotRequest == media && videoshotJob?.isActive == true) return
+        videoshotJob?.cancel()
+        videoshotRequest = media
+        val requestToken = currentLoadRequestToken
+        videoshotJob = viewModelScope.launch {
             try {
-                val videoshotData = VideoRepository.getVideoshot(bvid, cid)
+                val videoshotData = visibleVideoUiWork(requestToken, media, VideoUiWorkKind.SEEK_PREVIEW) {
+                    VideoRepository.getVideoshot(bvid, cid)
+                }
                 if (videoshotData != null && videoshotData.isValid) {
                     _uiState.update { current ->
                         if (current is VideoPlaybackUiState.Success &&
+                            currentLoadRequestToken == requestToken &&
                             shouldApplyVideoshotResult(
                                 currentState = current,
                                 videoshotBvid = bvid,
@@ -6437,6 +6582,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     }
                     Logger.d("PlayerVM", "🖼️ Loaded videoshot: ${videoshotData.image.size} images, ${videoshotData.index.size} frames")
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Logger.d("PlayerVM", "🖼️ Failed to load videoshot: ${e.message}")
             }
@@ -6490,7 +6637,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                         )
                         val total = response.data?.total
                         if (response.code == 0 && !total.isNullOrBlank()) {
-                            "${total}人正在看"
+                            w10bStr(R.string.w10b_watching_now_fmt, "${total}人正在看", total.toString())
                         } else {
                             Logger.d("PlayerVM", "Online count unavailable: code=${response.code}")
                             null
@@ -6569,11 +6716,13 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             "SUB_DBG loadPlayerInfo start: request=$bvid/$cid, token=$requestToken, current=$currentBvid/$currentCid"
         )
         playerInfoJob?.cancel()
+        officialVibrationTrackPlayer.clear()
         _pbpProgressData.value = null
         densityFallbackJob?.cancel()
         densityFallbackLoadedCid = 0L
         playerInfoJob = viewModelScope.launch {
             try {
+                val account = TokenManager.accountIdentity.value
                 val result = VideoRepository.getPlayerInfo(bvid, cid)
 
                 result.onSuccess { data ->
@@ -6599,13 +6748,32 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                         return@onSuccess
                     }
 
+                    // 单曲和多曲属于同一展示槽，等曲目齐备后一次发布。
+                    launch {
+                        val bgmList = if (currentState.info.aid > 0L) {
+                            ViewGrpcRepository.getBgmList(currentState.info.aid, bvid, cid)
+                                .getOrDefault(emptyList())
+                        } else emptyList()
+                        _uiState.update { state ->
+                            if (currentLoadRequestToken == requestToken &&
+                                state is VideoPlaybackUiState.Success &&
+                                state.info.bvid == bvid && state.info.cid == cid
+                            ) {
+                                state.copy(
+                                    bgmInfo = data.bgmInfo ?: state.bgmInfo,
+                                    bgmInfoList = bgmList.ifEmpty { state.bgmInfoList },
+                                )
+                            } else state
+                        }
+                    }
+
                     // 已有人数作为首帧种子；晚到的详情只补未知值，不覆盖人数接口的新结果。
                     data.onlineCount?.let { count ->
                         if (appContext?.let(SettingsManager::getShowOnlineCountSync) == true) {
                             _uiState.update { state ->
                                 if (state is VideoPlaybackUiState.Success && state.info.bvid == bvid &&
                                     state.info.cid == cid && state.onlineCount.isBlank()
-                                ) state.copy(onlineCount = "${count}人正在看") else state
+                                ) state.copy(onlineCount = w10bStr(R.string.w10b_watching_now_fmt, "${count}人正在看", count.toString())) else state
                             }
                         }
                     }
@@ -6631,13 +6799,20 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                         }
                     }
 
+                    data.vibrationFileUrl?.let { vibrationUrl ->
+                        officialVibrationTrackPlayer.load(bvid, cid, vibrationUrl)
+                    }
+
                     // 1. 处理章节信息
                     val points = data.viewPoints
+                    companionSource = CompanionSource(bvid, cid, account, data.subtitle?.subtitles.orEmpty(), points)
+                    _viewPoints.value = points
                     if (points.isNotEmpty()) {
-                        _viewPoints.value = points
                         Logger.d("PlayerVM", "📖 Loaded ${points.size} chapter points")
-                    } else {
-                        _viewPoints.value = emptyList()
+                    }
+                    if (account == TokenManager.accountIdentity.value) {
+                        publishLocalSponsorVideoContext(currentState.info, viewPoints = points, account = account)
+                        refreshActiveLocalSponsorSession()
                     }
 
                     VideoRepository.getPbpProgressData(
@@ -6697,7 +6872,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                         }
                     }
 
-                    // 3. 字幕信息（优先中文主字幕 + 英文副字幕）
+                    // 字幕信息（优先中文主字幕 + 英文副字幕）
                     if (isSubtitleFeatureEnabledForUser()) {
                         loadSubtitleTracksFromPlayerInfo(
                             bvid = bvid,
@@ -6710,12 +6885,28 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                         clearSubtitleTracksForCurrentVideo(bvid = bvid, cid = cid)
                     }
 
-                    // 4. 互动剧情图
-                    interactiveGraphVersion = data.interaction?.graphVersion ?: 0L
+                    // 3.5 BPX player.track 扩展：并行拉取外挂章节标记与外挂字幕轨（防过期串台）
+                    loadBpxPlayerTrackExtensions(
+                        bvid = bvid,
+                        aid = currentState.info.aid,
+                        cid = cid,
+                        title = currentState.info.title,
+                        desc = currentState.info.desc,
+                        durationSec = (currentState.info.pages.firstOrNull { it.cid == cid }?.duration ?: 0).toLong(),
+                        requestToken = requestToken,
+                    )
+
+                    // 4. 互动剧情图（对齐 PiliPlus：同一互动视频切换分支 cid 时保留已有 graphVersion）
                     val current = _uiState.value as? VideoPlaybackUiState.Success
+                    val reportedGraphVersion = data.interaction?.graphVersion?.takeIf { it > 0L }
+                    if (reportedGraphVersion != null) {
+                        interactiveGraphVersion = reportedGraphVersion
+                    } else if (current?.info?.bvid != bvid || current.info.isInteractiveVideo != true) {
+                        interactiveGraphVersion = 0L
+                    }
                     val shouldEnableInteractive = current != null &&
                         current.info.bvid == bvid &&
-                        current.info.isSteinGate == 1 &&
+                        current.info.isInteractiveVideo &&
                         interactiveGraphVersion > 0L
                     if (shouldEnableInteractive) {
                         val edgeId = preferredEdgeId ?: interactiveCurrentEdgeId.takeIf { it > 0L }
@@ -6745,6 +6936,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     _pbpProgressData.value = null
                     clearSubtitleTracksForCurrentVideo(bvid = bvid, cid = cid)
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 if (!shouldApplyPlayerInfoResult(
                         activeRequestToken = currentLoadRequestToken,
@@ -6799,6 +6992,149 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    private fun dispatchBpxPlayerEvent(eventName: String) {
+        if (!bpxPlayerControlHost.hasEnabledControllers()) return
+        val context = appContext ?: return
+        val player = exoPlayer ?: return
+        val info = (_uiState.value as? VideoPlaybackUiState.Success)?.info ?: return
+        val expectedBvid = info.bvid
+        val expectedCid = info.cid
+        val expectedToken = currentLoadRequestToken
+        val durationSec = (info.pages.firstOrNull { it.cid == expectedCid }?.duration ?: 0).toLong()
+        val posMs = player.currentPosition.coerceAtLeast(0L)
+        val rate = player.playbackParameters.speed
+        val playing = player.isPlaying
+        viewModelScope.launch {
+            bpxPlayerControlHost.dispatch(
+                context = context,
+                eventName = eventName,
+                bvid = expectedBvid,
+                aid = info.aid,
+                cid = expectedCid,
+                durationSec = durationSec,
+                positionMs = posMs,
+                rate = rate,
+                isPlaying = playing,
+                isStillCurrent = {
+                    currentLoadRequestToken == expectedToken &&
+                        currentBvid == expectedBvid &&
+                        currentCid == expectedCid
+                },
+                onSeekMs = { targetMs -> exoPlayer?.seekTo(targetMs) },
+                onSetRate = { targetRate -> exoPlayer?.setPlaybackSpeed(targetRate) },
+                onPause = { exoPlayer?.pause() },
+            )
+        }
+    }
+
+    private fun startBpxPlayerPositionPollingIfNeeded() {
+        if (!bpxPlayerControlHost.hasEnabledControllers()) return
+        bpxPlayerPositionJob?.cancel()
+        bpxPlayerPositionJob = viewModelScope.launch {
+            while (exoPlayer?.isPlaying == true && bpxPlayerControlHost.hasEnabledControllers()) {
+                kotlinx.coroutines.delay(com.android.purebilibili.core.plugin.bpx.BpxPlayerControlPolicy.POSITION_EVENT_INTERVAL_MS)
+                dispatchBpxPlayerEvent("player.position")
+            }
+        }
+    }
+
+    private fun loadBpxPlayerTrackExtensions(
+        bvid: String,
+        aid: Long,
+        cid: Long,
+        title: String,
+        desc: String,
+        durationSec: Long,
+        requestToken: Long,
+    ) {
+        val appContext = getApplication<Application>().applicationContext
+        val key = BpxSubtitleKey(bvid, cid)
+        viewModelScope.launch {
+            val trackResult = com.android.purebilibili.core.plugin.bpx.BpxSandboxRuntime.runPlayerTracksFull(
+                context = appContext,
+                bvid = bvid,
+                aid = aid,
+                cid = cid,
+                title = title,
+                durationSec = durationSec,
+                desc = desc,
+            )
+            if (!shouldApplyPlayerInfoResult(
+                    activeRequestToken = currentLoadRequestToken,
+                    resultRequestToken = requestToken,
+                    expectedBvid = bvid,
+                    expectedCid = cid,
+                    currentBvid = currentBvid,
+                    currentCid = currentCid,
+                )
+            ) {
+                return@launch
+            }
+
+            if (key != BpxSubtitleKey(bvid, cid)) return@launch
+            if (trackResult.markers.isNotEmpty()) {
+                _viewPoints.update { existing ->
+                    mergeBpxMarkersIntoViewPoints(
+                        officialViewPoints = existing,
+                        markers = trackResult.markers,
+                        durationSec = durationSec,
+                    )
+                }
+                Logger.d("PlayerVM", "✦ Merged ${trackResult.markers.size} BPX chapter markers for $bvid")
+            }
+
+            val bpxCues = mapBpxSubtitlesToCues(trackResult.subtitles)
+            if (bpxCues.isNotEmpty()) {
+                if (bpxExternalSubtitleCuesByVideo.size >= 4) {
+                    bpxExternalSubtitleCuesByVideo.keys
+                        .firstOrNull { it != key }
+                        ?.let { bpxExternalSubtitleCuesByVideo.remove(it) }
+                }
+                bpxExternalSubtitleCuesByVideo[key] = bpxCues
+                if (isSubtitleFeatureEnabledForUser()) {
+                    val bpxTrack = buildBpxExternalSubtitleTrackMeta()
+                    val bpxTrackKey = buildSubtitleTrackBindingKey(
+                        subtitleId = bpxTrack.id,
+                        subtitleIdStr = bpxTrack.idStr,
+                        languageCode = bpxTrack.lan,
+                        subtitleUrl = bpxTrack.subtitleUrl,
+                    )
+                    _uiState.update { state ->
+                        if (state is VideoPlaybackUiState.Success &&
+                            state.info.bvid == bvid &&
+                            state.info.cid == cid
+                        ) {
+                            val mergedTracks = mergeBpxExternalSubtitleTrack(
+                                existingTracks = state.subtitleTracks,
+                                hasExternalCues = true,
+                            )
+                            val hasOfficialTracks = state.subtitleTracks.any {
+                                it.subtitleUrl != BPX_EXTERNAL_SUBTITLE_URL
+                            }
+                            if (!hasOfficialTracks) {
+                                state.copy(
+                                    subtitleEnabled = true,
+                                    subtitleOwnerBvid = bvid,
+                                    subtitleOwnerCid = cid,
+                                    subtitlePrimaryLanguage = bpxTrack.lan,
+                                    subtitlePrimaryTrackKey = bpxTrackKey,
+                                    subtitlePrimaryLikelyAi = false,
+                                    subtitlePrimaryCues = bpxCues,
+                                    subtitleTracks = mergedTracks,
+                                )
+                            } else {
+                                state.copy(subtitleTracks = mergedTracks)
+                            }
+                        } else {
+                            state
+                        }
+                    }
+                    Logger.d("PlayerVM", "✦ Attached ${bpxCues.size} BPX external subtitle cues for $bvid")
+                }
+            }
+        }
+    }
+
     private fun mapSubtitleTracksForPlayback(subtitles: List<SubtitleItem>): List<SubtitleTrackMeta> {
         val tracks = mapPlayerInfoSubtitleTracks(subtitles)
         val dropped = subtitles.size - tracks.size
@@ -6820,10 +7156,12 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun selectSubtitleTrack(trackKey: String) {
-        val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
+        val current = _uiState.value as? VideoPlaybackUiState.Success
         val normalizedTrackKey = trackKey.trim()
-        if (normalizedTrackKey.isBlank() || current.subtitleTracks.isEmpty()) return
-        if (current.subtitleOwnerBvid != current.info.bvid || current.subtitleOwnerCid != current.info.cid) return
+        if (current == null || normalizedTrackKey.isBlank() || current.subtitleTracks.isEmpty() ||
+            current.subtitleOwnerBvid != current.info.bvid || current.subtitleOwnerCid != current.info.cid) {
+            return
+        }
 
         loadSubtitleTracksFromPlayerInfo(
             bvid = current.info.bvid,
@@ -6845,8 +7183,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         precomputedTracks: List<SubtitleTrackMeta>? = null,
         selectedPrimaryTrackKey: String? = null
     ) {
-        val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
-        if (current.info.bvid != bvid || current.info.cid != cid) return
+        val current = _uiState.value as? VideoPlaybackUiState.Success
+        if (current == null || current.info.bvid != bvid || current.info.cid != cid) {
+            return
+        }
         if (!shouldApplyPlayerInfoResult(
                 activeRequestToken = currentLoadRequestToken,
                 resultRequestToken = requestToken,
@@ -6859,7 +7199,9 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             return
         }
 
-        val trackMetas = precomputedTracks ?: mapSubtitleTracksForPlayback(subtitles)
+        val baseTracks = precomputedTracks ?: mapSubtitleTracksForPlayback(subtitles)
+        val hasBpxCues = !bpxExternalSubtitleCuesByVideo[BpxSubtitleKey(bvid, cid)].isNullOrEmpty()
+        val trackMetas = mergeBpxExternalSubtitleTrack(baseTracks, hasExternalCues = hasBpxCues)
         if (trackMetas.isEmpty()) {
             clearSubtitleTracksForCurrentVideo(bvid = bvid, cid = cid)
             return
@@ -6867,6 +7209,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
         val selectedPrimaryTrack = selectedPrimaryTrackKey
             ?.let { key -> trackMetas.firstOrNull { it.trackKey == key } }
+        if (selectedPrimaryTrackKey != null && selectedPrimaryTrack == null) {
+            AppStatusPillBus.showOrToast(getApplication(), w10bStr(R.string.w10b_subtitle_track_expired, "字幕轨道已失效，请重新选择"))
+            return
+        }
         val selection = resolveDefaultSubtitleLanguages(
             tracks = trackMetas,
             preferredPrimaryLanguage = preferredPrimaryLanguage
@@ -6937,27 +7283,24 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         }
 
         viewModelScope.launch {
+            suspend fun fetchTrackCues(track: SubtitleTrackMeta): Result<List<SubtitleCue>> {
+                if (track.subtitleUrl == BPX_EXTERNAL_SUBTITLE_URL) {
+                    return Result.success(bpxExternalSubtitleCuesByVideo[BpxSubtitleKey(bvid, cid)].orEmpty())
+                }
+                return VideoRepository.getSubtitleCues(
+                    subtitleUrl = track.subtitleUrl,
+                    bvid = bvid,
+                    cid = cid,
+                    subtitleId = track.id,
+                    subtitleIdStr = track.idStr,
+                    subtitleLan = track.lan
+                )
+            }
             val initialSecondaryTrack = secondaryTrack
             val secondaryDeferred = async {
-                initialSecondaryTrack?.let { track ->
-                    VideoRepository.getSubtitleCues(
-                        subtitleUrl = track.subtitleUrl,
-                        bvid = bvid,
-                        cid = cid,
-                        subtitleId = track.id,
-                        subtitleIdStr = track.idStr,
-                        subtitleLan = track.lan
-                    )
-                } ?: Result.success(emptyList())
+                initialSecondaryTrack?.let { track -> fetchTrackCues(track) } ?: Result.success(emptyList())
             }
-            var primaryResult = VideoRepository.getSubtitleCues(
-                subtitleUrl = primaryTrack.subtitleUrl,
-                bvid = bvid,
-                cid = cid,
-                subtitleId = primaryTrack.id,
-                subtitleIdStr = primaryTrack.idStr,
-                subtitleLan = primaryTrack.lan
-            )
+            var primaryResult = fetchTrackCues(primaryTrack)
             var activeTrackMetas = trackMetas
 
             // 主轨就绪即可阅读；副轨下载或鉴权重试不阻塞主轨首次显示。
@@ -7097,6 +7440,9 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 }
             }
 
+            if (selectedPrimaryTrackKey != null && (primaryResult.isFailure || primaryResult.getOrNull().isNullOrEmpty())) {
+                AppStatusPillBus.showOrToast(getApplication(), w10bStr(R.string.w10b_subtitle_load_retry, "字幕加载失败，请重新选择重试"))
+            }
             val primaryCues = primaryResult.getOrElse {
                 emptyList()
             }
@@ -7104,7 +7450,14 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 emptyList()
             }
 
-            val subtitleDecision = resolveSubtitleTrackLoadDecision(
+            val subtitleDecision = if (selectedPrimaryTrackKey != null) SubtitleTrackLoadDecision(
+                primaryLanguage = primaryTrack.lan,
+                secondaryLanguage = secondaryTrack?.lan,
+                primaryLikelyAi = isLikelyAiSubtitleTrack(primaryTrack),
+                secondaryLikelyAi = secondaryTrack?.let(::isLikelyAiSubtitleTrack) ?: false,
+                primaryCues = primaryCues,
+                secondaryCues = secondaryCues
+            ) else resolveSubtitleTrackLoadDecision(
                 primaryLanguage = primaryTrack.lan,
                 primaryCues = primaryCues,
                 primaryLikelyAi = isLikelyAiSubtitleTrack(primaryTrack),
@@ -7113,7 +7466,9 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 secondaryLikelyAi = secondaryTrack?.let(::isLikelyAiSubtitleTrack) ?: false
             )
 
+            var subtitleLogMessage: String? = null
             _uiState.update { state ->
+                subtitleLogMessage = null
                 val primaryMismatchReason = if (state is VideoPlaybackUiState.Success) {
                     resolveSubtitleTrackBindingMismatchReason(
                         expectedTrackKey = primaryTrackKey,
@@ -7140,10 +7495,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     primaryMismatchReason == null &&
                     secondaryMismatchReason == null
                 ) {
-                    Logger.d(
-                        "PlayerVM",
-                        "SUB_DBG apply subtitle: owner=$bvid/$cid primaryLang=${subtitleDecision.primaryLanguage} secondaryLang=${subtitleDecision.secondaryLanguage} primaryCues=${subtitleDecision.primaryCues.size} secondaryCues=${subtitleDecision.secondaryCues.size}"
-                    )
+                    subtitleLogMessage = "SUB_DBG apply subtitle: owner=$bvid/$cid primaryLang=${subtitleDecision.primaryLanguage} secondaryLang=${subtitleDecision.secondaryLanguage} primaryCues=${subtitleDecision.primaryCues.size} secondaryCues=${subtitleDecision.secondaryCues.size}"
                     state.copy(
                         subtitleEnabled = subtitleDecision.primaryCues.isNotEmpty() ||
                             subtitleDecision.secondaryCues.isNotEmpty(),
@@ -7151,6 +7503,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                         subtitleOwnerCid = cid,
                         subtitlePrimaryLanguage = subtitleDecision.primaryLanguage,
                         subtitleSecondaryLanguage = subtitleDecision.secondaryLanguage,
+                        subtitlePrimaryTrackKey = if (subtitleDecision.primaryCues === secondaryCues && secondaryCues.isNotEmpty()) secondaryTrackKey else primaryTrackKey,
+                        subtitleSecondaryTrackKey = if (subtitleDecision.secondaryLanguage == null) null else secondaryTrackKey,
                         subtitlePrimaryLikelyAi = subtitleDecision.primaryLikelyAi,
                         subtitleSecondaryLikelyAi = subtitleDecision.secondaryLikelyAi,
                         subtitlePrimaryCues = subtitleDecision.primaryCues,
@@ -7161,14 +7515,12 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                         state.info.bvid == bvid &&
                         state.info.cid == cid
                     ) {
-                        Logger.d(
-                            "PlayerVM",
-                            "SUB_DBG drop subtitle apply by binding: bvid=$bvid cid=$cid primary=${primaryMismatchReason ?: "ok"} secondary=${secondaryMismatchReason ?: "ok"}"
-                        )
+                        subtitleLogMessage = "SUB_DBG drop subtitle apply by binding: bvid=$bvid cid=$cid primary=${primaryMismatchReason ?: "ok"} secondary=${secondaryMismatchReason ?: "ok"}"
                     }
                     state
                 }
             }
+            subtitleLogMessage?.let { Logger.d("PlayerVM", it) }
         }
     }
 
@@ -7185,7 +7537,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
     private suspend fun loadInteractiveEdgeInfo(edgeId: Long?) {
         val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
-        if (current.info.isSteinGate != 1 || interactiveGraphVersion <= 0L) {
+        if (!current.info.isInteractiveVideo || interactiveGraphVersion <= 0L) {
             clearInteractiveChoiceRuntime()
             return
         }
@@ -7236,14 +7588,13 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
         val resolvedEdgeId = data.edgeId.takeIf { it > 0L } ?: interactiveCurrentEdgeId
         val edgeStartMs = resolveInteractiveEdgeStartPositionMs(data, resolvedEdgeId)
-        val triggerOffsetMs = question.startTimeR.toLong().coerceAtLeast(0L)
-        val absoluteTriggerMs = resolveInteractiveQuestionTriggerMs(edgeStartMs, triggerOffsetMs)
+        val absoluteTriggerMs = resolveInteractiveQuestionTriggerMsOrNull(edgeStartMs, question.startTimeR)
         val dimension = data.edges?.dimension
 
         scheduleInteractiveQuestion(
             edgeId = resolvedEdgeId,
             questionId = question.id,
-            title = if (question.title.isBlank()) "剧情分支" else question.title,
+            title = if (question.title.isBlank()) w10bStr(R.string.w10b_story_branch_title, "剧情分支") else question.title,
             questionType = question.type,
             triggerMs = absoluteTriggerMs,
             durationMs = normalizeInteractiveCountdownMs(question.duration),
@@ -7284,7 +7635,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 InteractiveChoiceUiModel(
                     edgeId = resolvedEdgeId,
                     cid = resolvedCid,
-                    text = choice.option.ifBlank { "继续" },
+                    text = choice.option.ifBlank { w10bStr(R.string.w10b_continue_label, "继续") },
                     isDefault = choice.isDefault == 1,
                     nativeAction = choice.nativeAction,
                     x = choice.x.takeIf { it > 0 },
@@ -7316,7 +7667,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         questionId: Long,
         title: String,
         questionType: Int,
-        triggerMs: Long,
+        triggerMs: Long?,
         durationMs: Long?,
         pauseVideo: Boolean,
         sourceVideoWidth: Int,
@@ -7337,6 +7688,14 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             sourceVideoWidth = sourceVideoWidth,
             sourceVideoHeight = sourceVideoHeight
         )
+
+        if (triggerMs == null) {
+            // start_time_r < 0：等待播放到达 STATE_ENDED 时由结束事件触发显示。
+            if (exoPlayer?.playbackState == Player.STATE_ENDED) {
+                showInteractiveChoicePanel(durationMs = durationMs, pauseVideo = false)
+            }
+            return
+        }
 
         interactiveQuestionMonitorJob = viewModelScope.launch {
             while (true) {
@@ -7401,6 +7760,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         upMid: Long
     ) {
         aiSummaryJob?.cancel()
+        val requestToken = currentLoadRequestToken
+        val media = VideoUiWorkMedia(bvid, cid)
         aiSummaryJob = viewModelScope.launch {
             var queuedRetryCount = 0
             var requestRetryCount = 0
@@ -7408,7 +7769,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             _uiState.update { current ->
                 if (
                     current is VideoPlaybackUiState.Success &&
-                    current.info.bvid == bvid &&
+                    current.info.bvid == bvid && current.info.cid == cid && currentLoadRequestToken == requestToken &&
                     current.aiSummary?.modelResult == null
                 ) {
                     current.copy(aiSummaryPrompt = loadingPrompt)
@@ -7417,16 +7778,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
             while (true) {
                 try {
-                    if (BackgroundManager.isInBackground) {
-                        delay(
-                            resolveAiSummaryRetryDelayMs(
-                                queuedRetryCount = queuedRetryCount,
-                                isInBackground = true
-                            )
-                        )
-                        continue
+                    val account = TokenManager.accountIdentity.value
+                    val result = visibleVideoUiWork(requestToken, media, VideoUiWorkKind.AI_SUMMARY) {
+                        VideoRepository.getAiSummary(bvid, cid, upMid)
                     }
-                    val result = VideoRepository.getAiSummary(bvid, cid, upMid)
                     var shouldPollAgain = false
                     var nextDelayMs = 0L
                     var completedQueuedRetry = false
@@ -7440,12 +7795,20 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                                 com.android.purebilibili.data.repository.AiSummaryFetchStatus.AVAILABLE &&
                                 response.data != null -> {
                                 _uiState.update { current ->
-                                    if (current is VideoPlaybackUiState.Success && current.info.bvid == bvid) {
+                                    if (current is VideoPlaybackUiState.Success && current.info.bvid == bvid && current.info.cid == cid && currentLoadRequestToken == requestToken) {
                                         current.copy(
                                             aiSummary = response.data,
                                             aiSummaryPrompt = null
                                         )
                                     } else current
+                                }
+                                (_uiState.value as? VideoPlaybackUiState.Success)?.info?.let { info ->
+                                    if (info.bvid == bvid && info.cid == cid &&
+                                        currentLoadRequestToken == requestToken && account == TokenManager.accountIdentity.value
+                                    ) {
+                                        publishLocalSponsorVideoContext(info, aiSummary = response.data, account = account)
+                                        refreshActiveLocalSponsorSession()
+                                    }
                                 }
                                 Logger.i(
                                     "PlayerVM",
@@ -7459,7 +7822,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                             ) && diagnosis.shouldRetryLater -> {
                                 val prompt = resolveAiSummaryPromptState(diagnosis)
                                 _uiState.update { current ->
-                                    if (current is VideoPlaybackUiState.Success && current.info.bvid == bvid) {
+                                    if (current is VideoPlaybackUiState.Success && current.info.bvid == bvid && current.info.cid == cid && currentLoadRequestToken == requestToken) {
                                         current.copy(aiSummaryPrompt = prompt)
                                     } else current
                                 }
@@ -7479,7 +7842,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                                 com.android.purebilibili.data.repository.AiSummaryFetchStatus.QUEUED -> {
                                 val prompt = queuedAiSummaryPendingPromptState()
                                 _uiState.update { current ->
-                                    if (current is VideoPlaybackUiState.Success && current.info.bvid == bvid) {
+                                    if (current is VideoPlaybackUiState.Success && current.info.bvid == bvid && current.info.cid == cid && currentLoadRequestToken == requestToken) {
                                         current.copy(aiSummaryPrompt = prompt)
                                     } else current
                                 }
@@ -7492,7 +7855,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                             else -> {
                                 val prompt = resolveAiSummaryPromptState(diagnosis)
                                 _uiState.update { current ->
-                                    if (current is VideoPlaybackUiState.Success && current.info.bvid == bvid) {
+                                    if (current is VideoPlaybackUiState.Success && current.info.bvid == bvid && current.info.cid == cid && currentLoadRequestToken == requestToken) {
                                         current.copy(aiSummaryPrompt = prompt)
                                     } else current
                                 }
@@ -7520,7 +7883,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                         }
                         val prompt = resolveAiSummaryPromptState(diagnosis)
                         _uiState.update { current ->
-                            if (current is VideoPlaybackUiState.Success && current.info.bvid == bvid) {
+                            if (current is VideoPlaybackUiState.Success && current.info.bvid == bvid && current.info.cid == cid && currentLoadRequestToken == requestToken) {
                                 current.copy(aiSummaryPrompt = prompt)
                             } else current
                         }
@@ -7541,6 +7904,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     if (
                         currentSuccess?.info?.bvid != bvid ||
                         currentSuccess.info.cid != cid ||
+                        currentLoadRequestToken != requestToken ||
                         currentSuccess.aiSummary?.modelResult != null
                     ) {
                         return@launch
@@ -7548,29 +7912,47 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    val prompt = resolveAiSummaryPromptState(
-                        com.android.purebilibili.data.repository.diagnoseAiSummaryFailure(e)
-                    )
-                    _uiState.update { current ->
-                        if (current is VideoPlaybackUiState.Success && current.info.bvid == bvid) {
-                            current.copy(aiSummaryPrompt = prompt)
-                        } else current
-                    }
-                    Logger.w("PlayerVM", "🤖 Failed to load AI Summary: ${e.message}")
+                    Logger.d("PlayerVM", "🤖 Failed to load AI Summary: ${e.message}")
                     return@launch
                 }
             }
         }
     }
 
+    private fun syncNoteAccount(owner: AccountSessionIdentity) {
+        if (noteAccount == owner) return
+        val sameUser = noteAccount.mid != null && owner.mid == noteAccount.mid
+        noteAccount = owner
+        videoNoteJob?.cancel()
+        _uiState.update { state ->
+            val success = state as? VideoPlaybackUiState.Success ?: return@update state
+            val previous = success.videoNoteState
+            val next = if (sameUser) previous.copy(
+                saving = false,
+                deleting = false,
+                publicNotesLoadingMore = false,
+                saveResultUnverified = previous.saveResultUnverified || previous.saving,
+            ) else VideoNoteUiState()
+            success.copy(videoNoteState = next)
+        }
+        val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
+        loadVideoNote(current.info.bvid, current.info.aid)
+    }
+
     private fun loadVideoNote(
         loadedBvid: String,
         loadedAid: Long
     ) {
+        val videoNoteEnabled = appContext?.let {
+            com.android.purebilibili.core.store.SettingsManager.getVideoNoteEnabledSync(it)
+        } ?: true
+        val target = _uiState.value as? VideoPlaybackUiState.Success ?: return
+        val verify = target.videoNoteState.saveResultUnverified
+        if (!shouldLoadVideoNote(videoNoteEnabled || verify, loadedAid)) return
+        if (target.videoNoteState.saving || target.videoNoteState.deleting) return
+        val owner = noteAccount
         videoNoteJob?.cancel()
         videoNoteJob = viewModelScope.launch {
-            val videoNoteEnabled = appContext?.let { SettingsManager.getVideoNoteEnabled(it).first() } ?: true
-            if (!shouldLoadVideoNote(videoNoteEnabled, loadedAid)) return@launch
             _uiState.update { state ->
                 val success = state as? VideoPlaybackUiState.Success ?: return@update state
                 if (success.info.bvid != loadedBvid) return@update state
@@ -7583,8 +7965,9 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 )
             }
 
-            VideoNoteRepository.getVideoNoteSnapshot(loadedAid)
+            VideoNoteRepository.getVideoNoteSnapshot(loadedAid, verifyPrivateNote = verify)
                 .onSuccess { snapshot ->
+                    if (owner != TokenManager.accountIdentity.value) return@onSuccess
                     _uiState.update { state ->
                         val success = state as? VideoPlaybackUiState.Success ?: return@update state
                         if (success.info.bvid != loadedBvid || success.info.aid != loadedAid) return@update state
@@ -7595,6 +7978,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                                 content = it.content
                             )
                         }
+                        val existingNoteState = success.videoNoteState
+                        val preserveLocalDraft = existingNoteState.editorVisible ||
+                            existingNoteState.hasLocalDraftEdit ||
+                            com.android.purebilibili.feature.video.note.hasUnsavedVideoNoteDraft(existingNoteState)
                         success.copy(
                             videoNoteState = VideoNoteUiState(
                                 status = VideoNoteLoadStatus.READY,
@@ -7619,19 +8006,39 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                                         likes = note.likes
                                     )
                                 },
-                                publicNotesEnd = snapshot.publicNotes.size >= snapshot.publicNoteTotal
+                                publicNotesEnd = snapshot.publicNotes.size >= snapshot.publicNoteTotal,
+                                editorVisible = existingNoteState.editorVisible,
+                                editorDocument = if (preserveLocalDraft) {
+                                    existingNoteState.editorDocument
+                                } else {
+                                    privateDocument ?: VideoNoteEditorDocument()
+                                },
+                                hasLocalDraftEdit = preserveLocalDraft &&
+                                    existingNoteState.editorDocument != privateDocument,
+                                editorFromAiSummary = preserveLocalDraft && existingNoteState.editorFromAiSummary,
+                                pendingAppendUndo = if (preserveLocalDraft) existingNoteState.pendingAppendUndo else null,
+                                appliedAppendTokens = if (preserveLocalDraft) existingNoteState.appliedAppendTokens else emptySet(),
+                                saveResultUnverified = false,
+                                feedbackMessage = if (verify) {
+                                    when {
+                                        privateDocument == null -> "刷新后未发现已保存的笔记，请核对后再决定是否提交。"
+                                        privateDocument == existingNoteState.editorDocument -> "已核对，B 站笔记与当前草稿一致。"
+                                        else -> "远端笔记与当前草稿不同。更新会覆盖远端内容，请先核对。"
+                                    }
+                                } else existingNoteState.feedbackMessage,
                             )
                         )
                     }
                 }
                 .onFailure { throwable ->
+                    if (owner != TokenManager.accountIdentity.value) return@onFailure
                     _uiState.update { state ->
                         val success = state as? VideoPlaybackUiState.Success ?: return@update state
                         if (success.info.bvid != loadedBvid || success.info.aid != loadedAid) return@update state
                         success.copy(
                             videoNoteState = success.videoNoteState.copy(
                                 status = VideoNoteLoadStatus.ERROR,
-                                errorMessage = throwable.message ?: "笔记加载失败"
+                                errorMessage = throwable.message ?: w10bStr(R.string.w10b_note_load_failed, "笔记加载失败")
                             )
                         )
                     }
@@ -7733,7 +8140,23 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     fun updateVideoNoteEditorDocument(document: VideoNoteEditorDocument) {
         _uiState.update { state ->
             val success = state as? VideoPlaybackUiState.Success ?: return@update state
-            success.copy(videoNoteState = success.videoNoteState.copy(editorDocument = document))
+            val noteState = success.videoNoteState
+            val keepUndo = noteState.pendingAppendUndo?.takeIf { undo ->
+                document == undo.expectedMergedDocument ||
+                    (undo.appendedBlocks.isNotEmpty() &&
+                        document.blocks.size >= undo.appendedBlocks.size &&
+                        document.blocks.subList(
+                            document.blocks.size - undo.appendedBlocks.size,
+                            document.blocks.size
+                        ) == undo.appendedBlocks)
+            }
+            success.copy(
+                videoNoteState = noteState.copy(
+                    editorDocument = document,
+                    hasLocalDraftEdit = document != noteState.privateNoteDocument,
+                    pendingAppendUndo = keepUndo,
+                )
+            )
         }
     }
 
@@ -7749,38 +8172,219 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         )
     }
 
+    /**
+     * 主线程一次性读取当前分 P 的播放位置、已加载字幕轨及账号作用域快照，供 AI 视频伴读按需触发，
+     * 不持续订阅播放进度，切换分 P 时严格核对 subtitleOwnerBvid/Cid 避免跨分 P 串轨。
+     */
+    internal fun captureVideoCompanionSnapshot(): com.android.purebilibili.feature.video.companion.VideoCompanionPlaybackSnapshot? {
+        val current = _uiState.value as? VideoPlaybackUiState.Success ?: return null
+        if (pendingPageSwitchCid != null || currentBvid != current.info.bvid || currentCid != current.info.cid) return null
+        val positionMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: return null
+        val pageIndex = current.info.pages.indexOfFirst { it.cid == current.info.cid }.coerceAtLeast(0)
+        val pageTitle = current.info.pages.getOrNull(pageIndex)?.part.orEmpty()
+        val bvid = current.info.bvid
+        val cid = current.info.cid
+        val owner = TokenManager.accountIdentity.value
+        val source = companionSource?.takeIf {
+            it.bvid == bvid && it.cid == cid && it.account == owner
+        }
+        val duration = exoPlayer?.duration?.takeIf { it > 0 }
+            ?: (current.info.pages.firstOrNull { it.cid == cid }?.duration ?: 0L) * 1000L
+        val subtitleMatchesPage = source != null && current.subtitleOwnerBvid == current.info.bvid &&
+            current.subtitleOwnerCid == current.info.cid
+        val selectedTrack = if (subtitleMatchesPage) {
+            current.subtitleTracks.firstOrNull { it.trackKey == current.subtitlePrimaryTrackKey }
+        } else {
+            null
+        }
+        val activeCues = if (selectedTrack != null) current.subtitlePrimaryCues else emptyList()
+        val available = (if (subtitleMatchesPage) current.subtitleTracks else emptyList()) +
+            mapSubtitleTracksForPlayback(source?.tracks.orEmpty())
+        val tracks = available.distinctBy { it.trackKey }.map { track ->
+            val cached = when (track.trackKey) {
+                current.subtitlePrimaryTrackKey -> activeCues
+                current.subtitleSecondaryTrackKey -> if (subtitleMatchesPage) current.subtitleSecondaryCues else emptyList()
+                else -> emptyList()
+            }
+            CompanionTrack(track.trackKey, track.lanDoc.ifBlank { track.lan }) {
+                when {
+                    cached.isNotEmpty() -> cached
+                    track.subtitleUrl == BPX_EXTERNAL_SUBTITLE_URL ->
+                        bpxExternalSubtitleCuesByVideo[BpxSubtitleKey(bvid, cid)].orEmpty()
+                    else -> VideoRepository.getSubtitleCues(
+                        track.subtitleUrl, bvid, cid, track.id, track.idStr, track.lan
+                    ).getOrThrow()
+                }
+            }
+        }
+        return com.android.purebilibili.feature.video.companion.VideoCompanionPlaybackSnapshot(
+            aid = current.info.aid,
+            upMid = current.info.owner.mid,
+            bvid = current.info.bvid,
+            cid = current.info.cid,
+            pageIndex = pageIndex,
+            cidCount = current.info.pages.size.coerceAtLeast(1),
+            pageTitle = pageTitle,
+            videoTitle = current.info.title,
+            videoDescription = current.info.desc,
+            positionMs = positionMs,
+            trackKey = selectedTrack?.trackKey.orEmpty(),
+            trackLabel = selectedTrack?.lanDoc?.ifBlank { selectedTrack.lan }.orEmpty(),
+            cues = activeCues,
+            hasAlternateSubtitleTracks = tracks.size > 1,
+            tracks = tracks,
+            durationMs = duration,
+            chapters = companionChapters(duration, source?.chapters.orEmpty().map { it.fromMs to it.content }),
+            loadSource = if (source != null) null else suspend {
+                val info = VideoRepository.getPlayerInfo(bvid, cid).getOrThrow()
+                if (owner == TokenManager.accountIdentity.value && currentBvid == bvid && currentCid == cid) {
+                    companionSource = CompanionSource(bvid, cid, owner, info.subtitle?.subtitles.orEmpty(), info.viewPoints)
+                }
+                Unit
+            },
+            hasOfficialSummary = com.android.purebilibili.feature.video.ui.section.hasAiSummaryContent(current.aiSummary),
+            dataAccountScope = com.android.purebilibili.data.repository.videoMetadataAccountScope(),
+        )
+    }
+
+    internal fun hasActiveCompanionPlayer(): Boolean = exoPlayer != null
+
+    /**
+     * 按需截取当前详情页播放画面并缩放压缩为 JPEG Base64 附件（供用户显式开启多模态视觉伴读时使用）。
+     * 音频模式或画面未就绪时安全返回 null，并在后台线程释放原始截图位图。
+     */
+    internal suspend fun captureVideoCompanionFrame(): com.android.purebilibili.core.ai.AiImageAttachment? {
+        val current = _uiState.value as? VideoPlaybackUiState.Success ?: return null
+        val player = exoPlayer ?: return null
+        val view = com.android.purebilibili.feature.video.companion.ActiveDetailPlayerViewRegistry.current() ?: return null
+        val videoSize = player.videoSize
+        val rawBitmap = com.android.purebilibili.feature.video.util.captureVideoScreenshot(
+            playerView = view,
+            videoWidth = videoSize.width,
+            videoHeight = videoSize.height,
+        ) ?: return null
+        return try {
+            val posSec = ((player.currentPosition).coerceAtLeast(0L)) / 1000L
+            com.android.purebilibili.core.ai.encodeBitmapToAiImageAttachment(
+                source = rawBitmap,
+                label = "${current.info.bvid} @ ${com.android.purebilibili.feature.video.note.formatVideoNoteTimestamp(posSec)}",
+            )
+        } finally {
+            if (!rawBitmap.isRecycled) rawBitmap.recycle()
+        }
+    }
+
     fun createVideoNoteDraftFromAiSummary() {
         val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
         val aiSummary = current.aiSummary ?: return
         val pageIndex = current.info.pages.indexOfFirst { it.cid == current.info.cid }.coerceAtLeast(0)
-        val draft = buildVideoNoteDraftFromAiSummary(
-            title = current.videoNoteState.privateNoteDocument?.title ?: current.info.title,
+        val generatedBlocks = com.android.purebilibili.feature.video.note.buildAiSummaryNoteBlocks(
             aiSummary = aiSummary,
             cid = current.info.cid,
             pageIndex = pageIndex,
             cidCount = current.info.pages.size.coerceAtLeast(1),
-            existingDocument = current.videoNoteState.privateNoteDocument
         )
+        val appendToken = com.android.purebilibili.core.ai.AiSessionRuntime.allocateTaskId()
+        appendBlocksToCurrentVideoNoteDraft(
+            appendedBlocks = generatedBlocks,
+            bannerText = com.android.purebilibili.feature.video.note.resolveAiSummaryDraftBannerText(),
+            appendToken = appendToken,
+            markFromAiSummary = true,
+            feedbackProvider = { hadExisting ->
+                resolveVideoNoteConflictMessage(hasExistingPrivateNote = hadExisting)
+            }
+        )
+    }
+
+    fun appendBlocksToCurrentVideoNoteDraft(
+        appendedBlocks: List<VideoNoteBlock>,
+        bannerText: String? = null,
+        appendToken: Long = com.android.purebilibili.core.ai.AiSessionRuntime.allocateTaskId(),
+        markFromAiSummary: Boolean = true,
+        feedbackProvider: (hadExistingContent: Boolean) -> String = { hadExisting ->
+            if (hadExisting) {
+                "已追加到当前草稿末尾，尚未保存到 B 站。"
+            } else {
+                "已生成笔记草稿，确认后再保存到 B 站。"
+            }
+        },
+    ): Boolean {
+        val target = (_uiState.value as? VideoPlaybackUiState.Success)?.info ?: return false
+        val owner = noteAccount
+        while (true) {
+            val success = _uiState.value as? VideoPlaybackUiState.Success ?: return false
+            if (owner != TokenManager.accountIdentity.value ||
+                success.info.bvid != target.bvid || success.info.cid != target.cid
+            ) return false
+            val noteState = success.videoNoteState
+            if (noteState.forbidNoteEntrance || noteState.saving || noteState.deleting) return false
+            val hadExisting = com.android.purebilibili.feature.video.note.resolveVideoNoteDraftBaseDocument(noteState) != null
+            val outcome = com.android.purebilibili.feature.video.note.appendBlocksToVideoNoteDraft(
+                noteState = noteState,
+                defaultTitle = success.info.title,
+                appendedBlocks = appendedBlocks,
+                appendToken = appendToken,
+                bannerText = bannerText,
+                markFromAiSummary = markFromAiSummary,
+                feedbackMessage = feedbackProvider(hadExisting),
+            ) as? com.android.purebilibili.feature.video.note.VideoNoteAppendOutcome.Appended ?: return false
+            if (_uiState.compareAndSet(success, success.copy(videoNoteState = outcome.updatedState))) return true
+        }
+    }
+
+    fun undoLastVideoNoteAppend() {
         _uiState.update { state ->
             val success = state as? VideoPlaybackUiState.Success ?: return@update state
-            success.copy(
-                videoNoteState = success.videoNoteState.copy(
-                    editorVisible = true,
-                    editorDocument = draft,
-                    editorFromAiSummary = true,
-                    feedbackMessage = resolveVideoNoteConflictMessage(
-                        hasExistingPrivateNote = success.videoNoteState.privateNoteDocument != null
-                    ),
-                    errorMessage = null
+            when (
+                val outcome = com.android.purebilibili.feature.video.note.undoLastVideoNoteAppend(
+                    noteState = success.videoNoteState
                 )
-            )
+            ) {
+                is com.android.purebilibili.feature.video.note.VideoNoteUndoOutcome.Restored -> {
+                    success.copy(videoNoteState = outcome.updatedState)
+                }
+                com.android.purebilibili.feature.video.note.VideoNoteUndoOutcome.NotRecognizable -> {
+                    success.copy(
+                        videoNoteState = success.videoNoteState.copy(
+                            pendingAppendUndo = null,
+                            feedbackMessage = "追加内容已被手动修改，无法自动撤销该次追加。"
+                        )
+                    )
+                }
+                com.android.purebilibili.feature.video.note.VideoNoteUndoOutcome.NothingToUndo -> state
+            }
         }
+    }
+
+    /** 将台词明信片的时间点、引用台词与心情短注追加进当前视频私有笔记草稿并打开编辑。 */
+    fun openVideoNoteWithPostcard(quote: String, moodNote: String, positionMs: Long) {
+        val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
+        if (current.videoNoteState.forbidNoteEntrance) return
+        val pageIndex = current.info.pages.indexOfFirst { it.cid == current.info.cid }.coerceAtLeast(0)
+        val appendedBlocks = com.android.purebilibili.feature.video.postcard.buildPostcardNoteBlocks(
+            quote = quote,
+            moodNote = moodNote,
+            positionMs = positionMs,
+            cid = current.info.cid,
+            pageIndex = pageIndex,
+            cidCount = current.info.pages.size.coerceAtLeast(1),
+        )
+        appendBlocksToCurrentVideoNoteDraft(
+            appendedBlocks = appendedBlocks,
+            bannerText = null,
+            markFromAiSummary = false,
+            feedbackProvider = {
+                w10bStr(R.string.w10b_postcard_added_to_note_draft, "已将台词明信片摘录加入笔记草稿")
+            }
+        )
     }
 
     fun saveVideoNote(updatedDocument: VideoNoteEditorDocument? = null) {
         val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
+        val owner = noteAccount
+        if (owner != TokenManager.accountIdentity.value) return
         val noteState = current.videoNoteState
-        if (noteState.saving || noteState.forbidNoteEntrance) return
+        if (!noteState.canSubmitVideoNote()) return
         val sourceDocument = updatedDocument ?: noteState.editorDocument
         val document = sourceDocument.copy(
             title = sourceDocument.title.ifBlank { current.info.title }
@@ -7789,7 +8393,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         if (encoded.contentLength <= 0) {
             _uiState.update { state ->
                 val success = state as? VideoPlaybackUiState.Success ?: return@update state
-                success.copy(videoNoteState = success.videoNoteState.copy(errorMessage = "先写一点内容再保存。"))
+                success.copy(videoNoteState = success.videoNoteState.copy(errorMessage = w10bStr(R.string.w10b_note_empty_warning, "先写一点内容再保存。")))
             }
             return
         }
@@ -7807,11 +8411,14 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     content = encoded.content,
                     tags = encoded.tags,
                     contentLength = encoded.contentLength
-                )
+                ),
+                owner = owner,
             ).onSuccess { noteId ->
                 _uiState.update { state ->
                     val success = state as? VideoPlaybackUiState.Success ?: return@update state
-                    if (success.info.bvid != current.info.bvid) return@update state
+                    if (owner != TokenManager.accountIdentity.value || success.info.bvid != current.info.bvid ||
+                        success.info.aid != current.info.aid || !success.videoNoteState.saving
+                    ) return@update state
                     success.copy(
                         videoNoteState = success.videoNoteState.copy(
                             status = VideoNoteLoadStatus.READY,
@@ -7819,6 +8426,11 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                             privateNoteTitle = document.title,
                             privateNoteSummary = encoded.summary,
                             privateNoteDocument = document,
+                            editorDocument = document,
+                            hasLocalDraftEdit = false,
+                            pendingAppendUndo = null,
+                            appliedAppendTokens = emptySet(),
+                            saveResultUnverified = false,
                             editorVisible = false,
                             saving = false,
                             feedbackMessage = resolveVideoNoteSaveFeedback(noteState.editorFromAiSummary),
@@ -7827,12 +8439,21 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     )
                 }
             }.onFailure { throwable ->
+                val timedOut = com.android.purebilibili.feature.video.note.isVideoNoteSaveTimeout(throwable)
                 _uiState.update { state ->
                     val success = state as? VideoPlaybackUiState.Success ?: return@update state
+                    if (owner != TokenManager.accountIdentity.value || success.info.bvid != current.info.bvid ||
+                        success.info.aid != current.info.aid || !success.videoNoteState.saving
+                    ) return@update state
                     success.copy(
                         videoNoteState = success.videoNoteState.copy(
                             saving = false,
-                            errorMessage = throwable.message ?: "笔记保存失败"
+                            saveResultUnverified = timedOut,
+                            errorMessage = if (timedOut) {
+                                "保存请求超时，保存结果待核对。草稿已保留，请先刷新远端笔记确认后再决定是否重试。"
+                            } else {
+                                throwable.message ?: w10bStr(R.string.w10b_note_save_failed, "笔记保存失败")
+                            }
                         )
                     )
                 }
@@ -7842,26 +8463,25 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
     fun deleteVideoNote() {
         val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
+        val owner = noteAccount
+        if (owner != TokenManager.accountIdentity.value) return
         val noteId = current.videoNoteState.privateNoteId ?: return
-        if (current.videoNoteState.deleting) return
+        if (current.videoNoteState.deleting || current.videoNoteState.saving) return
         _uiState.update { state ->
             val success = state as? VideoPlaybackUiState.Success ?: return@update state
             success.copy(videoNoteState = success.videoNoteState.copy(deleting = true, errorMessage = null))
         }
         viewModelScope.launch {
-            VideoNoteRepository.deletePrivateNote(aid = current.info.aid, noteId = noteId)
+            VideoNoteRepository.deletePrivateNote(aid = current.info.aid, noteId = noteId, owner = owner)
                 .onSuccess {
                     _uiState.update { state ->
                         val success = state as? VideoPlaybackUiState.Success ?: return@update state
-                        if (success.info.bvid != current.info.bvid) return@update state
+                        if (owner != TokenManager.accountIdentity.value || success.info.bvid != current.info.bvid ||
+                            success.info.aid != current.info.aid || !success.videoNoteState.deleting
+                        ) return@update state
                         success.copy(
-                            videoNoteState = success.videoNoteState.copy(
-                                privateNoteId = null,
-                                privateNoteTitle = "",
-                                privateNoteSummary = "",
-                                privateNoteDocument = null,
-                                deleting = false,
-                                feedbackMessage = "笔记已删除。"
+                            videoNoteState = success.videoNoteState.afterPrivateNoteDeleted().copy(
+                                feedbackMessage = w10bStr(R.string.w10b_note_deleted, "笔记已删除。")
                             )
                         )
                     }
@@ -7869,10 +8489,13 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 .onFailure { throwable ->
                     _uiState.update { state ->
                         val success = state as? VideoPlaybackUiState.Success ?: return@update state
+                        if (owner != TokenManager.accountIdentity.value || success.info.bvid != current.info.bvid ||
+                            success.info.aid != current.info.aid || !success.videoNoteState.deleting
+                        ) return@update state
                         success.copy(
                             videoNoteState = success.videoNoteState.copy(
                                 deleting = false,
-                                errorMessage = throwable.message ?: "笔记删除失败"
+                                errorMessage = throwable.message ?: w10bStr(R.string.w10b_note_delete_failed, "笔记删除失败")
                             )
                         )
                     }
@@ -7880,6 +8503,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         }
     }
     
+
     // ========== Download ==========
     
     //  下载对话框状态
@@ -7920,6 +8544,70 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    private suspend fun buildAudioBatchDownloadTask(
+        current: VideoPlaybackUiState.Success,
+        targetBvid: String,
+        targetCid: Long,
+        targetTitle: String,
+        targetLabel: String,
+        targetCover: String,
+        options: com.android.purebilibili.feature.download.DownloadOptions,
+        candidateOverride: com.android.purebilibili.feature.download.BatchDownloadCandidate?,
+    ): com.android.purebilibili.feature.download.DownloadTask? {
+        val isCurrentTarget = targetBvid == currentBvid && targetCid == currentCid
+        val candidate = candidateOverride ?: com.android.purebilibili.feature.download.resolveBatchDownloadCandidate(
+            info = current.info,
+            targetBvid = targetBvid,
+            targetCid = targetCid,
+        )
+        val effectiveLabel = candidate?.label?.takeIf { it.isNotBlank() } ?: targetLabel
+        val resolvedTitle = resolveBatchDownloadTaskTitle(
+            rootTitle = current.info.title,
+            candidateTitle = targetTitle,
+            candidateLabel = effectiveLabel,
+        )
+        val reusedAudio = if (isCurrentTarget) current.audioUrl?.takeIf { it.isNotBlank() } else null
+        val resolvedAudio = if (reusedAudio != null) {
+            reusedAudio to current.cachedDashAudios.downloadAudioBackupUrls(reusedAudio)
+        } else {
+            val dash = VideoRepository.getPlayUrlDataForDownload(
+                targetBvid,
+                targetCid,
+                80,
+            )?.dash ?: return null
+            dash.downloadAudioForBatch(
+                com.android.purebilibili.core.util.MediaUtils.isDolbyAtmosAudioSupported(),
+            ) ?: return null
+        }
+        val (audioUrl, audioBackups) = resolvedAudio
+        return com.android.purebilibili.feature.download.DownloadTask(
+            aid = candidate?.aid?.takeIf { it > 0L }
+                ?: current.info.aid.takeIf { targetBvid == current.info.bvid } ?: 0L,
+            bvid = targetBvid,
+            cid = targetCid,
+            title = resolvedTitle,
+            episodeLabel = effectiveLabel.takeIf { it.isNotBlank() && it != resolvedTitle },
+            groupKey = candidate?.groupKey?.takeIf { it.isNotBlank() }?.let { "$it:audio" },
+            groupTitle = candidate?.groupTitle?.takeIf { it.isNotBlank() },
+            episodeSortIndex = candidate?.episodeSortIndex ?: 0,
+            episodeCount = candidate?.episodeCount ?: 1,
+            cover = targetCover.ifBlank { current.info.pic },
+            ownerName = candidate?.ownerName?.takeIf { it.isNotBlank() } ?: current.info.owner.name,
+            ownerFace = candidate?.ownerFace?.takeIf { it.isNotBlank() } ?: current.info.owner.face,
+            duration = candidate?.durationSeconds?.takeIf { it > 0 }
+                ?: current.info.pages.firstOrNull { it.cid == targetCid }?.duration?.toInt()?.coerceAtLeast(0)
+                ?: 0,
+            quality = com.android.purebilibili.feature.download.BATCH_DOWNLOAD_AUDIO_QUALITY_ID,
+            qualityDesc = w10bStr(R.string.w10b_track_audio, "音频"),
+            videoUrl = "",
+            audioUrl = audioUrl,
+            audioBackupUrls = audioBackups,
+            isAudioOnly = true,
+            isVerticalVideo = candidate?.isVerticalVideo ?: (current.info.dimension?.isVertical == true),
+            options = options,
+        )
+    }
+
     private suspend fun buildDownloadTaskForTarget(
         current: VideoPlaybackUiState.Success,
         targetBvid: String,
@@ -7930,7 +8618,19 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         qualityId: Int,
         options: com.android.purebilibili.feature.download.DownloadOptions = com.android.purebilibili.feature.download.DownloadOptions(),
         candidateOverride: com.android.purebilibili.feature.download.BatchDownloadCandidate? = null,
-    ): com.android.purebilibili.feature.download.DownloadTask? {
+    ): com.android.purebilibili.feature.download.DownloadTask? = observeDownloadStreamResolution {
+        if (com.android.purebilibili.feature.download.isBatchAudioDownloadQuality(qualityId)) {
+            return@observeDownloadStreamResolution buildAudioBatchDownloadTask(
+                current = current,
+                targetBvid = targetBvid,
+                targetCid = targetCid,
+                targetTitle = targetTitle,
+                targetLabel = targetLabel,
+                targetCover = targetCover,
+                options = options,
+                candidateOverride = candidateOverride,
+            )
+        }
         val qualityDesc = resolveDownloadQualityDescription(current, qualityId)
         val isCurrentTarget = targetBvid == currentBvid && targetCid == currentCid
         val candidate = candidateOverride ?: com.android.purebilibili.feature.download.resolveBatchDownloadCandidate(
@@ -7945,43 +8645,36 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             candidateLabel = effectiveLabel
         )
 
-        val currentDashVideo = current.cachedDashVideos.find { it.id == qualityId }
-        val currentDashAudio = current.cachedDashAudios.firstOrNull()
-        val dolbyAudioCapabilities =
-            com.android.purebilibili.core.util.MediaUtils.awaitDolbyAudioCapabilities()
-
-        val directVideoUrl = when {
-            isCurrentTarget && qualityId == current.currentQuality -> current.playUrl
-            isCurrentTarget && currentDashVideo != null -> currentDashVideo.getValidUrl()
-            else -> ""
-        }
-        val directAudioUrl = when {
-            isCurrentTarget && qualityId == current.currentQuality -> current.audioUrl.orEmpty()
-            isCurrentTarget && currentDashAudio != null -> currentDashAudio.getValidUrl()
-            else -> ""
-        }
-
-        val resolvedUrls = if (directVideoUrl.isNotBlank() && directAudioUrl.isNotBlank()) {
-            directVideoUrl to directAudioUrl
+        val videoUrl: String
+        val audioUrl: String
+        val videoBackups: List<String>
+        val audioBackups: List<String>
+        if (isCurrentTarget && qualityId == current.currentQuality &&
+            current.playUrl.isNotBlank() && !current.audioUrl.isNullOrBlank()
+        ) {
+            videoUrl = current.playUrl
+            audioUrl = current.audioUrl
+            videoBackups = current.cachedDashVideos.downloadVideoBackupUrls(videoUrl)
+            audioBackups = current.cachedDashAudios.downloadAudioBackupUrls(audioUrl)
         } else {
-            val playUrlData = VideoRepository.getPlayUrlData(targetBvid, targetCid, qualityId)
-            val selection = playUrlData?.let {
-                playbackUseCase.resolvePlaybackSelection(
-                    playUrlData = it,
-                    targetQuality = qualityId,
-                    isDolbyAudioSupported = dolbyAudioCapabilities.isDolbyAudioSupported,
-                    isDolbyAudioSoftwareDecoded = dolbyAudioCapabilities.isDolbyAudioSoftwareDecoded
+            val cachedSelection = current.cachedDash?.takeIf { isCurrentTarget }?.let { dash ->
+                playbackUseCase.resolveDownloadPlaybackSelection(
+                    PlayUrlData(dash = dash, timelength = current.videoDurationMs),
+                    qualityId,
+                    current.requestedAudioQuality,
                 )
             }
-            val videoUrl = selection?.videoUrl.orEmpty()
-            val audioUrl = selection?.audioUrl.orEmpty()
-            if (videoUrl.isBlank() || audioUrl.isBlank()) {
-                return null
-            }
-            videoUrl to audioUrl
+            val selection = cachedSelection ?: VideoRepository.getPlayUrlData(
+                targetBvid, targetCid, qualityId, retainOriginalUrls = true,
+            )?.let { playbackUseCase.resolveDownloadPlaybackSelection(it, qualityId, current.requestedAudioQuality) }
+                ?: return@observeDownloadStreamResolution null
+            videoUrl = selection.videoUrl
+            audioUrl = checkNotNull(selection.audioUrl)
+            videoBackups = selection.cachedDashVideos.downloadVideoBackupUrls(videoUrl)
+            audioBackups = selection.cachedDashAudios.downloadAudioBackupUrls(audioUrl)
         }
 
-        return com.android.purebilibili.feature.download.DownloadTask(
+        com.android.purebilibili.feature.download.DownloadTask(
             aid = candidate?.aid?.takeIf { it > 0L }
                 ?: current.info.aid.takeIf { targetBvid == current.info.bvid } ?: 0L,
             bvid = targetBvid,
@@ -7994,12 +8687,16 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             episodeCount = candidate?.episodeCount ?: 1,
             cover = targetCover.ifBlank { current.info.pic },
             ownerName = candidate?.ownerName?.takeIf { it.isNotBlank() } ?: current.info.owner.name,
-            ownerFace = current.info.owner.face,
-            duration = candidate?.durationSeconds ?: 0,
+            ownerFace = candidate?.ownerFace?.takeIf { it.isNotBlank() } ?: current.info.owner.face,
+            duration = candidate?.durationSeconds?.takeIf { it > 0 }
+                ?: current.info.pages.firstOrNull { it.cid == targetCid }?.duration?.toInt()?.coerceAtLeast(0)
+                ?: 0,
             quality = qualityId,
             qualityDesc = qualityDesc,
-            videoUrl = resolvedUrls.first,
-            audioUrl = resolvedUrls.second,
+            videoUrl = videoUrl,
+            audioUrl = audioUrl,
+            videoBackupUrls = videoBackups,
+            audioBackupUrls = audioBackups,
             isVerticalVideo = candidate?.isVerticalVideo ?: (current.info.dimension?.isVertical == true),
             options = options
         )
@@ -8025,16 +8722,16 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             )
             
             if (task == null) {
-                toast("无法获取下载地址")
+                toast(w10bStr(R.string.w10b_download_url_missing, "无法获取下载地址"))
                 return@launch
             }
 
             val added = com.android.purebilibili.feature.download.DownloadManager.addTask(task)
             if (added) {
-                toast("开始下载: ${task.title} [${task.qualityDesc}]")
+                toast(w10bStr(R.string.w10b_download_started_fmt, "开始下载: ${task.title} [${task.qualityDesc}]", task.title, task.qualityDesc))
                 watchDownloadProgress(task.id)
             } else {
-                toast("下载任务已存在")
+                toast(w10bStr(R.string.w10b_download_exists, "下载任务已存在"))
             }
         }
     }
@@ -8048,16 +8745,18 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         _showDownloadDialog.value = false
 
         viewModelScope.launch {
-            var addedCount = 0
             var skippedExistingCount = 0
             var failedCount = 0
+            val tasksToEnqueue = mutableListOf<com.android.purebilibili.feature.download.DownloadTask>()
 
+            val audioOnly = com.android.purebilibili.feature.download.isBatchAudioDownloadQuality(qualityId)
             candidates.filter { it.selected }.forEach { candidate ->
-                val existingTask = com.android.purebilibili.feature.download.DownloadManager.getVideoTask(
+                val existingTask = com.android.purebilibili.feature.download.DownloadManager.findActiveDownload(
                     candidate.bvid,
-                    candidate.cid
+                    candidate.cid,
+                    audioOnly,
                 )
-                if (existingTask != null && !existingTask.isFailed) {
+                if (existingTask != null) {
                     skippedExistingCount += 1
                     return@forEach
                 }
@@ -8077,14 +8776,12 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     failedCount += 1
                     return@forEach
                 }
-
-                val added = com.android.purebilibili.feature.download.DownloadManager.addTask(task)
-                if (added) {
-                    addedCount += 1
-                } else {
-                    skippedExistingCount += 1
-                }
+                tasksToEnqueue += task
             }
+
+            val (addedCount, duplicateCount) = com.android.purebilibili.feature.download.DownloadManager
+                .addTasks(tasksToEnqueue)
+            skippedExistingCount += duplicateCount
 
             toast(
                 com.android.purebilibili.feature.download.summarizeBatchDownloadQueueResult(
@@ -8128,18 +8825,20 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
     private fun requestQuality(qualityId: Int, source: String) {
         val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
-        if (current.isQualitySwitching) {
-            toast("正在切换中...", PlayerToastPresentation.CenteredHighlight)
+        val recoveringNetwork = source == "network_recovery"
+        if (current.isQualitySwitching || pendingPageSwitchCid != null) {
+            toast(w10bStr(R.string.w10b_switching_dots, "正在切换中..."), PlayerToastPresentation.CenteredHighlight)
             return
         }
         if (current.currentQuality == qualityId) {
-            toast("已是当前清晰度", PlayerToastPresentation.CenteredHighlight)
+            toast(w10bStr(R.string.w10b_already_current_quality, "已是当前清晰度"), PlayerToastPresentation.CenteredHighlight)
             return
         }
         finishQualitySwitchTelemetry("canceled", "superseded")
         val requestBvid = current.info.bvid
         val requestCid = current.info.cid
         val requestToken = currentLoadRequestToken
+        val requestAccount = com.android.purebilibili.data.repository.videoPlaybackAccountScope()
         val telemetryAttempt = if (AnalyticsHelper.isCollectionEnabled()) {
             com.android.purebilibili.core.util.QualitySwitchTelemetryAttempt(
                 current.currentQuality, qualityId, source, android.os.SystemClock.elapsedRealtime()
@@ -8158,7 +8857,9 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         }
         fun isCurrentRequest(): Boolean {
             val latest = _uiState.value as? VideoPlaybackUiState.Success ?: return false
-            return currentLoadRequestToken == requestToken && currentBvid == requestBvid &&
+            return com.android.purebilibili.data.repository.videoPlaybackAccountScope() == requestAccount &&
+                (!recoveringNetwork || pendingPageSwitchCid == null) &&
+                currentLoadRequestToken == requestToken && currentBvid == requestBvid &&
                 currentCid == requestCid && latest.info.bvid == requestBvid && latest.info.cid == requestCid
         }
         fun clearQualitySwitchPendingState() {
@@ -8166,11 +8867,13 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 if (latest is VideoPlaybackUiState.Success && currentLoadRequestToken == requestToken &&
                     latest.info.bvid == requestBvid && latest.info.cid == requestCid) {
                     latest.copy(isQualitySwitching = false, requestedQuality = null,
-                        pendingPlaybackTransitionPositionMs = null)
+                        pendingPlaybackTransitionPositionMs = null,
+                        playbackQualityMode = if (recoveringNetwork) current.playbackQualityMode else latest.playbackQualityMode)
                 } else latest
             }
         }
         playbackRecoveryGeneration++
+        if (!recoveringNetwork) _playbackRecoveryUpdate.value = null
 
         // Cancel only the current playback's pending auto-upgrade. Other videos remain eligible.
         explicitQualitySelectionKeys += buildPremiumAutoUpgradePlaybackKey(
@@ -8195,7 +8898,6 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             isVip = current.isVip,
             isHdrSupported = isHdrSupported,
             isDolbyVisionSupported = isDolbyVisionSupported,
-            serverAdvertisedQualities = current.qualityIds,
             serverPlayableQualities = current.cachedDashVideos
                 .filter { it.getValidUrl().isNotEmpty() }
                 .map { it.id }
@@ -8210,6 +8912,11 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             )
         } ?: true
 
+        if (recoveringNetwork && permissionResult !is QualityPermissionResult.Permitted) {
+            finishAttempt("blocked", "unavailable_quality")
+            finishNetworkRecoveryFailure(current, w10bStr(R.string.w10b_next_quality_unavailable, "下一档清晰度当前不可用"))
+            return
+        }
         when (permissionResult) {
             is QualityPermissionResult.RequiresVip -> {
                 finishAttempt("blocked", "vip_required")
@@ -8272,6 +8979,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             )
         ) {
             finishAttempt("blocked", "cooldown")
+            if (recoveringNetwork) {
+                finishNetworkRecoveryFailure(current, w10bStr(R.string.w10b_next_quality_fetch_failed, "暂时无法获取下一档清晰度"))
+                return
+            }
             showQualitySwitchFailureDialog(
                 requestedQualityId = qualityId,
                 hasCachedDashTracks = hasCachedDashTracks,
@@ -8284,12 +8995,16 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         val transitionPositionMs = currentPos.coerceAtLeast(0L)
         val playbackQualityMode = resolvePlaybackQualityModeForQualitySelection(qualityId)
         _qualitySwitchFailureDialog.value = null
-        _uiState.value = current.copy(
-            isQualitySwitching = true,
-            requestedQuality = qualityId,
-            playbackQualityMode = playbackQualityMode,
-            pendingPlaybackTransitionPositionMs = transitionPositionMs
-        )
+        _uiState.update { state ->
+            val latest = state as? VideoPlaybackUiState.Success ?: return@update state
+            if (latest.info.bvid != requestBvid || latest.info.cid != requestCid) return@update latest
+            latest.copy(
+                isQualitySwitching = true,
+                requestedQuality = qualityId,
+                playbackQualityMode = playbackQualityMode,
+                pendingPlaybackTransitionPositionMs = transitionPositionMs
+            )
+        }
         
         viewModelScope.launch {
             try {
@@ -8301,14 +9016,13 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     sessionBlockedCodecs = sessionBlockedCodecs
                 )
                 val videoSecondCodecPreference = _videoSecondCodecPreference.value
-                val isHevcSupported = com.android.purebilibili.core.util.MediaUtils.isHevcSupported()
+                val isHevcSupported = com.android.purebilibili.core.util.MediaUtils.isHevcSupportedForPlayback(appContext)
                 val isAv1Supported = resolveEffectiveAv1Support(
-                    deviceSupportsAv1 = com.android.purebilibili.core.util.MediaUtils.isAv1Supported(),
+                    deviceSupportsAv1 = com.android.purebilibili.core.util.MediaUtils.isAv1SupportedForPlayback(appContext),
                     sessionBlockedCodecs = sessionBlockedCodecs
                 )
-                val dolbyAudioCapabilities =
-                    com.android.purebilibili.core.util.MediaUtils.awaitDolbyAudioCapabilities()
 
+                val currentPlaybackSpeed = exoPlayer?.playbackParameters?.speed ?: 1.0f
                 val result = playbackUseCase.changeQualityFromCache(
                     qualityId = qualityId,
                     cachedVideos = current.cachedDashVideos,
@@ -8318,12 +9032,12 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     durationMs = current.videoDurationMs,
                     playbackQualityMode = playbackQualityMode,
                     audioQualityPreference = audioPref,
+                    playbackSpeed = currentPlaybackSpeed,
                     videoCodecPreference = videoCodecPreference,
                     videoSecondCodecPreference = videoSecondCodecPreference,
                     isHevcSupported = isHevcSupported,
                     isAv1Supported = isAv1Supported,
-                    isDolbyAudioSupported = dolbyAudioCapabilities.isDolbyAudioSupported,
-                    isDolbyAudioSoftwareDecoded = dolbyAudioCapabilities.isDolbyAudioSoftwareDecoded,
+                    isDolbyVisionSupported = isDolbyVisionSupported,
                     playWhenReady = playWhenReadyAfterSwitch,
                     applyToPlayer = false
                 ) ?: playbackUseCase.changeQualityFromApi(
@@ -8333,10 +9047,12 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     currentPos = currentPos,
                     playbackQualityMode = playbackQualityMode,
                     audioQualityPreference = audioPref,
+                    playbackSpeed = currentPlaybackSpeed,
                     videoCodecPreference = videoCodecPreference,
                     videoSecondCodecPreference = videoSecondCodecPreference,
                     isHevcSupported = isHevcSupported,
                     isAv1Supported = isAv1Supported,
+                    isDolbyVisionSupported = isDolbyVisionSupported,
                     playWhenReady = playWhenReadyAfterSwitch,
                     applyToPlayer = false
                 )
@@ -8346,7 +9062,11 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     finishAttempt("canceled", "media_changed")
                     return@launch
                 }
-                if (result != null) {
+                if (result != null && (!recoveringNetwork || result.actualQuality < current.currentQuality)) {
+                    if (recoveringNetwork) {
+                        val label = qualityManager.getQualityLabel(result.actualQuality)
+                        publishPlaybackRecovery(current, w10bStr(R.string.w10b_recovering_with_quality_fmt, "正在以 $label 恢复播放", label), successMessage = w10bStr(R.string.w10b_switched_quality_resumed_fmt, "已切换至 $label，播放已恢复", label))
+                    }
                     val nextCachedDashVideos = result.cachedDashVideos.ifEmpty { current.cachedDashVideos }
                     val nextCachedDashAudios = result.cachedDashAudios.ifEmpty { current.cachedDashAudios }
                     val nextCachedDash = result.cachedDash ?: current.cachedDash
@@ -8373,13 +9093,14 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                             audioFallbackReason = result.audioFallbackReason,
                             qualityIds = result.qualityIds,
                             qualityLabels = result.qualityLabels,
+                            vipQualityIds = result.vipQualityIds,
                             switchableQualityIds = result.switchableQualityIds,
                             wasFallback = result.wasFallback,
                             currentPos = currentPos,
                             playWhenReady = playWhenReadyAfterSwitch,
                             playbackQualityMode = playbackQualityMode
                         ),
-                        reason = QualityChangeReason.USER_EXPLICIT,
+                        reason = if (recoveringNetwork) QualityChangeReason.NETWORK_RECOVERY else QualityChangeReason.USER_EXPLICIT,
                         cdnSelection = cdnSelection,
                         sourceAlreadyApplied = false
                     )
@@ -8388,6 +9109,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 } else {
                     finishAttempt("failed", "no_playable_quality")
                     clearQualitySwitchPendingState()
+                    if (recoveringNetwork) {
+                        finishNetworkRecoveryFailure(current, w10bStr(R.string.w10b_next_quality_unplayable, "下一档清晰度也无法播放"))
+                        return@launch
+                    }
                     showQualitySwitchFailureDialog(
                         requestedQualityId = qualityId,
                         hasCachedDashTracks = hasCachedDashTracks,
@@ -8404,6 +9129,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 finishAttempt("failed", com.android.purebilibili.core.util.loadErrorCategory(VideoLoadError.fromException(e)))
                 if (!isCurrentRequest()) return@launch
                 clearQualitySwitchPendingState()
+                if (recoveringNetwork) {
+                    finishNetworkRecoveryFailure(current, w10bStr(R.string.w10b_try_next_quality_failed, "尝试下一档清晰度失败"))
+                    return@launch
+                }
                 showQualitySwitchFailureDialog(
                     requestedQualityId = qualityId,
                     loadError = VideoLoadError.fromException(e)
@@ -8416,6 +9145,15 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
     internal fun setPageIdentityCommitListener(listener: ((String, Long) -> Unit)?) {
         onPageIdentityCommitted = listener
+    }
+
+    internal fun hasPendingPageSwitch(): Boolean =
+        pendingPageSwitchCid != null && pageSwitchJob?.isActive == true
+
+    /** uiState 的筛选投影异步发布；旧分 P 快照不能再驱动加载或覆盖媒体缓存。 */
+    internal fun isCurrentPlaybackSnapshot(snapshot: VideoPlaybackUiState.Success): Boolean {
+        val committed = _uiState.value as? VideoPlaybackUiState.Success ?: return false
+        return committed.info.bvid == snapshot.info.bvid && committed.info.cid == snapshot.info.cid
     }
     
     fun switchPage(
@@ -8438,6 +9176,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             return
         }
         if (page.cid == pendingPageSwitchCid && pageSwitchJob?.isActive == true) return
+        resetNetworkRecoveryAttempts()
+        _playbackRecoveryUpdate.value = null
         playbackRecoveryGeneration++
         pageSwitchJob?.cancel()
         val switchGeneration = ++pageSwitchGeneration
@@ -8445,17 +9185,22 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         pendingPlaybackResumeNotice = null
         playbackCoordinator.dismissResumeSuggestion()
         subtitleLoadToken += 1
-        val subtitleClearedState = clearTransientPlaybackPreviewData(clearSubtitleFields(current))
         val previousCid = currentCid
         if (targetBvid.isNotEmpty() && previousCid > 0L) {
             flushPlaybackHeartbeatSnapshot(reason = "switch_page")
             saveCurrentPosition()
         }
-        _uiState.value = subtitleClearedState.copy(
-            isQualitySwitching = true,
-            partResumeNotice = null,
-            pendingPlaybackTransitionPositionMs = 0L
-        )
+        _uiState.update { state ->
+            val latest = state as? VideoPlaybackUiState.Success ?: return@update state
+            if (latest.info.bvid != targetBvid) return@update latest
+            clearTransientPlaybackPreviewData(clearSubtitleFields(latest)).copy(
+                // 取目标分 P 的播放地址期间保留当前画面，不进入整页加载或清晰度切换。
+                isQualitySwitching = false,
+                requestedQuality = null,
+                partResumeNotice = null,
+                pendingPlaybackTransitionPositionMs = null
+            )
+        }
         
         pageSwitchJob = viewModelScope.launch {
             try {
@@ -8466,6 +9211,9 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     audioLang = current.currentAudioLang
                 )
                 if (playUrlData != null) {
+                    playUrlData.vibrationFileUrl?.let { vibrationUrl ->
+                        officialVibrationTrackPlayer.load(targetBvid, page.cid, vibrationUrl)
+                    }
                     //  [新增] 获取音频/视频偏好
                     val settingsCodecPreference = appContext?.let { 
                         com.android.purebilibili.core.store.SettingsManager.getVideoCodecSync(it) 
@@ -8479,34 +9227,38 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     val videoSecondCodecPreference = appContext?.let {
                         com.android.purebilibili.core.store.SettingsManager.getVideoSecondCodecSync(it)
                     } ?: AVC_CODEC_KEY
-                    val audioQualityPreference = appContext?.let { context ->
+                    val preferredAudioQuality = appContext?.let { context ->
                         resolveRequestedAudioQuality(
                             defaultAudioQuality = com.android.purebilibili.core.store.player.PlayerSettingsStore
                                 .getCachedDefaultAudioQuality(context),
                             rememberedAudioQuality = com.android.purebilibili.core.store.player.PlayerSettingsStore
                                 .getCachedLastSelectedAudioQuality(context)
                         )
-                    } ?: -1
+                    } ?: AUDIO_QUALITY_AUTO
+                    val audioQualityPreference = appContext?.let { context ->
+                        resolveAudioQualityForPlaybackLoad(
+                            context, preferredAudioQuality, exoPlayer?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET,
+                        )
+                    } ?: preferredAudioQuality
                     
-                    val isHevcSupported = com.android.purebilibili.core.util.MediaUtils.isHevcSupported()
+                    val isHevcSupported = com.android.purebilibili.core.util.MediaUtils.isHevcSupportedForPlayback(appContext)
                     val isAv1Supported = resolveEffectiveAv1Support(
-                        deviceSupportsAv1 = com.android.purebilibili.core.util.MediaUtils.isAv1Supported(),
+                        deviceSupportsAv1 = com.android.purebilibili.core.util.MediaUtils.isAv1SupportedForPlayback(appContext),
                         sessionBlockedCodecs = sessionBlockedCodecs
                     )
-                    val dolbyAudioCapabilities =
-                        com.android.purebilibili.core.util.MediaUtils.awaitDolbyAudioCapabilities()
+                    val isDolbyVisionSupported = com.android.purebilibili.core.util.MediaUtils.isDolbyVisionSupported(appContext)
                     
                     val selection = playbackUseCase.resolvePlaybackSelection(
                         playUrlData = playUrlData,
                         targetQuality = current.currentQuality,
                         audioQualityPreference = audioQualityPreference,
+                        playbackSpeed = exoPlayer?.playbackParameters?.speed ?: 1.0f,
                         videoCodecPreference = videoCodecPreference,
                         videoSecondCodecPreference = videoSecondCodecPreference,
                         playbackQualityMode = current.playbackQualityMode,
                         isHevcSupported = isHevcSupported,
                         isAv1Supported = isAv1Supported,
-                        isDolbyAudioSupported = dolbyAudioCapabilities.isDolbyAudioSupported,
-                        isDolbyAudioSoftwareDecoded = dolbyAudioCapabilities.isDolbyAudioSoftwareDecoded
+                        isDolbyVisionSupported = isDolbyVisionSupported,
                     )
                     val serverHistory = if (!ignoreSavedProgress) {
                         com.android.purebilibili.data.repository.HistoryRepository
@@ -8546,37 +9298,65 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                             cachedDashAudios = selection.cachedDashAudios,
                             adaptiveDashSource = selection.adaptiveDashSource
                         )
-                        val switchedState = subtitleClearedState.copy(
-                            info = current.info.copy(cid = page.cid), playUrl = cdnSelection.playUrl, audioUrl = cdnSelection.audioUrl,
-                            startPosition = restoredPosition, isQualitySwitching = false,
-                            pendingPlaybackTransitionPositionMs = restoredPosition.coerceAtLeast(0L),
-                            currentQuality = selection.actualQuality,
-                            adaptiveDashSource = cdnSelection.adaptiveDashSource,
-                            qualityIds = selection.qualityIds,
-                            qualityLabels = selection.qualityLabels,
-                            switchableQualityIds = selection.switchableQualityIds,
-                            cachedDashVideos = selection.cachedDashVideos,
-                            cachedDashAudios = selection.cachedDashAudios,
-                            cachedDash = selection.cachedDash,
-                            requestedAudioQuality = selection.requestedAudioQuality,
-                            selectedAudioQuality = selection.selectedAudioQuality,
-                            availableAudioQualities = selection.availableAudioQualities,
-                            audioFallbackReason = selection.audioFallbackReason,
-                            currentCdnIndex = 0,
-                            allVideoUrls = cdnSelection.allVideoUrls,
-                            allAudioUrls = cdnSelection.allAudioUrls,
-                            cdnCandidateSources = cdnSelection.candidateSources,
-                            cdnLineDiagnostics = cdnSelection.lineDiagnostics
-                        )
+                        var committedState: VideoPlaybackUiState.Success? = null
                         // Commit both the media identity and its UI state before replacing the
                         // player source. Media3 may dispatch synchronous source callbacks; those
                         // callbacks must already observe the target page rather than stale P1.
                         // Automatic continuation and media controls also call switchPage directly.
                         // Notify the mounted detail screen for every successful switch, otherwise
                         // its internal-CID guard can reload the previous part after auto-advance.
-                        onPageIdentityCommitted?.invoke(targetBvid, page.cid)
                         currentCid = page.cid
-                        _uiState.value = switchedState
+                        aiSummaryJob?.cancel()
+                        _uiState.update { state ->
+                            val latest = (state as? VideoPlaybackUiState.Success)?.takeIf { it.info.bvid == targetBvid }
+                                ?: current
+                            val base = clearTransientPlaybackPreviewData(clearSubtitleFields(latest))
+                            base.copy(
+                                info = latest.info.copy(cid = page.cid),
+                                playUrl = cdnSelection.playUrl,
+                                audioUrl = cdnSelection.audioUrl,
+                                startPosition = restoredPosition,
+                                isQualitySwitching = false,
+                                requestedQuality = null,
+                                partResumeNotice = null,
+                                pendingPlaybackTransitionPositionMs = restoredPosition.coerceAtLeast(0L),
+                                currentQuality = selection.actualQuality,
+                                adaptiveDashSource = cdnSelection.adaptiveDashSource,
+                                qualityIds = selection.qualityIds,
+                                qualityLabels = selection.qualityLabels,
+                                vipQualityIds = selection.vipQualityIds,
+                                switchableQualityIds = selection.switchableQualityIds,
+                                cachedDashVideos = selection.cachedDashVideos,
+                                cachedDashAudios = selection.cachedDashAudios,
+                                cachedDash = selection.cachedDash,
+                                preferredAudioQuality = preferredAudioQuality,
+                                manualAudioQualityOutputDeviceId = null,
+                                requestedAudioQuality = selection.requestedAudioQuality,
+                                selectedAudioQuality = selection.selectedAudioQuality,
+                                availableAudioQualities = selection.availableAudioQualities,
+                                audioFallbackReason = selection.audioFallbackReason,
+                                currentCdnIndex = 0,
+                                allVideoUrls = cdnSelection.allVideoUrls,
+                                allAudioUrls = cdnSelection.allAudioUrls,
+                                cdnCandidateSources = cdnSelection.candidateSources,
+                                cdnLineDiagnostics = cdnSelection.lineDiagnostics
+                            ).also { committedState = it }
+                        }
+                        val switchedState = committedState ?: return@launch
+                        _detailState.update { details ->
+                            details.copy(
+                                requestBvid = targetBvid,
+                                requestCid = page.cid,
+                                info = switchedState.info,
+                            )
+                        }
+                        onPageIdentityCommitted?.invoke(targetBvid, page.cid)
+                        val matchedPlaylistIndex = PlaylistManager.playlist.value.indexOfFirst { item ->
+                            item.bvid == targetBvid && item.cid == page.cid
+                        }
+                        if (matchedPlaylistIndex >= 0 && PlaylistManager.currentIndex.value != matchedPlaylistIndex) {
+                            PlaylistManager.playAt(matchedPlaylistIndex)
+                        }
                         exoPlayer?.let { PlayerHistorySessions.forPlayer(it).bindMedia(targetBvid, page.cid) }
                         playResolvedPlayback(
                             videoUrl = cdnSelection.playUrl,
@@ -8588,31 +9368,47 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                             cdnCacheKeysByUrl = cdnSelection.cdnCacheKeysByUrl
                         )
                         publishSubjectSnapshot(switchedState)
+                        appContext?.let { context ->
+                            exoPlayer?.let { player ->
+                                MiniPlayerManager.getInstance(context).syncCurrentVideoInfo(
+                                    switchedState,
+                                    expectedPlayer = player,
+                                )
+                            }
+                        }
                         monitorPlaybackTransitionPosition(restoredPosition.coerceAtLeast(0L))
                         startHeartbeat()
                         interactiveCurrentEdgeId = 0L
                         loadPlayerInfo(targetBvid, page.cid)
-                        loadVideoshot(targetBvid, page.cid)
+                        requestDemandedVideoUiWork()
                         toast("\u5df2\u5207\u6362\u81f3 P${pageIndex + 1}")
                         return@launch
                     }
                 }
                 if (switchGeneration != pageSwitchGeneration) return@launch
                 currentCid = previousCid
-                _uiState.value = current.copy(
-                    isQualitySwitching = false,
-                    pendingPlaybackTransitionPositionMs = null
-                )
+                _uiState.update { state ->
+                    val latest = state as? VideoPlaybackUiState.Success ?: return@update state
+                    if (latest.info.bvid != targetBvid) return@update latest
+                    latest.copy(
+                        isQualitySwitching = false,
+                        pendingPlaybackTransitionPositionMs = null
+                    )
+                }
                 toast("\u5206P\u5207\u6362\u5931\u8d25")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (switchGeneration != pageSwitchGeneration) return@launch
                 currentCid = previousCid
-                _uiState.value = current.copy(
-                    isQualitySwitching = false,
-                    pendingPlaybackTransitionPositionMs = null
-                )
+                _uiState.update { state ->
+                    val latest = state as? VideoPlaybackUiState.Success ?: return@update state
+                    if (latest.info.bvid != targetBvid) return@update latest
+                    latest.copy(
+                        isQualitySwitching = false,
+                        pendingPlaybackTransitionPositionMs = null
+                    )
+                }
                 toast("\u5206P\u5207\u6362\u5931\u8d25")
             } finally {
                 if (switchGeneration == pageSwitchGeneration) {
@@ -8621,6 +9417,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 }
             }
         }
+        keepServiceForPlaybackContinuation(pageSwitchJob)
     }
 
     private fun maybeAnnounceRestoredPlaybackPosition() {
@@ -8661,10 +9458,18 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
     /** 用户关闭「上次看到第 N P」提示（点击跳转或左滑移除后调用）。 */
     fun dismissPartResumeNotice() {
-        val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
-        if (current.partResumeNotice != null) {
+        var hadNotice = false
+        _uiState.update { state ->
+            val current = state as? VideoPlaybackUiState.Success ?: return@update state
+            if (current.partResumeNotice != null) {
+                hadNotice = true
+                current.copy(partResumeNotice = null)
+            } else {
+                current
+            }
+        }
+        if (hadNotice) {
             dismissedPartResumeNoticeToken = currentLoadRequestToken
-            _uiState.value = current.copy(partResumeNotice = null)
         }
     }
 
@@ -8745,7 +9550,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         if (targetCid <= 0L) return false
         if (targetCid == currentCid) {
             val edgeId = targetEdgeId?.takeIf { it > 0L } ?: interactiveCurrentEdgeId.takeIf { it > 0L }
-            if (edgeId == null || interactiveGraphVersion <= 0L || current.info.isSteinGate != 1) return false
+            if (edgeId == null || interactiveGraphVersion <= 0L || !current.info.isInteractiveVideo) return false
 
             var applied = false
             VideoRepository.getInteractEdgeInfo(
@@ -8767,12 +9572,21 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         }
 
         return try {
+            val expectedBvid = current.info.bvid
             val playUrlData = VideoRepository.getPlayUrlData(
-                bvid = currentBvid,
+                bvid = expectedBvid,
+                cid = targetCid,
+                qn = current.currentQuality,
+                audioLang = current.currentAudioLang
+            ) ?: VideoRepository.getPlayUrlDataForDownload(
+                bvid = expectedBvid,
                 cid = targetCid,
                 qn = current.currentQuality,
                 audioLang = current.currentAudioLang
             ) ?: return false
+            playUrlData.vibrationFileUrl?.let { vibrationUrl ->
+                officialVibrationTrackPlayer.load(expectedBvid, targetCid, vibrationUrl)
+            }
 
             val settingsCodecPreference = appContext?.let {
                 com.android.purebilibili.core.store.SettingsManager.getVideoCodecSync(it)
@@ -8788,25 +9602,24 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             } ?: AVC_CODEC_KEY
             val audioQualityPreference = current.requestedAudioQuality
 
-            val isHevcSupported = com.android.purebilibili.core.util.MediaUtils.isHevcSupported()
+            val isHevcSupported = com.android.purebilibili.core.util.MediaUtils.isHevcSupportedForPlayback(appContext)
             val isAv1Supported = resolveEffectiveAv1Support(
-                deviceSupportsAv1 = com.android.purebilibili.core.util.MediaUtils.isAv1Supported(),
+                deviceSupportsAv1 = com.android.purebilibili.core.util.MediaUtils.isAv1SupportedForPlayback(appContext),
                 sessionBlockedCodecs = sessionBlockedCodecs
             )
-            val dolbyAudioCapabilities =
-                com.android.purebilibili.core.util.MediaUtils.awaitDolbyAudioCapabilities()
+            val isDolbyVisionSupported = com.android.purebilibili.core.util.MediaUtils.isDolbyVisionSupported(appContext)
 
             val selection = playbackUseCase.resolvePlaybackSelection(
                 playUrlData = playUrlData,
                 targetQuality = current.currentQuality,
                 audioQualityPreference = audioQualityPreference,
+                playbackSpeed = exoPlayer?.playbackParameters?.speed ?: 1.0f,
                 videoCodecPreference = videoCodecPreference,
                 videoSecondCodecPreference = videoSecondCodecPreference,
                 playbackQualityMode = current.playbackQualityMode,
                 isHevcSupported = isHevcSupported,
                 isAv1Supported = isAv1Supported,
-                isDolbyAudioSupported = dolbyAudioCapabilities.isDolbyAudioSupported,
-                isDolbyAudioSoftwareDecoded = dolbyAudioCapabilities.isDolbyAudioSoftwareDecoded
+                isDolbyVisionSupported = isDolbyVisionSupported,
             ) ?: return false
 
             val cdnSelection = resolvePlaybackCdnCandidateSelection(
@@ -8817,47 +9630,87 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 cachedDashAudios = selection.cachedDashAudios,
                 adaptiveDashSource = selection.adaptiveDashSource
             )
+
+            // 与 switchPage 一致：在替换播放器源之前提交媒体身份与 UI 状态，并通知详情页同步
+            // playback identity，避免详情页的 internal-CID guard 误判回退并重播旧分支。
+            // 同时清空上一分支的选项面板，对齐 PiliPlus onReset(isStein: true)。
+            _interactiveChoicePanel.value = InteractiveChoicePanelUiState()
+            currentCid = targetCid
+            aiSummaryJob?.cancel()
+            subtitleLoadToken += 1
+            var committedState: VideoPlaybackUiState.Success? = null
+            _uiState.update { state ->
+                val latest = (state as? VideoPlaybackUiState.Success)
+                    ?.takeIf { it.info.bvid == expectedBvid }
+                    ?: current
+                clearTransientPlaybackPreviewData(clearSubtitleFields(latest)).copy(
+                    info = latest.info.copy(cid = targetCid),
+                    playUrl = cdnSelection.playUrl,
+                    audioUrl = cdnSelection.audioUrl,
+                    startPosition = 0L,
+                    pendingPlaybackTransitionPositionMs = 0L,
+                    currentQuality = selection.actualQuality,
+                    adaptiveDashSource = cdnSelection.adaptiveDashSource,
+                    videoDurationMs = playUrlData.timelength.coerceAtLeast(0L),
+                    qualityIds = selection.qualityIds,
+                    qualityLabels = selection.qualityLabels,
+                    vipQualityIds = selection.vipQualityIds,
+                    switchableQualityIds = selection.switchableQualityIds,
+                    cachedDashVideos = selection.cachedDashVideos,
+                    cachedDashAudios = selection.cachedDashAudios,
+                    cachedDash = selection.cachedDash,
+                    manualAudioQualityOutputDeviceId = null,
+                    requestedAudioQuality = selection.requestedAudioQuality,
+                    selectedAudioQuality = selection.selectedAudioQuality,
+                    availableAudioQualities = selection.availableAudioQualities,
+                    audioFallbackReason = selection.audioFallbackReason,
+                    currentCdnIndex = 0,
+                    allVideoUrls = cdnSelection.allVideoUrls,
+                    allAudioUrls = cdnSelection.allAudioUrls,
+                    cdnCandidateSources = cdnSelection.candidateSources,
+                    cdnLineDiagnostics = cdnSelection.lineDiagnostics
+                ).also { committedState = it }
+            }
+            val switchedState = committedState ?: return false
+            _detailState.update { details ->
+                details.copy(
+                    requestBvid = expectedBvid,
+                    requestCid = targetCid,
+                    info = switchedState.info,
+                )
+            }
+            onPageIdentityCommitted?.invoke(expectedBvid, targetCid)
+            exoPlayer?.let { PlayerHistorySessions.forPlayer(it).bindMedia(expectedBvid, targetCid) }
             playResolvedPlayback(
                 videoUrl = cdnSelection.playUrl,
                 audioUrl = cdnSelection.audioUrl,
                 adaptiveDashSource = cdnSelection.adaptiveDashSource,
                 startPositionMs = 0L,
+                playWhenReady = true,
                 cdnFallbackState = cdnSelection.fallbackState,
-                cdnCacheKeysByUrl = cdnSelection.cdnCacheKeysByUrl
+                cdnCacheKeysByUrl = cdnSelection.cdnCacheKeysByUrl,
+                mediaCid = targetCid
             )
-
-            currentCid = targetCid
-            subtitleLoadToken += 1
-            _uiState.value = clearTransientPlaybackPreviewData(clearSubtitleFields(current)).copy(
-                info = current.info.copy(cid = targetCid),
-                playUrl = cdnSelection.playUrl,
-                audioUrl = cdnSelection.audioUrl,
-                startPosition = 0L,
-                adaptiveDashSource = cdnSelection.adaptiveDashSource,
-                videoDurationMs = playUrlData.timelength.coerceAtLeast(0L),
-                qualityIds = selection.qualityIds,
-                qualityLabels = selection.qualityLabels,
-                switchableQualityIds = selection.switchableQualityIds,
-                cachedDashVideos = selection.cachedDashVideos,
-                cachedDashAudios = selection.cachedDashAudios,
-                cachedDash = selection.cachedDash,
-                requestedAudioQuality = selection.requestedAudioQuality,
-                selectedAudioQuality = selection.selectedAudioQuality,
-                availableAudioQualities = selection.availableAudioQualities,
-                audioFallbackReason = selection.audioFallbackReason,
-                currentCdnIndex = 0,
-                allVideoUrls = cdnSelection.allVideoUrls,
-                allAudioUrls = cdnSelection.allAudioUrls,
-                cdnCandidateSources = cdnSelection.candidateSources,
-                cdnLineDiagnostics = cdnSelection.lineDiagnostics
-            )
+            publishSubjectSnapshot(switchedState)
+            appContext?.let { context ->
+                exoPlayer?.let { player ->
+                    MiniPlayerManager.getInstance(context).syncCurrentVideoInfo(
+                        switchedState,
+                        expectedPlayer = player,
+                    )
+                }
+            }
+            monitorPlaybackTransitionPosition(0L)
+            startHeartbeat()
             loadPlayerInfo(
-                currentBvid,
+                expectedBvid,
                 targetCid,
                 preferredEdgeId = targetEdgeId ?: interactiveCurrentEdgeId.takeIf { it > 0L }
             )
-            loadVideoshot(currentBvid, targetCid)
+            requestDemandedVideoUiWork()
             true
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             Logger.w("PlayerVM", "switchToInteractiveCid failed: ${e.message}")
             false
@@ -8892,9 +9745,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             sponsorBlockRetryJob?.cancel()
             sponsorBlockRetryJob = null
             sponsorBlockLoadFailures = 0
-            _sponsorProgressMarkers.value = session.getProgressMarkers()
+            publishSponsorSegments(session)
             updateSponsorVideoLabel(entry.videoKey.bvid, entry.videoKey.cid, session.getSegments())
             refreshSponsorContributionAvailability()
+            scheduleSponsorCidReplacement(entry)
         }
         lastPluginDispatchPositionMs = null
         signalPlaybackTaskChanges()
@@ -8919,21 +9773,86 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    private fun publishSponsorSegments(session: SponsorBlockSessionApi) {
+        _sponsorProgressMarkers.value = session.getProgressMarkers()
+        _sponsorSegmentInfo.value = session.getSegmentInfo()
+    }
+
+    private fun scheduleSponsorCidReplacement(entry: PlayerPluginSessionEntry? = currentSponsorSessionEntry()) {
+        if (entry == null) return
+        val session = entry.session as? SponsorBlockPlaybackSession ?: return
+        if (sponsorCidReplacementEntry === entry) return
+        val player = exoPlayer ?: return
+        val mediaItem = player.currentMediaItem ?: return
+        val info = (_uiState.value as? VideoPlaybackUiState.Success)?.info ?: return
+        val token = currentLoadRequestToken
+        fun isCurrent(): Boolean = currentLoadRequestToken == token && exoPlayer === player &&
+            player.currentMediaItem === mediaItem && isActivePlayerPluginSession(entry) &&
+            PlayerHistorySessions.forPlayer(player).isBoundTo(info.bvid, info.cid)
+
+        if (!player.isPlaying || !isCurrent()) return
+        val candidates = session.cidReplacementCandidates(info, player.duration)
+        if (candidates.isEmpty()) return
+
+        sponsorCidReplacementEntry = entry
+        sponsorCidReplacementJob = viewModelScope.launch {
+            try {
+                if (session.migrateCidReplacement(candidates, ::isCurrent) && isCurrent()) {
+                    publishRefreshedSponsorSegments(entry, session)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Logger.w("PlayerVM", "CID replacement check failed")
+            }
+        }
+    }
+
     private fun restoreSponsorMutedVolume() {
-        sponsorMutedOriginalVolume?.let { exoPlayer?.volume = it }
+        sponsorMutedOriginalVolume?.let {
+            exoPlayer?.volume = com.android.purebilibili.core.player.PlayerVolumeController
+                .resolveRestoredVolume(it)
+        }
         sponsorMutedOriginalVolume = null
         sponsorMuteRestoreAtMs = null
+        _sponsorMuteBannerUiState.value = null
+    }
+
+    private fun clearSponsorUndoSkipUi() {
+        sponsorUndoSkipDismissJob?.cancel()
+        sponsorUndoSkipDismissJob = null
+        _sponsorUndoSkipUiState.value = null
+    }
+
+    private fun showSponsorUndoSkipBanner(state: SponsorUndoSkipUiState) {
+        sponsorUndoSkipDismissJob?.cancel()
+        _sponsorUndoSkipUiState.value = state
+        sponsorUndoSkipDismissJob = viewModelScope.launch {
+            delay(5_000L)
+            if (_sponsorUndoSkipUiState.value?.segmentId == state.segmentId) {
+                _sponsorUndoSkipUiState.value = null
+            }
+        }
     }
 
     private fun onPlayerPluginSessionEnded(entry: PlayerPluginSessionEntry) {
         lastPluginDispatchPositionMs = null
         signalPlaybackTaskChanges()
         if (entry.session !is SponsorBlockSessionApi) return
+        if (sponsorCidReplacementEntry === entry) {
+            sponsorCidReplacementJob?.cancel()
+            sponsorCidReplacementJob = null
+            sponsorCidReplacementEntry = null
+        }
+        localSponsorRefreshJob?.cancel()
+        localSponsorRefreshJob = null
         sponsorBlockRetryJob?.cancel()
         sponsorBlockRetryJob = null
         sponsorBlockLoadFailures = 0
         _sponsorProgressMarkers.value = emptyList()
+        _sponsorSegmentInfo.value = emptyList()
         clearSponsorSkipUi()
+        clearSponsorUndoSkipUi()
         sponsorVideoLabels.value = emptyMap()
         _uiState.update { state ->
             if (state is VideoPlaybackUiState.Success && state.sponsorVideoLabel.isNotEmpty()) {
@@ -8941,6 +9860,9 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             } else state
         }
         sponsorContributionRequest = null
+        sponsorPreviewJob?.cancel()
+        sponsorPreviewJob = null
+        sponsorContributionDraftMemory.clear()
         _sponsorContributionUiState.value = SponsorContributionUiState()
         restoreSponsorMutedVolume()
     }
@@ -8964,27 +9886,30 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
     private fun loadRelatedVideosForRequest(
         bvid: String,
-        requestToken: Long
+        requestToken: Long,
+        primaryLoad: Job? = activeLoadJob,
     ) {
         relatedLoadJob?.cancel()
         relatedLoadJob = viewModelScope.launch {
+            if (!awaitRelatedVideoRequest(primaryLoad) {
+                    currentLoadRequestToken == requestToken
+                }
+            ) return@launch
             repeat(2) { attempt ->
                 if (currentLoadRequestToken != requestToken) return@launch
-                // 列表元数据与播放并行请求，不等待首帧、缓冲或网络带宽许可。
-                // 入场期间的数据发布仍由下方门控约束；切换视频会取消本请求。
+                // 详情和取流结束后请求列表元数据，不额外等待首帧；
+                // 入场发布仍受下方门控约束，切换视频会取消等待及请求。
                 logVideoLoadStage(VideoLoadStage.RELATED_REQUEST_STARTED, requestToken)
                 val result = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
                     VideoRepository.getRelatedVideosResult(bvid)
-                } ?: Result.failure(IllegalStateException("相关推荐请求超时"))
+                } ?: Result.failure(IllegalStateException(w10bStr(R.string.w10b_related_timeout, "相关推荐请求超时")))
                 if (result.isFailure && attempt == 0) {
                     delay(500L)
                     return@repeat
                 }
                 // Tag metadata is opt-in ancillary work, not part of the related API's timeout.
-                val related = com.android.purebilibili.feature.plugin.filterVideoTagMatches(
+                val related = filterRelatedVideoRecommendations(
                     result.getOrDefault(emptyList()),
-                    bvid = { it.bvid },
-                    asVideoItem = { it.toVideoItem() },
                 )
                 val loadState = if (result.isSuccess) VideoPlaybackUiState.RelatedLoadState.READY
                     else VideoPlaybackUiState.RelatedLoadState.FAILED
@@ -8994,9 +9919,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                         currentLoadRequestToken == requestToken
                     }
                 ) return@launch
+                val immutableRelated = related.toImmutableList()
                 _detailState.update { state ->
                     if (state.requestToken == requestToken) {
-                        state.copy(related = related, relatedLoadState = loadState)
+                        state.copy(related = immutableRelated, relatedLoadState = loadState)
                     } else state
                 }
                 logVideoLoadStage(VideoLoadStage.RELATED_RESULT, requestToken)
@@ -9009,7 +9935,12 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 val latest = _uiState.value as? VideoPlaybackUiState.Success ?: return@launch
                 if (latest.info.bvid == bvid &&
                     currentLoadRequestToken == requestToken && result.isSuccess
-                ) updatePlaylist(latest.info, related)
+                ) {
+                    val rules = com.android.purebilibili.core.store.ContentFilterRules.current.value
+                    updatePlaylist(latest.info, related.filter {
+                        rules?.blocksVideo(it.title, it.owner.mid, surface = com.android.purebilibili.core.store.ContentVideoSurface.RELATED) != true
+                    })
+                }
                 return@launch
             }
         }
@@ -9023,6 +9954,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         isLoggedIn: Boolean,
         requestToken: Long
     ) {
+        // 首次发布或换 P 时，只有当前已打开的面板/拖动预览才需要这些内容。
+        requestDemandedVideoUiWork()
         buildPlaybackPostLoadPlan(isLoggedIn = isLoggedIn)
             .groupBy { spec -> spec.delayMs }
             .toSortedMap()
@@ -9041,7 +9974,6 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                                 cid = loadedCid,
                                 requestToken = requestToken
                             )
-                            PlaybackPostLoadTask.VIDEO_SHOT -> loadVideoshot(loadedBvid, loadedCid)
                             PlaybackPostLoadTask.REFRESH_DEFERRED_SIGNALS -> refreshDeferredPlaybackSignals(
                                 bvid = loadedBvid,
                                 aid = loadedAid,
@@ -9054,11 +9986,6 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                                 ownerMid = loadedOwnerMid
                             )
                             PlaybackPostLoadTask.VIDEO_TAGS -> loadVideoTags(loadedBvid)
-                            PlaybackPostLoadTask.AI_SUMMARY -> loadAiSummary(
-                                loadedBvid,
-                                loadedCid,
-                                loadedOwnerMid
-                            )
                             PlaybackPostLoadTask.ONLINE_COUNT -> bindOnlineCountRequest(
                                 loadedBvid,
                                 loadedCid
@@ -9066,6 +9993,9 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                             PlaybackPostLoadTask.HEARTBEAT -> startHeartbeat()
                             PlaybackPostLoadTask.PLUGIN_ON_VIDEO_LOAD -> {
                                 sponsorContributionRequest = null
+                                sponsorPreviewJob?.cancel()
+                                sponsorPreviewJob = null
+                                sponsorContributionDraftMemory.clear()
                                 _sponsorContributionUiState.value = SponsorContributionUiState()
                                 refreshSponsorContributionAvailability()
                             }
@@ -9228,6 +10158,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     )
                 },
             ) {
+                val player = exoPlayer?.takeIf { it.isPlaying } ?: return@runPlaybackTaskLoop
                 val plugins = currentReadyPlayerSessions()
                 if (plugins.isEmpty()) return@runPlaybackTaskLoop
                 val currentPos = playbackUseCase.getCurrentPosition()
@@ -9247,8 +10178,12 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 for (entry in plugins) {
                     if (!isActivePlayerPluginSession(entry)) continue
                     val plugin = entry.session
+                    if (plugin is SponsorBlockSessionApi &&
+                        _sponsorContributionUiState.value.phase == SponsorContributionPhase.PREVIEWING
+                    ) continue
                     try {
                         val action = plugin.onPositionUpdate(currentPos)
+                        if (exoPlayer !== player || !player.isPlaying) return@runPlaybackTaskLoop
                         if (!isActivePlayerPluginSession(entry)) continue
                         when (action) {
                             is SkipAction.SkipTo -> {
@@ -9259,12 +10194,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                                     durationMs = playerDurationMs,
                                 )
                                 clearSponsorSkipUi()
-                                playbackUseCase.seekTo(
-                                    position = resolvedTargetPositionMs,
-                                    resumePlayback = shouldResumePlaybackAfterSponsorBlockSkip(
-                                        playWhenReadyBeforeSkip = exoPlayer?.playWhenReady == true
-                                    )
-                                )
+                                playbackUseCase.seekTo(position = resolvedTargetPositionMs)
                                 recordSponsorBlockSkip(
                                     snapshot = snapshot,
                                     segmentId = action.segmentId,
@@ -9273,7 +10203,20 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                                     endMs = resolvedTargetPositionMs,
                                     trigger = SponsorBlockSkipTrigger.AUTO
                                 )
-                                if (action.showToast) toast(action.reason)
+                                val showUndoBanner = (plugin as? SponsorBlockSessionApi)?.isSkipUndoBannerEnabled() == true
+                                val undoState = if (showUndoBanner) {
+                                    buildSponsorUndoSkipUiState(
+                                        segmentId = action.segmentId,
+                                        categoryName = action.categoryName,
+                                        startMs = action.startMs,
+                                        endMs = resolvedTargetPositionMs,
+                                    )
+                                } else null
+                                if (undoState != null) {
+                                    showSponsorUndoSkipBanner(undoState)
+                                } else if (action.showToast) {
+                                    toast(action.reason)
+                                }
                                 Logger.d(
                                     "PlayerVM",
                                     "Plugin ${entry.definition.name} skip: requested=${action.positionMs}ms, " +
@@ -9298,9 +10241,17 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                                 if (sponsorMutedOriginalVolume == null) {
                                     sponsorMutedOriginalVolume = exoPlayer?.volume
                                     exoPlayer?.volume = 0f
-                                    if (action.showToast) toast(action.reason)
                                 }
                                 sponsorMuteRestoreAtMs = action.untilMs
+                                val mutedSegment = (plugin as? SponsorBlockSessionApi)?.getSegments()
+                                    ?.firstOrNull { it.UUID == action.segmentId }
+                                val label = mutedSegment?.categoryName
+                                    ?: action.reason.substringAfter(":", action.reason).trim().ifBlank { "广告/恰饭" }
+                                _sponsorMuteBannerUiState.value = SponsorMuteBannerUiState(
+                                    segmentId = action.segmentId.orEmpty(),
+                                    categoryName = label,
+                                    untilMs = action.untilMs,
+                                )
                             }
                             SkipAction.None -> {
                                 clearSponsorSkipUi()
@@ -9325,41 +10276,168 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         clearSponsorSkipUi()
     }
 
+    fun undoLastSponsorSkip() {
+        val undoState = _sponsorUndoSkipUiState.value ?: return
+        clearSponsorUndoSkipUi()
+        val plugin = currentSponsorSessionEntry()?.session as? SponsorBlockSessionApi
+        plugin?.suppressAutoSkipForSession(undoState.segmentId)
+        playbackUseCase.seekTo(
+            position = undoState.startMs,
+            resumePlayback = shouldResumePlaybackAfterSponsorBlockSkip(
+                playWhenReadyBeforeSkip = exoPlayer?.playWhenReady == true
+            ),
+        )
+        notifyPluginsOfExplicitSeek(undoState.startMs)
+        toast(w10bStr(R.string.w9v_sponsor_undo_done, "已撤销跳过，回到片段起点"))
+    }
+
+    fun dismissSponsorUndoSkip() {
+        clearSponsorUndoSkipUi()
+    }
+
+    fun voteSponsorUndoSkip(voteType: Int) {
+        val segmentId = _sponsorUndoSkipUiState.value?.segmentId ?: return
+        clearSponsorUndoSkipUi()
+        voteSponsorSegmentById(segmentId, voteType)
+    }
+
+    fun unmuteSponsorSegmentNow() {
+        val muteState = _sponsorMuteBannerUiState.value
+        restoreSponsorMutedVolume()
+        if (muteState != null && muteState.segmentId.isNotBlank()) {
+            (currentSponsorSessionEntry()?.session as? SponsorBlockSessionApi)
+                ?.suppressAutoSkipForSession(muteState.segmentId)
+        }
+        toast(w10bStr(R.string.w9v_sponsor_unmuted_done, "已恢复本段声音"))
+    }
+
     /** Explicit voting is only available for the segment the user is currently reviewing. */
     fun voteCurrentSponsorSegment(voteType: Int) {
         val segmentId = _sponsorSkipUiState.value.segmentId ?: return
+        voteSponsorSegmentById(segmentId, voteType)
+    }
+
+    private fun voteSponsorSegmentById(segmentId: String, voteType: Int) {
         val entry = currentSponsorSessionEntry() ?: return
         val plugin = entry.session as SponsorBlockSessionApi
+        val isLocalSegment = plugin.isLocalModeOnly() ||
+            plugin.getSegments().firstOrNull { it.UUID == segmentId }?.isLocal == true
         viewModelScope.launch {
             if (!isActivePlayerPluginSession(entry)) return@launch
-            val result = withContext(Dispatchers.IO) {
+            val result = try {
                 plugin.voteOnCommunitySegment(segmentId, voteType)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.failure(error)
             }
             if (!isActivePlayerPluginSession(entry)) return@launch
-            result.onSuccess { toast("已提交社区投票") }
-                .onFailure { error -> toast(error.message ?: "社区投票失败") }
+            result.onSuccess {
+                publishSponsorSegments(plugin)
+                updateSponsorVideoLabel(
+                    entry.videoKey.bvid,
+                    entry.videoKey.cid,
+                    plugin.getSegments(),
+                    allowClear = true,
+                )
+                if (voteType == 0 && _sponsorSkipUiState.value.segmentId == segmentId) {
+                    clearSponsorSkipUi()
+                }
+                toast(
+                    when {
+                        isLocalSegment && voteType == 1 -> w10bStr(R.string.w10b_sponsor_confirmed_local, "已确认此本地空降片段")
+                        isLocalSegment && voteType == 0 -> w10bStr(R.string.w10b_sponsor_blocked_segment, "已屏蔽此片段")
+                        else -> w10bStr(R.string.w10b_sponsor_voted_community, "已提交社区投票")
+                    }
+                )
+            }.onFailure { error ->
+                toast(error.message ?: w10bStr(R.string.w10b_feedback_submit_failed, "反馈提交失败"))
+            }
         }
     }
 
+    private fun publishLocalSponsorVideoContext(
+        info: ViewInfo,
+        viewPoints: List<ViewPoint>? = null,
+        aiSummary: AiSummaryData? = null,
+        account: AccountSessionIdentity = TokenManager.accountIdentity.value,
+    ) {
+        if (info.bvid.isBlank() || info.cid <= 0L) return
+        val pageDurationSec = resolveVideoLoadDurationMs(playUrlDurationMs = 0L, info = info) / 1000f
+        com.android.purebilibili.feature.plugin.LocalSponsorVideoContextCache.publish(
+            com.android.purebilibili.feature.plugin.LocalSponsorVideoContext(
+                bvid = info.bvid,
+                cid = info.cid,
+                aid = info.aid,
+                title = info.title,
+                upMid = info.owner.mid,
+                upName = info.owner.name,
+                durationSeconds = pageDurationSec,
+                isFirstPart = info.pages.firstOrNull()?.let { it.cid == info.cid },
+                viewPoints = viewPoints,
+                aiSummary = aiSummary,
+            ),
+            account = account,
+        )
+    }
+
+    private fun refreshActiveLocalSponsorSession(forceRemote: Boolean = false) {
+        if (!forceRemote && sponsorRefreshForcesRemote && localSponsorRefreshJob?.isActive == true) return
+        localSponsorRefreshJob?.cancel()
+        val entry = currentSponsorSessionEntry() ?: return
+        val plugin = entry.session as? SponsorBlockSessionApi ?: return
+        sponsorRefreshForcesRemote = forceRemote
+        localSponsorRefreshJob = viewModelScope.launch {
+            if (!isActivePlayerPluginSession(entry)) return@launch
+            try {
+                if (forceRemote) plugin.refreshRemoteSegments() else plugin.refreshLocalSegments()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Logger.w("PlayerVM", "Failed to refresh local SponsorBlock segments", error)
+                return@launch
+            }
+            if (isActivePlayerPluginSession(entry)) publishRefreshedSponsorSegments(entry, plugin)
+        }
+    }
+
+    private fun publishRefreshedSponsorSegments(entry: PlayerPluginSessionEntry, plugin: SponsorBlockSessionApi) {
+        publishSponsorSegments(plugin)
+        val segments = plugin.getSegments()
+        val skipId = _sponsorSkipUiState.value.segmentId
+        if (skipId != null && segments.none { it.UUID == skipId }) clearSponsorSkipUi()
+        lastPluginDispatchPositionMs = null
+        updateSponsorVideoLabel(entry.videoKey.bvid, entry.videoKey.cid, segments, allowClear = true)
+        signalPlaybackTaskChanges()
+    }
+
     fun skipCurrentSponsorSegment() {
-        val targetPosition = _sponsorSkipUiState.value.skipToMs.takeIf { it > 0L } ?: return
-        val segmentId = _sponsorSkipUiState.value.segmentId
+        _sponsorSkipUiState.value.segmentId?.let(::skipSponsorSegment)
+    }
+
+    fun skipSponsorSegment(segmentId: String) {
         val snapshot = buildSponsorBlockVideoSnapshot(_uiState.value)
         val entry = currentSponsorSessionEntry() ?: return
         val plugin = entry.session as SponsorBlockSessionApi
-        val segment = segmentId?.let(plugin::markAsSkipped)
+        val segment = plugin.markAsSkipped(segmentId) ?: return
+        val targetPosition = segment.endTimeMs
+        restoreSponsorMutedVolume()
         recordSponsorBlockSkip(
             snapshot = snapshot,
-            segmentId = segment?.UUID ?: segmentId,
-            segmentCategoryName = segment?.categoryName,
-            startMs = segment?.startTimeMs,
-            endMs = segment?.endTimeMs ?: targetPosition,
+            segmentId = segment.UUID,
+            segmentCategoryName = segment.categoryName,
+            startMs = segment.startTimeMs,
+            endMs = targetPosition,
             trigger = SponsorBlockSkipTrigger.MANUAL
         )
         val resolvedTargetPosition = resolveSponsorBlockSkipTargetPositionMs(
             requestedPositionMs = targetPosition,
             durationMs = playbackUseCase.getDuration(),
         )
+        if (resolvedTargetPosition < playbackUseCase.getCurrentPosition()) {
+            plugin.onUserSeek(resolvedTargetPosition)
+            plugin.markAsSkipped(segmentId)
+        }
         playbackUseCase.seekTo(
             position = resolvedTargetPosition,
             resumePlayback = shouldResumePlaybackAfterSponsorBlockSkip(
@@ -9383,7 +10461,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         val record = buildSponsorBlockSkipRecord(
             snapshot = capturedSnapshot,
             segmentId = capturedSegmentId,
-            segmentCategoryName = segmentCategoryName.orEmpty().ifBlank { "可跳过片段" },
+            segmentCategoryName = segmentCategoryName.orEmpty().ifBlank { w10bStr(R.string.w10b_sponsor_skippable_segment, "可跳过片段") },
             startMs = startMs ?: 0L,
             endMs = endMs,
             trigger = trigger,
@@ -9409,6 +10487,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun notifyPluginsOfExplicitSeek(positionMs: Long) {
+        restoreSponsorMutedVolume()
+        lastPluginDispatchPositionMs = null
         currentReadyPlayerSessions().forEach { entry ->
             if (!isActivePlayerPluginSession(entry)) return@forEach
             val plugin = entry.session
@@ -9425,178 +10505,284 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         if (currentSegment != null) {
             val action = SkipAction.ShowButton(
                 skipToMs = currentSegment.endTimeMs,
-                label = "跳过${currentSegment.categoryName}",
+                label = w10bStr(R.string.w10b_skip_segment_fmt, "跳过${currentSegment.categoryName}", currentSegment.categoryName),
                 segmentId = currentSegment.UUID
             )
-            val nextUiState = reduceSponsorSkipUiState(_sponsorSkipUiState.value, action)
-            _sponsorSkipUiState.value = nextUiState
-            _showSkipButton.value = nextUiState.visible
+            _sponsorSkipUiState.update { reduceSponsorSkipUiState(it, action) }
+            _showSkipButton.value = _sponsorSkipUiState.value.visible
             _currentSkipReason.value = action.label
         } else {
             clearSponsorSkipUi()
         }
+        signalPlaybackTaskChanges()
     }
 
     private fun clearSponsorSkipUi() {
-        _sponsorSkipUiState.value = reduceSponsorSkipUiState(_sponsorSkipUiState.value, SkipAction.None)
+        _sponsorSkipUiState.update { reduceSponsorSkipUiState(it, SkipAction.None) }
         _showSkipButton.value = false
         _currentSkipReason.value = null
         _currentSponsorSegment.value = null
     }
 
-    fun markSponsorContributionBoundary() {
-        val currentState = _sponsorContributionUiState.value
-        val context = resolveSponsorContributionContext() ?: run {
-            _sponsorContributionUiState.value = SponsorContributionUiState(
-                phase = SponsorContributionPhase.HIDDEN,
-                message = "请先启用空降助手的社区投稿，并等待视频信息加载完成",
-            )
-            return
-        }
-        val currentPositionMs = playbackUseCase.getCurrentPosition().coerceAtLeast(0L)
-        when (currentState.phase) {
-            SponsorContributionPhase.READY -> {
-                _sponsorContributionUiState.value = SponsorContributionUiState(
-                    phase = SponsorContributionPhase.MARKING,
-                    startMs = currentPositionMs,
-                    category = currentState.category,
-                    serverBaseUrl = context.plugin.getCommunityServerBaseUrl(),
-                    message = "已记录起点，再次点按结束标记",
-                )
-            }
+    fun openSponsorContributionEditor() = openSponsorContributionEditor(wholeVideo = false)
 
-            SponsorContributionPhase.MARKING -> {
-                val startMs = currentState.startMs ?: return
-                if (currentPositionMs <= startMs) {
-                    _sponsorContributionUiState.value = currentState.copy(
-                        message = "结束时间需要晚于起点",
-                    )
-                    return
-                }
-                sponsorContributionRequest = context.copy(startMs = startMs, endMs = currentPositionMs)
-                _sponsorContributionUiState.value = currentState.copy(
-                    phase = SponsorContributionPhase.REVIEW,
-                    endMs = currentPositionMs,
-                    serverBaseUrl = context.plugin.getCommunityServerBaseUrl(),
-                    message = null,
-                )
-            }
+    fun markWholeVideoAsSponsor() = openSponsorContributionEditor(wholeVideo = true)
 
-            else -> Unit
-        }
+    private fun syncSponsorContributionAccount() {
+        if (!sponsorContributionDraftMemory.bindAccount(TokenManager.accountIdentity.value)) return
+        sponsorContributionExplicitStarts.clear()
+        sponsorContributionExplicitEnds.clear()
+        if (sponsorContributionRequest == null) return
+        sponsorPreviewJob?.cancel()
+        sponsorContributionRequest = null
+        _sponsorContributionUiState.value = SponsorContributionUiState()
+        refreshSponsorContributionAvailability()
     }
 
-    fun markWholeVideoAsSponsor() {
-        val context = resolveSponsorContributionContext() ?: run {
-            _sponsorContributionUiState.value = SponsorContributionUiState(
-                phase = SponsorContributionPhase.HIDDEN,
-                message = "请先启用空降助手的社区投稿，并等待视频信息加载完成",
-            )
-            return
+    private fun openSponsorContributionEditor(wholeVideo: Boolean) {
+        syncSponsorContributionAccount()
+        val request = resolveSponsorContributionContext() ?: return
+        if (_sponsorContributionUiState.value.phase != SponsorContributionPhase.READY) return
+        sponsorContributionRequest = request
+        val position = playbackUseCase.getCurrentPosition().coerceIn(0L, request.durationMs)
+        val defaultStart = formatSponsorContributionTime(0L)
+        val defaultEnd = if (position > 0L) formatSponsorContributionTime(position) else ""
+        val remembered = if (wholeVideo) null
+        else sponsorContributionDraftMemory.restore(request.bvid, request.cid)
+        sponsorContributionExplicitStarts.clear()
+        sponsorContributionExplicitEnds.clear()
+        remembered?.forEach { entry ->
+            entry.start?.let { sponsorContributionExplicitStarts += entry.id }
+            entry.end?.let { sponsorContributionExplicitEnds += entry.id }
         }
-        sponsorContributionRequest = context.copy(startMs = 0L, endMs = 0L)
         _sponsorContributionUiState.value = SponsorContributionUiState(
             phase = SponsorContributionPhase.REVIEW,
-            startMs = 0L,
-            endMs = 0L,
-            category = SponsorCategory.SPONSOR,
-            actionType = com.android.purebilibili.data.model.response.SponsorActionType.FULL,
-            serverBaseUrl = context.plugin.getCommunityServerBaseUrl(),
+            drafts = remembered?.let { resolveRestoredSponsorContributionDrafts(it, defaultStart, defaultEnd) }
+                ?: listOf(
+                    SponsorContributionDraftFields(
+                        id = 0,
+                        start = defaultStart,
+                        end = defaultEnd,
+                        actionType = if (wholeVideo) SponsorActionType.FULL else SponsorActionType.SKIP,
+                    )
+                ),
+            durationMs = request.durationMs,
+            serverBaseUrl = request.plugin.getCommunityServerBaseUrl(),
+            savesLocally = request.plugin.savesCommunitySubmissionsLocally(),
+            sendsRemotely = request.plugin.sendsCommunitySubmissions(),
         )
     }
 
-    fun setSponsorContributionCategory(category: String) {
-        if (category !in SponsorCategory.ALL_CATEGORIES) return
-        val current = _sponsorContributionUiState.value
-        if (current.phase != SponsorContributionPhase.REVIEW) return
-        val allowedActionTypes = com.android.purebilibili.feature.plugin.sponsorBlockAllowedActionTypes(category)
-        val actionType = if (
-            current.actionType == com.android.purebilibili.data.model.response.SponsorActionType.FULL &&
-            com.android.purebilibili.data.model.response.SponsorActionType.FULL in allowedActionTypes
-        ) {
-            com.android.purebilibili.data.model.response.SponsorActionType.FULL
-        } else {
-            allowedActionTypes.first()
+    fun editSponsorContribution(action: SponsorContributionEditorAction) {
+        syncSponsorContributionAccount()
+        val request = sponsorContributionRequest ?: return
+        if (!isActivePlayerPluginSession(request.entry)) return
+        if (action is SponsorContributionEditorAction.Preview) {
+            previewSponsorContribution(request, action.id)
+            return
         }
-        _sponsorContributionUiState.value = current.copy(category = category, actionType = actionType, message = null)
+        val currentPosition = when (action) {
+            SponsorContributionEditorAction.Add -> playbackUseCase.getCurrentPosition()
+            is SponsorContributionEditorAction.SetBoundary -> if (action.useCurrentPosition) {
+                playbackUseCase.getCurrentPosition()
+            } else if (action.start) 0L else request.durationMs
+            else -> null
+        }?.coerceIn(0L, request.durationMs)
+        val time = currentPosition?.let(::formatSponsorContributionTime)
+        if (_sponsorContributionUiState.value.phase != SponsorContributionPhase.REVIEW) return
+        _sponsorContributionUiState.update { state ->
+            if (state.phase != SponsorContributionPhase.REVIEW) return@update state
+            val drafts = when (action) {
+                SponsorContributionEditorAction.Add -> state.drafts + SponsorContributionDraftFields(
+                    id = (state.drafts.maxOfOrNull { it.id } ?: -1) + 1,
+                    start = formatSponsorContributionTime(0L),
+                    end = time.orEmpty(),
+                )
+                is SponsorContributionEditorAction.Remove -> state.drafts.filterNot { it.id == action.id }
+                is SponsorContributionEditorAction.SetTime -> state.drafts.map { draft ->
+                    if (draft.id != action.id) draft
+                    else if (action.start) draft.copy(start = action.value) else draft.copy(end = action.value)
+                }
+                is SponsorContributionEditorAction.SetBoundary -> state.drafts.map { draft ->
+                    if (draft.id != action.id) draft
+                    else if (action.start) draft.copy(start = time.orEmpty()) else draft.copy(end = time.orEmpty())
+                }
+                is SponsorContributionEditorAction.SetCategory -> state.drafts.map { draft ->
+                    if (draft.id != action.id) draft else {
+                        val allowed = sponsorBlockAllowedActionTypes(action.value)
+                        draft.copy(category = action.value, actionType = draft.actionType.takeIf { it in allowed } ?: allowed.first())
+                    }
+                }
+                is SponsorContributionEditorAction.SetActionType -> state.drafts.map { draft ->
+                    if (draft.id == action.id && action.value in sponsorBlockAllowedActionTypes(draft.category)) {
+                        draft.copy(actionType = action.value)
+                    } else draft
+                }
+                is SponsorContributionEditorAction.Preview -> state.drafts
+            }
+            state.copy(drafts = drafts, message = null)
+        }
+        when (action) {
+            is SponsorContributionEditorAction.SetTime -> markSponsorContributionBoundaryExplicit(action.id, action.start)
+            is SponsorContributionEditorAction.SetBoundary -> markSponsorContributionBoundaryExplicit(action.id, action.start)
+            is SponsorContributionEditorAction.Remove -> {
+                sponsorContributionExplicitStarts -= action.id
+                sponsorContributionExplicitEnds -= action.id
+            }
+            else -> Unit
+        }
+        sponsorContributionDraftMemory.remember(
+            bvid = request.bvid,
+            cid = request.cid,
+            // 整段标记不是时间草稿，不进记忆。
+            entries = buildSponsorContributionMemoryEntries(
+                drafts = _sponsorContributionUiState.value.drafts
+                    .filterNot { it.actionType == SponsorActionType.FULL },
+                explicit = SponsorContributionExplicitBoundaries(
+                    starts = sponsorContributionExplicitStarts.toSet(),
+                    ends = sponsorContributionExplicitEnds.toSet(),
+                ),
+            ),
+        )
     }
 
-    fun setSponsorContributionActionType(actionType: String) {
-        val current = _sponsorContributionUiState.value
-        if (current.phase != SponsorContributionPhase.REVIEW) return
-        if (actionType !in com.android.purebilibili.feature.plugin.sponsorBlockAllowedActionTypes(current.category)) return
-        if (actionType == com.android.purebilibili.data.model.response.SponsorActionType.FULL) {
-            sponsorContributionRequest = sponsorContributionRequest?.copy(startMs = 0L, endMs = 0L)
-            _sponsorContributionUiState.value = current.copy(
-                startMs = 0L,
-                endMs = 0L,
-                actionType = actionType,
-                message = null,
-            )
-        } else {
-            _sponsorContributionUiState.value = current.copy(actionType = actionType, message = null)
+    private fun markSponsorContributionBoundaryExplicit(id: Int, start: Boolean) {
+        if (start) sponsorContributionExplicitStarts += id else sponsorContributionExplicitEnds += id
+    }
+
+    private fun previewSponsorContribution(request: SponsorContributionRequest, id: Int) {
+        val state = _sponsorContributionUiState.value
+        if (state.phase != SponsorContributionPhase.REVIEW) return
+        val draft = state.drafts.firstOrNull { it.id == id }?.validatedDraft(request.durationMs) ?: return
+        if (draft.actionType != SponsorActionType.SKIP) return
+        val player = exoPlayer ?: return
+        val wasPlaying = player.playWhenReady
+        clearSponsorSkipUi()
+        restoreSponsorMutedVolume()
+        _sponsorContributionUiState.update { it.copy(phase = SponsorContributionPhase.PREVIEWING) }
+        sponsorPreviewJob = viewModelScope.launch {
+            try {
+                val leadIn = (draft.startMs - 2_000L).coerceAtLeast(0L)
+                if (leadIn < draft.startMs) {
+                    playbackUseCase.seekTo(leadIn, resumePlayback = true)
+                    val reachedStart = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                        while (isActivePlayerPluginSession(request.entry) && player.currentPosition < draft.startMs) {
+                            delay(80L)
+                        }
+                        isActivePlayerPluginSession(request.entry)
+                    }
+                    if (reachedStart != true) {
+                        if (isActivePlayerPluginSession(request.entry)) {
+                            _sponsorContributionUiState.update { it.copy(message = w10bStr(R.string.w10b_sponsor_preview_timeout, "预览等待视频加载超时")) }
+                        }
+                        return@launch
+                    }
+                }
+                if (!isActivePlayerPluginSession(request.entry)) return@launch
+                val target = resolveSponsorBlockSkipTargetPositionMs(draft.endMs, request.durationMs)
+                playbackUseCase.seekTo(target, resumePlayback = true)
+                delay(1_250L)
+            } finally {
+                if (sponsorContributionRequest === request && isActivePlayerPluginSession(request.entry)) {
+                    if (!wasPlaying) player.pause()
+                    notifyPluginsOfExplicitSeek(player.currentPosition)
+                    _sponsorContributionUiState.update { it.copy(phase = SponsorContributionPhase.REVIEW) }
+                }
+            }
         }
     }
 
     fun submitSponsorContribution() {
-        val current = _sponsorContributionUiState.value
+        syncSponsorContributionAccount()
         val request = sponsorContributionRequest ?: return
-        if (current.phase != SponsorContributionPhase.REVIEW ||
-            !isActivePlayerPluginSession(request.entry)
+        if (!isActivePlayerPluginSession(request.entry)) return
+        val current = _sponsorContributionUiState.value
+        if (current.phase != SponsorContributionPhase.REVIEW &&
+            !(current.phase == SponsorContributionPhase.SUCCESS && current.remoteSyncFailed)
         ) return
-        _sponsorContributionUiState.value = current.copy(
-            phase = SponsorContributionPhase.SUBMITTING,
-            message = null,
-        )
+        val drafts = current.drafts.mapNotNull { it.validatedDraft(request.durationMs) }
+        if (drafts.isEmpty() || drafts.size != current.drafts.size) {
+            _sponsorContributionUiState.update { it.copy(message = w10bStr(R.string.w10b_sponsor_fix_invalid_times, "请修正无效的片段时间")) }
+            return
+        }
+        _sponsorContributionUiState.update {
+            it.copy(phase = SponsorContributionPhase.SUBMITTING, message = null, remoteSyncFailed = false)
+        }
         viewModelScope.launch {
-            if (!isActivePlayerPluginSession(request.entry)) return@launch
-            val result = withContext(Dispatchers.IO) {
-                request.plugin.submitCommunitySegment(
+            if (!sponsorContributionDraftMemory.belongsTo(TokenManager.accountIdentity.value) ||
+                sponsorContributionRequest !== request || !isActivePlayerPluginSession(request.entry)
+            ) return@launch
+            val result = try {
+                request.plugin.submitCommunitySegments(
                     bvid = request.bvid,
                     cid = request.cid,
-                    videoDurationSeconds = request.durationSeconds,
-                    startMs = request.startMs,
-                    endMs = request.endMs,
-                    category = current.category,
-                    actionType = current.actionType,
+                    videoDurationSeconds = request.durationMs / 1_000f,
+                    drafts = drafts,
                 )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.failure(error)
             }
-            if (!isActivePlayerPluginSession(request.entry) || sponsorContributionRequest !== request) return@launch
-            result.onSuccess {
-                _sponsorContributionUiState.value = _sponsorContributionUiState.value.copy(
-                    phase = SponsorContributionPhase.SUCCESS,
-                    message = "社区片段已提交",
-                )
+            if (!sponsorContributionDraftMemory.belongsTo(TokenManager.accountIdentity.value) ||
+                sponsorContributionRequest !== request || !isActivePlayerPluginSession(request.entry)
+            ) return@launch
+            result.onSuccess { outcome ->
+                publishSponsorSegments(request.plugin)
+                updateSponsorVideoLabel(request.bvid, request.cid, request.plugin.getSegments(), allowClear = true)
+                signalPlaybackTaskChanges()
+                // 提交成功后草稿作废，下次标记从当前播放位置重新开始。
+                sponsorContributionDraftMemory.clear()
+                val detail = outcome.remoteError
+                _sponsorContributionUiState.update {
+                    it.copy(
+                        phase = SponsorContributionPhase.SUCCESS,
+                        message = when {
+                            detail != null -> w10bStr(R.string.w10b_sponsor_saved_local_remote_fail_fmt, "已保存到本地，社区提交失败：$detail", detail)
+                            outcome.submittedRemotely && outcome.savedLocally -> w10bStr(R.string.w10b_sponsor_submitted_and_saved_local, "已提交到社区并保存本地副本")
+                            outcome.submittedRemotely -> w10bStr(R.string.w10b_sponsor_submitted_community, "已提交到社区")
+                            else -> w10bStr(R.string.w10b_sponsor_saved_local, "已保存到本地空降库")
+                        },
+                        remoteSyncFailed = detail != null,
+                    )
+                }
             }.onFailure { error ->
-                _sponsorContributionUiState.value = _sponsorContributionUiState.value.copy(
-                    phase = SponsorContributionPhase.REVIEW,
-                    message = error.message ?: "提交失败，请检查服务器后重试",
-                )
+                if (error is CancellationException) throw error
+                _sponsorContributionUiState.update {
+                    it.copy(
+                        phase = SponsorContributionPhase.REVIEW,
+                        message = if (!current.sendsRemotely) {
+                            w10bStr(R.string.w10b_sponsor_save_local_failed_fmt, "保存本地片段失败：${error.message.orEmpty()}", error.message.orEmpty())
+                        } else error.message ?: w10bStr(R.string.w10b_submit_failed_retry, "提交失败，请重试"),
+                    )
+                }
             }
         }
     }
 
     fun cancelSponsorContribution() {
+        if (_sponsorContributionUiState.value.phase == SponsorContributionPhase.PREVIEWING) {
+            sponsorPreviewJob?.cancel()
+            return
+        }
+        // 关面板只延长有效期，计时从关闭算起。
+        val state = _sponsorContributionUiState.value
+        if (state.phase == SponsorContributionPhase.REVIEW && state.drafts.any { it.actionType != SponsorActionType.FULL }) {
+            sponsorContributionRequest?.let { request ->
+                sponsorContributionDraftMemory.touch(request.bvid, request.cid)
+            }
+        }
         sponsorContributionRequest = null
-        // REVIEW/SUCCESS are intentionally ignored by the availability refresher.
-        // Reset the dialog phase first so both the “完成” button and outside dismiss
-        // can close it, then restore the contribution marker when it is still available.
         _sponsorContributionUiState.value = SponsorContributionUiState()
         refreshSponsorContributionAvailability()
     }
 
     private fun refreshSponsorContributionAvailability() {
         val current = _sponsorContributionUiState.value
-        if (current.phase !in setOf(SponsorContributionPhase.HIDDEN, SponsorContributionPhase.READY)) return
-        val context = resolveSponsorContributionContext()
-        _sponsorContributionUiState.value = if (context == null) {
-            SponsorContributionUiState()
-        } else {
-            SponsorContributionUiState(
-                phase = SponsorContributionPhase.READY,
-                serverBaseUrl = context.plugin.getCommunityServerBaseUrl(),
-            )
-        }
+        if (current.phase != SponsorContributionPhase.HIDDEN && current.phase != SponsorContributionPhase.READY) return
+        val phase = if (resolveSponsorContributionContext() == null) SponsorContributionPhase.HIDDEN
+        else SponsorContributionPhase.READY
+        _sponsorContributionUiState.update { it.copy(phase = phase) }
     }
 
     private fun resolveSponsorContributionContext(): SponsorContributionRequest? {
@@ -9611,9 +10797,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             entry = entry,
             bvid = snapshot.bvid,
             cid = snapshot.cid,
-            durationSeconds = durationMs / 1000f,
-            startMs = 0L,
-            endMs = 0L,
+            durationMs = durationMs,
         )
     }
     
@@ -9658,6 +10842,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         }
     }
     fun flushPlaybackHeartbeatSnapshot(reason: String = "manual") {
+        if (com.android.purebilibili.core.store.isLocalAudioId(currentBvid)) return
         if (!hasPlaybackHistoryStarted()) return
         val player = exoPlayer ?: return
         val info = (_uiState.value as? VideoPlaybackUiState.Success)?.info ?: return
@@ -9893,6 +11078,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         val audioFallbackReason: AudioFallbackReason? = null,
         val qualityIds: List<Int>,
         val qualityLabels: List<String>,
+        val vipQualityIds: Set<Int>,
         val switchableQualityIds: List<Int>,
         val wasFallback: Boolean = false,
         val currentPos: Long,
@@ -9927,29 +11113,39 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             .getEnabledPlugins(PlaybackCdnPlugin::class)
             .firstOrNull()
         val cdnRewrite = cdnPlugin?.rewritePlaybackCandidates(rawVideoUrls, rawAudioUrls)
+        val preference = playbackCdnPreference.value
 
-        val preferredCandidates = applyPlaybackCdnPreference(
+        val preferredCandidates = excludeMissingMediaFileCandidates(applyPlaybackCdnPreference(
             candidates = cdnRewrite?.candidates ?: originalCandidates,
-            preference = playbackCdnPreference.value,
+            preference = preference,
             pluginApplied = cdnRewrite != null,
-        )
+            measuredPreference = if (cdnRewrite == null && preference == PlaybackCdnPreference.AUTO) {
+                com.android.purebilibili.feature.plugin.CdnSpeedTest.recommendedPreference()
+            } else null,
+        ), missingMediaFiles)
         val allVideoUrls = preferredCandidates.map { it.videoUrl }
         val allAudioUrls = preferredCandidates.map { it.audioUrl.orEmpty() }
-        val selectedCandidate = preferredCandidates.firstOrNull()
-        val selectedVideoUrl = selectedCandidate?.videoUrl ?: videoUrl
-        val selectedAudioUrl = selectedCandidate?.audioUrl?.takeIf { it.isNotBlank() } ?: audioUrl
-        val selectedVideoUrlWasRewritten = wasPlaybackVideoUrlRewritten(
-            source = selectedCandidate?.source,
-            selectedVideoUrl = selectedVideoUrl,
+        val selectedVideoUrl = allVideoUrls.firstOrNull() ?: videoUrl
+        val selectedAudioUrl = allAudioUrls.firstOrNull()?.takeIf { it.isNotBlank() } ?: audioUrl
+        val selectedAdaptiveDashSource = rebindAdaptiveDashSourceForCdnSelection(
+            source = adaptiveDashSource,
             originalVideoUrl = videoUrl,
-            hasExplicitHostPreference = playbackCdnPreference.value.host != null
+            originalAudioUrl = audioUrl,
+            selectedVideoUrl = selectedVideoUrl,
+            selectedAudioUrl = selectedAudioUrl,
         )
-        val selectedAdaptiveDashSource =
-            if (selectedVideoUrl == videoUrl && selectedAudioUrl == audioUrl) {
-                adaptiveDashSource
-            } else {
-                null
-            }
+        if (CdnTransferRuntime.enabled) {
+            val extraVideoUrls = selectedAdaptiveDashSource?.videoTracks
+                ?.flatMap { listOf(it.baseUrl) + it.backupUrl.orEmpty() }
+                .orEmpty()
+            val extraAudioUrls = selectedAdaptiveDashSource?.audioTracks
+                ?.flatMap { listOf(it.baseUrl) + it.backupUrl.orEmpty() }
+                .orEmpty()
+            CdnTransferRuntime.registerAdaptiveTracks(
+                video = (listOf(selectedVideoUrl) + extraVideoUrls).distinct(),
+                audio = (listOfNotNull(selectedAudioUrl) + extraAudioUrls).distinct(),
+            )
+        }
 
         return PlaybackCdnCandidateSelection(
             playUrl = selectedVideoUrl,
@@ -9957,7 +11153,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             adaptiveDashSource = selectedAdaptiveDashSource,
             allVideoUrls = allVideoUrls,
             allAudioUrls = allAudioUrls,
-            cdnCacheKeysByUrl = buildPlaybackCdnCacheKeys(preferredCandidates),
+            cdnCacheKeysByUrl = buildPlaybackCdnCacheKeys(preferredCandidates, selectedAdaptiveDashSource),
             candidateSources = preferredCandidates.map { it.source },
             regionLabel = cdnRewrite?.regionLabel,
             lineDiagnostics = cdnPlugin?.buildPlaybackCdnDiagnostics(
@@ -9976,9 +11172,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 originalVideoUrl = videoUrl,
                 originalAudioUrl = audioUrl,
                 regionLabel = cdnRewrite?.regionLabel,
-                selectedVideoUrlWasRewritten = selectedVideoUrlWasRewritten,
                 audioFallbackUrl = rawAudioUrls.drop(1).firstOrNull(),
-                // 用已应用「设置线路 > 排除 PCDN」的候选，回退时才不会又捡回 PCDN
                 fallbackCandidates = preferredCandidates,
                 usesCustomRule = cdnRewrite?.sources?.firstOrNull() ==
                     com.android.purebilibili.plugin.sdk.PlaybackCdnCandidateSource.CUSTOM
@@ -9993,13 +11187,16 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         startPositionMs: Long,
         playWhenReady: Boolean = true,
         cdnFallbackState: PlaybackCdnFallbackState = PlaybackCdnFallbackState.Inactive,
-        cdnCacheKeysByUrl: Map<String, String> = emptyMap()
+        cdnCacheKeysByUrl: Map<String, String> = emptyMap(),
+        mediaCid: Long = currentCid
     ) {
         exoPlayer?.let {
-            PlayerHistorySessions.forPlayer(it).bindMedia(currentBvid, currentCid, preserveStarted = true)
+            PlayerHistorySessions.forPlayer(it).bindMedia(currentBvid, mediaCid, preserveStarted = true)
         }
         playbackRecoveryGeneration++
         cancelPlaybackStallRecovery()
+        playbackSourceRecoveryJob?.cancel()
+        clearMediaSourceFailure()
         armPlaybackCdnFallback(cdnFallbackState, playWhenReady)
         if (adaptiveDashSource != null || audioUrl != null) {
             playbackUseCase.playDashVideo(
@@ -10021,14 +11218,22 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
     ) {
         playbackCdnFallbackJob?.cancel()
         playbackCdnFallbackState = state
-        if (!playWhenReady || !state.hasFallbackCandidate) return
+        if (!playWhenReady || !state.usesCdnRewrite) return
         val ticket = playbackRecoveryGeneration
         val scheduledPlayer = exoPlayer
+        val accountScope = com.android.purebilibili.data.repository.videoPlaybackAccountScope()
 
         playbackCdnFallbackJob = viewModelScope.launch {
             delay(PLAYBACK_CDN_FIRST_FRAME_FALLBACK_TIMEOUT_MS)
-            if (ticket != playbackRecoveryGeneration || exoPlayer !== scheduledPlayer) return@launch
-            val playbackReady = exoPlayer?.playbackState == Player.STATE_READY
+            if (!playbackPreparationAllowed.value || ticket != playbackRecoveryGeneration ||
+                exoPlayer !== scheduledPlayer ||
+                com.android.purebilibili.data.repository.videoPlaybackAccountScope() != accountScope
+            ) return@launch
+            val player = exoPlayer ?: return@launch
+            val playbackReady = player.playbackState == Player.STATE_READY
+            if (!player.playWhenReady || (!playbackReady && player.playbackState != Player.STATE_BUFFERING)) {
+                return@launch
+            }
             val expectedAudioTrack = playbackCdnFallbackState.selectedAudioUrl != null
             val hasSelectedAudioTrack = hasSelectedAudioTrack(exoPlayer)
             if (shouldFallbackFromCdnRewrite(
@@ -10044,26 +11249,30 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 } else {
                     "first_frame_timeout"
                 }
-                fallbackFromCdnRewrite(reason = reason)
+                val measured = if (reason == "first_frame_timeout") {
+                    measureCurrentPlaybackFallback(state.selectedVideoUrl, 0L, CDN_HEAD_PROBE_BYTES, state)
+                } else {
+                    null
+                }
+                if (ticket != playbackRecoveryGeneration || exoPlayer !== scheduledPlayer ||
+                    !playbackPreparationAllowed.value || !player.playWhenReady ||
+                    com.android.purebilibili.data.repository.videoPlaybackAccountScope() != accountScope ||
+                    (reason == "first_frame_timeout" && player.playbackState != Player.STATE_BUFFERING)
+                ) return@launch
+                fallbackFromCdnRewrite(reason = reason, measured = measured)
             }
         }
     }
 
     private fun markPlaybackCdnReadyIfMediaReady() {
         val state = playbackCdnFallbackState
-        if (state.hasFallbackCandidate && state.selectedAudioUrl != null && !hasSelectedAudioTrack(exoPlayer)) {
+        if (state.usesCdnRewrite && state.selectedAudioUrl != null && !hasSelectedAudioTrack(exoPlayer)) {
             recordCurrentCdnHealthEvent(CdnHealthEvent.AUDIO_TRACK_MISSING)
             Logger.d(
                 "PlayerVM",
                 "CDN fallback remains armed: region=${state.regionLabel ?: "unknown"}, " +
                     "audio=${hostForPlaybackLog(state.selectedAudioUrl)}, fallbackAudio=${hostForPlaybackLog(state.fallbackAudioUrl)}"
             )
-            if (playbackCdnFallbackJob?.isActive != true) {
-                armPlaybackCdnFallback(
-                    state = state,
-                    playWhenReady = exoPlayer?.playWhenReady == true
-                )
-            }
             return
         }
         playbackCdnFallbackJob?.cancel()
@@ -10085,14 +11294,14 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         val context = appContext ?: return
         // 蜂窝网络下不做后台整段预取：跳看的视频每跳一次就会预取一批新分段，
         // 是「流量机制太激进」反馈的主要来源。正常播放的随播缓存不受影响。
-        if (!NetworkUtils.isWifi(context)) return
+        if (!com.android.purebilibili.core.store.DataSaverState.get(context).isOnWifi) return
         val candidates = current.allVideoUrls.ifEmpty { listOf(current.playUrl) }
             .filter { it.isNotBlank() }
         if (candidates.isEmpty()) return
         playbackCdnPrefetchJob = viewModelScope.launch {
             CdnDashSegmentPrefetcher(
                 context = context,
-                client = com.android.purebilibili.core.network.NetworkModule.playbackOkHttpClient
+                client = com.android.purebilibili.feature.plugin.CdnPlaybackDataSource.rangeClient
             ).prefetch(
                 CdnDashPrefetchRequest(
                     candidates = candidates,
@@ -10105,48 +11314,57 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    private fun fallbackFromCdnRewrite(reason: String) {
-        val state = playbackCdnFallbackState
-        val shouldFallback = when (reason) {
-            "first_frame_timeout" -> shouldFallbackFromCdnRewrite(
-                state = state,
-                playbackReady = false
-            )
-            "audio_track_timeout" -> shouldFallbackFromCdnRewrite(
-                state = state,
-                playbackReady = exoPlayer?.playbackState == Player.STATE_READY,
-                expectedAudioTrack = state.selectedAudioUrl != null,
-                hasSelectedAudioTrack = hasSelectedAudioTrack(exoPlayer),
-                audioRendererError = false
-            )
-            else -> shouldFallbackFromPlaybackCdnError(state)
-        }
-        if (reason == "player_error") {
-            recordCurrentCdnHealthEvent(CdnHealthEvent.PLAYER_ERROR)
-            val current = _uiState.value as? VideoPlaybackUiState.Success
-            if (current != null) {
-                preparePlaybackCdnRecoveryForMedia(current.info.bvid, current.info.cid)
-                attemptedPlaybackStallRecoveryCdnIndexes += current.currentCdnIndex
-                val shouldUseRewriteFallback =
-                    state.selectedVideoUrlWasRewritten && state.hasFallbackCandidate
-                if (!shouldUseRewriteFallback) {
-                    val next = current.allVideoUrls.indices.firstOrNull {
-                        it !in attemptedPlaybackStallRecoveryCdnIndexes
-                    }
-                    if (next != null) {
-                        attemptedPlaybackStallRecoveryCdnIndexes += next
-                        switchCdnToForRecovery(next)
-                        return
-                    }
-                }
+    private fun fallbackFromCdnRewrite(reason: String, measured: PlaybackCdnCandidate? = null): Boolean {
+        val saved = playbackCdnFallbackState
+        val previous = if (saved.usesCdnRewrite && (failedRecoveryTrackUrls.isNotEmpty() || missingMediaFiles.isNotEmpty())) {
+            val remaining = saved.fallbackCandidates.filter {
+                (it.videoUrl != saved.selectedVideoUrl || it.audioUrl != saved.selectedAudioUrl) &&
+                    it.videoUrl !in failedRecoveryTrackUrls &&
+                    it.audioUrl?.let { url -> url in failedRecoveryTrackUrls } != true &&
+                    !isMissingMediaFile(it.videoUrl, missingMediaFiles) &&
+                    !isMissingMediaFile(it.audioUrl, missingMediaFiles)
             }
+            saved.copy(
+                fallbackVideoUrl = remaining.firstOrNull()?.videoUrl,
+                fallbackAudioUrl = remaining.firstOrNull()?.audioUrl,
+                fallbackCandidates = remaining,
+                fallbackConsumed = remaining.isEmpty(),
+            )
+        } else saved
+        val state = if (measured == null) previous else previous.copy(
+            fallbackVideoUrl = measured.videoUrl,
+            fallbackAudioUrl = measured.audioUrl,
+        )
+        if (!shouldFallbackFromCdnRewrite(state, playbackReady = false)) {
+            if (reason == "player_error") {
+                recordCurrentCdnHealthEvent(CdnHealthEvent.PLAYER_ERROR)
+                // 已走完配对候选时，按索引换线会重新选中失败的地址。
+                if (state.fallbackConsumed) return false
+                val current = _uiState.value as? VideoPlaybackUiState.Success ?: return false
+                attemptedPlaybackStallRecoveryCdnIndexes += current.currentCdnIndex
+                val next = current.allVideoUrls.indices.firstOrNull {
+                    it !in attemptedPlaybackStallRecoveryCdnIndexes &&
+                        current.allVideoUrls[it] !in failedRecoveryTrackUrls &&
+                        !isMissingMediaFile(current.allVideoUrls[it], missingMediaFiles) &&
+                        !isMissingMediaFile(current.allAudioUrls.getOrNull(it), missingMediaFiles) &&
+                        current.allAudioUrls.getOrNull(it)?.let { url -> url in failedRecoveryTrackUrls } != true
+                } ?: return false
+                attemptedPlaybackStallRecoveryCdnIndexes += next
+                switchCdnTo(next, announce = false)
+                return true
+            }
+            return false
         }
-        if (!shouldFallback) return
-        when (reason) {
-            "first_frame_timeout" -> recordCurrentCdnHealthEvent(CdnHealthEvent.FIRST_FRAME_TIMEOUT)
-            "audio_track_timeout" -> recordCurrentCdnHealthEvent(CdnHealthEvent.PLAYER_ERROR)
+        val event = when (reason) {
+            "first_frame_timeout" -> CdnHealthEvent.FIRST_FRAME_TIMEOUT
+            "buffering_timeout" -> CdnHealthEvent.BUFFERING
+            else -> CdnHealthEvent.PLAYER_ERROR
         }
-        val fallbackVideoUrl = state.fallbackVideoUrl ?: return
+        recordCurrentCdnHealthEvent(event)
+        val fallbackVideoUrl = state.fallbackVideoUrl ?: return false
+        (_uiState.value as? VideoPlaybackUiState.Success)?.let {
+            publishPlaybackRecovery(it, w10bStr(R.string.w10b_recovery_switching_backup_line, "播放线路不可用，正在切换备用线路"))
+        }
         val currentPos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
         val playWhenReadyAfterFallback = exoPlayer?.let { player ->
             resolvePlaybackIntentForSourceReplacement(
@@ -10162,12 +11380,19 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         playbackCdnFallbackJob?.cancel()
         playbackCdnFallbackJob = null
 
+        val reasonLabel = when (reason) {
+            "first_frame_timeout" -> "首帧超时"
+            "playback_error" -> "播放错误"
+            "buffering_timeout" -> "缓冲超时"
+            else -> reason
+        }
+        val audioQualityLabel = if (_audioQualityPreference.value < 0) "自动(${_audioQualityPreference.value})" else _audioQualityPreference.value.toString()
         Logger.w(
             "PlayerVM",
-            "CDN fallback: reason=$reason, region=${state.regionLabel ?: "unknown"}, " +
-                "selected=${hostForPlaybackLog(state.selectedVideoUrl)}, fallback=${hostForPlaybackLog(fallbackVideoUrl)}, " +
-                "audio=${hostForPlaybackLog(state.selectedAudioUrl)}, fallbackAudio=${hostForPlaybackLog(state.fallbackAudioUrl)}, " +
-                "quality=${_audioQualityPreference.value}"
+            "触发CDN回退：原因=$reasonLabel($reason), 已测速=${measured != null}, 区域=${state.regionLabel ?: "unknown"}, " +
+                "原视频线路=${hostForPlaybackLog(state.selectedVideoUrl)}, 回退视频线路=${hostForPlaybackLog(fallbackVideoUrl)}, " +
+                "原音频线路=${hostForPlaybackLog(state.selectedAudioUrl)}, 回退音频线路=${hostForPlaybackLog(state.fallbackAudioUrl)}, " +
+                "音质偏好=$audioQualityLabel"
         )
         playResolvedPlayback(
             videoUrl = fallbackVideoUrl,
@@ -10181,9 +11406,10 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         )
         _uiState.update { current ->
             if (current is VideoPlaybackUiState.Success) {
-                val fallbackIndex = current.allVideoUrls.indexOf(fallbackVideoUrl)
-                    .takeIf { it >= 0 }
-                    ?: current.currentCdnIndex
+                val fallbackIndex = current.allVideoUrls.indices.firstOrNull { index ->
+                    current.allVideoUrls[index] == fallbackVideoUrl &&
+                        current.allAudioUrls.getOrNull(index).orEmpty() == state.fallbackAudioUrl.orEmpty()
+                } ?: current.currentCdnIndex
                 current.copy(
                     playUrl = fallbackVideoUrl,
                     audioUrl = state.fallbackAudioUrl,
@@ -10195,8 +11421,9 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             }
         }
         if (state.usesCustomRule) {
-            viewModelScope.launch { toast("自定义线路不可用，已切换至原始线路") }
+            viewModelScope.launch { toast(w10bStr(R.string.w10b_custom_line_fallback_original, "自定义线路不可用，已切换至原始线路")) }
         }
+        return true
     }
 
     private fun hasSelectedAudioTrack(player: Player?): Boolean {
@@ -10214,21 +11441,29 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             sources = current.cdnCandidateSources
         )
         if (diagnostics.isNotEmpty()) {
-            _uiState.value = current.copy(cdnLineDiagnostics = diagnostics)
+            _uiState.update { state ->
+                (state as? VideoPlaybackUiState.Success)?.takeIf {
+                    it.info.bvid == current.info.bvid && it.info.cid == current.info.cid
+                }?.copy(cdnLineDiagnostics = diagnostics) ?: state
+            }
         }
     }
 
     fun probeCurrentCdnCandidates() {
         val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
         val plugin = PluginManager.getEnabledPlugins(PlaybackCdnPlugin::class).firstOrNull() ?: run {
-            viewModelScope.launch { toast("CDN 优选插件未启用") }
+            viewModelScope.launch { toast(w10bStr(R.string.w10b_cdn_optimizer_disabled, "CDN 优选插件未启用")) }
             return
         }
         if (current.allVideoUrls.isEmpty()) {
-            viewModelScope.launch { toast("没有可检测的线路") }
+            viewModelScope.launch { toast(w10bStr(R.string.w10b_no_lines_to_probe, "没有可检测的线路")) }
             return
         }
-        _uiState.value = current.copy(isCdnProbing = true)
+        _uiState.update { state ->
+            (state as? VideoPlaybackUiState.Success)?.takeIf {
+                it.info.bvid == current.info.bvid && it.info.cid == current.info.cid
+            }?.copy(isCdnProbing = true) ?: state
+        }
         viewModelScope.launch {
             val diagnostics = withContext(Dispatchers.IO) {
                 plugin.probePlaybackCdnCandidates(
@@ -10246,7 +11481,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     state
                 }
             }
-            toast("线路检测完成")
+            toast(w10bStr(R.string.w10b_line_probe_done, "线路检测完成"))
         }
     }
 
@@ -10262,7 +11497,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         val requestedQualityLabel = if (requestedQualityId > 0) {
             qualityManager.getQualityLabel(requestedQualityId)
         } else {
-            "自动"
+            w10bStr(R.string.w10b_auto, "自动")
         }
         val dialogState = buildQualitySwitchFailureDialogState(
             requestedQualityId = requestedQualityId,
@@ -10274,14 +11509,23 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             qualityRefetchCooldownRemainingMs = qualityRefetchCooldownRemainingMs,
             initialUnavailableReason = initialUnavailableReason
         )
-        Logger.w(
-            "PlayerVM",
-            "QUALITY_SWITCH_FAILURE requested=$requestedQualityId label=$requestedQualityLabel " +
-                "permission=$permissionResult error=$loadError hasCache=$hasCachedDashTracks " +
-                "containsRequested=$cacheContainsRequestedQuality cooldownMs=${qualityRefetchCooldownRemainingMs ?: 0L} " +
-                "initialReason=$initialUnavailableReason " +
-                "message=${dialogState.message}"
-        )
+        val isExpectedRestriction = initialUnavailableReason == InitialQualityUnavailableReason.DATA_SAVER &&
+            loadError == null &&
+            permissionResult == null
+        val qualityLogMessage =
+            if (isExpectedRestriction) {
+                "画质受省流模式限制：目标=$requestedQualityLabel($requestedQualityId), 原因=$initialUnavailableReason, 提示=${dialogState.message}"
+            } else {
+                "画质切换未生效：目标=$requestedQualityLabel($requestedQualityId), permission=$permissionResult, " +
+                    "error=$loadError, hasCache=$hasCachedDashTracks, containsRequested=$cacheContainsRequestedQuality, " +
+                    "cooldownMs=${qualityRefetchCooldownRemainingMs ?: 0L}, initialReason=$initialUnavailableReason, " +
+                    "message=${dialogState.message}"
+            }
+        if (isExpectedRestriction) {
+            Logger.i("PlayerVM", qualityLogMessage)
+        } else {
+            Logger.w("PlayerVM", qualityLogMessage)
+        }
         _qualitySwitchFailureDialog.value = dialogState
     }
     
@@ -10300,7 +11544,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             requestCid = restoredState.info.cid,
             requestToken = currentLoadRequestToken,
             info = restoredState.info,
-            related = restoredState.related,
+            related = restoredState.related.toImmutableList(),
             relatedLoadState = restoredState.relatedLoadState,
             isLoggedIn = restoredState.isLoggedIn,
             isVip = restoredState.isVip
@@ -10353,29 +11597,32 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
     private fun recordCreatorWatchProgressSnapshot() {
         if (!hasPlaybackHistoryStarted()) return
+        val session = TodayWatchProfileStore.currentSession() ?: return
         val context = appContext ?: return
         val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
-        val mid = current.info.owner.mid
-        if (mid <= 0L) return
+        val owner = current.info.owner
+        if (owner.mid <= 0L) return
+        val position = playbackUseCase.getCurrentPosition() / 1000L
+        if (position <= 0L) return
+        val delta = creatorWatchProgress.advance(session, position)
+        if (delta <= 0L) return
 
-        val currentPositionSec = playbackUseCase.getCurrentPosition() / 1000L
-        if (currentPositionSec <= 0L) return
-
-        val rawDelta = if (lastCreatorSignalPositionSec < 0L) {
-            currentPositionSec
-        } else {
-            currentPositionSec - lastCreatorSignalPositionSec
+        // 退出播放页时 ViewModel 已清理，短时落盘由应用作用域完成，写入前复核采集期。
+        AppScope.ioScope.launch {
+            try {
+                TodayWatchProfileStore.recordWatchProgress(
+                    session = session,
+                    context = context,
+                    mid = owner.mid,
+                    creatorName = owner.name,
+                    deltaWatchSec = delta,
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: RuntimeException) {
+                Logger.w("VideoPlaybackViewModel", "Failed to save Today Watch profile", error)
+            }
         }
-        val safeDelta = rawDelta.coerceIn(0L, 45L)
-        lastCreatorSignalPositionSec = currentPositionSec
-        if (safeDelta <= 0L) return
-
-        TodayWatchProfileStore.recordWatchProgress(
-            context = context,
-            mid = mid,
-            creatorName = current.info.owner.name,
-            deltaWatchSec = safeDelta
-        )
     }
     
     fun toast(
@@ -10383,16 +11630,23 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         presentation: PlayerToastPresentation = PlayerToastPresentation.Standard
     ) {
         viewModelScope.launch {
-            val payload = if (presentation == PlayerToastPresentation.CenteredHighlight) {
-                buildQualityToastMessage(msg)
-            } else {
-                buildPlayerToastMessage(msg)
+            val payload = when (presentation) {
+                PlayerToastPresentation.CenteredHighlight -> buildQualityToastMessage(msg)
+                PlayerToastPresentation.LikeFeedback -> PlayerToastMessage(message = msg, presentation = presentation)
+                PlayerToastPresentation.Standard,
+                PlayerToastPresentation.PlaybackResume -> buildPlayerToastMessage(msg)
             }
             _toastEvent.send(payload)
         }
     }
 
     init {
+        viewModelScope.launch {
+            TokenManager.accountIdentity.collect { identity ->
+                syncNoteAccount(identity)
+                syncSponsorContributionAccount()
+            }
+        }
         viewModelScope.launch {
             combine(
                 PluginManager.pluginsFlow,
@@ -10405,10 +11659,30 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     }
                 }.distinctUntilChanged(),
             ) { _, key -> key }.collect { key ->
+                (_uiState.value as? VideoPlaybackUiState.Success)?.info?.let { info ->
+                    if (key != null && info.bvid == key.bvid && info.cid == key.cid) {
+                        publishLocalSponsorVideoContext(info)
+                    }
+                }
                 playerPluginVideoKey = key
                 playerPluginSessionHost.update(PluginManager.getEnabledPlayerPlugins(), key)
                 refreshSponsorContributionAvailability()
                 signalPlaybackTaskChanges()
+            }
+        }
+        viewModelScope.launch {
+            com.android.purebilibili.feature.plugin.LocalSponsorStore.revision
+                .drop(1)
+                .collect {
+                    refreshActiveLocalSponsorSession()
+                }
+        }
+        viewModelScope.launch {
+            com.android.purebilibili.data.repository.SponsorBlockRepository.linkedVideos.collect { (bvid, cid) ->
+                val key = currentSponsorSessionEntry()?.videoKey
+                if (key != null && key.bvid == bvid && key.cid == cid) {
+                    refreshActiveLocalSponsorSession(forceRemote = true)
+                }
             }
         }
         viewModelScope.launch {
@@ -10418,6 +11692,43 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 samplePlaybackAnalytics()
                 pollQualitySwitchTelemetry()
                 playbackSamplingChanges.trySend(Unit)
+            }
+        }
+        viewModelScope.launch {
+            com.android.purebilibili.feature.plugin.videoTagLookupUpdates.collectLatest {
+                reFilterResolvedRelatedVideos()
+            }
+        }
+    }
+
+    private suspend fun reFilterResolvedRelatedVideos() {
+        if (!com.android.purebilibili.feature.plugin.hasAnyEnabledVideoTagRules()) return
+        val current = _detailState.value.related
+        if (current.isEmpty()) return
+        val candidates = current.distinctBy { it.bvid }
+        val visible = withContext(Dispatchers.Default) {
+            filterRelatedVideoRecommendationsFromCache(candidates)
+        }
+        if (visible.size == candidates.size) return
+        val allowed = visible.mapTo(hashSetOf()) { it.bvid }
+        val blocked: Set<String> = candidates.asSequence()
+            .filter { it.bvid !in allowed }
+            .mapTo(hashSetOf()) { it.bvid }
+        if (blocked.isEmpty()) return
+        _detailState.update { state ->
+            val filtered = state.related.filterNot { it.bvid in blocked }
+            if (filtered.size == state.related.size) {
+                state
+            } else {
+                state.copy(related = filtered.toImmutableList())
+            }
+        }
+        _uiState.update { state ->
+            if (state is VideoPlaybackUiState.Success) {
+                val filtered = state.related.filterNot { it.bvid in blocked }
+                if (filtered.size == state.related.size) state else state.copy(related = filtered)
+            } else {
+                state
             }
         }
     }
@@ -10441,16 +11752,30 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         onlineCountJob?.cancel()  // 👀 取消在线人数轮询
         playbackTransitionMonitorJob?.cancel()
         aiSummaryJob?.cancel()
+        videoshotJob?.cancel()
         videoNoteJob?.cancel()
         activeLoadJob?.cancel()
         playerInfoJob?.cancel()
+        officialVibrationTrackPlayer.release()
         appContext?.let { context ->
             val miniPlayerManager = MiniPlayerManager.getInstance(context)
-            miniPlayerManager.onNavigateNextCallback = null
-            miniPlayerManager.onNavigatePreviousCallback = null
-            miniPlayerManager.onHasNextNavigationCallback = null
-            miniPlayerManager.onHasPreviousNavigationCallback = null
+            if (miniPlayerManager.onNavigateNextCallback === registeredNavigateNextCallback) {
+                miniPlayerManager.onNavigateNextCallback = null
+            }
+            if (miniPlayerManager.onNavigatePreviousCallback === registeredNavigatePreviousCallback) {
+                miniPlayerManager.onNavigatePreviousCallback = null
+            }
+            if (miniPlayerManager.onHasNextNavigationCallback === registeredHasNextNavigationCallback) {
+                miniPlayerManager.onHasNextNavigationCallback = null
+            }
+            if (miniPlayerManager.onHasPreviousNavigationCallback === registeredHasPreviousNavigationCallback) {
+                miniPlayerManager.onHasPreviousNavigationCallback = null
+            }
         }
+        registeredNavigateNextCallback = null
+        registeredNavigatePreviousCallback = null
+        registeredHasNextNavigationCallback = null
+        registeredHasPreviousNavigationCallback = null
         
         
         exoPlayer = null
@@ -10495,33 +11820,38 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
 
         _qualitySwitchFailureDialog.value = null
 
-        _uiState.value = current.copy(
-            playUrl = cdnSelection.playUrl,
-            audioUrl = cdnSelection.audioUrl,
-            currentQuality = payload.actualQuality,
-            isQualitySwitching = false,
-            requestedQuality = null,
-            playbackQualityMode = payload.playbackQualityMode,
-            adaptiveDashSource = cdnSelection.adaptiveDashSource,
-            pendingPlaybackTransitionPositionMs = payload.currentPos,
-            qualityIds = payload.qualityIds.ifEmpty { current.qualityIds },
-            qualityLabels = payload.qualityLabels.ifEmpty { current.qualityLabels },
-            switchableQualityIds = payload.switchableQualityIds
-                .ifEmpty { current.switchableQualityIds },
-            cachedDashVideos = payload.cachedDashVideos,
-            cachedDashAudios = payload.cachedDashAudios,
-            cachedDash = payload.cachedDash ?: current.cachedDash,
-            requestedAudioQuality = payload.requestedAudioQuality,
-            selectedAudioQuality = payload.selectedAudioQuality,
-            availableAudioQualities = payload.availableAudioQualities
-                .ifEmpty { current.availableAudioQualities },
-            audioFallbackReason = payload.audioFallbackReason,
-            currentCdnIndex = 0,
-            allVideoUrls = cdnSelection.allVideoUrls,
-            allAudioUrls = cdnSelection.allAudioUrls,
-            cdnCandidateSources = cdnSelection.candidateSources,
-            cdnLineDiagnostics = cdnSelection.lineDiagnostics
-        )
+        _uiState.update { state ->
+            val latest = state as? VideoPlaybackUiState.Success ?: return@update state
+            if (latest.info.bvid != current.info.bvid || latest.info.cid != current.info.cid) return@update latest
+            latest.copy(
+                playUrl = cdnSelection.playUrl,
+                audioUrl = cdnSelection.audioUrl,
+                currentQuality = payload.actualQuality,
+                isQualitySwitching = false,
+                requestedQuality = null,
+                playbackQualityMode = payload.playbackQualityMode,
+                adaptiveDashSource = cdnSelection.adaptiveDashSource,
+                pendingPlaybackTransitionPositionMs = payload.currentPos,
+                qualityIds = payload.qualityIds.ifEmpty { latest.qualityIds },
+                qualityLabels = payload.qualityLabels.ifEmpty { latest.qualityLabels },
+                vipQualityIds = if (payload.qualityIds.isEmpty()) latest.vipQualityIds else payload.vipQualityIds,
+                switchableQualityIds = payload.switchableQualityIds
+                    .ifEmpty { latest.switchableQualityIds },
+                cachedDashVideos = payload.cachedDashVideos,
+                cachedDashAudios = payload.cachedDashAudios,
+                cachedDash = payload.cachedDash ?: latest.cachedDash,
+                requestedAudioQuality = payload.requestedAudioQuality,
+                selectedAudioQuality = payload.selectedAudioQuality,
+                availableAudioQualities = payload.availableAudioQualities
+                    .ifEmpty { latest.availableAudioQualities },
+                audioFallbackReason = payload.audioFallbackReason,
+                currentCdnIndex = 0,
+                allVideoUrls = cdnSelection.allVideoUrls,
+                allAudioUrls = cdnSelection.allAudioUrls,
+                cdnCandidateSources = cdnSelection.candidateSources,
+                cdnLineDiagnostics = cdnSelection.lineDiagnostics
+            )
+        }
 
         monitorPlaybackTransitionPosition(payload.currentPos)
 
@@ -10532,14 +11862,15 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 ) ?: qualityManager.getQualityLabel(payload.actualQuality)
                 toast(
                     if (payload.wasFallback) {
-                        "目标清晰度不可用，已切换至 $label"
+                        w10bStr(R.string.w10b_target_quality_fallback_fmt, "目标清晰度不可用，已切换至 $label", label)
                     } else {
-                        "✓ 已切换至 $label"
+                        w10bStr(R.string.w10b_switched_badge_fmt, "✓ 已切换至 $label", label)
                     },
                     PlayerToastPresentation.CenteredHighlight
                 )
             }
 
+            QualityChangeReason.NETWORK_RECOVERY -> Unit
             QualityChangeReason.INITIAL_AUTO_UPGRADE -> {
                 Logger.d(
                     "PlayerVM",

@@ -56,7 +56,6 @@ class SettingsRootCategoryContentStructureTest {
 
         assertTrue(source.contains("SettingsSearchFocusIds.PLAYBACK_DECODER"))
         assertTrue(source.contains("SettingsSearchFocusIds.BOTTOM_BAR_START"))
-        assertTrue(source.contains("SettingsSearchFocusIds.ANIMATION_START"))
         assertTrue(source.contains("SettingsSearchFocusIds.PLAYBACK_COMMENTS"))
         assertTrue(source.contains("SettingsSearchFocusIds.PLAYBACK_FULLSCREEN"))
         assertTrue(source.contains("SettingsSearchFocusIds.PLAYBACK_DEBUG"))
@@ -234,10 +233,8 @@ class SettingsRootCategoryContentStructureTest {
         assertTrue(source.contains("NavigationDrawerItem("))
         assertTrue(source.contains("text = category.subtitle"))
         assertTrue(source.contains("rightPane()"))
-        assertTrue(source.contains("val isDetailActive = shouldRenderSettingsTabletDetailPane("))
-        assertTrue(source.contains("selectedCategory = selectedCategory,"))
-        assertTrue(source.contains("if (!isDetailActive) emptyDetailPane() else detailPane()"))
-        assertTrue(source.contains("text = \"选择设置分类\""))
+        assertTrue(source.contains("if (selectedCategory == null) emptyDetailPane() else detailPane()"))
+        assertTrue(source.contains("text = stringResource(R.string.settings_tablet_select_category_title)"))
         assertTrue(source.contains("AppTopBar("))
         assertTrue(source.contains(".padding(horizontal = layoutPolicy.detailPanePaddingDp.dp)"))
     }
@@ -274,6 +271,7 @@ class SettingsRootCategoryContentStructureTest {
             "BiliPaiNavEntryContentRole.PLAYBACK_SETTINGS ->",
             "BiliPaiNavEntryContentRole.PLUGINS_SETTINGS ->",
             "BiliPaiNavEntryContentRole.TIPS_SETTINGS ->",
+            "BiliPaiNavEntryContentRole.KEYBOARD_SHORTCUTS_SETTINGS ->",
         ).forEach { marker ->
             val block = source.substringAfter(marker)
             assertTrue(
@@ -399,18 +397,18 @@ class SettingsRootCategoryContentStructureTest {
             File("src/main/java/com/android/purebilibili/feature/settings/screen/AnimationSettingsScreen.kt")
         ).first { it.exists() }.readText().replace("\r\n", "\n")
 
-        assertTrue(settingsSections.contains("SettingsDetailGroup(title = \"显示与交互\")"))
-        assertTrue(settingsSections.contains("SettingsDetailGroup(title = \"画质与播放\")"))
-        assertTrue(settingsSections.contains("SettingsDetailGroup(title = \"隐私与安全\")"))
-        // 外观与动画页的分组标题已走字符串资源,断言标题资源接线而非字面量
+        assertTrue(settingsSections.contains("SettingsDetailGroup(title = stringResource(R.string.settings_group_display_interaction))"))
+        assertTrue(settingsSections.contains("SettingsDetailGroup(title = stringResource(R.string.settings_group_quality_playback))"))
+        assertTrue(settingsSections.contains("SettingsDetailGroup(title = stringResource(R.string.privacy_group_history))"))
+        // 外观页的分组标题使用字符串资源。
         assertTrue(appearance.contains("R.string.appearance_section_interface_effects"))
         assertTrue(appearance.contains("R.string.appearance_section_text_size"))
         assertTrue(appearance.contains("R.string.appearance_section_splash_icon"))
-        assertTrue(playback.contains("AppPreferenceSectionTitle(\"小窗与后台\")"))
-        assertTrue(playback.contains("AppPreferenceSectionTitle(\"诊断\")"))
+        assertTrue(playback.contains("AppPreferenceSectionTitle(stringResource(R.string.pb_section_mini_bg))"))
+        assertTrue(playback.contains("AppPreferenceSectionTitle(stringResource(R.string.pb_section_diagnostics))"))
         assertTrue(
-            playback.indexOf("AppPreferenceSectionTitle(\"网络与画质\")") <
-                playback.indexOf("AppPreferenceSectionTitle(\"互动与评论\")")
+            playback.indexOf("AppPreferenceSectionTitle(stringResource(R.string.pb_section_network_quality))") <
+                playback.indexOf("AppPreferenceSectionTitle(stringResource(R.string.pb_section_interaction_comments))")
         )
         assertTrue(animation.contains("R.string.animation_glass_section_title"))
         assertTrue(animation.contains("R.string.animation_title_haptic"))
@@ -469,9 +467,9 @@ class SettingsRootCategoryContentStructureTest {
             File("src/main/java/com/android/purebilibili/feature/settings/SettingsDestinationCopy.kt")
         ).first { it.exists() }.readText().replace("\r\n", "\n")
 
-        assertTrue(copySource.contains("title = \"首页与推荐\""))
-        assertTrue(copySource.contains("title = \"全屏与手势\""))
-        assertTrue(source.contains("value = \"出现黑屏、卡顿或画质切换失败时用于排查问题\""))
+        assertTrue(copySource.contains("首页与推荐"))
+        assertTrue(copySource.contains("全屏与手势"))
+        assertTrue(source.contains("value = stringResource(R.string.settings_player_diagnostics_summary)"))
     }
 
     @Test

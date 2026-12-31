@@ -3,6 +3,7 @@ package com.android.purebilibili.feature.video.ui.section
 import com.android.purebilibili.core.util.FormatUtils
 import com.android.purebilibili.data.model.response.AiSummaryData
 import com.android.purebilibili.data.model.response.ViewInfo
+import com.android.purebilibili.data.model.response.VideoStaff
 import java.util.Locale
 import java.util.TimeZone
 
@@ -71,11 +72,19 @@ internal fun shouldUseCompactUpInfoLayout(widthDp: Int): Boolean {
 /** 详情页统计数量在前；未知值隐藏，真实的零值保留。 */
 internal fun resolveVideoDetailOwnerStatsLabels(
     followerCount: Int?,
-    videoCount: Int?
+    videoCount: Int?,
+    context: android.content.Context? = null,
+    statFormatter: (Long) -> String = FormatUtils::formatStat,
 ): List<String> {
     return listOfNotNull(
-        followerCount?.takeIf { it >= 0 }?.let { "${FormatUtils.formatStat(it.toLong())}粉丝" },
-        videoCount?.takeIf { it >= 0 }?.let { "${FormatUtils.formatStat(it.toLong())}视频" }
+        followerCount?.takeIf { it >= 0 }?.let {
+            val f = statFormatter(it.toLong())
+            context?.getString(com.android.purebilibili.R.string.w10v_followers_stat_fmt, f) ?: "${f}粉丝"
+        },
+        videoCount?.takeIf { it >= 0 }?.let {
+            val f = statFormatter(it.toLong())
+            context?.getString(com.android.purebilibili.R.string.w10v_videos_stat_fmt, f) ?: "${f}视频"
+        }
     )
 }
 
@@ -86,19 +95,28 @@ internal fun resolveVideoDetailOnlineCountText(
     return if (showOnlineCount) onlineCount.trim() else ""
 }
 
-internal fun resolveVideoDetailBadges(info: ViewInfo): List<String> {
+internal fun resolveVideoDetailBadges(info: ViewInfo, context: android.content.Context? = null): List<String> {
     val badges = mutableListOf<String>()
     if (info.isUpowerExclusive) {
-        badges += if (info.isUpowerPreview) "充电专属 · 可试看" else "充电专属"
+        badges += context?.getString(if (info.isUpowerPreview) com.android.purebilibili.R.string.w10v_charge_exclusive_preview else com.android.purebilibili.R.string.w10v_charge_exclusive) ?: if (info.isUpowerPreview) "充电专属 · 可试看" else "充电专属"
+    } else if (info.isInteractiveVideo) {
+        badges += context?.getString(com.android.purebilibili.R.string.w10v_interactive_video) ?: "互动视频"
     }
     if (info.isCooperation) {
-        badges += "联合投稿"
+        badges += context?.getString(com.android.purebilibili.R.string.w10v_joint_submission) ?: "联合投稿"
     }
     return badges
 }
 
 internal fun shouldShowCreatorTeamSection(info: ViewInfo): Boolean {
     return info.staff.isNotEmpty()
+}
+
+internal fun resolveCreatorTeamMembers(info: ViewInfo): List<VideoStaff> {
+    if (info.staff.isEmpty()) return emptyList()
+    val owner = info.staff.firstOrNull { it.mid == info.owner.mid }
+        ?: VideoStaff(mid = info.owner.mid, name = info.owner.name, face = info.owner.face, title = com.android.purebilibili.core.network.NetworkModule.appContext?.getString(com.android.purebilibili.R.string.w10v_up_short) ?: "UP主")
+    return listOf(owner) + info.staff.filter { it.mid != info.owner.mid }
 }
 
 /** 恰饭徽标超过该字数时改为标题上方独立一行，避免挤压标题。 */
@@ -125,14 +143,13 @@ internal fun resolvePublishTimeRowText(
     title: String,
     nowMs: Long = System.currentTimeMillis(),
     locale: Locale = Locale.getDefault(),
-    timeZone: TimeZone = TimeZone.getDefault()
+    timeZone: TimeZone = TimeZone.getDefault(),
+    context: android.content.Context? = null,
+    publishTimeFormatter: (Long, Long) -> String = { ts, now -> FormatUtils.formatPublishTime(timestampSeconds = ts, nowMs = now) },
 ): String {
     if (pubdate <= 0L) return ""
 
-    val relativeText = FormatUtils.formatPublishTime(
-        timestampSeconds = pubdate,
-        nowMs = nowMs
-    )
+    val relativeText = publishTimeFormatter(pubdate, nowMs)
     if (relativeText.isBlank()) return ""
 
     return if (shouldEmphasizePrecisePublishTime(partitionName = partitionName, title = title)) {
@@ -146,9 +163,9 @@ internal fun resolvePublishTimeRowText(
         val relativeIsDateForm = Regex("^\\d{4}-\\d{1,2}-\\d{1,2}$").containsMatchIn(relativeText) ||
             Regex("^\\d{1,2}-\\d{1,2}$").containsMatchIn(relativeText)
         if (relativeIsDateForm) {
-            "发布时间 $preciseText"
+            context?.getString(com.android.purebilibili.R.string.w10v_pub_time_fmt, preciseText) ?: "发布时间 $preciseText"
         } else {
-            "发布时间 $relativeText  ·  $preciseText"
+            context?.getString(com.android.purebilibili.R.string.w10v_pub_time_rel_fmt, relativeText, preciseText) ?: "发布时间 $relativeText  ·  $preciseText"
         }
     } else {
         // PiliPlus 直接展示格式化时间，不加“发布于”前缀
@@ -158,14 +175,13 @@ internal fun resolvePublishTimeRowText(
 
 internal fun resolveCompactPublishTimeRowText(
     pubdate: Long,
-    nowMs: Long = System.currentTimeMillis()
+    nowMs: Long = System.currentTimeMillis(),
+    context: android.content.Context? = null,
+    publishTimeFormatter: (Long, Long) -> String = { ts, now -> FormatUtils.formatPublishTime(timestampSeconds = ts, nowMs = now) },
 ): String {
     if (pubdate <= 0L) return ""
-    val relativeText = FormatUtils.formatPublishTime(
-        timestampSeconds = pubdate,
-        nowMs = nowMs
-    )
-    return relativeText.takeIf { it.isNotBlank() }?.let { "发布于 $it" }.orEmpty()
+    val relativeText = publishTimeFormatter(pubdate, nowMs)
+    return relativeText.takeIf { it.isNotBlank() }?.let { context?.getString(com.android.purebilibili.R.string.w10v_published_at_fmt, it) ?: "发布于 $it" }.orEmpty()
 }
 
 internal fun resolveDynamicPublishTimeRowText(
@@ -173,14 +189,13 @@ internal fun resolveDynamicPublishTimeRowText(
     title: String,
     nowMs: Long = System.currentTimeMillis(),
     locale: Locale = Locale.getDefault(),
-    timeZone: TimeZone = TimeZone.getDefault()
+    timeZone: TimeZone = TimeZone.getDefault(),
+    context: android.content.Context? = null,
+    publishTimeFormatter: (Long, Long) -> String = { ts, now -> FormatUtils.formatPublishTime(timestampSeconds = ts, nowMs = now) },
 ): String {
     if (publishTs <= 0L) return ""
 
-    val relativeText = FormatUtils.formatPublishTime(
-        timestampSeconds = publishTs,
-        nowMs = nowMs
-    )
+    val relativeText = publishTimeFormatter(publishTs, nowMs)
     if (relativeText.isBlank()) return ""
 
     return if (shouldEmphasizePrecisePublishTime(partitionName = "", title = title)) {
@@ -189,9 +204,9 @@ internal fun resolveDynamicPublishTimeRowText(
             locale = locale,
             timeZone = timeZone
         )
-        "动态发布 $relativeText  ·  $preciseText"
+        context?.getString(com.android.purebilibili.R.string.w10v_dyn_pub_rel_prec_fmt, relativeText, preciseText) ?: "动态发布 $relativeText  ·  $preciseText"
     } else {
-        "动态发布 $relativeText"
+        context?.getString(com.android.purebilibili.R.string.w10v_dyn_pub_rel_fmt, relativeText) ?: "动态发布 $relativeText"
     }
 }
 
@@ -199,22 +214,27 @@ internal fun resolveDynamicPublishTimeRowText(
  * 视频荣誉徽标文案(入站必刷/每周必看/全站排行榜/热门)。
  * 优先使用接口下发的 honor_name;缺省时按 type 拼 B 站官方文案。
  */
+private val HONOR_NUMBER_SPACING_REGEX = Regex("第\\s*(\\d+)\\s*([期名])")
+
 internal fun resolveVideoHonorChipText(
     type: Int,
     honorName: String,
     descContent: String?,
-    weeklyRecommendNum: Int
+    weeklyRecommendNum: Int,
+    context: android.content.Context? = null,
 ): String? {
-    honorName.takeIf { it.isNotBlank() }?.let { return it }
+    honorName.trim().takeIf { it.isNotEmpty() }?.let { raw ->
+        return HONOR_NUMBER_SPACING_REGEX.replace(raw, "第$1$2")
+    }
     return when (type) {
-        1 -> "入站必刷收录"
+        1 -> context?.getString(com.android.purebilibili.R.string.w10v_honor_must_watch) ?: "入站必刷收录"
         2 -> weeklyRecommendNum.takeIf { it > 0 }
-            ?.let { "第$it 期每周必看" }
-            ?: "每周必看"
+            ?.let { context?.getString(com.android.purebilibili.R.string.w10v_honor_weekly_num_fmt, it) ?: "第${it}期每周必看" }
+            ?: (context?.getString(com.android.purebilibili.R.string.w10v_honor_weekly) ?: "每周必看")
         3 -> descContent?.toIntOrNull()
-            ?.let { "全站排行榜最高第$it 名" }
-            ?: "全站排行榜上榜作品"
-        4 -> "热门"
+            ?.let { context?.getString(com.android.purebilibili.R.string.w10v_honor_rank_num_fmt, it) ?: "全站排行榜最高第${it}名" }
+            ?: (context?.getString(com.android.purebilibili.R.string.w10v_honor_rank) ?: "全站排行榜上榜作品")
+        4 -> context?.getString(com.android.purebilibili.R.string.w10v_honor_hot) ?: "热门"
         else -> null
     }
 }

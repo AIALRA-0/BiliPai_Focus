@@ -9,7 +9,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.common.CompactIconButtonSlot
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -75,11 +76,11 @@ internal fun SettingsFeaturePreviewEntry(
     AppIconButton(
         onClick = { open = true },
         modifier = modifier
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .then(CompactIconButtonSlot)
             .semantics { contentDescription = previewLabel },
     ) {
         AppIcon(
-            painter = painterResource(R.drawable.ms_play_circle_outline_24),
+            painter = painterResource(settingsIconResource(R.drawable.ph_play_circle_24, R.drawable.ms_play_circle_outline_24)),
             contentDescription = null,
             tint = AppContentColors.secondaryText(),
             modifier = Modifier.size(20.dp),

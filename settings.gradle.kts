@@ -29,16 +29,16 @@ providers.gradleProperty("bili.miuix.source").orNull?.let { sourcePath ->
                 .using(project(":miuix-core"))
             substitute(module("top.yukonga.miuix.kmp:miuix-ui-android"))
                 .using(project(":miuix-ui"))
-            substitute(module("top.yukonga.miuix.kmp:miuix-shader-android"))
-                .using(project(":miuix-shader"))
+            substitute(module("top.yukonga.miuix.kmp:miuix-material-android"))
+                .using(project(":miuix-material"))
             substitute(module("top.yukonga.miuix.kmp:miuix-blur-android"))
                 .using(project(":miuix-blur"))
             substitute(module("top.yukonga.miuix.kmp:miuix-preference-android"))
                 .using(project(":miuix-preference"))
             substitute(module("top.yukonga.miuix.kmp:miuix-squircle-android"))
                 .using(project(":miuix-squircle"))
-            substitute(module("top.yukonga.miuix.kmp:miuix-icons-android"))
-                .using(project(":miuix-icons"))
+            substitute(module("top.yukonga.miuix.kmp:miuix-icons-symbol-android"))
+                .using(project(":miuix-icons-symbol"))
             substitute(module("top.yukonga.miuix.kmp:miuix-nav-android"))
                 .using(project(":miuix-nav"))
         }
@@ -48,16 +48,29 @@ providers.gradleProperty("bili.miuix.source").orNull?.let { sourcePath ->
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        google()
-        mavenCentral()
-        maven { url = uri("https://jitpack.io") }
-        maven {
-            url = uri("http://nexus.itgsa.com:5566/repository/sharedViewKit/")
-            isAllowInsecureProtocol = true
-            content { includeGroup("gsai.sdk") }
+        google {
+            content { excludeModule("org.jetbrains.kotlin", "compose-group-mapping") }
         }
-        // GitHub Packages (compose-miuix-ui/miuix).
-        // Authentication is required even for this public package. Keep credentials outside
+        mavenCentral()
+        maven {
+            url = uri("https://jitpack.io")
+            content { includeGroupByRegex("com\\.github\\..*") }
+        }
+        // 专用依赖只查询对应仓库，避免在公共仓库和其他私服逐个探测。
+        exclusiveContent {
+            forRepository {
+                ivy {
+                    name = "SharedViewKit"
+                    url = uri("https://gitee.com/itgsa_sharedviewkit/SharedViewDemo/raw/8a353abbd49ca922ae70253236efab81c68f1c3c/app/libs/")
+                    patternLayout { artifact("[module]-[revision].[ext]") }
+                    metadataSources { artifact() }
+                }
+            }
+            filter { includeModule("gsai.sdk", "sharedview-kit") }
+        }
+        // GitHub Packages (compose-miuix-ui/miuix) hosts -SNAPSHOT builds;
+        // release / RC versions resolve from mavenCentral().
+        // Authentication is required even for public GitHub Packages. Keep credentials outside
         // the repository in ~/.gradle/gradle.properties or environment variables.
         val gprUser = providers.gradleProperty("gpr.user")
             .orElse(providers.environmentVariable("GITHUB_ACTOR"))
@@ -66,17 +79,18 @@ dependencyResolutionManagement {
         maven {
             name = "GitHubPackagesMiuix"
             url = uri("https://maven.pkg.github.com/compose-miuix-ui/miuix")
+            mavenContent {
+                snapshotsOnly()
+            }
+            content {
+                includeGroup("top.yukonga.miuix.kmp")
+            }
             if (gprUser.isPresent && gprKey.isPresent) {
                 credentials {
                     username = gprUser.get()
                     password = gprKey.get()
                 }
             }
-        }
-        // Cling Repo
-        maven { 
-            url = uri("http://4thline.org/m2") 
-            isAllowInsecureProtocol = true
         }
     }
 }
@@ -85,7 +99,9 @@ rootProject.name = "BiliPai"
 include(":app")
 include(":system-animation-stubs")
 include(":app-tv")
+include(":app-wear")
 include(":core-data")
+include(":core-database")
 include(":core-player")
 include(":baselineprofile")
 include(":settings-core")
@@ -93,6 +109,7 @@ include(":network-core")
 include(":plugin-sdk")
 include(":design-system")
 include(":design-tokens")
+include(":material-icons")
 include(":brand-motion")
 include(":dolby-ffmpeg-decoder")
 include(":danmaku-engine")

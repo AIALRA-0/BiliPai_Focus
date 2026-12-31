@@ -1,5 +1,10 @@
 package com.android.purebilibili.feature.message.feed
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
+import com.android.purebilibili.navigation3.BiliPaiNavKey
+import com.android.purebilibili.navigation3.rememberSystemWindowNavigationControl
+import com.android.purebilibili.core.ui.components.appActionClickable
+
 import com.android.purebilibili.core.ui.AppContentColors
 
 import androidx.compose.foundation.background
@@ -26,7 +31,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.rememberContentCardSurfaceSpec
@@ -34,6 +38,8 @@ import com.android.purebilibili.core.ui.skeleton.ContentSkeletonBlock
 import com.android.purebilibili.core.ui.skeleton.rememberStaticSkeletonBlockColor
 import com.android.purebilibili.feature.message.messageGlassContainer
 import com.android.purebilibili.core.util.FormatUtils
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
 
 /**
  * 消息通知卡片的 lazy item 身份。骨架卡片与真实卡片共用同一个 contentType，
@@ -44,8 +50,12 @@ internal const val MESSAGE_FEED_CARD_CONTENT_TYPE = "message_feed_card"
 /** 消息通知首屏骨架卡片数量。 */
 internal const val MESSAGE_FEED_SKELETON_ITEM_COUNT = 8
 
-internal fun formatMessageFeedTime(timestampSeconds: Int): String =
-    FormatUtils.formatPublishTime(timestampSeconds.toLong())
+internal fun formatMessageFeedTime(
+    timestampSeconds: Int,
+    context: android.content.Context? = null,
+): String = context?.let {
+    com.android.purebilibili.core.util.LocalizedFormatUtils.formatPublishTime(it, timestampSeconds.toLong())
+} ?: FormatUtils.formatPublishTime(timestampSeconds.toLong())
 
 internal fun firstNonBlank(vararg values: String?): String? {
     return values.firstOrNull { !it.isNullOrBlank() }?.trim()
@@ -63,6 +73,12 @@ internal fun buildMessageFeedCommentNavigationLink(
 ): String? {
     val trimmedNative = nativeUri?.trim().orEmpty()
     val trimmedUri = uri?.trim().orEmpty()
+
+    // A danmaku ID is not a comment ID. Keep the link with the millisecond anchor.
+    val absoluteLinks = listOf(trimmedNative, trimmedUri).filter { it.contains("://") }
+    val danmakuAnchor = Regex("[?&]dm_progress=[0-9]+(?:&|#|$)")
+    absoluteLinks.firstOrNull { danmakuAnchor.containsMatchIn(it) }?.let { return it }
+    if (business?.contains("弹幕") == true) return absoluteLinks.firstOrNull()
 
     // Extract any IDs from query if nativeUri or uri is a query string or has parameters
     val queryCandidate = when {
@@ -158,14 +174,25 @@ internal fun MessageFeedAvatar(
     avatarUrl: String,
     modifier: Modifier = Modifier
 ) {
-    AsyncImage(
+    PageAwareAsyncImage(
         model = avatarUrl,
-        contentDescription = "头像",
+        contentDescription = stringResource(R.string.w14_avatar_cd),
         modifier = modifier
             .size(46.dp)
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentScale = ContentScale.Crop
+    )
+}
+
+@Composable
+internal fun MessageFeedUserAvatar(avatarUrl: String, mid: Long?, onClick: () -> Unit) {
+    val control = mid?.takeIf { it > 0L }?.let {
+        rememberSystemWindowNavigationControl(BiliPaiNavKey.Space(it), CircleShape, onClick)
+    }
+    MessageFeedAvatar(
+        avatarUrl = avatarUrl,
+        modifier = if (control == null) Modifier else control.modifier.appActionClickable(onClick = control.onClick),
     )
 }
 
@@ -192,7 +219,7 @@ internal fun MessageFeedError(
     ) {
         AppText(text = text, color = AppContentColors.secondaryText())
         AppButton(onClick = onRetry, modifier = Modifier.padding(top = 8.dp)) {
-            AppText("重试")
+            AppText(stringResource(R.string.w14_retry))
         }
     }
 }
@@ -216,7 +243,7 @@ internal fun MessageFeedLoadMore(
             )
         } else {
             AppTextButton(onClick = onLoadMore) {
-                AppText("加载更多")
+                AppText(stringResource(R.string.w14_load_more))
             }
         }
     }
@@ -227,7 +254,7 @@ internal fun MessageFeedSectionHeader(text: String) {
     AppText(
         text = text,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-        style = MaterialTheme.typography.labelLarge,
+        style = com.android.purebilibili.core.ui.appSectionLabelTextStyle(),
         color = AppContentColors.accent(),
         fontWeight = FontWeight.SemiBold
     )

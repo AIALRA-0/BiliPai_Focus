@@ -1,8 +1,10 @@
 package com.android.purebilibili.feature.anime4k
 
+import com.android.purebilibili.core.ui.adaptive.DeviceThermalTier
 import com.android.purebilibili.plugin.sdk.Anime4KConfig
 import com.android.purebilibili.plugin.sdk.Anime4KPreset
 import com.android.purebilibili.plugin.sdk.DEFAULT_FSR_SHARPNESS
+import com.android.purebilibili.plugin.sdk.VideoEnhancementAlgorithm
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -10,6 +12,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.math.min
 import kotlin.math.roundToInt
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 /** 0 到 1 之间保留 9 个离散点，使锐化滑条每档变化 0.1。 */
 const val FSR_SHARPNESS_SLIDER_STEPS: Int = 9
@@ -104,8 +108,8 @@ internal fun decodeVideoEnhancementConfig(raw: String): Anime4KConfig {
 /** 与 Kazumi 一致，只提供效率和质量两档。 */
 fun resolveAnime4KPresetLabel(preset: Anime4KPreset): String {
     return when (preset) {
-        Anime4KPreset.FAST -> "效率档"
-        Anime4KPreset.QUALITY -> "质量档"
+        Anime4KPreset.FAST -> localizedString(R.string.w15_a4k_fast_tier, "效率档")
+        Anime4KPreset.QUALITY -> localizedString(R.string.w15_a4k_quality_tier, "质量档")
     }
 }
 
@@ -147,4 +151,30 @@ fun resolveAnime4KInputSize(
     val clampScale = glMaxTextureSize.toFloat() / longEdge.toFloat()
     return (inputWidth * clampScale).roundToInt().coerceAtLeast(1) to
         (inputHeight * clampScale).roundToInt().coerceAtLeast(1)
+}
+
+/**
+ * 按设备散热与省电档位平滑收敛实际执行的画质增强管线，不改写用户的持久化设置：
+ * - [DeviceThermalTier.NORMAL]：完全按用户设定执行；
+ * - [DeviceThermalTier.ELEVATED]：将高负载 QUALITY（15+ Pass VL CNN）温和降为 FAST（效率链）；
+ * - [DeviceThermalTier.CRITICAL]：进一步降为 2-Pass FSR 1.0，避免过热撞墙导致系统锁帧或降亮度。
+ */
+fun resolveThermallyAdjustedEnhancement(
+    config: Anime4KConfig,
+    thermalTier: DeviceThermalTier,
+): Anime4KConfig = when (thermalTier) {
+    DeviceThermalTier.NORMAL -> config
+    DeviceThermalTier.ELEVATED -> if (
+        config.algorithm == VideoEnhancementAlgorithm.ANIME4K &&
+        config.preset == Anime4KPreset.QUALITY
+    ) {
+        config.copy(preset = Anime4KPreset.FAST)
+    } else {
+        config
+    }
+    DeviceThermalTier.CRITICAL -> if (config.algorithm == VideoEnhancementAlgorithm.ANIME4K) {
+        config.copy(algorithm = VideoEnhancementAlgorithm.FSR_1_0)
+    } else {
+        config
+    }
 }

@@ -11,10 +11,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
 import com.android.purebilibili.core.ui.AppContentColors
+import com.android.purebilibili.core.ui.localizedDescription
+import com.android.purebilibili.core.ui.localizedTitle
 import com.android.purebilibili.core.ui.components.AppIcon
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,13 +52,19 @@ import com.android.purebilibili.core.ui.components.AppPreferenceDivider
 import com.android.purebilibili.core.ui.components.AppSwitchPreference
 import com.android.purebilibili.core.ui.components.AppText
 import kotlinx.coroutines.launch
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
+import androidx.compose.ui.res.stringResource
 
 internal const val LIQUID_GLASS_SCENES_SETTING_ID = "animation.liquid_glass_scenes"
-internal const val LIQUID_GLASS_SCENES_TITLE = "液态玻璃场景"
+internal val LIQUID_GLASS_SCENES_TITLE: String get() = localizedString(R.string.w16b_lg_scenes, "液态玻璃场景")
 
 /** 场景偏好独立保存，关闭总开关不会清空选择。 */
 @Composable
-internal fun LiquidGlassScenePreference(enabled: Boolean) {
+internal fun LiquidGlassScenePreference(
+    enabled: Boolean,
+    supported: Boolean = true,
+) {
     val context = LocalContext.current
     val settings by remember(context) { SettingsManager.getLiquidGlassScenes(context) }
         .collectAsStateWithLifecycle(initialValue = AppLiquidGlassSettings())
@@ -72,13 +80,19 @@ internal fun LiquidGlassScenePreference(enabled: Boolean) {
     val countLabel = "${AppLiquidGlassScene.entries.count(settings::isEnabled)}/${AppLiquidGlassScene.entries.size}"
     SettingsItemAnchor(LIQUID_GLASS_SCENES_SETTING_ID) {
         AppPreference(
-            icon = com.android.purebilibili.feature.settings.rememberSettingsSemanticIcon(com.android.purebilibili.feature.settings.SettingsIconRole.ANDROID_LIQUID_GLASS),
+            icon = rememberSettingsSemanticIcon(SettingsIconRole.LIQUID_GLASS_SCENES),
             title = LIQUID_GLASS_SCENES_TITLE,
-            subtitle = if (enabled) "按使用场景选择玻璃效果，横竖屏共用选择" else "总开关已关闭，可预先选择需要开启的场景",
-            value = countLabel.takeUnless { glassAvailable },
-            showChevron = !glassAvailable,
-            onClick = { expanded = true },
-            trailingContent = if (glassAvailable) {
+            subtitle = when {
+                !supported -> stringResource(R.string.appearance_liquid_glass_unsupported)
+                enabled -> stringResource(R.string.w16b_lg_scenes_sub_on)
+                else -> stringResource(R.string.w16b_lg_scenes_sub_off)
+            },
+            value = countLabel.takeUnless { glassAvailable || !supported },
+            showChevron = !glassAvailable && supported,
+            onClick = if (supported) ({ expanded = true }) else null,
+            textColor = AppContentColors.primaryText().copy(alpha = if (supported) 1f else 0.45f),
+            iconTint = AppContentColors.secondaryText().copy(alpha = if (supported) 1f else 0.45f),
+            trailingContent = if (glassAvailable && supported) {
                 {
                     Row(
                         modifier = Modifier.appGlassMenuSource(popupSource, onOpen = { expanded = true }),
@@ -146,7 +160,7 @@ internal fun LiquidGlassScenePreference(enabled: Boolean) {
                 onSceneChanged = onSceneChanged,
                 modifier = Modifier.padding(bottom = 8.dp),
             )
-            AppTextButton(onClick = dismiss, modifier = Modifier.align(Alignment.End).padding(end = 8.dp, bottom = 8.dp)) { AppText("完成") }
+            AppTextButton(onClick = dismiss, modifier = Modifier.align(Alignment.End).padding(end = 8.dp, bottom = 8.dp)) { AppText(localizedString(R.string.w11_done, "完成")) }
         }
     }
     if (expanded && !glassHandled) {
@@ -160,7 +174,7 @@ internal fun LiquidGlassScenePreference(enabled: Boolean) {
                     modifier = Modifier.heightIn(max = maxHeight).verticalScroll(scrollState),
                 )
             },
-            confirmButton = { AppDialogAction(onClick = dismiss) { AppText("完成") } },
+            confirmButton = { AppDialogAction(onClick = dismiss) { AppText(localizedString(R.string.w11_done, "完成")) } },
         )
     }
 }
@@ -172,14 +186,24 @@ private fun LiquidGlassSceneList(
     onSceneChanged: (AppLiquidGlassScene, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val uiSkinState = com.android.purebilibili.core.plugin.skin.LocalUiSkinState.current
+    val skinRestrictions = remember(uiSkinState) {
+        com.android.purebilibili.core.plugin.skin.resolveUiSkinSettingRestrictions(uiSkinState)
+    }
     Column(modifier.fillMaxWidth()) {
         AppLiquidGlassScene.entries.forEachIndexed { index, scene ->
+            val restrictedBySkin = skinRestrictions.isGlassSceneRestricted(scene)
             SettingsItemAnchor(scene.settingId) {
                 AppSwitchPreference(
-                    icon = com.android.purebilibili.feature.settings.rememberSettingsSemanticIcon(com.android.purebilibili.feature.settings.SettingsIconRole.GLASS_SCENE_SWITCH),
-                    title = scene.title,
-                    subtitle = scene.description,
-                    checked = settings.isEnabled(scene),
+                    icon = rememberSettingsSemanticIcon(scene.iconRole),
+                    title = scene.localizedTitle(),
+                    subtitle = if (restrictedBySkin) {
+                        "已由皮肤「${skinRestrictions.activeSkinName.orEmpty()}」接管，停用皮肤后自动恢复"
+                    } else {
+                        scene.localizedDescription()
+                    },
+                    checked = if (restrictedBySkin) false else settings.isEnabled(scene),
+                    enabled = !restrictedBySkin,
                     onCheckedChange = { onSceneChanged(scene, it) },
                 )
             }
@@ -187,3 +211,15 @@ private fun LiquidGlassSceneList(
         }
     }
 }
+
+private val AppLiquidGlassScene.iconRole: SettingsIconRole
+    get() = when (this) {
+        AppLiquidGlassScene.BOTTOM_DOCK -> SettingsIconRole.GLASS_BOTTOM_DOCK
+        AppLiquidGlassScene.HOME_TOP_BAR -> SettingsIconRole.TOP_DOCK_GLASS
+        AppLiquidGlassScene.HOME_SEARCH -> SettingsIconRole.HOME_SEARCH_GLASS
+        AppLiquidGlassScene.COMMENT_BAR -> SettingsIconRole.INTERACTION_COMMENT
+        AppLiquidGlassScene.OTHER_COMPONENTS -> SettingsIconRole.GLASS_GENERAL_COMPONENTS
+        AppLiquidGlassScene.PLAYER_CONTROLS -> SettingsIconRole.PLAYBACK
+        AppLiquidGlassScene.MENUS_DIALOGS -> SettingsIconRole.CHOICE_MENU_STYLE
+        AppLiquidGlassScene.NOW_PLAYING -> SettingsIconRole.NOW_PLAYING_BAR
+    }

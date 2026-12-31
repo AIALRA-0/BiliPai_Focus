@@ -81,6 +81,36 @@ class VideoResponseCodecSelectionTest {
     }
 
     @Test
+    fun `getValidUrl skips a bcache url on a nonstandard port when a regular backup exists`() {
+        val video = DashVideo(
+            id = 80,
+            baseUrl = "https://upos-sz-mirrorali.bilivideo.com:8082/v1/resource/abc?os=bcache&sign=a",
+            backupUrl = listOf(
+                "https://cn-example-cm-01-01.bilivideo.com/upgcxcode/abc/video.m4s?os=bcache&sign=b"
+            ),
+            codecs = "avc1"
+        )
+
+        assertEquals(
+            "https://cn-example-cm-01-01.bilivideo.com/upgcxcode/abc/video.m4s?os=bcache&sign=b",
+            video.getValidUrl()
+        )
+    }
+
+    @Test
+    fun `dash and progressive streams use the same tf fallback and preserve signed query bytes`() {
+        val relay = "https://edge.mcdn.bilivideo.cn:8082/v1/resource/video?sign=a%2Fb%2Bc"
+        val proxy = "https://proxy-tf-all-ws.bilivideo.com?url=https%3A%2F%2Fedge.mcdn.bilivideo.cn%3A8082%2Fv1%2Fresource%2Fvideo%3Fsign%3Da%252Fb%252Bc"
+        val mirror = "https://upos-sz-mirrorali.bilivideo.com/upgcxcode/video.m4s?sign=d"
+
+        assertEquals(proxy, DashVideo(baseUrl = relay).getValidUrl())
+        assertEquals(proxy, DashAudio(baseUrl = relay).getValidUrl())
+        assertEquals(proxy, Durl(url = relay).getValidUrl())
+        assertEquals(proxy, DashVideo(baseUrl = proxy, backupUrl = listOf(relay)).getValidUrl())
+        assertEquals(mirror, DashVideo(baseUrl = relay, backupUrl = listOf(mirror)).getValidUrl())
+    }
+
+    @Test
     fun `getBestVideo keeps codec preference ahead of bitrate when codecs differ`() {
         val dash = Dash(
             video = listOf(
@@ -109,5 +139,47 @@ class VideoResponseCodecSelectionTest {
 
         assertNotNull(selected)
         assertEquals("hev1", selected.codecs)
+    }
+
+    @Test
+    fun `getBestVideo selects dolby vision dvh1 and dvhe when device supports dolby vision`() {
+        val dvh1 = DashVideo(
+            id = 126,
+            baseUrl = "https://example.com/dv-dvh1.m4s",
+            codecs = "dvh1.05.06",
+            bandwidth = 12_000_000,
+        )
+        val dvhe = DashVideo(
+            id = 126,
+            baseUrl = "https://example.com/dv-dvhe.m4s",
+            codecs = "dvhe.05.06",
+            bandwidth = 10_000_000,
+        )
+        val hevcFallback = DashVideo(
+            id = 126,
+            baseUrl = "https://example.com/dv-hevc.m4s",
+            codecs = "hev1.1.6.L150",
+            bandwidth = 14_000_000,
+        )
+
+        val supportedSelection = Dash(video = listOf(hevcFallback, dvhe)).getBestVideo(
+            targetQn = 126,
+            preferCodec = "hev1",
+            secondPreferCodec = "avc1",
+            isHevcSupported = false,
+            isAv1Supported = false,
+            isDolbyVisionSupported = true,
+        )
+        assertEquals(dvhe, supportedSelection)
+
+        val preferredDvSelection = Dash(video = listOf(hevcFallback, dvh1)).getBestVideo(
+            targetQn = 126,
+            preferCodec = "hev1",
+            secondPreferCodec = "avc1",
+            isHevcSupported = true,
+            isAv1Supported = false,
+            isDolbyVisionSupported = false,
+        )
+        assertEquals(hevcFallback, preferredDvSelection)
     }
 }

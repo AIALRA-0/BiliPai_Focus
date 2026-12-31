@@ -82,21 +82,22 @@ fun AppDialogPredictiveBackHandler(
     val reduced by rememberUpdatedState(LocalSystemReduceMotion.current || !LocalComponentMotionEnabled.current)
     val animateExit by rememberUpdatedState(animateCompletion)
     val gestures by rememberUpdatedState(gesturesEnabled)
+    val predictive by rememberUpdatedState(LocalPredictiveBackGestureEnabled.current)
     val retaining by rememberUpdatedState(retainPreview)
     val handler = remember(state, scope) {
         object : NavigationEventHandler<NavigationEventInfo>(NavigationEventInfo.None, false) {
             override fun onBackStarted(event: NavigationEvent) {
                 state.beginGesture()
-                if (reduced) state.reset() else if (gestures) state.seek(event.progress)
+                if (reduced || !predictive) state.reset() else if (gestures) state.seek(event.progress)
             }
 
             override fun onBackProgressed(event: NavigationEvent) {
-                if (reduced) state.reset() else if (gestures) state.seek(event.progress)
+                if (reduced || !predictive) state.reset() else if (gestures) state.seek(event.progress)
             }
 
             override fun onBackCancelled() {
                 state.settling?.cancel()
-                state.settling = scope.launch { state.settle(0f, reduced) }
+                state.settling = scope.launch { state.settle(0f, reduced || !predictive) }
             }
 
             override fun onBackCompleted() {
@@ -131,7 +132,7 @@ fun AppDialogPredictiveBackHandler(
 
 /** 原生和玻璃只共用手势层，不修改各自表面、尺寸与布局参数。 */
 @Composable
-internal fun Modifier.appDialogBackMotion(
+fun Modifier.appDialogBackMotion(
     state: AppDialogBackState? = null,
     progress: () -> Float,
 ): Modifier {
@@ -151,10 +152,11 @@ private class DialogBackBlurCache {
     private var effect: BlurEffect? = null
 
     fun resolve(value: Float): BlurEffect? {
-        if (value <= 0.1f) return null
-        if (value != radius) {
-            radius = value
-            effect = BlurEffect(value, value, TileMode.Decal)
+        if (!value.isFinite() || value <= 0.1f) return null
+        val quantized = (kotlin.math.round(value * 2f) / 2f).coerceAtLeast(0.5f)
+        if (quantized != radius) {
+            radius = quantized
+            effect = BlurEffect(quantized, quantized, TileMode.Decal)
         }
         return effect
     }

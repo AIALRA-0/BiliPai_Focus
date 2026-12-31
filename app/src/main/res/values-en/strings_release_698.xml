@@ -1,0 +1,11 @@
+<resources>
+    <string name="release698_hl_subreply_badge">Comments</string>
+    <string name="release698_hl_subreply_t">Clear video in threads &amp; one-tap tree/classic toggle</string>
+    <string name="release698_hl_subreply_d">Video stays sharp while reading reply threads, and a one-tap tree/classic style switch with soft-focus blur and spring cascade focus is now built into thread details.</string>
+    <string name="release698_hl_back_perf_t">Zero-recomposition predictive back &amp; UI smoothness</string>
+    <string name="release698_hl_back_perf_d">Deferred predictive-back reads across bottom sheets, image preview, fullscreen overlay, and comment sheets, plus home grid alignment and lifecycle collection optimizations.</string>
+    <string name="release698_hl_bar_sink_t">Docked bottom bar sinks when gesture pill is hidden</string>
+    <string name="release698_hl_bar_sink_d">Removed the hardcoded 24dp minimum bottom floor on the Miuix docked navigation bar so it sits flush at the bottom when the system gesture pill is disabled.</string>
+    <string name="release698_hl_player_403_t">Instant 403 expired-URL refresh &amp; multi-device polish</string>
+    <string name="release698_hl_player_403_d">Expired signed playback URLs returning HTTP 403 after long background stays now refetch directly without retrying stale mirrors, alongside dynamic update filters, cast proxy, and Wear improvements.</string>
+</resources>

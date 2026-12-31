@@ -4,9 +4,11 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
+import android.graphics.PointF
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import android.view.Window
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.layout.*
@@ -23,10 +25,16 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
-import com.android.purebilibili.core.ui.motion.AppMotionEasing
+import androidx.compose.ui.window.DialogWindowProvider
+import com.android.purebilibili.core.store.CardRemovalDissolveMode
+import com.android.purebilibili.core.ui.LocalSystemReduceMotion
+import com.android.purebilibili.core.ui.animation.gl.THANOS_QUICK_TIME_SCALE
+import com.android.purebilibili.core.ui.animation.gl.THANOS_TIME_SCALE
 import com.android.purebilibili.core.ui.animation.gl.ThanosEffectView
 import com.android.purebilibili.core.ui.animation.gl.isThanosEffectSupported
+import com.android.purebilibili.core.ui.motion.AppMotionEasing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -36,18 +44,33 @@ import kotlin.math.roundToInt
 // ==================== iOS 风格抖动效果系统 ====================
 
 object DissolveAnimationManager {
+    private val _activeCardIds = mutableStateOf<Set<String>>(emptySet())
+    val activeCardIds: State<Set<String>> = _activeCardIds
+
     private val _isAnyCardDissolving = mutableStateOf(false)
     val isAnyCardDissolving: State<Boolean> = _isAnyCardDissolving
-    
+
     private val _dissolvingCardId = mutableStateOf<String?>(null)
     val dissolvingCardId: State<String?> = _dissolvingCardId
-    
+
     fun startDissolving(cardId: String) {
+        if (cardId.isEmpty()) return
+        val next = _activeCardIds.value + cardId
+        _activeCardIds.value = next
         _dissolvingCardId.value = cardId
-        _isAnyCardDissolving.value = true
+        _isAnyCardDissolving.value = next.isNotEmpty()
     }
-    
+
+    fun stopDissolving(cardId: String) {
+        if (cardId.isEmpty()) return
+        val next = _activeCardIds.value - cardId
+        _activeCardIds.value = next
+        _dissolvingCardId.value = next.lastOrNull()
+        _isAnyCardDissolving.value = next.isNotEmpty()
+    }
+
     fun stopDissolving() {
+        _activeCardIds.value = emptySet()
         _dissolvingCardId.value = null
         _isAnyCardDissolving.value = false
     }
@@ -55,8 +78,16 @@ object DissolveAnimationManager {
 
 enum class DissolveAnimationPreset {
     CLASSIC,
-    TELEGRAM_FAST
+    TELEGRAM_FAST,
+    QUICK_PARTICLES,
 }
+
+internal val CardRemovalDissolveMode.animationPreset: DissolveAnimationPreset
+    get() = if (this == CardRemovalDissolveMode.QUICK) {
+        DissolveAnimationPreset.QUICK_PARTICLES
+    } else {
+        DissolveAnimationPreset.TELEGRAM_FAST
+    }
 
 internal fun shouldWrapWithDissolveAnimation(isDissolving: Boolean): Boolean {
     return isDissolving
@@ -71,6 +102,16 @@ internal fun shouldJiggleOnDissolve(
 ): Boolean {
     if (!enabled || isCurrentCardDissolving) return false
     return isAnyCardDissolving && dissolvingCardId != cardId
+}
+
+internal fun shouldJiggleOnDissolve(
+    enabled: Boolean,
+    activeDissolvingCardIds: Set<String>,
+    cardId: String,
+    isCurrentCardDissolving: Boolean,
+): Boolean {
+    if (!enabled || isCurrentCardDissolving) return false
+    return activeDissolvingCardIds.any { it != cardId }
 }
 
 internal fun shouldPublishGlobalDissolveState(
@@ -102,22 +143,20 @@ fun Modifier.jiggleOnDissolve(
     if (!enabled) return this
     val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate()
     val observedModifier = this.then(animationGate.modifier)
-    
-    val isDissolving by DissolveAnimationManager.isAnyCardDissolving
-    val dissolvingId by DissolveAnimationManager.dissolvingCardId
+
+    val activeDissolvingIds by DissolveAnimationManager.activeCardIds
     val shouldJiggle = shouldJiggleOnDissolve(
         enabled = enabled,
-        isAnyCardDissolving = isDissolving,
-        dissolvingCardId = dissolvingId,
+        activeDissolvingCardIds = activeDissolvingIds,
         cardId = cardId,
-        isCurrentCardDissolving = isCurrentCardDissolving
+        isCurrentCardDissolving = isCurrentCardDissolving,
     )
-    
+
     // 🚀 [关键优化] 不抖动时直接返回，不创建任何动画对象
     if (!shouldJiggle || !animationGate.active) return observedModifier
-    
+
     val infiniteTransition = rememberInfiniteTransition(label = "jiggle")
-    
+
     val rotation = infiniteTransition.animateFloat(
         initialValue = -1.5f,
         targetValue = 1.5f,
@@ -127,7 +166,7 @@ fun Modifier.jiggleOnDissolve(
         ),
         label = "jiggleRotation"
     )
-    
+
     val offsetX = infiniteTransition.animateFloat(
         initialValue = -1f,
         targetValue = 1f,
@@ -137,7 +176,7 @@ fun Modifier.jiggleOnDissolve(
         ),
         label = "jiggleOffset"
     )
-    
+
     return observedModifier.graphicsLayer {
         rotationZ = rotation.value
         translationX = offsetX.value
@@ -145,6 +184,13 @@ fun Modifier.jiggleOnDissolve(
 }
 
 // ==================== Particle dissolve effect ====================
+
+internal fun shouldRunCardDissolveEffect(
+    isDissolving: Boolean,
+    entryVisible: Boolean,
+    visualWorkActive: Boolean,
+    reduceMotion: Boolean = false,
+): Boolean = isDissolving && entryVisible && visualWorkActive && !reduceMotion
 
 @Composable
 fun DissolvableVideoCard(
@@ -158,9 +204,13 @@ fun DissolvableVideoCard(
     keepInvisibleAfterDissolve: Boolean = false,
     reflowDuringFinalTail: Boolean = false,
     onReflowStarted: () -> Unit = {},
+    /** true 时粒子自右向左消失，用于关闭按钮位于右侧的悬浮胶囊。 */
+    reverseSweep: Boolean = false,
+    originInWindow: () -> PointF? = { null },
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
+    val hostView = LocalView.current
     val completionHandler = remember { Handler(Looper.getMainLooper()) }
     val contentLayer = rememberGraphicsLayer()
     var cardSize by remember(cardId) { mutableStateOf(IntSize.Zero) }
@@ -174,12 +224,21 @@ fun DissolvableVideoCard(
     val latestOnReflowStarted by rememberUpdatedState(onReflowStarted)
     val latestIsDissolving by rememberUpdatedState(isDissolving)
     val publishGlobalState = shouldPublishGlobalDissolveState(publishGlobalDissolveState)
+    val navEntryVisible = top.yukonga.miuix.kmp.nav.core.LocalNavEntryContentVisible.current
+    val visualWorkActive = com.android.purebilibili.core.ui.rememberVisualWorkActive()
+    val reduceMotion = LocalSystemReduceMotion.current
+    val canRunDissolveEffect = shouldRunCardDissolveEffect(
+        isDissolving = isDissolving,
+        entryVisible = navEntryVisible,
+        visualWorkActive = visualWorkActive,
+        reduceMotion = reduceMotion,
+    )
 
     fun dispatchCompletionOnce() {
         if (!shouldDispatchDissolveCompletion(hasCompletedCurrentDissolve)) return
         hasCompletedCurrentDissolve = true
-        if (publishGlobalState && DissolveAnimationManager.dissolvingCardId.value == cardId) {
-            DissolveAnimationManager.stopDissolving()
+        if (publishGlobalState && cardId.isNotEmpty()) {
+            DissolveAnimationManager.stopDissolving(cardId)
         }
         latestOnComplete()
     }
@@ -209,7 +268,8 @@ fun DissolvableVideoCard(
                 dampingRatio = Spring.DampingRatioNoBouncy,
                 stiffness = Spring.StiffnessHigh
             )
-            DissolveAnimationPreset.TELEGRAM_FAST -> if (reflowDuringFinalTail) {
+            DissolveAnimationPreset.TELEGRAM_FAST,
+            DissolveAnimationPreset.QUICK_PARTICLES -> if (reflowDuringFinalTail) {
                 tween(240, easing = AppMotionEasing.M1Decelerate)
             } else {
                 tween(135, easing = AppMotionEasing.M1Standard)
@@ -229,12 +289,29 @@ fun DissolvableVideoCard(
         if (!isDissolving) {
             effectView?.dispose()
             effectView = null
+            if (publishGlobalState && cardId.isNotEmpty()) {
+                DissolveAnimationManager.stopDissolving(cardId)
+            }
             shouldCollapse = false
             keepContentHidden = false
+            hasCompletedCurrentDissolve = false
+        }
+    }
+
+    LaunchedEffect(isDissolving, cardId, canRunDissolveEffect) {
+        if (!isDissolving || hasCompletedCurrentDissolve) {
             return@LaunchedEffect
         }
-        hasCompletedCurrentDissolve = false
-        val window = findWindow(context)
+        if (!canRunDissolveEffect) {
+            // 页面已被上层路由覆盖、退后台或开启系统减弱动效时，
+            // 禁止挂载粒子层，直接完成收口，避免错位重播或违反无障碍设置。
+            effectView?.dispose()
+            effectView = null
+            keepContentHidden = keepInvisibleAfterDissolve
+            dispatchCompletionOnce()
+            return@LaunchedEffect
+        }
+        val window = findHostWindow(hostView, context)
         if (window == null || !isThanosEffectSupported(context)) {
             finishEffect()
             return@LaunchedEffect
@@ -250,8 +327,17 @@ fun DissolvableVideoCard(
         // Capture the actual card subtree, including its transparent corners, without
         // the window background or action sheet. This replaces upstream View.draw(Canvas).
         val bitmap: Bitmap? = try {
-            withTimeoutOrNull(500L) {
-                contentLayer.toImageBitmap().asAndroidBitmap().copy(Bitmap.Config.ARGB_8888, false)
+            val rawBitmap = withTimeoutOrNull(500L) {
+                contentLayer.toImageBitmap().asAndroidBitmap()
+            }
+            if (rawBitmap != null) {
+                try {
+                    rawBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                } finally {
+                    if (!rawBitmap.isRecycled) rawBitmap.recycle()
+                }
+            } else {
+                null
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -279,6 +365,14 @@ fun DissolvableVideoCard(
             onFinalTail = {
                 if (reflowDuringFinalTail && collapseAfterDissolve) beginCollapse()
             },
+            sweepReversed = reverseSweep,
+            originInWindow = originInWindow(),
+            // 快速档压缩整条时间线，保持扫描、淡出与结束回调的相对顺序。
+            timeScale = if (preset == DissolveAnimationPreset.QUICK_PARTICLES) {
+                THANOS_QUICK_TIME_SCALE
+            } else {
+                THANOS_TIME_SCALE
+            },
         )
         if (effectView == null) {
             if (!bitmap.isRecycled) bitmap.recycle()
@@ -295,6 +389,9 @@ fun DissolvableVideoCard(
         onDispose {
             effectView?.dispose()
             effectView = null
+            if (publishGlobalState && cardId.isNotEmpty()) {
+                DissolveAnimationManager.stopDissolving(cardId)
+            }
             // Lazy layouts dispose offscreen items during measurement. Mutating their
             // item provider here invalidates the grid's in-flight index/Lookahead data.
             // A queued callback also survives cancellation of this item's effect scope.
@@ -351,10 +448,18 @@ fun MaybeDissolvableVideoCard(
     keepInvisibleAfterDissolve: Boolean = false,
     reflowDuringFinalTail: Boolean = false,
     onReflowStarted: () -> Unit = {},
+    reverseSweep: Boolean = false,
+    originInWindow: () -> PointF? = { null },
     preserveContentLayerWhenIdle: Boolean = false,
     propagateMinConstraints: Boolean = false,
     content: @Composable () -> Unit
 ) {
+    // Preserve child composition state (loaded images, remember states) when toggling
+    // between the zero-overhead idle shell and the active dissolve wrapper.
+    val latestContent = rememberUpdatedState(content)
+    val movableContent = remember {
+        movableContentOf { latestContent.value() }
+    }
     if (shouldWrapWithDissolveAnimation(isDissolving)) {
         DissolvableVideoCard(
             isDissolving = true,
@@ -367,8 +472,11 @@ fun MaybeDissolvableVideoCard(
             keepInvisibleAfterDissolve = keepInvisibleAfterDissolve,
             reflowDuringFinalTail = reflowDuringFinalTail,
             onReflowStarted = onReflowStarted,
-            content = content
-        )
+            reverseSweep = reverseSweep,
+            originInWindow = originInWindow,
+        ) {
+            movableContent()
+        }
     } else {
         Box(modifier = modifier, propagateMinConstraints = propagateMinConstraints) {
             if (preserveContentLayerWhenIdle) {
@@ -376,13 +484,22 @@ fun MaybeDissolvableVideoCard(
                 // Keep the same idle hierarchy as DissolvableVideoCard for transition-enabled
                 // cards, without restoring its per-frame size/window coordinate tracking.
                 Box(modifier = Modifier.alpha(1f), propagateMinConstraints = propagateMinConstraints) {
-                    content()
+                    movableContent()
                 }
             } else {
-                content()
+                movableContent()
             }
         }
     }
+}
+
+private fun findHostWindow(view: View, context: Context): Window? {
+    var current: Any? = view
+    while (current != null) {
+        if (current is DialogWindowProvider) return current.window
+        current = (current as? View)?.parent
+    }
+    return findWindow(context)
 }
 
 private fun findWindow(context: Context): Window? {

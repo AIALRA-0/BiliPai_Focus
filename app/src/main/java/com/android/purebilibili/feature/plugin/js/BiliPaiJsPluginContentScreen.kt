@@ -1,5 +1,7 @@
 package com.android.purebilibili.feature.plugin.js
 
+import com.android.purebilibili.feature.home.alignedVideoRows
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.feature.home.rememberFeedGridColumnPreference
 import com.android.purebilibili.feature.home.effectiveGridColumnCountForWindow
 import com.android.purebilibili.feature.home.effectiveGridColumnCountCompact
@@ -8,8 +10,8 @@ import com.android.purebilibili.core.util.LocalWindowSizeClass
 import com.android.purebilibili.core.ui.AppContentColors
 
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
+import com.android.purebilibili.core.ui.components.appCombinedClickable
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -63,7 +65,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImage
 import com.android.purebilibili.plugin.sdk.PluginCapability
 import com.android.purebilibili.core.plugin.js.BiliPaiJsLayouts
 import com.android.purebilibili.core.plugin.js.BiliPaiJsMediaItem
@@ -89,6 +90,9 @@ import com.android.purebilibili.core.ui.rememberAppBackIcon
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
 
 /** 详情导航栈中的一层：`link` 原样回传给插件详情函数。 */
 data class BiliPaiJsDetailEntry(
@@ -107,28 +111,68 @@ fun BiliPaiJsPluginContentScreen(
     val store = remember(context) { BiliPaiJsPluginInstallStore.createDefault(context) }
     val runtime = remember(context) { BiliPaiJsRuntime(context) }
     val scope = rememberCoroutineScope()
-    var installed by remember(pluginId) {
-        mutableStateOf(store.listInstalledPlugins().firstOrNull { it.manifest.id == pluginId })
-    }
-    var selectedModule by remember(installed) {
-        mutableStateOf(installed?.manifest?.modules?.firstOrNull())
-    }
-    val preset = remember(pluginId, selectedModule) {
-        val module = selectedModule ?: return@remember null
-        BiliPaiJsLayoutPresetStore.readPreset(context, pluginId, resolveBiliPaiJsModuleId(module))
-    }
-    val paramValues = remember(pluginId, selectedModule) {
-        mutableStateMapOf<String, String>().apply {
-            val module = selectedModule ?: return@apply
-            val presetParams = preset?.params.orEmpty()
-            putAll(
-                resolveBiliPaiJsInitialParamValues(
-                    params = module.params,
-                    savedValues = readBiliPaiJsParamValues(context, pluginId, module),
-                    presetValues = presetParams
-                )
-            )
+    var installed by remember(pluginId) { mutableStateOf<InstalledBiliPaiJsPlugin?>(null) }
+    var selectedModule by remember(pluginId) { mutableStateOf<BiliPaiJsModule?>(null) }
+    var preset by remember(pluginId) { mutableStateOf<BiliPaiJsLayoutPreset?>(null) }
+    val paramValues = remember(pluginId) { mutableStateMapOf<String, String>() }
+    var pluginSeedLoaded by remember(pluginId) { mutableStateOf(false) }
+
+    LaunchedEffect(pluginId) {
+        pluginSeedLoaded = false
+        val loadedInstalled = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            store.readInstalled(pluginId)
         }
+        installed = loadedInstalled
+        val initialModule = loadedInstalled?.manifest?.modules?.firstOrNull()
+        selectedModule = initialModule
+        if (initialModule != null) {
+            val (loadedPreset, initialParams) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val modulePreset = BiliPaiJsLayoutPresetStore.readPreset(
+                    context,
+                    pluginId,
+                    resolveBiliPaiJsModuleId(initialModule),
+                )
+                val resolvedParams = resolveBiliPaiJsInitialParamValues(
+                    params = initialModule.params,
+                    savedValues = readBiliPaiJsParamValues(context, pluginId, initialModule),
+                    presetValues = modulePreset?.params.orEmpty(),
+                )
+                modulePreset to resolvedParams
+            }
+            preset = loadedPreset
+            paramValues.clear()
+            paramValues.putAll(initialParams)
+        } else {
+            preset = null
+            paramValues.clear()
+        }
+        pluginSeedLoaded = true
+    }
+
+    LaunchedEffect(pluginId, selectedModule) {
+        if (!pluginSeedLoaded) return@LaunchedEffect
+        val module = selectedModule
+        if (module == null) {
+            preset = null
+            paramValues.clear()
+            return@LaunchedEffect
+        }
+        val (loadedPreset, initialParams) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val modulePreset = BiliPaiJsLayoutPresetStore.readPreset(
+                context,
+                pluginId,
+                resolveBiliPaiJsModuleId(module),
+            )
+            val resolvedParams = resolveBiliPaiJsInitialParamValues(
+                params = module.params,
+                savedValues = readBiliPaiJsParamValues(context, pluginId, module),
+                presetValues = modulePreset?.params.orEmpty(),
+            )
+            modulePreset to resolvedParams
+        }
+        preset = loadedPreset
+        paramValues.clear()
+        paramValues.putAll(initialParams)
     }
     val effectiveLayout = remember(pluginId, selectedModule, preset) {
         preset?.layout ?: selectedModule?.layout ?: BiliPaiJsLayouts.LIST
@@ -146,7 +190,7 @@ fun BiliPaiJsPluginContentScreen(
     var isDetailLoading by remember(pluginId) { mutableStateOf(false) }
     var detailError by remember(pluginId) { mutableStateOf<String?>(null) }
     val homeSettings by SettingsManager.getHomeSettings(context)
-        .collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.store.HomeSettings())
+        .collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.store.SettingsManager.getInitialHomeSettings())
     val windowSizeClass = LocalWindowSizeClass.current
     val gridColumnPreference = androidx.compose.runtime.key(pluginId) {
         rememberFeedGridColumnPreference(
@@ -193,10 +237,10 @@ fun BiliPaiJsPluginContentScreen(
             result.onSuccess { loadedItems ->
                 items = loadedItems
                 hasMore = module.supportsPagination && loadedItems.isNotEmpty()
-                errorMessage = if (loadedItems.isEmpty()) "插件没有返回媒体内容" else null
+                errorMessage = if (loadedItems.isEmpty()) localizedString(R.string.w15_js_no_media, "插件没有返回媒体内容") else null
             }.onFailure { error ->
                 items = emptyList()
-                errorMessage = error.message ?: "插件内容加载失败"
+                errorMessage = error.message ?: localizedString(R.string.w15_js_load_err, "插件内容加载失败")
             }
         }
     }
@@ -228,7 +272,7 @@ fun BiliPaiJsPluginContentScreen(
                 }
             }.onFailure { error ->
                 hasMore = false
-                errorMessage = error.message ?: "加载更多失败"
+                errorMessage = error.message ?: localizedString(R.string.w15_load_more_failed, "加载更多失败")
             }
         }
     }
@@ -251,20 +295,20 @@ fun BiliPaiJsPluginContentScreen(
         isDetailLoading = false
         result.onSuccess { loadedItems ->
             detailItems = loadedItems
-            if (loadedItems.isEmpty()) detailError = "详情没有返回内容"
+            if (loadedItems.isEmpty()) detailError = localizedString(R.string.w15_js_no_detail, "详情没有返回内容")
         }.onFailure { error ->
             detailItems = emptyList()
-            detailError = error.message ?: "详情加载失败"
+            detailError = error.message ?: localizedString(R.string.w15_js_detail_err, "详情加载失败")
         }
     }
 
     AppScaffold(
         topBar = {
             AppTopBar(
-                title = installed?.manifest?.title ?: "JS 插件内容",
+                title = installed?.manifest?.title ?: stringResource(R.string.w15_js_content_title),
                 navigationIcon = {
                     AppIconButton(onClick = onBack) {
-                        AppIcon(rememberAppBackIcon(), contentDescription = "返回")
+                        AppIcon(rememberAppBackIcon(), contentDescription = stringResource(R.string.w15_back))
                     }
                 }
             )
@@ -276,13 +320,13 @@ fun BiliPaiJsPluginContentScreen(
                 modifier = Modifier
                     .padding(padding)
                     .fillMaxSize(),
-                text = "插件不存在或已删除"
+                text = stringResource(R.string.w15_js_missing)
             )
             !current.enabled -> EmptyState(
                 modifier = Modifier
                     .padding(padding)
                     .fillMaxSize(),
-                text = "插件已禁用，请先在插件中心启用"
+                text = stringResource(R.string.w15_js_disabled)
             )
             else -> PluginContent(
                 modifier = Modifier.padding(padding),
@@ -383,8 +427,19 @@ private fun PluginContent(
         if (shouldLoadMore) onLoadMore()
     }
 
+    val activeItems = if (inDetailView) detailItems else mediaItems
+    val flattenedItems = remember(activeItems) { flattenMediaItems(activeItems) }
+    val showPosters = isGridLayout && !inDetailView
+    val posterKeys = remember(flattenedItems, showPosters) {
+        if (showPosters) {
+            flattenedItems.mapIndexed { index, item -> "js_grid_${index}_${item.id}" }
+        } else {
+            emptyList()
+        }
+    }
+    val columns = if (showPosters) gridColumns.coerceAtLeast(1) else 1
     AppLazyVerticalStaggeredGrid(
-        columns = StaggeredGridCells.Fixed(if (isGridLayout && !inDetailView) gridColumns.coerceAtLeast(1) else 1),
+        columns = StaggeredGridCells.Fixed(columns),
         modifier = modifier.homeFeedPinchZoom(
             enabled = pinchZoomEnabled && isGridLayout && !inDetailView,
             currentColumns = gridColumns,
@@ -409,7 +464,7 @@ private fun PluginContent(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     AppAssistChip(
                         onClick = onBackFromDetail,
-                        label = { AppText(if (detailStack.size > 1) "← 返回上一层" else "← 返回列表") }
+                        label = { AppText(stringResource(if (detailStack.size > 1) R.string.w15_js_back_layer else R.string.w15_js_back_list)) }
                     )
                     AppText(
                         text = detailStack.last().title,
@@ -435,7 +490,7 @@ private fun PluginContent(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(modifier = Modifier.height(4.dp))
-                    AppAssistChip(onClick = onShareLayout, label = { AppText("分享布局（.bplayout）") })
+                    AppAssistChip(onClick = onShareLayout, label = { AppText(stringResource(R.string.w15_js_share_layout)) })
                 }
             }
             selectedModule?.params?.filterNot { it.isHostDriven }?.takeIf { it.isNotEmpty() }?.let { params ->
@@ -461,7 +516,7 @@ private fun PluginContent(
                                 )
                             }
                         }
-                        AppAssistChip(onClick = onReload, label = { AppText("重新加载") })
+                        AppAssistChip(onClick = onReload, label = { AppText(stringResource(R.string.w15_reload)) })
                     }
                 }
             }
@@ -476,7 +531,7 @@ private fun PluginContent(
                 ) {
                     AdaptiveLoadingIndicator(size = 22.dp)
                     Spacer(modifier = Modifier.size(8.dp))
-                    AppText(if (inDetailView) "正在加载详情" else "正在加载插件内容")
+                    AppText(stringResource(if (inDetailView) R.string.w15_js_loading_detail else R.string.w15_js_loading_content))
                 }
             }
         }
@@ -490,43 +545,35 @@ private fun PluginContent(
                 )
             }
         }
-        val activeItems = if (inDetailView) detailItems else mediaItems
-        val flattenedItems = flattenMediaItems(activeItems)
-        if (isGridLayout && !inDetailView) {
-            val posterKeys = flattenedItems.mapIndexed { index, item -> "js_grid_${index}_${item.id}" }
-            val columns = gridColumns.coerceAtLeast(1)
-            com.android.purebilibili.feature.home.resolveHomeFeedAlignedRows(flattenedItems.size, columns)
-                .forEach { row ->
-                    item(key = "js_poster_row_${posterKeys[row.first]}", span = StaggeredGridItemSpan.FullLine) {
-                        com.android.purebilibili.feature.home.HomeAlignedVideoRow(
-                            indices = row,
-                            itemKeys = posterKeys,
-                            columns = columns,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { index, cardModifier ->
-                            val rowItem = flattenedItems[index]
-                            BiliPaiJsPosterCard(
-                                item = rowItem,
-                                modifier = cardModifier,
-                                onPlay = { onPlayItem(rowItem) },
-                                onOpen = {
-                                    rowItem.link?.takeIf { it.isNotBlank() }?.let { link ->
-                                        onOpenLink(BiliPaiJsDetailEntry(link = link, title = rowItem.title))
-                                    }
-                                },
-                                onPreviewImage = onPreviewImage,
-                            )
+        if (showPosters) {
+            alignedVideoRows(
+                itemKeys = posterKeys,
+                columns = columns,
+                keyPrefix = "js_poster_row_",
+                contentType = "js_poster_row",
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) { index, cardModifier ->
+                val rowItem = flattenedItems[index]
+                BiliPaiJsPosterCard(
+                    item = rowItem,
+                    modifier = cardModifier,
+                    onPlay = { onPlayItem(rowItem) },
+                    onOpen = {
+                        rowItem.link?.takeIf { it.isNotBlank() }?.let { link ->
+                            onOpenLink(BiliPaiJsDetailEntry(link = link, title = rowItem.title))
                         }
-                    }
-                }
+                    },
+                    onPreviewImage = onPreviewImage,
+                )
+            }
         } else {
             items(
                 count = flattenedItems.size,
                 key = { index ->
                     val prefix = if (inDetailView) "js_detail" else "js_media"
                     "$prefix${index}_${flattenedItems[index].id}"
-                }
+                },
+                contentType = { "js_media_item" },
             ) { index ->
                 val item = flattenedItems[index]
                 BiliPaiJsMediaItemRow(
@@ -551,7 +598,7 @@ private fun PluginContent(
                 ) {
                     AdaptiveLoadingIndicator(size = 18.dp)
                     Spacer(modifier = Modifier.size(8.dp))
-                    AppText("正在加载更多")
+                    AppText(stringResource(R.string.w15_loading_more))
                 }
             }
         }
@@ -607,7 +654,7 @@ private fun BiliPaiJsPosterCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(AppShapes.container(ContainerLevel.Card))
-            .combinedClickable(
+            .appCombinedClickable(
                 enabled = item.isPlayable || canOpenDetail || imageCandidates.isNotEmpty(),
                 onClick = { if (item.isPlayable) onPlay() else onOpen() },
                 onLongClick = {
@@ -633,7 +680,7 @@ private fun BiliPaiJsPosterCard(
                     modifier = Modifier.fillMaxSize()
                 )
                 imageUrl?.let { url ->
-                    AsyncImage(
+                    PageAwareAsyncImage(
                         model = url,
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize(),
@@ -684,10 +731,10 @@ private fun shareLayoutPreset(
     )
     val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
         type = "text/plain"
-        putExtra(android.content.Intent.EXTRA_SUBJECT, "BiliPai 布局：${preset.name}")
+        putExtra(android.content.Intent.EXTRA_SUBJECT, context.getString(R.string.w15_js_layout_subj_fmt, preset.name))
         putExtra(android.content.Intent.EXTRA_TEXT, BiliPaiJsLayoutPresetStore.encodePreset(preset))
     }
-    context.startActivity(android.content.Intent.createChooser(intent, "分享布局"))
+    context.startActivity(android.content.Intent.createChooser(intent, context.getString(R.string.w15_js_share_layout_chooser)))
 }
 
 @Composable
@@ -739,8 +786,8 @@ private fun BiliPaiJsMediaItemRow(
     }
     val canOpenDetail = detailSupported && !item.isPlayable && !item.link.isNullOrBlank()
     val actionLabel = when {
-        item.isPlayable -> "播放"
-        canOpenDetail -> "打开"
+        item.isPlayable -> stringResource(R.string.w15_play)
+        canOpenDetail -> stringResource(R.string.w15_open)
         else -> null
     }
     val sourceRectState = rememberImagePreviewSourceRect()
@@ -748,7 +795,7 @@ private fun BiliPaiJsMediaItemRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(AppShapes.container(ContainerLevel.Field))
-            .combinedClickable(
+            .appCombinedClickable(
                 enabled = item.isPlayable || canOpenDetail || imageCandidates.isNotEmpty(),
                 onClick = { if (item.isPlayable) onPlay() else onOpen() },
                 onLongClick = {
@@ -784,7 +831,7 @@ private fun BiliPaiJsMediaItemRow(
                         state = PluginMediaImageState.LOADING,
                         modifier = Modifier.fillMaxSize()
                     )
-                    AsyncImage(
+                    PageAwareAsyncImage(
                         model = imageUrl,
                         contentDescription = null,
                         modifier = Modifier
@@ -816,7 +863,7 @@ private fun BiliPaiJsMediaItemRow(
                 if (streams.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(6.dp))
                     AppText(
-                        text = "线路 ${streams.size} 条",
+                        text = stringResource(R.string.w15_js_lines_count_fmt, streams.size),
                         style = MaterialTheme.typography.labelSmall,
                         color = AppContentColors.accent()
                     )
@@ -855,8 +902,8 @@ private fun PluginMediaImagePlaceholder(
         ) {}
         AppText(
             text = when (state) {
-                PluginMediaImageState.NO_IMAGE -> "无图"
-                PluginMediaImageState.LOAD_FAILED -> "失败"
+                PluginMediaImageState.NO_IMAGE -> stringResource(R.string.w15_js_no_img)
+                PluginMediaImageState.LOAD_FAILED -> stringResource(R.string.w15_failed)
                 PluginMediaImageState.LOADING -> title.take(2).ifBlank { "TV" }
             },
             style = MaterialTheme.typography.labelMedium,
@@ -876,13 +923,10 @@ private fun EmptyState(
     modifier: Modifier,
     text: String
 ) {
-    Box(modifier = modifier, contentAlignment = Alignment.Center) {
-        AppText(
-            text = text,
-            style = MaterialTheme.typography.bodyMedium,
-            color = AppContentColors.secondaryText()
-        )
-    }
+    com.android.purebilibili.core.ui.components.AppEmptyState(
+        title = text,
+        modifier = modifier,
+    )
 }
 
 private fun buildBiliPaiJsModuleParamsJson(

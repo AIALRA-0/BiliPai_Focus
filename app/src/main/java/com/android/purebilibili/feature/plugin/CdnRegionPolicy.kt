@@ -1,11 +1,18 @@
 package com.android.purebilibili.feature.plugin
 
+import com.android.purebilibili.core.network.cdn.CdnNodeCatalog
+import com.android.purebilibili.core.network.cdn.CdnUrlClassifier
+import com.android.purebilibili.data.model.response.biliMcdnTfProxyUrl
+import com.android.purebilibili.data.model.response.isAkamaiCdnHost
+import com.android.purebilibili.data.model.response.isBiliMcdnTfResource
 import kotlinx.serialization.Serializable
 import com.android.purebilibili.plugin.sdk.PlaybackCdnCandidate
 import com.android.purebilibili.plugin.sdk.PlaybackCdnCandidateSource
 import com.android.purebilibili.plugin.sdk.CdnHealthEvent
 import com.android.purebilibili.plugin.sdk.CdnLineDiagnostic
 import java.net.URI
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 @Serializable
 data class IpLocationSnapshot(
@@ -37,34 +44,41 @@ data class CdnCustomRule(
 
 enum class PlaybackCdnPreference(
     val storageValue: String,
-    val displayName: String,
+    private val defaultDisplayName: String,
+    val displayNameRes: Int,
     val host: String? = null,
 ) {
-    BASE_URL("base_url", "基础URL"),
-    BACKUP_URL("backup_url", "备用URL"),
-    ALI("ali", "ali（阿里云）", "upos-sz-mirrorali.bilivideo.com"),
-    ALIB("alib", "alib（阿里云）", "upos-sz-mirroralib.bilivideo.com"),
-    ALIO1("alio1", "alio1（阿里云）", "upos-sz-mirroralio1.bilivideo.com"),
-    COS("cos", "cos（腾讯云）", "upos-sz-mirrorcos.bilivideo.com"),
-    COSB("cosb", "cosb（腾讯云，VOD加速类型）", "upos-sz-mirrorcosb.bilivideo.com"),
-    COSO1("coso1", "coso1（腾讯云）", "upos-sz-mirrorcoso1.bilivideo.com"),
-    HW("hw", "hw（华为云，融合CDN）", "upos-sz-mirrorhw.bilivideo.com"),
-    HWB("hwb", "hwb（华为云，融合CDN）", "upos-sz-mirrorhwb.bilivideo.com"),
-    HWO1("hwo1", "hwo1（华为云，融合CDN）", "upos-sz-mirrorhwo1.bilivideo.com"),
-    HW_08C("08c", "08c（华为云，融合CDN）", "upos-sz-mirror08c.bilivideo.com"),
-    HW_08H("08h", "08h（华为云，融合CDN）", "upos-sz-mirror08h.bilivideo.com"),
-    HW_08CT("08ct", "08ct（华为云，融合CDN）", "upos-sz-mirror08ct.bilivideo.com"),
-    TF_HW("tf_hw", "tf_hw（华为云）", "upos-tf-all-hw.bilivideo.com"),
-    TF_TX("tf_tx", "tf_tx（腾讯云）", "upos-tf-all-tx.bilivideo.com"),
-    AKAMAI("akamai", "akamai（Akamai海外）", "upos-hz-mirrorakam.akamaized.net"),
-    ALIOV("aliov", "aliov（阿里云海外）", "upos-sz-mirroraliov.bilivideo.com"),
-    COSOV("cosov", "cosov（腾讯云海外）", "upos-sz-mirrorcosov.bilivideo.com"),
-    HWOV("hwov", "hwov（华为云海外）", "upos-sz-mirrorhwov.bilivideo.com"),
-    HK_BCACHE("hk_bcache", "hk_bcache（Bilibili海外）", "cn-hk-eq-bcache-01.bilivideo.com");
+    AUTO("auto", "自动优选", R.string.w15_cdn_pol_auto),
+    BASE_URL("base_url", "基础URL", R.string.w15_cdn_pol_base),
+    BACKUP_URL("backup_url", "备用URL", R.string.w15_cdn_pol_backup),
+    ALI("ali", "ali（阿里云）", R.string.w15_cdn_pol_ali, "upos-sz-mirrorali.bilivideo.com"),
+    ALIB("alib", "alib（阿里云）", R.string.w15_cdn_pol_alib, "upos-sz-mirroralib.bilivideo.com"),
+    ALIO1("alio1", "alio1（阿里云）", R.string.w15_cdn_pol_alio1, "upos-sz-mirroralio1.bilivideo.com"),
+    COS("cos", "cos（腾讯云）", R.string.w15_cdn_pol_cos, "upos-sz-mirrorcos.bilivideo.com"),
+    COSB("cosb", "cosb（腾讯云，VOD加速类型）", R.string.w15_cdn_pol_cosb, "upos-sz-mirrorcosb.bilivideo.com"),
+    COSO1("coso1", "coso1（腾讯云）", R.string.w15_cdn_pol_coso1, "upos-sz-mirrorcoso1.bilivideo.com"),
+    HW("hw", "hw（华为云，融合CDN）", R.string.w15_cdn_pol_hw, "upos-sz-mirrorhw.bilivideo.com"),
+    HWB("hwb", "hwb（华为云，融合CDN）", R.string.w15_cdn_pol_hwb, "upos-sz-mirrorhwb.bilivideo.com"),
+    HWO1("hwo1", "hwo1（华为云，融合CDN）", R.string.w15_cdn_pol_hwo1, "upos-sz-mirrorhwo1.bilivideo.com"),
+    HW_08C("08c", "08c（华为云，融合CDN）", R.string.w15_cdn_pol_08c, "upos-sz-mirror08c.bilivideo.com"),
+    HW_08H("08h", "08h（华为云，融合CDN）", R.string.w15_cdn_pol_08h, "upos-sz-mirror08h.bilivideo.com"),
+    HW_08CT("08ct", "08ct（华为云，融合CDN）", R.string.w15_cdn_pol_08ct, "upos-sz-mirror08ct.bilivideo.com"),
+    TF_HW("tf_hw", "tf_hw（华为云）", R.string.w15_cdn_pol_tfhw, "upos-tf-all-hw.bilivideo.com"),
+    TF_TX("tf_tx", "tf_tx（腾讯云）", R.string.w15_cdn_pol_tftx, "upos-tf-all-tx.bilivideo.com"),
+    AKAMAI("akamai", "Akamai 海外（原始地址）", R.string.w15_cdn_pol_akamai, "upos-hz-mirrorakam.akamaized.net"),
+    CF1OV("cf1ov", "cf1ov（Cloudflare海外）", R.string.w15_cdn_pol_cf1ov, "upos-sz-mirrorcf1ov.bilivideo.com"),
+    ALIOV("aliov", "aliov（阿里云海外）", R.string.w15_cdn_pol_aliov, "upos-sz-mirroraliov.bilivideo.com"),
+    COSOV("cosov", "cosov（腾讯云海外）", R.string.w15_cdn_pol_cosov, "upos-sz-mirrorcosov.bilivideo.com"),
+    HWOV("hwov", "hwov（华为云海外）", R.string.w15_cdn_pol_hwov, "upos-sz-mirrorhwov.bilivideo.com"),
+    HK_BCACHE("hk_bcache", "hk_bcache（Bilibili海外）", R.string.w15_cdn_pol_hk, "cn-hk-eq-bcache-01.bilivideo.com");
+
+    val displayName: String get() = localizedString(displayNameRes, defaultDisplayName)
 
     companion object {
+        val DEFAULT = AUTO
+
         fun fromStorageValue(value: String?): PlaybackCdnPreference =
-            entries.firstOrNull { it.storageValue == value } ?: BASE_URL
+            entries.firstOrNull { it.storageValue == value } ?: DEFAULT
     }
 }
 
@@ -72,75 +86,114 @@ internal fun applyPlaybackCdnPreference(
     candidates: List<PlaybackCdnCandidate>,
     preference: PlaybackCdnPreference,
     pluginApplied: Boolean = false,
+    measuredPreference: PlaybackCdnPreference? = null,
 ): List<PlaybackCdnCandidate> {
     if (candidates.isEmpty()) return candidates
 
-    // ① 设置里选了具体线路：最高优先，无条件排到最前。
+    if (preference == PlaybackCdnPreference.AKAMAI) {
+        val native = candidates.firstOrNull { isAkamaiCdnUrl(it.videoUrl) }
+        if (native == null) {
+            return applyPlaybackCdnPreference(candidates, PlaybackCdnPreference.AUTO, pluginApplied, measuredPreference)
+        }
+        return listOf(native) + candidates.filterNot { it == native }
+    }
+
+    if (preference == PlaybackCdnPreference.AUTO) {
+        // 有常规签名候选时保留实际下发的地址；仅在全是高风险线路时沿用现有兼容回退。
+        val hasRegularSignedCandidate = candidates.any { !isRiskyPlaybackCdnCandidate(it) }
+        val playbackCandidates = if (hasRegularSignedCandidate) candidates else normalizePlaybackCdnCandidates(candidates)
+        if (pluginApplied) return playbackCandidates
+        return sortSafeSignedPlaybackCandidates(
+            playbackCandidates,
+            healthByHost = emptyMap(),
+            measuredHost = measuredPreference?.host?.takeIf { hasRegularSignedCandidate },
+        )
+    }
+
     val host = preference.host
     if (host != null) {
-        // 不管原候选是 PCDN 还是常规 CDN，改 host 后就是设置里的线路
-        // （upgcxcode 路径与签名在 host 之间通用）。
-        val base = candidates.first()
-        val preferred = base.copy(
+        val base = candidates.firstOrNull {
+            isHostPortableCdnUrl(it.videoUrl) && (it.audioUrl?.let(::isHostPortableCdnUrl) != false)
+        } ?: candidates.firstOrNull { isHostPortableCdnUrl(it.videoUrl) }
+        val preferred = base?.copy(
             videoUrl = rewriteBilivideoHost(base.videoUrl, host) ?: base.videoUrl,
-            audioUrl = base.audioUrl?.let { rewriteBilivideoHost(it, host) ?: it },
+            audioUrl = base.audioUrl?.let {
+                if (isHostPortableCdnUrl(it)) rewriteBilivideoHost(it, host) ?: it else it
+            },
         )
-        val rest = excludePcdnCandidates(candidates)
-        return (listOf(preferred) + rest).distinctBy { it.videoUrl to it.audioUrl }
+        return (listOfNotNull(preferred) + normalizePlaybackCdnCandidates(candidates))
+            .distinctBy { it.videoUrl to it.audioUrl }
     }
 
-    // ② 插件（CDN 智能选线）已开启：尊重插件给出的顺序，不再额外过滤。
-    //    插件内部已用 risky 标记把 PCDN 排到最后，再过滤等于推翻它的判断。
-    if (pluginApplied) {
-        return if (preference == PlaybackCdnPreference.BACKUP_URL) {
-            candidates.drop(1) + candidates.take(1)
-        } else {
-            candidates
-        }
+    if (pluginApplied) return normalizePlaybackCdnCandidates(candidates)
+    if (preference != PlaybackCdnPreference.BASE_URL) {
+        return sortSafeSignedPlaybackCandidates(normalizePlaybackCdnCandidates(candidates), emptyMap())
     }
-
-    // ③ 插件没开：排除 PCDN，整批都是 PCDN 时换 host 兜底。
-    val usable = excludePcdnCandidates(candidates)
-    if (preference == PlaybackCdnPreference.BACKUP_URL) {
-        return usable.drop(1) + usable.take(1)
+    // 基础URL 先排安全候选，不能让 os=mcdn 占住首位。
+    val safe = candidates.filterNot(::isRiskyPlaybackCdnCandidate)
+    if (safe.isEmpty()) return normalizePlaybackCdnCandidates(candidates)
+    val risky = candidates.filter { it !in safe }
+    return (safe + normalizePlaybackCdnCandidates(risky)).distinctBy {
+        it.videoUrl to it.audioUrl
     }
-    return usable
 }
 
-/**
- * 处理候选里的 PCDN 地址。
- *
- * 不丢弃，而是保留 upgcxcode 路径与签名、把 host 换成常规线路——直接丢弃会让
- * 只下发 PCDN 的视频彻底打不开。顺序保持不变，换完 host 的地址照常参与选线。
- */
-private fun excludePcdnCandidates(
+/** 单轨选线统一入口（供播放器快捷切线、下载器等场景复用，消除双份逻辑）。 */
+internal fun selectPlaybackCdnUrl(
+    urls: List<String>,
+    preference: PlaybackCdnPreference,
+    measuredPreference: PlaybackCdnPreference? = null,
+): String {
+    val clean = urls.filter { it.isNotBlank() }
+    require(clean.isNotEmpty()) { "当前媒体没有可用播放地址" }
+    val candidates = clean.map { url ->
+        PlaybackCdnCandidate(
+            videoUrl = url,
+            audioUrl = null,
+            source = PlaybackCdnCandidateSource.ORIGINAL,
+        )
+    }
+    return applyPlaybackCdnPreference(
+        candidates = candidates,
+        preference = preference,
+        measuredPreference = measuredPreference,
+    ).first().videoUrl
+}
+
+/** 优先保留常规线路，为需要兜底的轨道补充可用地址（支持区域感知兜底与 szbdyd xy_usource 还原）。 */
+internal fun normalizePlaybackCdnCandidates(
     candidates: List<PlaybackCdnCandidate>
 ): List<PlaybackCdnCandidate> {
-    return candidates.map { candidate ->
-        // 视频和音频的 host 是独立下发的，B 站会只把其中一条分到 PCDN。
-        // 以前只看 videoUrl，视频走常规 CDN、音频走 PCDN 时整个候选被跳过，
-        // 音频就带着解析不了的 mcdn 域名进了播放器。
-        val videoRisky = isRiskyCdnHost(hostOf(candidate.videoUrl))
-        val audioRisky = candidate.audioUrl?.let { isRiskyCdnHost(hostOf(it)) } == true
-        if (!videoRisky && !audioRisky) return@map candidate
-        candidate.copy(
-            videoUrl = if (videoRisky) {
-                rewriteBilivideoHost(candidate.videoUrl, FALLBACK_CDN_HOST) ?: candidate.videoUrl
-            } else {
-                candidate.videoUrl
-            },
-            audioUrl = candidate.audioUrl?.let {
-                if (audioRisky) rewriteBilivideoHost(it, FALLBACK_CDN_HOST) ?: it else it
-            },
-        )
+    val needsVideoProxy = candidates.none { !isRiskyCdnUrl(it.videoUrl) || isHostPortableCdnUrl(it.videoUrl) }
+    val needsAudioProxy = candidates.none {
+        it.audioUrl?.let { url -> !isRiskyCdnUrl(url) || isHostPortableCdnUrl(url) } == true
     }
+    val inferredGeo = CdnUrlClassifier.inferGeoFromUrls(
+        candidates.flatMap { listOfNotNull(it.videoUrl, it.audioUrl) }
+    )
+    val fallbackHost = CdnNodeCatalog.resolveFallbackHost(inferredGeo)
+    val normalized = candidates.mapNotNull { candidate ->
+        val video = fallbackPlaybackCdnUrl(candidate.videoUrl, needsVideoProxy, fallbackHost)
+        val audio = candidate.audioUrl?.let { fallbackPlaybackCdnUrl(it, needsAudioProxy, fallbackHost) }
+        if (video == candidate.videoUrl && audio == candidate.audioUrl) null
+        else candidate.copy(videoUrl = video, audioUrl = audio)
+    }
+    // 高风险的原始候选保留在后面；即使插件给出了顺序，也不能让 mcdn 排在前面。
+    return (normalized + candidates).distinctBy { it.videoUrl to it.audioUrl }
 }
 
-private fun hostOf(url: String): String =
-    runCatching { java.net.URI(url).host.orEmpty() }.getOrDefault("")
-
-/** 整批候选都是 PCDN 时改写的目标线路。 */
-private const val FALLBACK_CDN_HOST = "upos-sz-mirrorali.bilivideo.com"
+private fun fallbackPlaybackCdnUrl(url: String, needsProxy: Boolean, fallbackHost: String): String = when {
+    needsProxy -> biliMcdnTfProxyUrl(url) ?: url
+    isRiskyCdnUrl(url) -> {
+        val szbdydUpstream = CdnUrlClassifier.extractSzbdydUpstreamHost(url)
+        when {
+            szbdydUpstream != null -> CdnUrlClassifier.rewriteHost(url, szbdydUpstream, forceHttps = true) ?: url
+            isHostPortableCdnUrl(url) -> CdnUrlClassifier.rewriteHost(url, fallbackHost, forceHttps = true) ?: url
+            else -> url
+        }
+    }
+    else -> url
+}
 
 data class CdnCustomRuleValidation(
     val rule: CdnCustomRule,
@@ -295,12 +348,12 @@ internal fun validateCdnCustomRules(rules: List<CdnCustomRule>): List<CdnCustomR
     return rules.map { rule ->
         val error = when {
             !rule.enabled -> null
-            rule.pattern.isBlank() -> "匹配表达式不能为空"
-            rule.replacement.isBlank() -> "替换内容不能为空"
+            rule.pattern.isBlank() -> localizedString(R.string.w15_cdn_rule_empty_pattern, "匹配表达式不能为空")
+            rule.replacement.isBlank() -> localizedString(R.string.w15_cdn_rule_empty_replace, "替换内容不能为空")
             else -> runCatching { Regex(rule.pattern) }
                 .exceptionOrNull()
                 ?.message
-                ?.let { "正则表达式无效：$it" }
+                ?.let { localizedString(R.string.w15_cdn_rule_bad_regex_fmt, "正则表达式无效：$it", it) }
         }
         CdnCustomRuleValidation(rule = rule, error = error)
     }
@@ -348,6 +401,7 @@ private fun rewriteCdnUrlByCustomRules(
     rules: List<Pair<CdnCustomRule, Regex>>,
     allowedHosts: Set<String>
 ): String {
+    if (isAkamaiCdnUrl(originalUrl)) return originalUrl
     rules.forEach { (rule, regex) ->
         if (!regex.containsMatchIn(originalUrl)) return@forEach
         val replaced = runCatching { regex.replaceFirst(originalUrl, rule.replacement) }.getOrNull()
@@ -361,7 +415,7 @@ private fun rewriteCdnUrlByCustomRules(
 private fun isAllowedCustomCdnUrl(url: String, allowedHosts: Set<String>): Boolean {
     val uri = runCatching { URI(url) }.getOrNull() ?: return false
     val host = uri.host?.lowercase().orEmpty()
-    return uri.scheme.equals("https", ignoreCase = true) &&
+    return !isAkamaiCdnHost(host) && uri.scheme.equals("https", ignoreCase = true) &&
         (host == "bilivideo.com" || host.endsWith(".bilivideo.com") || host in allowedHosts)
 }
 
@@ -515,7 +569,7 @@ internal fun buildCdnLineDiagnostics(
         val errorCount = (health?.playbackErrorCount ?: 0) + (health?.firstFrameTimeoutCount ?: 0)
         CdnLineDiagnostic(
             index = index,
-            host = host.ifBlank { "未知线路" },
+            host = host.ifBlank { localizedString(R.string.w15_cdn_unknown_route, "未知线路") },
             displayName = resolvePlaybackCdnDisplayName(host, index),
             statusLabel = resolveCdnHealthStatusLabel(health),
             latencyMs = health?.manualProbeLatencyMs,
@@ -532,41 +586,32 @@ internal fun buildCdnLineDiagnostics(
 /** User-facing CDN names aligned with PiliPlus' playback CDN selector. */
 internal fun resolvePlaybackCdnDisplayName(host: String, index: Int): String {
     val normalizedHost = host.lowercase()
-    return PILIPLUS_CDN_DISPLAY_NAMES[normalizedHost]
+    return resolvePiliplusCdnDisplayNames()[normalizedHost]
         ?: when {
             normalizedHost.contains("mcdn") -> "mcdn（Bilibili）"
             normalizedHost.contains("bcache") -> "bcache（Bilibili）"
-            index == 0 -> "基础URL"
-            else -> "备用URL"
+            index == 0 -> localizedString(R.string.w15_cdn_pol_base, "基础URL")
+            else -> localizedString(R.string.w15_cdn_pol_backup, "备用URL")
         }
 }
 
-private val PILIPLUS_CDN_DISPLAY_NAMES = mapOf(
-    "upos-sz-mirrorali.bilivideo.com" to "ali（阿里云）",
-    "upos-sz-mirroralib.bilivideo.com" to "alib（阿里云）",
-    "upos-sz-mirroralio1.bilivideo.com" to "alio1（阿里云）",
-    "upos-sz-mirrorcos.bilivideo.com" to "cos（腾讯云）",
-    "upos-sz-mirrorcosb.bilivideo.com" to "cosb（腾讯云，VOD加速类型）",
-    "upos-sz-mirrorcoso1.bilivideo.com" to "coso1（腾讯云）",
-    "upos-sz-mirrorhw.bilivideo.com" to "hw（华为云，融合CDN）",
-    "upos-sz-mirrorhwb.bilivideo.com" to "hwb（华为云，融合CDN）",
-    "upos-sz-mirrorhwo1.bilivideo.com" to "hwo1（华为云，融合CDN）",
-    "upos-sz-mirror08c.bilivideo.com" to "08c（华为云，融合CDN）",
-    "upos-sz-mirror08h.bilivideo.com" to "08h（华为云，融合CDN）",
-    "upos-sz-mirror08ct.bilivideo.com" to "08ct（华为云，融合CDN）",
-    "upos-tf-all-hw.bilivideo.com" to "tf_hw（华为云）",
-    "upos-tf-all-tx.bilivideo.com" to "tf_tx（腾讯云）",
-    "upos-hz-mirrorakam.akamaized.net" to "akamai（Akamai海外）",
-    "upos-sz-mirroraliov.bilivideo.com" to "aliov（阿里云海外）",
-    "upos-sz-mirrorcosov.bilivideo.com" to "cosov（腾讯云海外）",
-    "upos-sz-mirrorhwov.bilivideo.com" to "hwov（华为云海外）",
-    "cn-hk-eq-bcache-01.bilivideo.com" to "hk_bcache（Bilibili海外）"
-)
+private fun resolvePiliplusCdnDisplayNames(): Map<String, String> =
+    PlaybackCdnPreference.entries
+        .mapNotNull { pref ->
+            val host = pref.host?.lowercase() ?: return@mapNotNull null
+            val label = if (pref == PlaybackCdnPreference.AKAMAI) {
+                localizedString(R.string.w15_cdn_pol_akamai_short, "akamai（Akamai海外）")
+            } else {
+                pref.displayName
+            }
+            host to label
+        }
+        .toMap()
 
 internal fun cdnCandidateSourceLabel(source: PlaybackCdnCandidateSource): String = when (source) {
-    PlaybackCdnCandidateSource.CUSTOM -> "自定义"
-    PlaybackCdnCandidateSource.REGION -> "属地优选"
-    PlaybackCdnCandidateSource.ORIGINAL -> "原始"
+    PlaybackCdnCandidateSource.CUSTOM -> localizedString(R.string.w15_custom, "自定义")
+    PlaybackCdnCandidateSource.REGION -> localizedString(R.string.w15_cdn_src_region, "属地优选")
+    PlaybackCdnCandidateSource.ORIGINAL -> localizedString(R.string.w15_cdn_src_origin, "原始")
 }
 
 internal fun buildCdnHostDiagnostics(
@@ -587,15 +632,15 @@ internal fun buildCdnHostDiagnostics(
 }
 
 internal fun resolveCdnHealthStatusLabel(health: CdnCandidateHealth?): String {
-    if (health == null || health.lastUpdatedAtMs <= 0L) return "未检测"
+    if (health == null || health.lastUpdatedAtMs <= 0L) return localizedString(R.string.w15_cdn_unprobed, "未检测")
     val errors = health.playbackErrorCount + health.firstFrameTimeoutCount
     return when {
-        errors >= 2 -> "不稳定"
-        health.bufferingCount >= 3 -> "易缓冲"
-        health.manualProbeSpeedKbps != null && health.manualProbeSpeedKbps >= 2_048L -> "速度较好"
-        health.manualProbeLatencyMs != null && health.manualProbeLatencyMs <= 250L -> "延迟较低"
-        health.readyCount > 0 -> "可用"
-        else -> "已检测"
+        errors >= 2 -> localizedString(R.string.w15_cdn_health_unstable, "不稳定")
+        health.bufferingCount >= 3 -> localizedString(R.string.w15_cdn_health_buffering, "易缓冲")
+        health.manualProbeSpeedKbps != null && health.manualProbeSpeedKbps >= 2_048L -> localizedString(R.string.w15_cdn_health_fast, "速度较好")
+        health.manualProbeLatencyMs != null && health.manualProbeLatencyMs <= 250L -> localizedString(R.string.w15_cdn_health_low_lat, "延迟较低")
+        health.readyCount > 0 -> localizedString(R.string.w15_cdn_health_ok, "可用")
+        else -> localizedString(R.string.w15_cdn_health_probed, "已检测")
     }
 }
 
@@ -746,25 +791,7 @@ private fun normalizeRegionName(value: String): String {
         .removeSuffix("市")
 }
 
-internal fun rewriteBilivideoHost(url: String, newHost: String): String? {
-    val uri = runCatching { URI(url) }.getOrNull() ?: return null
-    val originalHost = uri.host ?: return null
-    if (originalHost.equals(newHost, ignoreCase = true)) return null
-    // 能否换 host 取决于路径：upgcxcode 的路径与签名在 host 之间通用。
-    // 不按域名白名单判断，否则 mountaintoys.cn / qrstuvwxyzab.com 这类 PCDN
-    // 和裸 IP 会被挡掉，设置里的线路就失效了。
-    val path = uri.rawPath.orEmpty()
-    if (!path.contains("/upgcxcode/") && !path.contains("/v1/resource")) return null
-    if (newHost.isBlank()) return null
+internal fun rewriteBilivideoHost(url: String, newHost: String): String? =
+    CdnUrlClassifier.rewriteHost(url, newHost)
 
-    val scheme = uri.scheme ?: return null
-    val userInfo = uri.rawUserInfo?.let { "$it@" }.orEmpty()
-    val port = if (uri.port >= 0) ":${uri.port}" else ""
-    val query = uri.rawQuery?.let { "?$it" }.orEmpty()
-    val fragment = uri.rawFragment?.let { "#$it" }.orEmpty()
-    return "$scheme://$userInfo$newHost$port$path$query$fragment"
-}
-
-internal fun hostFromCdnUrl(url: String): String {
-    return runCatching { URI(url).host.orEmpty().lowercase() }.getOrDefault("")
-}
+internal fun hostFromCdnUrl(url: String): String = CdnUrlClassifier.hostOf(url)

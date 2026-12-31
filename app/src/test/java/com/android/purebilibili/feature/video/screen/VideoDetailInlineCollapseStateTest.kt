@@ -9,6 +9,110 @@ import kotlin.test.assertTrue
 
 class VideoDetailInlineCollapseStateTest {
     @Test
+    fun transientZeroTravelDoesNotLoseProgressOrIssuePlaybackCommands() {
+        val state = InlinePortraitPlayerCollapseState(initialOffsetPx = -100f)
+        val commands = mutableListOf<Boolean>()
+        state.onSettled = { commands.add(it) }
+        state.reconcileLayout(true, 200f, 360f, 800f)
+        state.reconcileLayout(true, 0f, 800f, 360f)
+        state.reconcileLayout(true, 320f, 800f, 900f)
+        assertEquals(-160f, state.offsetPx)
+        state.reconcileLayout(true, 120f, 800f, 900f)
+        assertEquals(-120f, state.offsetPx)
+        assertTrue(commands.isEmpty())
+        state.restoreFromUser()
+        assertEquals(listOf(false), commands)
+    }
+
+    @Test
+    fun changingPartDiscardsOldPauseAndPositionButResolvingTheSamePartDoesNot() {
+        val state = InlinePortraitPlayerCollapseState(initialOffsetPx = -100f)
+        state.bindMedia(123)
+        state.autoPaused = true
+        state.bindMedia(0)
+        state.bindMedia(123)
+        assertEquals(-100f, state.offsetPx)
+        assertTrue(state.autoPaused)
+        state.bindMedia(456)
+        assertEquals(0f, state.offsetPx)
+        assertFalse(state.autoPaused)
+    }
+
+    @Test
+    fun changingWindowsKeepsTheFractionButPausingDoesNotPullThePlayerUp() {
+        val state = InlinePortraitPlayerCollapseState(initialOffsetPx = -80f)
+        state.reconcileLayout(true, 200f, 360f, 800f)
+        state.reconcileLayout(true, 300f, 800f, 900f)
+        assertEquals(-120f, state.offsetPx, 0.001f)
+        state.reconcileLayout(true, 460f, 800f, 900f)
+        assertEquals(-120f, state.offsetPx, 0.001f)
+        state.updateOffset(-460f)
+        state.reconcileLayout(true, 180f, 360f, 800f)
+        assertEquals(-180f, state.offsetPx)
+    }
+
+    @Test
+    fun restoredCollapseKeepsFractionWhenExpandedPlayerHeightChanges() {
+        val state = InlinePortraitPlayerCollapseState(initialOffsetPx = -120f)
+        state.reconcileLayout(
+            collapseEnabled = true,
+            collapseRangePx = 240f,
+            widthPx = 360f,
+            heightPx = 800f,
+            expandedHeightPx = 360f,
+        )
+        state.reconcileLayout(
+            collapseEnabled = true,
+            collapseRangePx = 180f,
+            widthPx = 360f,
+            heightPx = 800f,
+            expandedHeightPx = 300f,
+        )
+
+        assertEquals(-90f, state.offsetPx)
+        assertFalse(state.layoutReconciled)
+    }
+
+    @Test
+    fun layoutResolutionUsesTheNewRangeBeforeReconcileCommits() {
+        val state = InlinePortraitPlayerCollapseState(initialOffsetPx = -120f)
+        state.reconcileLayout(
+            collapseEnabled = true,
+            collapseRangePx = 240f,
+            widthPx = 360f,
+            heightPx = 800f,
+            expandedHeightPx = 360f,
+        )
+
+        assertEquals(-90f, state.offsetForLayout(180f, expandedHeightPx = 300f))
+        assertEquals(-120f, state.offsetPx)
+    }
+
+    @Test
+    fun restoredCollapseKeepsFractionWhenTheCollapsedEndpointChanges() {
+        val state = InlinePortraitPlayerCollapseState(
+            initialOffsetPx = -120f,
+            lastRangePx = 240f,
+            lastWidthPx = 360f,
+            lastHeightPx = 800f,
+            lastExpandedHeightPx = 360f,
+        )
+
+        assertEquals(-90f, state.offsetForLayout(180f, expandedHeightPx = 360f))
+        assertEquals(-120f, state.offsetPx)
+        state.reconcileLayout(
+            collapseEnabled = true,
+            collapseRangePx = 180f,
+            widthPx = 360f,
+            heightPx = 800f,
+            expandedHeightPx = 360f,
+        )
+
+        assertEquals(-90f, state.offsetPx)
+        assertFalse(state.layoutReconciled)
+    }
+
+    @Test
     fun switchingBetweenIntroAndCommentsKeepsPartialCollapseAndNextDragContinues() {
         val state = InlinePortraitPlayerCollapseState(initialOffsetPx = -120f)
         // Both tabs share one player. Their different list positions must not reset it.

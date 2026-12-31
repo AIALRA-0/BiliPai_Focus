@@ -130,7 +130,7 @@ class DynamicCommentLoadPolicyTest {
     fun `unknown or underestimated count cannot block an available next page`() {
         for (displayCount in listOf(0, 1, 20)) {
             val state = DynamicCommentUiState(
-                comments = List(20) { ReplyItem(rpid = it.toLong() + 1) },
+                comments = kotlinx.collections.immutable.persistentListOf(*Array(20) { ReplyItem(rpid = it.toLong() + 1) }),
                 totalCount = displayCount,
                 hasMore = true,
                 nextPage = 2,
@@ -197,6 +197,20 @@ class DynamicCommentLoadPolicyTest {
         assertNull(cache.get("b", 3))
         assertEquals(listOf(1L), cache.get("a", 3)?.replies?.map { it.rpid })
         assertEquals(listOf(3L), cache.get("c", 3)?.replies?.map { it.rpid })
+    }
+
+    @Test
+    fun oversizedCommentListsNeverReuseAPartialPageWithALaterCursor() {
+        val cache = DynamicCommentCache()
+        val first = commentSnapshot(1L)
+        val deepPage = List(100) { ReplyItem(rpid = it + 1L) }
+        cache.put("a", 3, first)
+        cache.put("a", 3, first.copy(remoteReplies = deepPage, nextPage = 6))
+        assertNull(cache.get("a", 3))
+        cache.put("b", 3, first.copy(replies = deepPage, nextPage = 6))
+        assertNull(cache.get("b", 3))
+        cache.put("a", 3, first)
+        assertEquals(first, cache.get("a", 3))
     }
 
     @Test
@@ -278,7 +292,7 @@ class DynamicCommentLoadPolicyTest {
         val first = ReplyItem(rpid = 10L)
         val selected = ReplyItem(rpid = 20L)
         val last = ReplyItem(rpid = 30L)
-        val remote = listOf(first, selected, last)
+        val remote = kotlinx.collections.immutable.persistentListOf(first, selected, last)
         val state = DynamicCommentUiState(
             comments = remote,
             pinnedRootReplyId = selected.rpid,

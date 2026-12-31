@@ -1,5 +1,7 @@
 package com.android.purebilibili.feature.home.components
 
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.components.AppHorizontalDivider
 
@@ -33,6 +35,7 @@ fun HomeNotInterestedReasonSheet(
     video: VideoItem,
     reasons: List<RecommendationFeedbackReason>,
     onReasonSelected: (RecommendationFeedbackReason) -> Unit,
+    onQuickFilterClick: (() -> Unit)? = null,
     onDismissRequest: () -> Unit
 ) {
     AppModalBottomSheet(onDismissRequest = onDismissRequest) {
@@ -45,17 +48,19 @@ fun HomeNotInterestedReasonSheet(
                 .padding(bottom = AppSpacingTokens.Medium)
         ) {
             AppText(
-                text = "选择不感兴趣的原因",
+                text = stringResource(R.string.home_not_interested_title),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(horizontal = AppSpacingTokens.Large + AppSpacingTokens.ExtraSmall, vertical = AppSpacingTokens.Small)
             )
             AppText(
-                text = if (video.recommendationFeedback?.supportsServerSync == true && reasons.any { (it.id ?: 0L) > 0L }) {
-                    "选择后移除视频并提交反馈，推荐调整可能需要时间。"
-                } else {
-                    "当前来源仅支持本地屏蔽，不会同步推荐偏好；关闭可取消。"
-                },
+                text = stringResource(
+                    if (video.recommendationFeedback?.supportsServerSync == true && reasons.any { (it.id ?: 0L) > 0L }) {
+                        R.string.home_not_interested_sync_hint
+                    } else {
+                        R.string.home_not_interested_local_hint
+                    }
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = AppContentColors.secondaryText(),
                 modifier = Modifier.padding(horizontal = AppSpacingTokens.Large + AppSpacingTokens.ExtraSmall, vertical = AppSpacingTokens.ExtraSmall)
@@ -70,15 +75,48 @@ fun HomeNotInterestedReasonSheet(
             )
 
             ReasonGroup(
-                title = "减少推荐",
+                title = stringResource(R.string.home_not_interested_group_reduce),
                 reasons = reasons.filter { it.type == RecommendationFeedbackType.DISLIKE },
                 onReasonSelected = onReasonSelected
             )
             ReasonGroup(
-                title = "内容反馈",
+                title = stringResource(R.string.home_not_interested_group_feedback),
                 reasons = reasons.filter { it.type == RecommendationFeedbackType.FEEDBACK },
                 onReasonSelected = onReasonSelected
             )
+            if (onQuickFilterClick != null) {
+                AppHorizontalDivider(
+                    modifier = Modifier.padding(
+                        horizontal = AppSpacingTokens.Large + AppSpacingTokens.ExtraSmall,
+                        vertical = AppSpacingTokens.Small,
+                    ),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = AppSpacingTokens.TripleExtraLarge + AppSpacingTokens.ExtraSmall)
+                        .clickable { onQuickFilterClick() }
+                        .padding(
+                            horizontal = AppSpacingTokens.Large + AppSpacingTokens.ExtraSmall,
+                            vertical = AppSpacingTokens.Medium,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AppText(
+                        text = stringResource(R.string.home_not_interested_quick_filter),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = AppContentColors.accent(),
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AppText(
+                        text = stringResource(R.string.home_not_interested_edit_now),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AppContentColors.accent(),
+                    )
+                }
+            }
         }
     }
 }
@@ -92,7 +130,7 @@ private fun ReasonGroup(
     if (reasons.isEmpty()) return
     AppText(
         text = title,
-        style = MaterialTheme.typography.labelLarge,
+        style = com.android.purebilibili.core.ui.appSectionLabelTextStyle(),
         color = AppContentColors.accent(),
         modifier = Modifier.padding(start = AppSpacingTokens.Large + AppSpacingTokens.ExtraSmall, top = AppSpacingTokens.Large, end = AppSpacingTokens.Large + AppSpacingTokens.ExtraSmall, bottom = AppSpacingTokens.ExtraSmall)
     )
@@ -112,7 +150,7 @@ private fun ReasonGroup(
             )
             Spacer(modifier = Modifier.padding(horizontal = AppSpacingTokens.ExtraSmall))
             AppText(
-                text = "选择",
+                text = stringResource(R.string.common_select),
                 style = MaterialTheme.typography.labelMedium,
                 color = AppContentColors.secondaryText()
             )

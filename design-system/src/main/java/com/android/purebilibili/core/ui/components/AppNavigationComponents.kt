@@ -1,10 +1,23 @@
 package com.android.purebilibili.core.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.captionBar
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
@@ -104,14 +117,51 @@ fun AppPlatformNavigationBar(
     defaultWindowInsetsPadding: Boolean = true,
     mode: AppPlatformNavigationBarDisplayMode = AppPlatformNavigationBarDisplayMode.ICON_AND_TEXT,
     content: @Composable RowScope.() -> Unit,
-) = MiuixNavigationBar(
-    modifier = modifier.focusGroup(),
-    color = color,
-    showDivider = showDivider,
-    defaultWindowInsetsPadding = defaultWindowInsetsPadding,
-    mode = mode.toMiuixDisplayMode(),
-    content = content,
-)
+) {
+    // Miuix 0.9.5-rc06 的 NavigationBar 在 defaultWindowInsetsPadding = true 时内部硬编码了
+    // 24.dp 最低底部留白（NavigationBarMinimumBottomPadding），导致用户关闭系统小横条后
+    // navigationBars.bottom == 0 时底栏仍无法下沉。这里改为只消费真实可见的系统安全区。
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(color)
+            .focusGroup(),
+    ) {
+        MiuixNavigationBar(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (defaultWindowInsetsPadding) {
+                        Modifier.windowInsetsPadding(
+                            WindowInsets.displayCutout
+                                .union(WindowInsets.navigationBars)
+                                .only(WindowInsetsSides.Horizontal),
+                        )
+                    } else {
+                        Modifier
+                    },
+                ),
+            color = Color.Transparent,
+            showDivider = showDivider,
+            defaultWindowInsetsPadding = false,
+            mode = mode.toMiuixDisplayMode(),
+            content = content,
+        )
+        if (defaultWindowInsetsPadding) {
+            Spacer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(
+                        WindowInsets.navigationBars
+                            .union(WindowInsets.displayCutout)
+                            .union(WindowInsets.captionBar)
+                            .only(WindowInsetsSides.Bottom),
+                    )
+                    .pointerInput(Unit) { detectTapGestures { } },
+            )
+        }
+    }
+}
 
 @Composable
 fun RowScope.AppPlatformNavigationBarItem(

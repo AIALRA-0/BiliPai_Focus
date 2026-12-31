@@ -1,5 +1,11 @@
 package com.android.purebilibili.feature.search
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
+import com.android.purebilibili.core.ui.components.asyncListItemMotion
+import com.android.purebilibili.core.ui.components.rememberAsyncListMotionPhase
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.app.StatusBarScrollableContent
+
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.components.appElasticPress
 
@@ -19,6 +25,8 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -52,7 +60,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.android.purebilibili.core.ui.AppSpacingTokens
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil3.compose.AsyncImage
 import coil3.imageLoader
 import coil3.request.ImageRequest
 import com.android.purebilibili.core.ui.ImmersiveAppScaffold as AppScaffold
@@ -88,6 +95,7 @@ import com.android.purebilibili.feature.home.components.resolveFloatingDockGeome
 import top.yukonga.miuix.kmp.basic.Button as MiuixButton
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 @Composable
 fun TopicDetailScreen(
@@ -109,6 +117,7 @@ fun TopicDetailScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
+    StatusBarScrollableContent(listState)
     val context = LocalContext.current
     val liquidGlassEnabled = rememberAppChromeLiquidGlassEnabled(
         androidNativeEnabled = com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled,
@@ -121,7 +130,10 @@ fun TopicDetailScreen(
     // 骨架与真实卡片共用同一个 LazyColumn、同一个 contentType，色块因此用固定色：
     // 呼吸中的灰块叠在卡片淡入之下，观感上就是「闪」。
     val skeletonBlockColor = rememberStaticSkeletonBlockColor()
-    val topicBackdrop = if (liquidGlassEnabled && !showInitialSkeleton) rememberLayerBackdrop() else null
+    val topicBackdropSource = if (liquidGlassEnabled && !showInitialSkeleton) {
+        com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource()
+    } else null
+    val topicBackdrop = topicBackdropSource?.backdrop
     var showPublishComposer by remember { mutableStateOf(false) }
     var composerAccountId by remember { mutableStateOf(0L) }
     var clearingDraft by remember { mutableStateOf(false) }
@@ -136,12 +148,12 @@ fun TopicDetailScreen(
         contentWindowInsets = WindowInsets.statusBars,
         topBar = {
             AppTopBar(
-                title = state.details?.topicItem?.name.orEmpty().ifBlank { "话题" },
+                title = state.details?.topicItem?.name.orEmpty().ifBlank { stringResource(R.string.w8h_topic_fallback) },
                 navigationIcon = {
                     AppIconButton(onClick = onBack) {
                         AppIcon(
                             imageVector = rememberAppBackIcon(),
-                            contentDescription = "返回",
+                            contentDescription = stringResource(R.string.w8h_back),
                         )
                     }
                 },
@@ -161,11 +173,16 @@ fun TopicDetailScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (topicBackdrop != null) Modifier.layerBackdrop(topicBackdrop) else Modifier)
+                .then(topicBackdropSource?.modifier ?: Modifier)
                 .globalWallpaperAwareBackground()
         ) {
             // 骨架与真实内容共用同一个 LazyColumn 与同一个 contentType：数据到达时
             // LazyList 在原地替换 item（配合 animateItem 交叉淡入），不再整棵子树重建。
+            val listMotionPhase = rememberAsyncListMotionPhase(
+                scopeKey = topicId,
+                showSkeleton = showInitialSkeleton,
+                contentAvailable = state.details != null || state.items.isNotEmpty(),
+            )
             LazyColumn(
                 state = listState,
                 contentPadding = PaddingValues(
@@ -185,7 +202,7 @@ fun TopicDetailScreen(
                 when {
                     showInitialSkeleton -> {
                         item(key = "topic_header_skeleton") {
-                            TopicHeaderCardSkeleton(modifier = Modifier.animateItem())
+                            TopicHeaderCardSkeleton(modifier = asyncListItemMotion(listMotionPhase))
                         }
                         items(
                             count = TOPIC_DETAIL_SKELETON_ITEM_COUNT,
@@ -193,7 +210,7 @@ fun TopicDetailScreen(
                             contentType = { TOPIC_DYNAMIC_CARD_CONTENT_TYPE }
                         ) { _ ->
                             DynamicFeedSkeletonCard(
-                                modifier = Modifier.animateItem(),
+                                modifier = asyncListItemMotion(listMotionPhase),
                                 blockColor = skeletonBlockColor,
                             )
                         }
@@ -208,7 +225,7 @@ fun TopicDetailScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 AppText(
-                                    text = state.error ?: "话题加载失败",
+                                    text = state.error ?: stringResource(R.string.w8h_topic_load_failed),
                                     color = AppContentColors.secondaryText()
                                 )
                             }
@@ -224,8 +241,12 @@ fun TopicDetailScreen(
                         }
                         if (state.sortOptions.isNotEmpty()) {
                             item(key = "topic_sort") {
+                                val fallbackSortName = stringResource(R.string.w8h_topic_sort_fallback)
+                                val sortLabels = remember(state.sortOptions, fallbackSortName) {
+                                    state.sortOptions.map { it.sortName.ifBlank { fallbackSortName } }
+                                }
                                 TopicSortControl(
-                                    options = state.sortOptions.map { it.sortName.ifBlank { "动态" } },
+                                    options = sortLabels,
                                     selectedIndex = state.sortOptions
                                         .indexOfFirst { it.sortBy == state.selectedSortBy }
                                         .coerceAtLeast(0),
@@ -239,34 +260,35 @@ fun TopicDetailScreen(
                                 )
                             }
                         }
+                        val cardActions = DynamicCardActions(
+                            navigation = DynamicCardNavigationActions(
+                                onVideoClick = onVideoClick,
+                                onBangumiClick = onBangumiClick,
+                                onUserClick = onUserClick,
+                                onTopicClick = onTopicClick,
+                                onTopicKeywordClick = onTopicKeywordClick,
+                                onLiveClick = onLiveClick,
+                                onMusicClick = onMusicClick,
+                                onCollectionClick = onCollectionClick,
+                                onCourseClick = onCourseClick,
+                                onArticleClick = onArticleClick,
+                                onDynamicDetailClick = onDynamicDetailClick,
+                                onMatchClick = onMatchClick,
+                            ),
+                            interaction = DynamicCardInteractionActions(
+                                onCommentClick = onDynamicDetailClick,
+                            ),
+                        )
                         itemsIndexed(
                             state.items,
                             key = { _, item -> item.id_str },
                             contentType = { _, _ -> TOPIC_DYNAMIC_CARD_CONTENT_TYPE }
                         ) { index, item ->
-                            Box(modifier = Modifier.animateItem()) {
+                            Box(modifier = asyncListItemMotion(listMotionPhase)) {
                                 DynamicCardV2(
                                     item = item,
                                     gifImageLoader = context.imageLoader,
-                                    actions = DynamicCardActions(
-                                        navigation = DynamicCardNavigationActions(
-                                            onVideoClick = onVideoClick,
-                                            onBangumiClick = onBangumiClick,
-                                            onUserClick = onUserClick,
-                                            onTopicClick = onTopicClick,
-                                            onTopicKeywordClick = onTopicKeywordClick,
-                                            onLiveClick = onLiveClick,
-                                            onMusicClick = onMusicClick,
-                                            onCollectionClick = onCollectionClick,
-                                            onCourseClick = onCourseClick,
-                                            onArticleClick = onArticleClick,
-                                            onDynamicDetailClick = onDynamicDetailClick,
-                                            onMatchClick = onMatchClick,
-                                        ),
-                                        interaction = DynamicCardInteractionActions(
-                                            onCommentClick = onDynamicDetailClick,
-                                        ),
-                                    ),
+                                    actions = cardActions,
                                 )
                             }
                             if (index == state.items.size - 3 && state.hasMore && !state.isLoadingMore) {
@@ -318,16 +340,15 @@ fun TopicDetailScreen(
             onDismiss = { showPublishComposer = false },
             onSubmit = { draft ->
                 viewModel.publish(context, draft) { success, message ->
-                    android.widget.Toast.makeText(
+                    AppStatusPillBus.showOrToast(
                         context,
                         message,
-                        android.widget.Toast.LENGTH_SHORT,
-                    ).show()
+                    )
                     if (success) {
                         clearingDraft = true
                         draftScope.launch {
                             val result = com.android.purebilibili.feature.dynamic.components.DynamicDraftStore.clear(context, composerAccountId, draftKey)
-                            if (result.isFailure) android.widget.Toast.makeText(context, "发布成功，但草稿清除失败", android.widget.Toast.LENGTH_LONG).show()
+                            if (result.isFailure) AppStatusPillBus.showOrToast(context, context.getString(R.string.w8h_topic_draft_cleanup_failed))
                             clearingDraft = false
                             showPublishComposer = false
                         }
@@ -460,6 +481,7 @@ private fun TopicParticipateButton(
             useNeutralLiquidContainer = true,
             drawShellLens = true,
             shellLensIntensity = resolveFloatingDockGeometryScale(52f),
+            captureShellForContent = false,
         ) {
             Row(
                 modifier = Modifier
@@ -478,7 +500,7 @@ private fun TopicParticipateButton(
                 )
                 Spacer(modifier = Modifier.width(AppSpacingTokens.Small))
                 AppText(
-                    text = "参与话题",
+                    text = stringResource(R.string.w8h_topic_join),
                     color = AppContentColors.accent(),
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -496,7 +518,7 @@ private fun TopicParticipateButton(
                 modifier = Modifier.size(20.dp),
             )
             Spacer(modifier = Modifier.width(AppSpacingTokens.Small))
-            AppText("参与话题", fontWeight = FontWeight.SemiBold)
+            AppText(stringResource(R.string.w8h_topic_join), fontWeight = FontWeight.SemiBold)
         }
 
         TopicParticipateChrome.MATERIAL_EXTENDED_FAB ->
@@ -509,7 +531,7 @@ private fun TopicParticipateButton(
                     modifier = Modifier.size(20.dp),
                 )
             },
-            text = { AppText("参与话题", fontWeight = FontWeight.SemiBold) },
+            text = { AppText(stringResource(R.string.w8h_topic_join), fontWeight = FontWeight.SemiBold) },
             modifier = buttonModifier,
         )
     }
@@ -542,6 +564,7 @@ private fun TopicHeaderCard(
     details: TopicTopDetails?,
     onUserClick: (Long) -> Unit,
 ) {
+    val lfmtContext = androidx.compose.ui.platform.LocalContext.current
     val topic = details?.topicItem
     val creator = details?.topicCreator
     val topicDescription = topic?.description
@@ -553,65 +576,81 @@ private fun TopicHeaderCard(
         tonalElevation = 1.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.Top
-        ) {
-            TopicTagCapsule(
-                modifier = Modifier.size(TOPIC_TAG_CAPSULE_SIZE_DP.dp),
-                iconSize = TOPIC_TAG_CAPSULE_ICON_SIZE_DP.dp,
+        Box(Modifier.fillMaxWidth().heightIn(min = 160.dp).aspectRatio(1125f / 720f)) {
+            PageAwareAsyncImage(
+                model = R.drawable.bili_topic_header,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.BottomCenter,
+                modifier = Modifier.matchParentSize(),
             )
-            Spacer(modifier = Modifier.width(AppSpacingTokens.Medium))
-            Column(modifier = Modifier.weight(1f)) {
-                AppText(
-                    text = topic?.name.orEmpty().ifBlank { "话题" },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = AppContentColors.primaryText(),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                TopicTagCapsule(
+                    modifier = Modifier.size(TOPIC_TAG_CAPSULE_SIZE_DP.dp),
+                    iconSize = TOPIC_TAG_CAPSULE_ICON_SIZE_DP.dp,
                 )
-                if (!topicDescription.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(AppSpacingTokens.ExtraSmall))
+                Spacer(modifier = Modifier.width(AppSpacingTokens.Medium))
+                Column(modifier = Modifier.weight(1f)) {
                     AppText(
-                        text = topicDescription,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = AppContentColors.secondaryText(),
-                        maxLines = 2,
+                        text = topic?.name.orEmpty().ifBlank { stringResource(R.string.w8h_topic_fallback) },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = androidx.compose.ui.graphics.Color.White,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-                Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
-                AppText(
-                    text = buildString {
-                        append("浏览 ${FormatUtils.formatStat(topic?.view ?: 0)}")
-                        append(" · 讨论 ${FormatUtils.formatStat(topic?.discuss ?: 0)}")
-                        if (!creatorName.isNullOrBlank()) {
-                            append(" · $creatorName")
-                        }
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AppContentColors.secondaryText()
-                )
-            }
-            if (!creatorFace.isNullOrBlank()) {
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(normalizeSearchImageUrl(creatorFace))
-                        .crossfade(true)
-                        .build(),
-                    contentDescription = creatorName,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .appActionClickable(enabled = (creator?.uid ?: 0L) > 0L) {
-                            onUserClick(creator?.uid ?: 0L)
+                    if (!topicDescription.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(AppSpacingTokens.ExtraSmall))
+                        AppText(
+                            text = topicDescription,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
+                    val viewsSummary = stringResource(R.string.w8h_topic_views_format, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, topic?.view ?: 0))
+                    val discussSummary = stringResource(R.string.w8h_topic_discuss_format, com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtContext, topic?.discuss ?: 0))
+                    AppText(
+                        text = buildString {
+                            append(viewsSummary)
+                            append(discussSummary)
+                            if (!creatorName.isNullOrBlank()) {
+                                append(" · $creatorName")
+                            }
                         },
-                    contentScale = ContentScale.Crop
-                )
+                        style = MaterialTheme.typography.bodySmall,
+                        color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f)
+                    )
+                }
+                if (!creatorFace.isNullOrBlank()) {
+                    val avatarContext = LocalContext.current
+                    val creatorAvatarRequest = remember(avatarContext, creatorFace) {
+                        ImageRequest.Builder(avatarContext)
+                            .data(normalizeSearchImageUrl(creatorFace))
+                            .size(144, 144)
+                            .crossfade(false)
+                            .build()
+                    }
+                    PageAwareAsyncImage(
+                        model = creatorAvatarRequest,
+                        contentDescription = creatorName,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .appActionClickable(enabled = creator.uid > 0L) {
+                                onUserClick(creator.uid)
+                            },
+                        contentScale = ContentScale.Crop
+                    )
+                }
             }
         }
     }

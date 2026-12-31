@@ -7,9 +7,15 @@ import com.android.purebilibili.R
 data class UserAgreementSection(
     @StringRes val title: Int,
     @StringRes val bodyLines: List<Int>,
+    val introducedVersion: Int = 1,
 )
 
-const val USER_AGREEMENT_VERSION = 1
+const val USER_AGREEMENT_VERSION = 2
+
+internal fun requiresAgreement(acceptedVersion: Int): Boolean = acceptedVersion < USER_AGREEMENT_VERSION
+
+internal fun UserAgreementSection.isNewSince(acceptedVersion: Int): Boolean =
+    acceptedVersion > 0 && introducedVersion > acceptedVersion && introducedVersion <= USER_AGREEMENT_VERSION
 
 object UserAgreementText {
     @StringRes
@@ -29,6 +35,15 @@ object UserAgreementText {
                 R.string.user_agreement_privacy_4,
                 R.string.user_agreement_privacy_5,
                 R.string.user_agreement_privacy_6,
+            ),
+        ),
+        UserAgreementSection(
+            title = R.string.user_agreement_section_ai_assistant,
+            introducedVersion = 2,
+            bodyLines = listOf(
+                R.string.user_agreement_ai_assistant_1,
+                R.string.user_agreement_ai_assistant_2,
+                R.string.user_agreement_ai_assistant_3,
             ),
         ),
         UserAgreementSection(

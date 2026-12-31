@@ -91,6 +91,9 @@ internal fun resolveCompactDockLensDp(shellHeightDp: Float): Float =
 internal fun resolveCompactDockPressBloomDp(shellHeightDp: Float): Float =
     MIUIX_UPSTREAM_DOCK_PRESS_BLOOM_DP * resolveFloatingDockGeometryScale(shellHeightDp)
 
+internal fun resolveVerticalDockShellStretchScale(shellLengthPx: Float, bloomPx: Float, progress: Float): Float =
+    1f + bloomPx / shellLengthPx.coerceAtLeast(1f) * progress
+
 internal fun resolveFloatingDockEffectPaddingDp(
     refractionAmountDp: Float,
     pressBloomDp: Float,
@@ -309,14 +312,16 @@ internal fun resolveFloatingDockViewportIndicatorPosition(
     viewportWidthPx: Float,
     horizontalPaddingPx: Float,
     clampToViewport: Boolean = true,
+    shellLeadingInsetPx: Float = 0f,
+    shellTrailingInsetPx: Float = 0f,
 ): Float {
     // A browse-only rail owns selection by identity. Moving its viewport must not relocate
     // that selection onto a different visible label when the selected tab scrolls offscreen.
     if (!clampToViewport) return position
     if (tabWidthPx <= 0f || indicatorWidthPx <= 0f || viewportWidthPx <= 0f) return position
     val maxOffset = (tabWidthPx * tabsCount.coerceAtLeast(1) - indicatorWidthPx).coerceAtLeast(0f)
-    val viewportStart = scrollOffsetPx.coerceIn(0f, maxOffset)
-    val viewportEnd = (scrollOffsetPx + viewportWidthPx -
+    val viewportStart = (scrollOffsetPx + shellLeadingInsetPx).coerceIn(0f, maxOffset)
+    val viewportEnd = (scrollOffsetPx + viewportWidthPx - shellTrailingInsetPx -
         horizontalPaddingPx.coerceAtLeast(0f) * 2f - indicatorWidthPx)
         .coerceIn(viewportStart, maxOffset)
     val offset = resolveFloatingDockIndicatorOffsetPx(
@@ -426,4 +431,197 @@ internal fun resolveFloatingDockIndicatorCornerRadiusDp(
     val inset = ((shellThicknessDp - indicatorThicknessDp) / 2f).coerceAtLeast(0f)
     return (shellThicknessDp / 2f - inset)
         .coerceIn(0f, minOf(indicatorThicknessDp, indicatorSlotExtentDp).coerceAtLeast(0f) / 2f)
+}
+
+internal data class FloatingDockScrollLabelClipBounds(
+    val leftPx: Float,
+    val topPx: Float,
+    val rightPx: Float,
+    val bottomPx: Float,
+    val cornerRadiusPx: Float,
+)
+
+/**
+ * 可滚动玻璃标签行按可见外壳的内缩胶囊轮廓裁剪，避免标签文字越出外壳两端圆弧。
+ * 指示器光学层仍保留外层纵向形变余量，不受此文字裁剪约束。
+ */
+internal fun resolveFloatingDockScrollLabelClipBounds(
+    contentWidthPx: Float,
+    rowHeightPx: Float,
+    shellHeightPx: Float,
+    viewportWidthPx: Float,
+    scrollOffsetPx: Float,
+    leadingInsetPx: Float,
+    trailingInsetPx: Float,
+    borderInsetPx: Float,
+    isLtr: Boolean,
+): FloatingDockScrollLabelClipBounds {
+    if (contentWidthPx <= 0f || rowHeightPx <= 0f || shellHeightPx <= 0f || viewportWidthPx <= 0f) {
+        return FloatingDockScrollLabelClipBounds(0f, 0f, 0f, 0f, 0f)
+    }
+    val viewportStart = if (isLtr) {
+        scrollOffsetPx
+    } else {
+        (contentWidthPx - viewportWidthPx - scrollOffsetPx).coerceAtLeast(0f)
+    }
+    val startInset = (if (isLtr) leadingInsetPx else trailingInsetPx).coerceAtLeast(0f)
+    val endInset = (if (isLtr) trailingInsetPx else leadingInsetPx).coerceAtLeast(0f)
+    val safeBorderInset = borderInsetPx.coerceAtLeast(0f)
+    val left = viewportStart + startInset + safeBorderInset
+    val right = (viewportStart + viewportWidthPx - endInset - safeBorderInset).coerceAtLeast(left)
+    val innerHeight = (shellHeightPx - safeBorderInset * 2f).coerceAtLeast(0f)
+    val verticalInset = ((rowHeightPx - innerHeight) / 2f).coerceAtLeast(0f)
+    val top = verticalInset
+    val bottom = (rowHeightPx - verticalInset).coerceAtLeast(top)
+    val cornerRadius = minOf(right - left, innerHeight) / 2f
+    return FloatingDockScrollLabelClipBounds(
+        leftPx = left,
+        topPx = top,
+        rightPx = right,
+        bottomPx = bottom,
+        cornerRadiusPx = cornerRadius.coerceAtLeast(0f),
+    )
+}
+
+/** 首尾边界附近保留指示器按压/拖拽横向膨胀余量，离开边界后回落到零以免切出壳外。 */
+internal fun resolveFloatingDockScrollEndBloomOverflowPx(
+    distanceFromContentEdgePx: Float,
+    maxBloomOverflowPx: Float,
+): Float = (maxBloomOverflowPx.coerceAtLeast(0f) - distanceFromContentEdgePx.coerceAtLeast(0f))
+    .coerceAtLeast(0f)
+
+/**
+ * 可滚动液态玻璃轨道文字层的左右渐隐宽度：
+ * 仅在存在可滚动隐藏内容的一侧按距离平滑展开，贴边时归零以免首尾文字发虚。
+ */
+internal fun resolveFloatingDockScrollEdgeFadeWidthPx(
+    distanceFromContentEdgePx: Float,
+    maxFadeWidthPx: Float,
+): Float {
+    val safeMax = maxFadeWidthPx.coerceAtLeast(0f)
+    if (safeMax <= 0f) return 0f
+    return distanceFromContentEdgePx.coerceIn(0f, safeMax)
+}
+
+internal data class FloatingDockScrollIndicatorViewportGeometry(
+    val widthPx: Float,
+    val translationShiftPx: Float,
+    val scaleX: Float,
+    val scaleY: Float,
+    val opticalFactor: Float,
+    val alpha: Float,
+)
+
+/**
+ * 可滚动液态玻璃指示器的视口闭合收缩与边缘融合几何：
+ * - 完全在可视外壳有效边界内时保持原始宽度、位移、缩放与光学强度不变；
+ * - 随滚动或边缘放大触及视口边界时，在边界内保持完整圆角向内收窄并平滑收敛膨胀与光学强度，
+ *   过窄时等比收成圆水滴并柔化淡出，避免硬裁切把玻璃高光描边削断。
+ */
+internal fun resolveFloatingDockScrollIndicatorViewportGeometry(
+    contentWidthPx: Float,
+    viewportWidthPx: Float,
+    scrollOffsetPx: Float,
+    leadingInsetPx: Float,
+    trailingInsetPx: Float,
+    borderInsetPx: Float,
+    leadingBloomAllowancePx: Float,
+    trailingBloomAllowancePx: Float,
+    indicatorStartPx: Float,
+    indicatorBaseWidthPx: Float,
+    indicatorHeightPx: Float,
+    requestedScaleX: Float,
+    requestedScaleY: Float,
+    isLtr: Boolean,
+): FloatingDockScrollIndicatorViewportGeometry {
+    val safeScaleX = requestedScaleX.coerceAtLeast(0.01f)
+    val safeScaleY = requestedScaleY.coerceAtLeast(0.01f)
+    if (contentWidthPx <= 0f || viewportWidthPx <= 0f || indicatorBaseWidthPx <= 0f || indicatorHeightPx <= 0f) {
+        return FloatingDockScrollIndicatorViewportGeometry(
+            widthPx = indicatorBaseWidthPx.coerceAtLeast(0f),
+            translationShiftPx = 0f,
+            scaleX = safeScaleX,
+            scaleY = safeScaleY,
+            opticalFactor = 1f,
+            alpha = 1f,
+        )
+    }
+    val viewportStart = if (isLtr) {
+        scrollOffsetPx
+    } else {
+        (contentWidthPx - viewportWidthPx - scrollOffsetPx).coerceAtLeast(0f)
+    }
+    val startInset = (if (isLtr) leadingInsetPx else trailingInsetPx).coerceAtLeast(0f)
+    val endInset = (if (isLtr) trailingInsetPx else leadingInsetPx).coerceAtLeast(0f)
+    val leftBloom = (if (isLtr) leadingBloomAllowancePx else trailingBloomAllowancePx).coerceAtLeast(0f)
+    val rightBloom = (if (isLtr) trailingBloomAllowancePx else leadingBloomAllowancePx).coerceAtLeast(0f)
+    val safeBorder = borderInsetPx.coerceAtLeast(0f)
+    val boundLeft = viewportStart + startInset + safeBorder - leftBloom
+    val boundRight = (viewportStart + viewportWidthPx - endInset - safeBorder + rightBloom)
+        .coerceAtLeast(boundLeft)
+
+    val rawUnscaledLeft = indicatorStartPx
+    val rawUnscaledRight = indicatorStartPx + indicatorBaseWidthPx
+    val rawCenter = rawUnscaledLeft + indicatorBaseWidthPx / 2f
+    val rawVisualWidth = indicatorBaseWidthPx * safeScaleX
+    val rawLeft = rawCenter - rawVisualWidth / 2f
+    val rawRight = rawCenter + rawVisualWidth / 2f
+
+    if (rawLeft >= boundLeft && rawRight <= boundRight) {
+        return FloatingDockScrollIndicatorViewportGeometry(
+            widthPx = indicatorBaseWidthPx,
+            translationShiftPx = 0f,
+            scaleX = safeScaleX,
+            scaleY = safeScaleY,
+            opticalFactor = 1f,
+            alpha = 1f,
+        )
+    }
+
+    val clampedLeft = maxOf(rawLeft, boundLeft)
+    val clampedRight = minOf(rawRight, boundRight)
+    val visibleWidth = (clampedRight - clampedLeft).coerceAtLeast(0f)
+    if (visibleWidth <= 0.5f) {
+        return FloatingDockScrollIndicatorViewportGeometry(
+            widthPx = 0f,
+            translationShiftPx = 0f,
+            scaleX = 1f,
+            scaleY = 1f,
+            opticalFactor = 0f,
+            alpha = 0f,
+        )
+    }
+
+    val visibleFraction = (visibleWidth / rawVisualWidth.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val bloomRetention = ((visibleFraction - 0.55f) / 0.45f).coerceIn(0f, 1f)
+    val clampedScaleX = 1f + (safeScaleX - 1f) * bloomRetention
+    val baseClampedScaleY = 1f + (safeScaleY - 1f) * bloomRetention
+    val roundDropThreshold = indicatorHeightPx * 0.9f
+    val dropScale = if (visibleWidth < roundDropThreshold) {
+        (visibleWidth / roundDropThreshold.coerceAtLeast(1f)).coerceIn(0.35f, 1f)
+    } else {
+        1f
+    }
+    val finalScaleY = baseClampedScaleY * dropScale
+    val targetBaseWidth = (visibleWidth / clampedScaleX.coerceAtLeast(0.01f)).coerceAtLeast(0f)
+    val translationShiftPx = if (isLtr) {
+        val targetLeft = clampedLeft + (visibleWidth - targetBaseWidth) / 2f
+        targetLeft - rawUnscaledLeft
+    } else {
+        val targetRight = clampedRight - (visibleWidth - targetBaseWidth) / 2f
+        targetRight - rawUnscaledRight
+    }
+    val opticalFactor = ((visibleFraction - 0.15f) / 0.85f).coerceIn(0f, 1f)
+    val widthFade = (visibleWidth / (indicatorHeightPx * 0.8f).coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val fractionFade = (visibleFraction / 0.35f).coerceIn(0f, 1f)
+    val rawAlpha = minOf(widthFade, fractionFade)
+    val smoothAlpha = rawAlpha * rawAlpha * (3f - 2f * rawAlpha)
+    return FloatingDockScrollIndicatorViewportGeometry(
+        widthPx = targetBaseWidth,
+        translationShiftPx = translationShiftPx,
+        scaleX = clampedScaleX,
+        scaleY = finalScaleY,
+        opticalFactor = opticalFactor,
+        alpha = smoothAlpha,
+    )
 }

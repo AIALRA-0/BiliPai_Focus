@@ -3,10 +3,12 @@ package com.android.purebilibili.feature.video.ui.overlay
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemGestures
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -39,7 +41,7 @@ internal fun playerControlHorizontalInsets(isFullscreen: Boolean, isPortrait: Bo
 internal fun shouldReserveHiddenPlayerStatusBar(isFullscreen: Boolean, isPortrait: Boolean): Boolean =
     isFullscreen && isPortrait
 
-/** 控件避让独立于视频画布；竖屏全屏隐藏系统栏后仍保留顶部挖孔与状态栏安全区。 */
+/** 控件与视频画布独立布局，状态栏隐藏时顶部控件仍避让开孔。 */
 @Composable
 internal fun Modifier.playerControlTopSafeArea(
     isFullscreen: Boolean,
@@ -47,9 +49,14 @@ internal fun Modifier.playerControlTopSafeArea(
     statusBarVisible: Boolean,
 ): Modifier = when {
     shouldReserveHiddenPlayerStatusBar(isFullscreen, isPortrait) -> windowInsetsPadding(
-        WindowInsets.statusBarsIgnoringVisibility.union(WindowInsets.displayCutout)
-            .only(WindowInsetsSides.Top),
+        WindowInsets.displayCutout.only(WindowInsetsSides.Top),
     )
     statusBarVisible -> windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
+    !isFullscreen -> windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Top))
     else -> this
 }
+
+// 锁定后这是唯一的解锁入口。覆盖层贴着视频边缘，不能扣掉父布局已消费的安全区。
+@Composable
+internal fun Modifier.playerLockSafeArea(insets: WindowInsets): Modifier =
+    padding(insets.union(WindowInsets.systemGestures).only(WindowInsetsSides.Start).asPaddingValues())

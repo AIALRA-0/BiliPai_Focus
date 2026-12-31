@@ -1,12 +1,14 @@
 package com.android.purebilibili.feature.home
 
 import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.Density
+import com.android.purebilibili.core.util.animateScrollToTop
 import com.android.purebilibili.core.ui.rememberHomeStaggeredGridState
 
 /** Each layout retains its own saved viewport; an index is never transferred between layouts. */
@@ -26,6 +28,59 @@ internal class HomeFeedGridState(
     val lastVisibleItemIndex: Int
         get() = if (regularLayout) regular.layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: -1
             else waterfall.layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: -1
+
+    private var videoIndex: ((String) -> Int?)? = null
+
+    var activeColumns: Int = 0
+        private set
+
+    fun bindVideoIndex(columns: Int, lookup: (String) -> Int?): () -> Unit {
+        activeColumns = columns
+        videoIndex = lookup
+        return {
+            if (videoIndex === lookup) {
+                videoIndex = null
+                activeColumns = 0
+            }
+        }
+    }
+
+    fun indexOfVideo(key: String): Int? = videoIndex?.invoke(key)
+
+    fun firstVisibleVideoKey(): String? {
+        val index = firstVisibleItemIndex
+        val key = if (regularLayout) regular.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.key
+            else waterfall.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.key
+        return (key as? String)?.takeIf { it.startsWith("home_video_") }
+    }
+
+    fun firstVisibleItemViewportY(): Int? {
+        val index = firstVisibleItemIndex
+        return if (regularLayout) regular.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.offset?.y
+        else waterfall.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.offset?.y
+    }
+
+    fun findVisibleItemViewportY(key: String?, index: Int): Int? {
+        return if (regularLayout) {
+            val items = regular.layoutInfo.visibleItemsInfo
+            key?.let { k -> items.firstOrNull { it.key == k }?.offset?.y }
+                ?: items.firstOrNull { it.index == index }?.offset?.y
+        } else {
+            val items = waterfall.layoutInfo.visibleItemsInfo
+            key?.let { k -> items.firstOrNull { it.key == k }?.offset?.y }
+                ?: items.firstOrNull { it.index == index }?.offset?.y
+        }
+    }
+
+    /** The leading item's actual position, including when it is visible in the padding. */
+    fun remainingScrollToTopPx(): Int? {
+        val top = if (regularLayout) {
+            regular.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 0 }?.offset?.y
+        } else {
+            waterfall.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 0 }?.offset?.y
+        }
+        return top?.let { (-it).coerceAtLeast(0) }
+    }
 
     fun visibleItemKeys(): Set<Any> = if (regularLayout) {
         visibleKeyCache.keys(regular.layoutInfo.visibleItemsInfo) { it.key }
@@ -64,9 +119,24 @@ internal class HomeFeedGridState(
         if (regularLayout) regular.scrollToItem(index, scrollOffset) else waterfall.scrollToItem(index, scrollOffset)
     }
 
+    suspend fun scrollByDelta(deltaPx: Float) {
+        if (regularLayout) regular.scrollBy(deltaPx) else waterfall.scrollBy(deltaPx)
+    }
+
+    /** 保持刷新前的顶部位置，避免增量插入后继续锚定原首项。 */
+    fun keepTopOnNextLayout() {
+        if (regularLayout) regular.requestScrollToItem(0) else waterfall.requestScrollToItem(0)
+    }
+
     suspend fun animateScrollToItem(index: Int, scrollOffset: Int = 0) {
         if (regularLayout) regular.animateScrollToItem(index, scrollOffset)
         else waterfall.animateScrollToItem(index, scrollOffset)
+    }
+
+    /** Route return actions to the native state that owns the rendered grid. */
+    suspend fun animateScrollToTop(fast: Boolean = false) {
+        if (regularLayout) regular.animateScrollToTop(fast)
+        else waterfall.animateScrollToTop(fast)
     }
 }
 

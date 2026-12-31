@@ -76,4 +76,71 @@ class VideoTrackCapabilitiesTest {
         assertEquals(Format.NO_VALUE, format.height)
         assertEquals(Format.NO_VALUE.toFloat(), format.frameRate)
     }
+
+    @Test
+    fun getOrQuerySupportCachesRepeatedTrackCapabilitiesByFormatSignature() {
+        VideoTrackCapabilities.clearCacheForTest()
+        var queryCount = 0
+        val hevc4k = track(120, "hev1.2.4.L153.B0").copy(width = 3840, height = 2160, frameRate = "60")
+        val sameSignatureDifferentUrl = hevc4k.copy(baseUrl = "https://other.example/120")
+        val av1Track = track(120, "av01.0.12M.10").copy(width = 3840, height = 2160, frameRate = "60")
+
+        val first = VideoTrackCapabilities.getOrQuerySupport(hevc4k) {
+            queryCount += 1
+            VideoTrackDecoderSupport(supported = true, hardware = true, software = false)
+        }
+        val second = VideoTrackCapabilities.getOrQuerySupport(sameSignatureDifferentUrl) {
+            queryCount += 1
+            VideoTrackDecoderSupport(supported = false, hardware = false, software = false)
+        }
+        val third = VideoTrackCapabilities.getOrQuerySupport(av1Track) {
+            queryCount += 1
+            VideoTrackDecoderSupport(supported = true, hardware = false, software = true)
+        }
+
+        assertEquals(2, queryCount)
+        assertEquals(first, second)
+        assertEquals(VideoTrackDecoderSupport(supported = true, hardware = false, software = true), third)
+        VideoTrackCapabilities.clearCacheForTest()
+    }
+
+    @Test
+    fun supportCacheEvictsLeastRecentlyUsedEntriesInsteadOfClearingAll() {
+        VideoTrackCapabilities.clearCacheForTest()
+        val hotTrack = track(80, "hev1.hot").copy(width = 1920, height = 1080, frameRate = "30")
+        val coldTrack = track(80, "hev1.cold").copy(width = 1920, height = 1080, frameRate = "30")
+        var hotQueries = 0
+        var coldQueries = 0
+
+        VideoTrackCapabilities.getOrQuerySupport(hotTrack) {
+            hotQueries += 1
+            hardware
+        }
+        VideoTrackCapabilities.getOrQuerySupport(coldTrack) {
+            coldQueries += 1
+            hardware
+        }
+        // 访问 hotTrack，使 coldTrack 成为最久未使用条目
+        VideoTrackCapabilities.getOrQuerySupport(hotTrack) {
+            hotQueries += 1
+            hardware
+        }
+        for (index in 0 until VideoTrackCapabilities.MAX_CACHE_ENTRIES - 1) {
+            val filler = track(80, "avc1.$index").copy(width = 1280, height = 720, frameRate = "30")
+            VideoTrackCapabilities.getOrQuerySupport(filler) { hardware }
+        }
+
+        VideoTrackCapabilities.getOrQuerySupport(hotTrack) {
+            hotQueries += 1
+            hardware
+        }
+        VideoTrackCapabilities.getOrQuerySupport(coldTrack) {
+            coldQueries += 1
+            hardware
+        }
+
+        assertEquals(1, hotQueries)
+        assertEquals(2, coldQueries)
+        VideoTrackCapabilities.clearCacheForTest()
+    }
 }

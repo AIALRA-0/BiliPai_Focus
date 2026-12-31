@@ -9,6 +9,7 @@ import coil3.asImage
 import coil3.decode.DataSource
 import coil3.intercept.Interceptor
 import coil3.memory.MemoryCache
+import coil3.request.CachePolicy
 import coil3.request.ImageResult
 import coil3.request.SuccessResult
 import com.android.purebilibili.core.util.HomeCoverReturnPrefetchEntry
@@ -26,7 +27,7 @@ class HomeCoverDecodeCacheTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
-    fun returnPreheatReusesOversizedAndFullSizeSmallBitmapsAcceptedByTheFeed() = runTest {
+    fun returnPreheatSkipsReadyBitmapsAndLetsCoilValidateSmallerOriginals() = runTest {
         val images = listOf(
             Bitmap.createBitmap(800, 500, Bitmap.Config.ARGB_8888).asImage(),
             Bitmap.createBitmap(320, 200, Bitmap.Config.ARGB_8888).asImage(),
@@ -40,15 +41,40 @@ class HomeCoverDecodeCacheTest {
                 // No fetcher supports this URI: a miss must fail instead of using the network.
                 HomeCoverReturnPrefetchEntry("BV_$index", "memory-only://$index", key, 640, 400)
             }
-            prefetchHomeCoverImages(context, entries, loader)
+            prefetchHomeCoverImages(context, entries, loader, cacheOnly = true)
 
-            assertEquals(2, results.size)
-            val byKey = results.map { it as SuccessResult }.associateBy { it.memoryCacheKey?.key }
-            images.forEachIndexed { index, image ->
-                val result = byKey.getValue("return-cover-$index")
-                assertEquals(DataSource.MEMORY_CACHE, result.dataSource)
-                assertSame(image, result.image)
-            }
+            val result = results.single() as SuccessResult
+            assertEquals("return-cover-1", result.memoryCacheKey?.key)
+            assertEquals(CachePolicy.DISABLED, result.request.networkCachePolicy)
+            assertEquals(DataSource.MEMORY_CACHE, result.dataSource)
+            assertSame(images[1], result.image)
+            assertSame(images[0], loader.memoryCache?.get(MemoryCache.Key("return-cover-0"))?.image)
+        } finally {
+            loader.shutdown()
+        }
+    }
+
+    @Test
+    fun returnPreheatDoesNotReuseTheSameBaseKeyFromAnotherQualityBucket() = runTest {
+        val results = ConcurrentLinkedQueue<ImageResult>()
+        val loader = loader(results)
+        try {
+            val key = "quality-cover"
+            val image = Bitmap.createBitmap(800, 500, Bitmap.Config.ARGB_8888).asImage()
+            requireNotNull(loader.memoryCache)[MemoryCache.Key(key)] = MemoryCache.Value(image)
+            val entry = HomeCoverReturnPrefetchEntry(
+                "BV_quality", "https://i0.hdslb.com/bfs/archive/cover.jpg", key, 640, 400,
+            )
+            prefetchHomeCoverImages(context, listOf(entry), loader, cacheOnly = true)
+            val request = results.single().request
+            assertEquals(CachePolicy.DISABLED, request.networkCachePolicy)
+            org.junit.Assert.assertTrue(request.memoryCacheKeyExtras.isNotEmpty())
+
+            results.clear()
+            requireNotNull(loader.memoryCache)[MemoryCache.Key(key, request.memoryCacheKeyExtras)] =
+                MemoryCache.Value(image)
+            prefetchHomeCoverImages(context, listOf(entry), loader, cacheOnly = true)
+            assertEquals(0, results.size)
         } finally {
             loader.shutdown()
         }
@@ -64,18 +90,27 @@ class HomeCoverDecodeCacheTest {
         val image = Bitmap.createBitmap(800, 500, Bitmap.Config.ARGB_8888).asImage()
         requireNotNull(loader.memoryCache)[MemoryCache.Key(source.cacheKey)] = MemoryCache.Value(image)
         try {
-            rule.mainClock.autoAdvance = false
             val visible = mutableStateOf<IntRange?>(0..0)
+            // 近场预取在滚动中也照跑（T03 的核心行为），所以这里保持 scrolling = true。
             val scrolling = mutableStateOf(true)
             val videos = listOf(VideoItem(bvid = "BV_visible"), video)
             rule.setContent {
-                HomeFeedCoverPreload(videos, visible, scrolling, spec, true, 1, loader)
+                HomeFeedCoverPreload(
+                    videos = videos,
+                    visibleVideoRange = visible,
+                    isScrolling = scrolling,
+                    gridState = rememberHomeFeedGridState(regularLayout = true),
+                    columns = 1,
+                    requestSpec = spec,
+                    allowed = true,
+                    isDataSaverActive = false,
+                    isLowRamDevice = false,
+                    isMeteredNetwork = false,
+                    aheadCount = 1,
+                    imageLoader = loader,
+                )
             }
-            rule.mainClock.advanceTimeBy(400)
-            assertEquals(0, results.size)
-            rule.runOnIdle { scrolling.value = false }
-            rule.mainClock.advanceTimeBy(400)
-            rule.waitUntil { results.isNotEmpty() }
+            rule.waitUntil(5_000) { results.isNotEmpty() }
 
             val result = results.single() as SuccessResult
             assertEquals(DataSource.MEMORY_CACHE, result.dataSource)

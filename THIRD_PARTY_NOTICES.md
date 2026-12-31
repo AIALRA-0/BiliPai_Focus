@@ -1,5 +1,9 @@
 # Third-party notices
 
+## AI bot comment detection
+
+The local comment detector adapts scoring rules from [dafeiyu-cleaner v1.4.0](https://github.com/liyupi/dafeiyu-cleaner/tree/v1.4.0), copyright 2026 大肥鱼消除计划 contributors, under the MIT License. The bundled license is in `app/src/main/assets/licenses/dafeiyu-cleaner.LICENSE`.
+
 ## Local RSS article extraction
 
 The RSS reader uses [Readability4J](https://github.com/dankito/Readability4J)
@@ -14,6 +18,12 @@ The extract-then-render workflow was studied in Nagram's
 [WebInstantView.java](https://github.com/NextAlone/Nagram/blob/main/TMessagesProj/src/main/java/org/telegram/ui/web/WebInstantView.java).
 This integration uses the Kotlin library and BiliPai's existing RSS renderer;
 it does not copy Telegram's Instant View page model, JavaScript bundle, or viewer.
+
+## WebMask SVG compositing
+
+[AndroidSVG](https://github.com/BigBadaboom/androidsvg/tree/Release_1.4) 1.4
+renders WebMask SVG clipping and masks. It is licensed under Apache-2.0.
+The license is bundled in `app/src/main/assets/licenses/androidsvg.LICENSE`.
 
 ## Telegram / NagramX ThanosEffect
 
@@ -33,6 +43,16 @@ Source paths, preserved behavior, and modifications are recorded in
 
 UI components and liquid-glass indicator behavior reference
 [Miuix](https://github.com/compose-miuix-ui/miuix).
+The UI, preference, blur, material, squircle and icon dependencies use
+[`0.9.5-d27cbb0b-SNAPSHOT`](https://github.com/compose-miuix-ui/miuix/commit/d27cbb0b)
+under Apache-2.0.
+
+## Publication visibility check references
+
+The dynamic and comment visibility workflows reference
+[PiliPlus](https://github.com/bggRGjQaUbCoE/PiliPlus) at revision `217fb54f5`
+(GPL-3.0). The comment visibility concepts also reference
+[biliSendCommAntifraud](https://github.com/freedom-introvert/biliSendCommAntifraud).
 
 ## Player buffering animation asset
 
@@ -105,3 +125,25 @@ GPL-2.0-or-later; Nagram modifications by Nagram contributors, distributed under
 This Compose adaptation is distributed under this repository's [GPL-3.0 license](LICENSE).
 It uses BiliPai account data, colors, badges, editing and navigation actions.
 See [port details](docs/nagram-profile-header-port.md).
+
+## Curated Material vector icons
+
+`material-icons/src/main/kotlin/androidx/compose/material/icons/` contains an
+unchanged subset of `androidx.compose.material:material-icons-extended-android:1.7.8`
+source files, copyright The Android Open Source Project, licensed under Apache-2.0.
+The original copyright and license headers are preserved in each file. The full
+license is in `artwork/curated-icons/LICENSE`; archive and file SHA-256 hashes are
+recorded in `artwork/curated-icons/sources.json`. The base icon API remains supplied
+by the upstream `material-icons-core` dependency.
+
+## Multi-node parallel CDN scheduling references
+
+`CdnMirrorPoolPolicy.kt`, `CdnAutoConcurrencyController.kt`, and the parallel
+sliding-window transport in `CdnPlaybackDataSource.kt` adapt multi-node UPOS
+mirror synthesis, session node/address/pair ban attribution, speed-weighted
+piece assignment, pace-aware straggler hedging, and the adaptive concurrency
+ladder from [Bilibili-thread-ripper](https://github.com/MrTangLuyao/Bilibili-thread-ripper)
+at revision `3671da8f` (`src/cdn-resolver.js` and `src/idm-downloader.js`),
+copyright 2026 Bilibili-thread-ripper contributors, licensed under the MIT
+License. The bundled license is in
+`app/src/main/assets/licenses/bilibili-thread-ripper.LICENSE`.

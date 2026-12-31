@@ -9,7 +9,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.UriHandler
@@ -18,7 +20,15 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.android.purebilibili.feature.web.WebViewScreen
+import com.android.purebilibili.core.theme.AppUiStyle
+import com.android.purebilibili.core.theme.LocalAppUiStyle
+import com.android.purebilibili.core.ui.AdaptiveScaffoldHazeHandle
+import com.android.purebilibili.core.ui.AppThemeConfig
+import com.android.purebilibili.core.ui.LocalAdaptiveScaffoldHazeFactory
+import com.android.purebilibili.core.ui.LocalAppThemeConfig
+import dev.chrisbanes.haze.HazeState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Rule
@@ -29,6 +39,58 @@ import org.junit.runner.RunWith
 class WebViewScreenUiRegressionTest {
     @get:Rule
     val composeRule = createComposeRule()
+
+    @Test
+    fun isolatedBrowserReturnsToItsSourceAcrossStylesAndGlassModes() {
+        val style = mutableStateOf(AppUiStyle.MATERIAL3)
+        val glass = mutableStateOf(false)
+        val handle = AdaptiveScaffoldHazeHandle(HazeState(), mutableStateOf(true))
+        var captureRequests = 0
+        var browserVisible by mutableStateOf(false)
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        lateinit var rootView: View
+        composeRule.setContent {
+            val view = LocalView.current
+            SideEffect { rootView = view.rootView }
+            CompositionLocalProvider(
+                LocalAppUiStyle provides style.value,
+                LocalAppThemeConfig provides AppThemeConfig(
+                    headerBlurEnabled = true,
+                    liquidGlassEnabled = glass.value,
+                ),
+                LocalAdaptiveScaffoldHazeFactory provides {
+                    captureRequests++
+                    handle
+                },
+            ) {
+                MaterialTheme {
+                    Button(onClick = { browserVisible = true }) { Text("Open isolated page") }
+                    if (browserVisible) {
+                        WebViewScreen("about:blank", title = "Isolated page", onBack = { browserVisible = false })
+                    }
+                }
+            }
+        }
+        for (uiStyle in AppUiStyle.entries) {
+            for (glassEnabled in listOf(false, true)) {
+                composeRule.runOnIdle {
+                    style.value = uiStyle
+                    glass.value = glassEnabled
+                }
+                composeRule.onNodeWithText("Open isolated page").performClick()
+                try {
+                    requireNotNull(awaitWebTestNode(automation, "Isolated page"))
+                } finally {
+                    sendWebTestBack(automation)
+                }
+                composeRule.waitUntil(10_000) { !browserVisible }
+                composeRule.runOnIdle {
+                    assertFalse(containsWebView(rootView))
+                    assertEquals(0, captureRequests)
+                }
+            }
+        }
+    }
 
     @Test
     fun retainedExternalEntryDoesNotCreateWebViewOrRelaunchOnRecomposition() {

@@ -4,6 +4,7 @@ import com.android.purebilibili.feature.home.components.BottomNavItem
 import com.android.purebilibili.navigation3.BiliPaiNavKey
 import java.io.File
 import kotlin.test.Test
+import kotlin.test.assertNotEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -123,24 +124,59 @@ class AppTopLevelNavigationPolicyTest {
                 tappedItem = BottomNavItem.DYNAMIC
             )
         )
+        assertEquals(
+            BottomBarSelectionAction.NAVIGATE,
+            resolveBottomBarSelectionAction(
+                currentItem = BottomNavItem.DYNAMIC,
+                tappedItem = BottomNavItem.DYNAMIC,
+                isOnMainHost = false,
+            )
+        )
     }
 
     @Test
     fun systemBackFromRetainedBottomTab_returnsToHomeBeforeFinishingActivity() {
+        val visibleItems = listOf(BottomNavItem.FAVORITE, BottomNavItem.HOME, BottomNavItem.HISTORY)
+        val rootBottomItem = visibleItems[resolveBottomBarBackTargetPage(visibleItems)]
+        assertEquals(BottomNavItem.HOME, rootBottomItem)
         assertEquals(
-            AppSystemBackAction.RETURN_TO_HOME_TAB,
+            AppSystemBackAction.RETURN_TO_ROOT_TAB,
             resolveAppSystemBackAction(
                 isAtMainHostRoot = true,
                 currentBottomItem = BottomNavItem.FAVORITE,
-                homeItem = BottomNavItem.HOME
+                rootBottomItem = rootBottomItem,
             )
         )
+    }
+
+    @Test
+    fun systemBackWhenHomeIsHidden_returnsToFirstConfiguredTabThenReleasesSystemBack() {
+        val visibleItems = resolveVisibleBottomBarItems(listOf("HISTORY", "DYNAMIC", "FAVORITE"))
+        val rootBottomItem = visibleItems[resolveBottomBarBackTargetPage(visibleItems)]
+        assertEquals(BottomNavItem.HISTORY, rootBottomItem)
+
         assertEquals(
-            AppSystemBackAction.RETURN_TO_HOME_TAB,
+            AppSystemBackAction.RETURN_TO_ROOT_TAB,
             resolveAppSystemBackAction(
                 isAtMainHostRoot = true,
+                currentBottomItem = BottomNavItem.FAVORITE,
+                rootBottomItem = rootBottomItem,
+            )
+        )
+        val backAtFirstTab = resolveAppSystemBackAction(
+            isAtMainHostRoot = true,
+            currentBottomItem = BottomNavItem.HISTORY,
+            rootBottomItem = rootBottomItem,
+        )
+        assertEquals(AppSystemBackAction.FINISH_ACTIVITY, backAtFirstTab)
+        assertFalse(shouldInterceptSystemBackForAppAction(backAtFirstTab))
+
+        assertEquals(
+            AppSystemBackAction.NAVIGATE_UP,
+            resolveAppSystemBackAction(
+                isAtMainHostRoot = false,
                 currentBottomItem = BottomNavItem.HISTORY,
-                homeItem = BottomNavItem.HOME
+                rootBottomItem = rootBottomItem,
             )
         )
     }
@@ -149,7 +185,7 @@ class AppTopLevelNavigationPolicyTest {
     fun appBackHandlerInterceptsOnlyAppOwnedBackActions() {
         assertTrue(
             shouldInterceptSystemBackForAppAction(
-                action = AppSystemBackAction.RETURN_TO_HOME_TAB
+                action = AppSystemBackAction.RETURN_TO_ROOT_TAB
             )
         )
         assertFalse(
@@ -189,7 +225,7 @@ class AppTopLevelNavigationPolicyTest {
             resolveAppSystemBackAction(
                 isAtMainHostRoot = false,
                 currentBottomItem = BottomNavItem.HOME,
-                homeItem = BottomNavItem.HOME
+                rootBottomItem = BottomNavItem.HOME
             )
         )
         assertEquals(
@@ -197,7 +233,7 @@ class AppTopLevelNavigationPolicyTest {
             resolveAppSystemBackAction(
                 isAtMainHostRoot = true,
                 currentBottomItem = BottomNavItem.HOME,
-                homeItem = BottomNavItem.HOME
+                rootBottomItem = BottomNavItem.HOME
             )
         )
     }
@@ -232,6 +268,118 @@ class AppTopLevelNavigationPolicyTest {
         assertFalse(
             shouldResetNavigation3BackStackForBottomPager(
                 currentStack = listOf(BiliPaiNavKey.MainHost)
+            )
+        )
+    }
+
+    @Test
+    fun bottomBarInitialPage_bindsSystemWindowEntryToItsVisibleTab() {
+        val visibleItems = listOf(
+            BottomNavItem.HOME,
+            BottomNavItem.DYNAMIC,
+            BottomNavItem.HISTORY,
+            BottomNavItem.PROFILE
+        )
+
+        // 头像入口的系统卡片窗口以“我的”作为初始内容，底栏选中项必须落在“我的”。
+        assertEquals(
+            3,
+            resolveBottomBarInitialPage(
+                recoveredBottomRoute = null,
+                windowInitialRoute = ScreenRoutes.Profile.route,
+                visibleItems = visibleItems
+            )
+        )
+        // 非底栏目的地的窗口入口与主窗口一样回到默认首页。
+        assertEquals(
+            0,
+            resolveBottomBarInitialPage(
+                recoveredBottomRoute = null,
+                windowInitialRoute = ScreenRoutes.Search.route,
+                visibleItems = visibleItems
+            )
+        )
+        assertEquals(
+            0,
+            resolveBottomBarInitialPage(
+                recoveredBottomRoute = null,
+                windowInitialRoute = null,
+                visibleItems = visibleItems
+            )
+        )
+    }
+
+    @Test
+    fun bottomBarInitialPage_prefersRecoveredBottomRouteOverWindowEntry() {
+        val visibleItems = listOf(
+            BottomNavItem.HOME,
+            BottomNavItem.DYNAMIC,
+            BottomNavItem.HISTORY,
+            BottomNavItem.PROFILE
+        )
+
+        assertEquals(
+            2,
+            resolveBottomBarInitialPage(
+                recoveredBottomRoute = ScreenRoutes.History.route,
+                windowInitialRoute = ScreenRoutes.Profile.route,
+                visibleItems = visibleItems
+            )
+        )
+    }
+
+    @Test
+    fun bottomBarInitialPage_usesStartupBottomRouteOnColdStartAndFallsBackWhenHidden() {
+        val visibleItems = listOf(
+            BottomNavItem.HOME,
+            BottomNavItem.DYNAMIC,
+            BottomNavItem.HISTORY,
+            BottomNavItem.PROFILE
+        )
+
+        assertEquals(
+            ScreenRoutes.Dynamic.route,
+            resolveStartupBottomTabRoute(BottomNavItem.DYNAMIC.name)
+        )
+        assertEquals(null, resolveStartupBottomTabRoute(""))
+        assertEquals(null, resolveStartupBottomTabRoute("UNKNOWN_TAB"))
+
+        // 冷启动时生效：优先级低于 recoveredBottomRoute 与 windowInitialRoute
+        assertEquals(
+            1,
+            resolveBottomBarInitialPage(
+                recoveredBottomRoute = null,
+                windowInitialRoute = null,
+                visibleItems = visibleItems,
+                startupBottomRoute = ScreenRoutes.Dynamic.route
+            )
+        )
+        assertEquals(
+            3,
+            resolveBottomBarInitialPage(
+                recoveredBottomRoute = null,
+                windowInitialRoute = ScreenRoutes.Profile.route,
+                visibleItems = visibleItems,
+                startupBottomRoute = ScreenRoutes.Dynamic.route
+            )
+        )
+        assertEquals(
+            2,
+            resolveBottomBarInitialPage(
+                recoveredBottomRoute = ScreenRoutes.History.route,
+                windowInitialRoute = null,
+                visibleItems = visibleItems,
+                startupBottomRoute = ScreenRoutes.Dynamic.route
+            )
+        )
+        // 所选启动页若已被隐藏，回退到底栏首位
+        assertEquals(
+            0,
+            resolveBottomBarInitialPage(
+                recoveredBottomRoute = null,
+                windowInitialRoute = null,
+                visibleItems = visibleItems,
+                startupBottomRoute = ScreenRoutes.Favorite.route
             )
         )
     }
@@ -504,6 +652,15 @@ class AppTopLevelNavigationPolicyTest {
                 shouldDeferReveal = false
             )
         )
+        assertTrue(
+            shouldShowBottomBarForNavigation(
+                activeRoute = resolveActiveBottomTabRoute(BiliPaiNavKey.Search("test"), BottomNavItem.HOME),
+                visibleBottomBarRoutes = defaultRoutes + ScreenRoutes.Search.route,
+                useSideNavigation = false,
+                shouldHideBottomBarOnTablet = false,
+                shouldDeferReveal = false
+            )
+        )
     }
 
     @Test
@@ -560,6 +717,108 @@ class AppTopLevelNavigationPolicyTest {
                 shouldDeferReveal = true
             )
         )
+        assertFalse(
+            shouldShowBottomBarForNavigation(
+                activeRoute = ScreenRoutes.Profile.route,
+                visibleBottomBarRoutes = defaultRoutes,
+                useSideNavigation = false,
+                shouldHideBottomBarOnTablet = false,
+                shouldDeferReveal = false,
+                isChildWindow = true
+            )
+        )
+        assertFalse(
+            shouldShowBottomBarForNavigation(
+                activeRoute = ScreenRoutes.Home.route,
+                visibleBottomBarRoutes = defaultRoutes,
+                useSideNavigation = false,
+                shouldHideBottomBarOnTablet = false,
+                shouldDeferReveal = false,
+                isChildWindow = true
+            )
+        )
+    }
+
+    @Test
+    fun inAppBottomPagerTakesPrecedenceOverSystemCardWindowOnlyWhenHostedInMainWindow() {
+        val defaultItems = listOf(
+            BottomNavItem.HOME,
+            BottomNavItem.DYNAMIC,
+            BottomNavItem.HISTORY,
+            BottomNavItem.PROFILE,
+        )
+        assertTrue(
+            shouldPreferInAppBottomPagerOverSystemCardWindow(
+                targetRoute = ScreenRoutes.Profile.route,
+                visibleBottomBarItems = defaultItems,
+                isChildWindow = false,
+                bottomBarAlwaysHidden = false,
+                useSideNavigation = false,
+            )
+        )
+        assertTrue(
+            shouldPreferInAppBottomPagerOverSystemCardWindow(
+                targetRoute = ScreenRoutes.Settings.route,
+                visibleBottomBarItems = defaultItems + BottomNavItem.SETTINGS,
+                isChildWindow = false,
+                bottomBarAlwaysHidden = false,
+                useSideNavigation = false,
+            )
+        )
+        assertFalse(
+            shouldPreferInAppBottomPagerOverSystemCardWindow(
+                targetRoute = ScreenRoutes.Search.route,
+                visibleBottomBarItems = defaultItems,
+                isChildWindow = false,
+                bottomBarAlwaysHidden = false,
+                useSideNavigation = false,
+            )
+        )
+        assertFalse(
+            shouldPreferInAppBottomPagerOverSystemCardWindow(
+                targetRoute = ScreenRoutes.Settings.route,
+                visibleBottomBarItems = defaultItems,
+                isChildWindow = false,
+                bottomBarAlwaysHidden = false,
+                useSideNavigation = false,
+            )
+        )
+        assertFalse(
+            shouldPreferInAppBottomPagerOverSystemCardWindow(
+                targetRoute = ScreenRoutes.Profile.route,
+                visibleBottomBarItems = listOf(BottomNavItem.HOME, BottomNavItem.DYNAMIC, BottomNavItem.HISTORY),
+                isChildWindow = false,
+                bottomBarAlwaysHidden = false,
+                useSideNavigation = false,
+            )
+        )
+        assertFalse(
+            shouldPreferInAppBottomPagerOverSystemCardWindow(
+                targetRoute = ScreenRoutes.Profile.route,
+                visibleBottomBarItems = defaultItems,
+                isChildWindow = false,
+                bottomBarAlwaysHidden = true,
+                useSideNavigation = false,
+            )
+        )
+        assertTrue(
+            shouldPreferInAppBottomPagerOverSystemCardWindow(
+                targetRoute = ScreenRoutes.Profile.route,
+                visibleBottomBarItems = defaultItems,
+                isChildWindow = false,
+                bottomBarAlwaysHidden = true,
+                useSideNavigation = true,
+            )
+        )
+        assertFalse(
+            shouldPreferInAppBottomPagerOverSystemCardWindow(
+                targetRoute = ScreenRoutes.Profile.route,
+                visibleBottomBarItems = defaultItems,
+                isChildWindow = true,
+                bottomBarAlwaysHidden = false,
+                useSideNavigation = false,
+            )
+        )
     }
 
     @Test
@@ -567,45 +826,6 @@ class AppTopLevelNavigationPolicyTest {
         assertEquals(300, resolveBottomPagerNavigationDurationMillis(pageDistance = 1))
         assertEquals(300, resolveBottomPagerNavigationDurationMillis(pageDistance = 2))
         assertEquals(500, resolveBottomPagerNavigationDurationMillis(pageDistance = 4))
-    }
-
-    @Test
-    fun bottomPagerPreloadedItemsSaver_survivesActivityRecreation() {
-        val items = setOf(BottomNavItem.HOME, BottomNavItem.DYNAMIC, BottomNavItem.PROFILE)
-        val saved = with(BottomPagerPreloadedItemsSaver) {
-            androidx.compose.runtime.saveable.SaverScope { true }.save(items)
-        }
-        assertEquals(items, saved?.let { BottomPagerPreloadedItemsSaver.restore(it) })
-    }
-
-    @Test
-    fun bottomPagerPreloadedItemsSaver_dropsUnknownTabNames() {
-        val saver = bottomPagerPreloadedItemsSaver("same-process")
-        assertEquals(
-            setOf(BottomNavItem.HOME),
-            saver.restore(listOf("same-process", "HOME", "NOT_A_TAB"))
-        )
-    }
-
-    @Test
-    fun bottomPagerPreloadedItemsSaver_dropsWarmthAfterProcessDeathAndLegacyRestore() {
-        val saver = bottomPagerPreloadedItemsSaver("old-process")
-        val saved = with(saver) {
-            androidx.compose.runtime.saveable.SaverScope { true }.save(
-                setOf(BottomNavItem.HOME, BottomNavItem.DYNAMIC, BottomNavItem.PROFILE)
-            )
-        }
-        assertEquals(emptySet(), saved?.let { bottomPagerPreloadedItemsSaver("new-process").restore(it) })
-        assertEquals(emptySet(), saver.restore(listOf("HOME", "DYNAMIC", "PROFILE")))
-    }
-
-    @Test
-    fun bottomPagerPreload_followsVisibleBottomBarCountAfterReady() {
-        assertEquals(0, resolveBottomPagerBeyondViewportPageCount(pageCount = 4, contentReady = false))
-        assertEquals(0, resolveBottomPagerBeyondViewportPageCount(pageCount = 1, contentReady = true))
-        assertEquals(3, resolveBottomPagerBeyondViewportPageCount(pageCount = 4, contentReady = true))
-        assertEquals(4, resolveBottomPagerBeyondViewportPageCount(pageCount = 5, contentReady = true))
-        assertEquals(4, resolveBottomPagerBeyondViewportPageCount(pageCount = 9, contentReady = true))
     }
 
     @Test
@@ -653,42 +873,13 @@ class AppTopLevelNavigationPolicyTest {
     }
 
     @Test
-    fun bottomPagerNavigation_keepsSaveableKeysUniqueForFarJump() {
-        val visibleItems = listOf(
-            BottomNavItem.HOME,
-            BottomNavItem.DYNAMIC,
-            BottomNavItem.HISTORY,
-            BottomNavItem.PROFILE,
-            BottomNavItem.SETTINGS
-        )
-
-        val saveableKeys = visibleItems.indices
-            .filter { page ->
-                shouldComposeBottomPagerPage(
-                    item = visibleItems[page],
-                    page = page,
-                    currentPage = 3,
-                    selectedPage = 4,
-                    isNavigating = true,
-                    navigationStartPage = 0,
-                    contentReady = true
-                )
-            }
-            .map { page ->
-                resolveBottomPagerSaveableStateKey(visibleItems[page])
-            }
-
-        assertEquals(saveableKeys.distinct(), saveableKeys)
-    }
-
-    @Test
-    fun bottomPagerLayoutKeys_allowOldLayoutQueriesAfterSettingsRemoveTab() {
+    fun bottomPagerLayoutKeys_keepRemovedOutgoingSlotDistinct() {
         val before = listOf(
             BottomNavItem.HOME, BottomNavItem.DYNAMIC, BottomNavItem.HISTORY,
             BottomNavItem.PROFILE, BottomNavItem.SETTINGS
         )
         val after = before.dropLast(1)
-        // 旧布局仍查询五页，新配置已经只剩四页。
+        // 退出内容仍引用第五个槽位，新配置已经只剩四页。
         val keys = before.indices.map { resolveBottomPagerLayoutKey(it, after) }
         assertEquals(keys.size, keys.toSet().size)
         after.forEachIndexed { index, item ->
@@ -699,139 +890,6 @@ class AppTopLevelNavigationPolicyTest {
         assertEquals(
             resolveBottomPagerSaveableStateKey(BottomNavItem.SETTINGS),
             resolveBottomPagerLayoutKey(4, before)
-        )
-    }
-
-    @Test
-    fun bottomPagerUserScroll_isDisabledToAvoidAccidentalTabSwitch() {
-        assertFalse(shouldEnableBottomPagerUserScroll())
-    }
-
-    @Test
-    fun bottomPagerDuringNavigation_composesAllPagesWhenContentReady() {
-        // BiliPai: contentReady → every tab stays mounted through animateScrollBy.
-        assertTrue(
-            shouldComposeBottomPagerPage(
-                item = BottomNavItem.HOME,
-                page = 0,
-                currentPage = 1,
-                selectedPage = 0,
-                isNavigating = true,
-                navigationStartPage = 4,
-                contentReady = true
-            )
-        )
-        assertTrue(
-            shouldComposeBottomPagerPage(
-                item = BottomNavItem.LIVE,
-                page = 4,
-                currentPage = 3,
-                selectedPage = 0,
-                isNavigating = true,
-                navigationStartPage = 4,
-                contentReady = true
-            )
-        )
-        assertTrue(
-            shouldComposeBottomPagerPage(
-                item = BottomNavItem.DYNAMIC,
-                page = 1,
-                currentPage = 1,
-                selectedPage = 0,
-                isNavigating = true,
-                navigationStartPage = 4,
-                contentReady = true
-            )
-        )
-        // Intermediate pages stay real (not empty Box) so far tab → home scrolls solidly.
-        assertTrue(
-            shouldComposeBottomPagerPage(
-                item = BottomNavItem.HISTORY,
-                page = 2,
-                currentPage = 3,
-                selectedPage = 0,
-                isNavigating = true,
-                navigationStartPage = 4,
-                contentReady = true
-            )
-        )
-    }
-
-    @Test
-    fun bottomPagerAfterReady_keepsSettledPagesComposedWhenNotNavigating() {
-        assertTrue(
-            shouldComposeBottomPagerPage(
-                item = BottomNavItem.DYNAMIC,
-                page = 1,
-                currentPage = 1,
-                selectedPage = 3,
-                isNavigating = false,
-                navigationStartPage = 1,
-                contentReady = true
-            )
-        )
-        assertTrue(
-            shouldComposeBottomPagerPage(
-                item = BottomNavItem.HISTORY,
-                page = 2,
-                currentPage = 1,
-                selectedPage = 3,
-                isNavigating = false,
-                navigationStartPage = 1,
-                contentReady = true
-            )
-        )
-    }
-
-    @Test
-    fun bottomPagerAfterReady_keepsNonStoryPagesComposedWhenSettled() {
-        assertTrue(
-            shouldComposeBottomPagerPage(
-                item = BottomNavItem.PROFILE,
-                page = 3,
-                currentPage = 3,
-                selectedPage = 3,
-                isNavigating = false,
-                navigationStartPage = 3,
-                contentReady = true
-            )
-        )
-        assertTrue(
-            shouldComposeBottomPagerPage(
-                item = BottomNavItem.HOME,
-                page = 0,
-                currentPage = 3,
-                selectedPage = 3,
-                isNavigating = false,
-                navigationStartPage = 3,
-                contentReady = true
-            )
-        )
-    }
-
-    @Test
-    fun bottomPagerAfterReady_doesNotPrecomposeInactiveStoryPlayer() {
-        assertFalse(
-            shouldComposeBottomPagerPage(
-                item = BottomNavItem.STORY,
-                page = 2,
-                currentPage = 0,
-                selectedPage = 0,
-                isNavigating = false,
-                navigationStartPage = 0,
-                contentReady = true
-            )
-        )
-        assertTrue(
-            shouldComposeBottomPagerPage(
-                item = BottomNavItem.STORY,
-                page = 2,
-                currentPage = 0,
-                selectedPage = 2,
-                isNavigating = true,
-                navigationStartPage = 0,
-                contentReady = true
-            )
         )
     }
 
@@ -849,77 +907,27 @@ class AppTopLevelNavigationPolicyTest {
     }
 
     @Test
-    fun storyBottomPagerPage_doesNotPrecomposeInactivePlayerAfterContentReady() {
-        // Inactive Story composition starts a real player session, so contentReady alone is not enough.
-        assertFalse(
-            shouldComposeBottomPagerPage(
-                item = BottomNavItem.STORY,
-                page = 3,
-                currentPage = 0,
-                selectedPage = 1,
-                isNavigating = false,
-                navigationStartPage = 0,
-                contentReady = true
-            )
-        )
-        assertTrue(
-            shouldComposeBottomPagerPage(
-                item = BottomNavItem.STORY,
-                page = 3,
-                currentPage = 3,
-                selectedPage = 1,
-                isNavigating = false,
-                navigationStartPage = 3,
-                contentReady = false
-            )
-        )
-        assertFalse(
-            shouldComposeBottomPagerPage(
-                item = BottomNavItem.STORY,
-                page = 3,
-                currentPage = 0,
-                selectedPage = 1,
-                isNavigating = false,
-                navigationStartPage = 0,
-                contentReady = false
-            )
-        )
+    fun storyBottomPagerPage_resumesOnlyWhenSelectedAndSettled() {
+        assertFalse(isBottomPagerPageResumed(page = 3, selectedPage = 1, isNavigating = false))
+        assertFalse(isBottomPagerPageResumed(page = 3, selectedPage = 3, isNavigating = true))
+        assertTrue(isBottomPagerPageResumed(page = 3, selectedPage = 3, isNavigating = false))
+        val host = File("src/main/java/com/android/purebilibili/navigation/MainBottomPagerHost.kt").readText()
+        assertTrue(host.contains("state.transition.AnimatedContent("))
+        assertTrue(host.contains("BottomPagerPageLifecycle(state, page) { content(page, item) }"))
+        assertFalse(host.contains("beyondViewportPageCount"))
     }
 
     @Test
-    fun settingsBottomPagerPage_staysComposedAfterContentReadyLikeBiliPai() {
-        assertTrue(
-            shouldComposeBottomPagerPage(
-                item = BottomNavItem.SETTINGS,
-                page = 4,
-                currentPage = 0,
-                selectedPage = 0,
-                isNavigating = false,
-                navigationStartPage = 0,
-                contentReady = true
-            )
-        )
-        assertTrue(
-            shouldComposeBottomPagerPage(
-                item = BottomNavItem.SETTINGS,
-                page = 4,
-                currentPage = 4,
-                selectedPage = 0,
-                isNavigating = false,
-                navigationStartPage = 4,
-                contentReady = false
-            )
-        )
-        assertFalse(
-            shouldComposeBottomPagerPage(
-                item = BottomNavItem.SETTINGS,
-                page = 4,
-                currentPage = 0,
-                selectedPage = 0,
-                isNavigating = false,
-                navigationStartPage = 0,
-                contentReady = false
-            )
+    fun settingsBottomPagerPage_preservesStateWithoutKeepingInactivePagesResumed() {
+        assertFalse(isBottomPagerPageResumed(page = 4, selectedPage = 0, isNavigating = false))
+        assertFalse(isBottomPagerPageResumed(page = 4, selectedPage = 4, isNavigating = true))
+        assertTrue(isBottomPagerPageResumed(page = 4, selectedPage = 4, isNavigating = false))
+        val nav = File("src/main/java/com/android/purebilibili/navigation/AppNavigation.kt").readText()
+        assertTrue(nav.contains("bottomPagerSaveableStateHolder.SaveableStateProvider("))
+        assertTrue(nav.contains("resolveBottomPagerSaveableStateKey(slotItem)"))
+        assertNotEquals(
+            resolveBottomPagerSaveableStateKey(BottomNavItem.SETTINGS),
+            resolveBottomPagerSaveableStateKey(BottomNavItem.STORY),
         )
     }
 
@@ -997,4 +1005,101 @@ class AppTopLevelNavigationPolicyTest {
         assertTrue(shouldPreserveProfileStackForShortcut(ScreenRoutes.Following.route))
         assertTrue(shouldPreserveProfileStackForShortcut(ScreenRoutes.Following.createRoute(123L)))
     }
+
+    @Test
+    fun homeForegroundRefreshRequiresTheHomeWindowEvenWhenHomeIsAtTheTopOfItsStack() {
+        assertFalse(
+            shouldAllowHomeForegroundRefreshForRoute(
+                topKey = BiliPaiNavKey.MainHost,
+                selectedItem = BottomNavItem.HOME,
+                feedPaneVisible = true,
+                officialVideoChildActive = true,
+            )
+        )
+        assertTrue(
+            shouldAllowHomeForegroundRefreshForRoute(
+                topKey = BiliPaiNavKey.MainHost,
+                selectedItem = BottomNavItem.HOME,
+                feedPaneVisible = true,
+                officialVideoChildActive = false,
+            )
+        )
+    }
+
+    @Test
+    fun officialVideoChildActive_clearsOnlyWhenHostStaysFocusedAndResumed() {
+        assertFalse(
+            shouldClearOfficialVideoChildActiveOnWindowState(
+                officialVideoChildActive = false,
+                hostWindowFocused = true,
+                hostResumed = true,
+            )
+        )
+        assertFalse(
+            shouldClearOfficialVideoChildActiveOnWindowState(
+                officialVideoChildActive = true,
+                hostWindowFocused = false,
+                hostResumed = true,
+            )
+        )
+        assertFalse(
+            shouldClearOfficialVideoChildActiveOnWindowState(
+                officialVideoChildActive = true,
+                hostWindowFocused = true,
+                hostResumed = false,
+            )
+        )
+        assertTrue(
+            shouldClearOfficialVideoChildActiveOnWindowState(
+                officialVideoChildActive = true,
+                hostWindowFocused = true,
+                hostResumed = true,
+            )
+        )
+    }
+
+    @Test
+    fun navigationSettleTimeout_armsOnlyOnMainHostWhenNotNavigatingOrGesturing() {
+        assertFalse(
+            shouldArmNavigationSettleTimeout(
+                isMainHostTop = false,
+                isNavigationSettled = false,
+                isPagerNavigating = false,
+                isCardGestureInProgress = false,
+            )
+        )
+        assertFalse(
+            shouldArmNavigationSettleTimeout(
+                isMainHostTop = true,
+                isNavigationSettled = true,
+                isPagerNavigating = false,
+                isCardGestureInProgress = false,
+            )
+        )
+        assertFalse(
+            shouldArmNavigationSettleTimeout(
+                isMainHostTop = true,
+                isNavigationSettled = false,
+                isPagerNavigating = true,
+                isCardGestureInProgress = false,
+            )
+        )
+        assertFalse(
+            shouldArmNavigationSettleTimeout(
+                isMainHostTop = true,
+                isNavigationSettled = false,
+                isPagerNavigating = false,
+                isCardGestureInProgress = true,
+            )
+        )
+        assertTrue(
+            shouldArmNavigationSettleTimeout(
+                isMainHostTop = true,
+                isNavigationSettled = false,
+                isPagerNavigating = false,
+                isCardGestureInProgress = false,
+            )
+        )
+    }
+
 }

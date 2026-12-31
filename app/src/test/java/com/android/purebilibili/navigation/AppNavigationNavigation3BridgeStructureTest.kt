@@ -332,8 +332,6 @@ class AppNavigationNavigation3BridgeStructureTest {
         assertFalse(source.contains("video" + "PredictiveReturnToCardEnabled"))
         assertFalse(source.contains("video" + "PredictiveReturnSourceBounds"))
         assertFalse(source.contains("shouldEnableVideo" + "PredictiveReturnToCard"))
-        assertTrue(source.contains("val predictiveBackEnabled = appNavigationSettings.predictiveBackEnabled"))
-        assertTrue(source.contains("LocalPredictiveBackGestureEnabled provides predictiveBackEnabled"))
         assertTrue(source.contains("isQuickReturnFromDetail = navigation3ReturnSession.isQuickReturnFromDetail"))
         assertTrue(source.contains("BiliPaiPredictiveBackAnimationStyle.fromStorageValue("))
         assertTrue(source.contains("appNavigationSettings.predictiveBackAnimationStyle"))
@@ -562,7 +560,6 @@ class AppNavigationNavigation3BridgeStructureTest {
             .substringBefore("val navigation3ProgrammaticBackDispatcher")
 
         assertTrue(replacement.contains("Snapshot.withMutableSnapshot"))
-        assertTrue(replacement.contains("if (navigation3BackStack == replacementStack) return"))
         assertTrue(replacement.contains("navigation3BackStack.clear()"))
         assertTrue(replacement.contains("navigation3BackStack.addAll(replacementStack)"))
     }

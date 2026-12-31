@@ -1,5 +1,6 @@
 package com.android.purebilibili.core.ui.components
 
+import com.android.purebilibili.core.ui.liquidglass.primitives.GlassCapsuleShape
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -33,13 +34,16 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.android.purebilibili.app.StatusBarScrollToTopHandler
 import com.android.purebilibili.core.store.BackToTopSettingsStore
 import com.android.purebilibili.core.ui.AppSurfaceTokens
 import com.android.purebilibili.core.ui.LocalAppThemeConfig
 import com.android.purebilibili.core.ui.motion.AppMotionTokens
+import com.android.purebilibili.core.ui.motion.GlassMorphSprings
 import com.android.purebilibili.core.ui.performance.isLowBlurBudgetForced
 import com.android.purebilibili.core.ui.rememberAppChevronUpIcon
 import com.android.purebilibili.feature.home.components.biliPaiFloatingDockShell
@@ -53,6 +57,8 @@ import kotlin.math.roundToInt
 /**
  * App-level back-to-top button with real backdrop glass, long-press drag positioning,
  * position memorization, and a safe opaque fallback.
+ * [statusBarCanScroll] opts the current list into window scroll-to-top handling
+ * independently of the floating button's visibility.
  */
 @Composable
 fun AppLiquidGlassBackToTopButton(
@@ -62,7 +68,14 @@ fun AppLiquidGlassBackToTopButton(
     backdrop: Backdrop? = null,
     contentDescription: String = "回到顶部",
     draggable: Boolean = true,
+    statusBarCanScroll: (() -> Boolean)? = null,
+    statusBarOverlay: Boolean = false,
 ) {
+    if (statusBarCanScroll != null) {
+        StatusBarScrollToTopHandler(overlay = statusBarOverlay) {
+            if (statusBarCanScroll()) onClick()
+        }
+    }
     val context = LocalContext.current
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
@@ -112,12 +125,16 @@ fun AppLiquidGlassBackToTopButton(
     val minOffsetY = -(screenHeightPx * 0.72f)
     val maxOffsetY = with(density) { 24.dp.toPx() }
 
-    val dragScale by animateFloatAsState(
+    val dragScaleState = animateFloatAsState(
         targetValue = if (isDragging) 1.15f else 1.0f,
-        animationSpec = AppMotionTokens.standardSpec(),
+        animationSpec = if (glassActive) {
+            (if (isDragging) GlassMorphSprings.Expand else GlassMorphSprings.Return).asComposeSpring()
+        } else {
+            AppMotionTokens.standardSpec()
+        },
         label = "back_to_top_drag_scale",
     )
-    val dragAlpha by animateFloatAsState(
+    val dragAlphaState = animateFloatAsState(
         targetValue = if (isDragging) 0.88f else 1.0f,
         label = "back_to_top_drag_alpha",
     )
@@ -126,9 +143,23 @@ fun AppLiquidGlassBackToTopButton(
         visible = visible,
         modifier = modifier.offset(y = (-28).dp),
         enter = fadeIn(animationSpec = AppMotionTokens.standardSpec()) +
-            scaleIn(animationSpec = AppMotionTokens.standardSpec(), initialScale = 0.92f),
+            scaleIn(
+                animationSpec = if (glassActive) {
+                    GlassMorphSprings.Expand.asComposeSpring()
+                } else {
+                    AppMotionTokens.standardSpec()
+                },
+                initialScale = 0.92f,
+            ),
         exit = fadeOut(animationSpec = AppMotionTokens.expressiveSpec()) +
-            scaleOut(animationSpec = AppMotionTokens.expressiveSpec(), targetScale = 0.92f),
+            scaleOut(
+                animationSpec = if (glassActive) {
+                    GlassMorphSprings.Return.asComposeSpring()
+                } else {
+                    AppMotionTokens.expressiveSpec()
+                },
+                targetScale = 0.92f,
+            ),
     ) {
         Box(
             modifier = Modifier
@@ -139,9 +170,10 @@ fun AppLiquidGlassBackToTopButton(
                     )
                 }
                 .graphicsLayer {
-                    scaleX = dragScale
-                    scaleY = dragScale
-                    alpha = dragAlpha
+                    val scale = dragScaleState.value
+                    scaleX = scale
+                    scaleY = scale
+                    alpha = dragAlphaState.value
                 }
                 .size(48.dp),
             contentAlignment = Alignment.Center,
@@ -171,7 +203,7 @@ fun AppLiquidGlassBackToTopButton(
                             Modifier.background(dockColor, CircleShape)
                         }
                     )
-                    .clip(CircleShape)
+                    .clip(if (glassActive) GlassCapsuleShape else CircleShape)
                     .then(
                         if (draggable) {
                             Modifier.pointerInput(minOffsetX, maxOffsetX, minOffsetY, maxOffsetY, haptic) {
@@ -223,7 +255,8 @@ fun AppLiquidGlassBackToTopButton(
                     )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
-                        indication = if (elasticEnabled) null else ripple(),
+                        indication = if (elasticEnabled) null else androidx.compose.foundation.LocalIndication.current,
+                        role = Role.Button,
                         onClick = {
                             if (!isDragging && !dragJustFinished) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

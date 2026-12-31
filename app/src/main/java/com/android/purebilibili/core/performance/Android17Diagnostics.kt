@@ -9,8 +9,10 @@ import android.os.ProfilingResult
 import android.os.ProfilingTrigger
 import androidx.annotation.RequiresApi
 import com.android.purebilibili.BuildConfig
+import com.android.purebilibili.R
 import com.android.purebilibili.core.util.CrashReporter
 import com.android.purebilibili.core.util.Logger
+import com.android.purebilibili.core.util.localizedString
 import java.io.File
 import java.io.PrintStream
 import java.io.PrintWriter
@@ -28,23 +30,23 @@ internal data class ProfilingArtifactSnapshot(
 )
 
 internal fun resolveProcessExitReasonLabel(reason: Int): String = when (reason) {
-    ApplicationExitInfo.REASON_EXIT_SELF -> "应用主动退出"
-    ApplicationExitInfo.REASON_SIGNALED -> "收到系统信号"
-    ApplicationExitInfo.REASON_LOW_MEMORY -> "系统内存不足"
-    ApplicationExitInfo.REASON_CRASH -> "Java/Kotlin 崩溃"
-    ApplicationExitInfo.REASON_CRASH_NATIVE -> "Native 崩溃"
-    ApplicationExitInfo.REASON_ANR -> "应用无响应（ANR）"
-    ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "初始化失败"
-    ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "权限变更"
-    ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "资源占用过高"
-    ApplicationExitInfo.REASON_USER_REQUESTED -> "用户请求停止"
-    ApplicationExitInfo.REASON_USER_STOPPED -> "用户强制停止"
-    ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "依赖进程退出"
-    ApplicationExitInfo.REASON_OTHER -> "其他系统原因"
-    ApplicationExitInfo.REASON_FREEZER -> "系统冻结进程"
-    ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE -> "应用状态变更"
-    ApplicationExitInfo.REASON_PACKAGE_UPDATED -> "应用更新"
-    else -> "未知原因($reason)"
+    ApplicationExitInfo.REASON_EXIT_SELF -> localizedString(R.string.w18_exit_reason_self, "应用主动退出")
+    ApplicationExitInfo.REASON_SIGNALED -> localizedString(R.string.w18_exit_reason_signaled, "收到系统信号")
+    ApplicationExitInfo.REASON_LOW_MEMORY -> localizedString(R.string.w18_exit_reason_low_memory, "系统内存不足")
+    ApplicationExitInfo.REASON_CRASH -> localizedString(R.string.w18_exit_reason_crash, "Java/Kotlin 崩溃")
+    ApplicationExitInfo.REASON_CRASH_NATIVE -> localizedString(R.string.w18_exit_reason_crash_native, "Native 崩溃")
+    ApplicationExitInfo.REASON_ANR -> localizedString(R.string.w18_exit_reason_anr, "应用无响应（ANR）")
+    ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> localizedString(R.string.w18_exit_reason_init_fail, "初始化失败")
+    ApplicationExitInfo.REASON_PERMISSION_CHANGE -> localizedString(R.string.w18_exit_reason_perm_change, "权限变更")
+    ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> localizedString(R.string.w18_exit_reason_excessive_res, "资源占用过高")
+    ApplicationExitInfo.REASON_USER_REQUESTED -> localizedString(R.string.w18_exit_reason_user_req, "用户请求停止")
+    ApplicationExitInfo.REASON_USER_STOPPED -> localizedString(R.string.w18_exit_reason_user_stopped, "用户强制停止")
+    ApplicationExitInfo.REASON_DEPENDENCY_DIED -> localizedString(R.string.w18_exit_reason_dep_died, "依赖进程退出")
+    ApplicationExitInfo.REASON_OTHER -> localizedString(R.string.w18_exit_reason_other, "其他系统原因")
+    ApplicationExitInfo.REASON_FREEZER -> localizedString(R.string.w18_exit_reason_freezer, "系统冻结进程")
+    ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE -> localizedString(R.string.w18_exit_reason_pkg_state, "应用状态变更")
+    ApplicationExitInfo.REASON_PACKAGE_UPDATED -> localizedString(R.string.w18_exit_reason_pkg_updated, "应用更新")
+    else -> localizedString(R.string.w18_exit_reason_unknown_fmt, "未知原因($reason)", reason)
 }
 
 internal fun isAbnormalProcessExitReason(reason: Int): Boolean = reason in setOf(
@@ -55,6 +57,55 @@ internal fun isAbnormalProcessExitReason(reason: Int): Boolean = reason in setOf
     ApplicationExitInfo.REASON_SIGNALED,
     ApplicationExitInfo.REASON_INITIALIZATION_FAILURE,
 )
+
+internal const val APP_UPDATE_EXIT_WINDOW_MILLIS = 30 * 60_000L
+
+/**
+ * 应用内安装会杀掉前台进程。部分系统不记 [ApplicationExitInfo.REASON_PACKAGE_UPDATED]，
+ * 而是记成 status=9（SIGKILL）。版本已变化，或这次退出落在用户刚拉起的安装器窗口内时，
+ * 这种退出是更新换包，不是闪退。Java/Native 崩溃和 ANR 即使发生在更新前后也继续保留。
+ */
+internal fun isAppUpdateProcessReplacement(
+    reason: Int,
+    status: Int,
+    exitTimestampMillis: Long,
+    currentVersionCode: Int,
+    exitedVersionCode: Int,
+    updateInstallStartedAtMillis: Long,
+    description: String? = null,
+): Boolean {
+    if (
+        reason == ApplicationExitInfo.REASON_CRASH ||
+        reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
+        reason == ApplicationExitInfo.REASON_ANR ||
+        reason == ApplicationExitInfo.REASON_INITIALIZATION_FAILURE
+    ) {
+        return false
+    }
+    if (
+        reason == ApplicationExitInfo.REASON_PACKAGE_UPDATED ||
+        reason == ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE
+    ) {
+        return true
+    }
+    if (descriptionIndicatesPackageReplacement(description)) return true
+    val versionChanged = exitedVersionCode > 0 && exitedVersionCode != currentVersionCode
+    val installCoversExit = updateInstallStartedAtMillis > 0L &&
+        exitTimestampMillis + 5_000L >= updateInstallStartedAtMillis &&
+        exitTimestampMillis - updateInstallStartedAtMillis <= APP_UPDATE_EXIT_WINDOW_MILLIS
+    if (!versionChanged && !installCoversExit) return false
+    return reason == ApplicationExitInfo.REASON_SIGNALED && status == 9
+}
+
+internal fun descriptionIndicatesPackageReplacement(description: String?): Boolean {
+    if (description.isNullOrBlank()) return false
+    val text = description.lowercase()
+    return text.contains("package updated") ||
+        text.contains("package_updated") ||
+        text.contains("installpackageli") ||
+        text.contains("update package") ||
+        text.contains("pkg install")
+}
 
 /** Some OEMs report cached-process low-memory reclamation as SIGKILL rather than LOW_MEMORY. */
 internal fun isBackgroundLowMemoryReclamation(
@@ -87,32 +138,51 @@ internal fun selectLatestAbnormalMainProcessExitIndex(
     return latestIndex.takeIf { isAbnormalProcessExitReason(exits[it].reason) }
 }
 
+internal fun resolveProcessImportanceLabel(importance: Int): String = when (importance) {
+    ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND -> "前台可见 ($importance)"
+    ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE -> "前台服务 ($importance)"
+    ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE -> "界面可见 ($importance)"
+    ActivityManager.RunningAppProcessInfo.IMPORTANCE_PERCEPTIBLE -> "用户可感知 ($importance)"
+    ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE -> "后台服务 ($importance)"
+    ActivityManager.RunningAppProcessInfo.IMPORTANCE_TOP_SLEEPING -> "息屏前台 ($importance)"
+    ActivityManager.RunningAppProcessInfo.IMPORTANCE_CANT_SAVE_STATE -> "无法保存状态 ($importance)"
+    ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED -> "后台缓存 ($importance)"
+    ActivityManager.RunningAppProcessInfo.IMPORTANCE_GONE -> "进程已结束 ($importance)"
+    else -> "级别 ($importance)"
+}
+
+internal fun formatDiagnosticMemoryKb(kb: Long): String = when {
+    kb <= 0L -> "0KB"
+    kb >= 1_024L -> String.format(Locale.US, "%.1fMB", kb / 1_024.0)
+    else -> "${kb}KB"
+}
+
 /**
  * 解析 API 31+ 的 ApplicationExitInfo 子原因（subReason）。
  */
 internal fun resolveProcessExitSubReasonLabel(subReason: Int): String = when (subReason) {
-    0 -> "无"
-    1 -> "等待调试器"
-    2 -> "缓存进程过多"
-    3 -> "空进程过多"
-    4 -> "清理空进程"
-    5 -> "缓存占用过大"
-    6 -> "系统内存压力"
-    7 -> "CPU 占用过高"
-    8 -> "系统更新完成"
-    9 -> "清理后台进程"
-    10 -> "应用包更新"
-    11 -> "广播未及时交付"
-    12 -> "冻结中 Binder IOCTL 违规"
-    13 -> "冻结中 Binder 事务违规"
-    14 -> "强制停止"
-    15 -> "移除任务卡片"
-    16 -> "停止应用"
-    17 -> "终止 PID"
-    18 -> "终止 UID"
-    19 -> "空闲强制待机"
-    20 -> "隔离进程无需求"
-    else -> "子原因($subReason)"
+    0 -> localizedString(R.string.w18_exit_sub_0, "无")
+    1 -> localizedString(R.string.w18_exit_sub_1, "等待调试器")
+    2 -> localizedString(R.string.w18_exit_sub_2, "缓存进程过多")
+    3 -> localizedString(R.string.w18_exit_sub_3, "空进程过多")
+    4 -> localizedString(R.string.w18_exit_sub_4, "清理空进程")
+    5 -> localizedString(R.string.w18_exit_sub_5, "缓存占用过大")
+    6 -> localizedString(R.string.w18_exit_sub_6, "系统内存压力")
+    7 -> localizedString(R.string.w18_exit_sub_7, "CPU 占用过高")
+    8 -> localizedString(R.string.w18_exit_sub_8, "系统更新完成")
+    9 -> localizedString(R.string.w18_exit_sub_9, "清理后台进程")
+    10 -> localizedString(R.string.w18_exit_sub_10, "应用包更新")
+    11 -> localizedString(R.string.w18_exit_sub_11, "广播未及时交付")
+    12 -> localizedString(R.string.w18_exit_sub_12, "冻结中 Binder IOCTL 违规")
+    13 -> localizedString(R.string.w18_exit_sub_13, "冻结中 Binder 事务违规")
+    14 -> localizedString(R.string.w18_exit_sub_14, "强制停止")
+    15 -> localizedString(R.string.w18_exit_sub_15, "移除任务卡片")
+    16 -> localizedString(R.string.w18_exit_sub_16, "停止应用")
+    17 -> localizedString(R.string.w18_exit_sub_17, "终止 PID")
+    18 -> localizedString(R.string.w18_exit_sub_18, "终止 UID")
+    19 -> localizedString(R.string.w18_exit_sub_19, "空闲强制待机")
+    20 -> localizedString(R.string.w18_exit_sub_20, "隔离进程无需求")
+    else -> localizedString(R.string.w18_exit_sub_unknown_fmt, "子原因($subReason)", subReason)
 }
 
 /**
@@ -180,7 +250,7 @@ class AbnormalProcessExitException(
         s.println(super.toString())
         if (!nativeTrace.isNullOrBlank()) {
             s.println()
-            s.println("----- 系统异常回溯 (Tombstone / Trace) -----")
+            s.println(localizedString(R.string.w18_trace_header, "----- 系统异常回溯 (Tombstone / Trace) -----"))
             s.println(nativeTrace)
         }
     }
@@ -189,7 +259,7 @@ class AbnormalProcessExitException(
         s.println(super.toString())
         if (!nativeTrace.isNullOrBlank()) {
             s.println()
-            s.println("----- 系统异常回溯 (Tombstone / Trace) -----")
+            s.println(localizedString(R.string.w18_trace_header, "----- 系统异常回溯 (Tombstone / Trace) -----"))
             s.println(nativeTrace)
         }
     }
@@ -221,8 +291,12 @@ internal object Android17Diagnostics {
     private const val PREFS_NAME = "android17_diagnostics"
     private const val KEY_LAST_EXIT_TIMESTAMP = "last_exit_timestamp"
     private const val KEY_LAST_CRASH_SNAPSHOT_TIMESTAMP = "last_crash_snapshot_timestamp"
+    private const val KEY_LAST_LAUNCHED_VERSION_CODE = "last_launched_version_code"
+    private const val KEY_APP_UPDATE_INSTALL_STARTED_AT = "app_update_install_started_at"
 
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val exitBaselineLock = Any()
+    private var exitBaseline: ExitBaseline? = null
     @Volatile private var initialized = false
     private var resultConsumer: Consumer<ProfilingResult>? = null
 
@@ -282,21 +356,21 @@ internal object Android17Diagnostics {
                         append(formatter.format(Date(exitInfo.timestamp)))
                         append(" · ")
                         append(resolveProcessExitReasonLabel(exitInfo.reason))
-                        append(" · status=")
+                        append(" · 退出码=")
                         append(exitInfo.status)
-                        append(" · importance=")
-                        append(exitInfo.importance)
-                        append(" · pss=")
-                        append(exitInfo.pss)
-                        append("KB · rss=")
-                        append(exitInfo.rss)
-                        append("KB")
+                        append(" · 进程状态=")
+                        append(resolveProcessImportanceLabel(exitInfo.importance))
+                        append(" · 内存=")
+                        append(formatDiagnosticMemoryKb(exitInfo.pss))
+                        append("(PSS) / ")
+                        append(formatDiagnosticMemoryKb(exitInfo.rss))
+                        append("(RSS)")
                         readExitProcessContext(exitInfo)?.let {
-                            append(" · previousState=").append(it.describe())
+                            append(" · 退出前=[").append(it.describe()).append(']')
                         }
                         val subReasonCode = extractApplicationExitSubReason(exitInfo)
                         if (subReasonCode != 0) {
-                            append(" · subReason=")
+                            append(" · 子原因=")
                             append(resolveProcessExitSubReasonLabel(subReasonCode))
                         }
                         exitInfo.description
@@ -304,7 +378,7 @@ internal object Android17Diagnostics {
                             ?.takeIf(String::isNotEmpty)
                             ?.take(240)
                             ?.let { description ->
-                                append(" · description=")
+                                append(" · 系统说明=")
                                 append(description.replace('\n', ' ').replace('\r', ' '))
                             }
                     }
@@ -312,6 +386,41 @@ internal object Android17Diagnostics {
         }.onFailure { error ->
             Logger.w(TAG, "Failed to read historical process exit reasons", error)
         }.getOrDefault(emptyList())
+    }
+
+    /** 用户已拉起系统安装器。进程若随后被换包杀掉，下次启动不把这次退出当成闪退。 */
+    fun markAppUpdateInstallStarted(context: Context) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_APP_UPDATE_INSTALL_STARTED_AT, System.currentTimeMillis())
+            .apply()
+    }
+
+    /** 安装器被取消、应用回到前台时清掉标记，避免之后无关的 SIGKILL 被算进这次安装。 */
+    fun discardAppUpdateInstallMarker(context: Context) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_APP_UPDATE_INSTALL_STARTED_AT)
+            .apply()
+    }
+
+    /**
+     * 去掉由应用更新换包写成的崩溃快照。与 [persistLatestAbnormalExitSnapshot] 共用同一次
+     * 版本和安装标记读取，避免界面先读到快照、后台又把它清掉时弹窗已经出现。
+     */
+    fun suppressAppUpdateCrashPrompt(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val appContext = context.applicationContext
+        val manager = appContext.getSystemService(ActivityManager::class.java) ?: return
+        val baseline = exitBaseline(appContext)
+        runCatching {
+            val exits = manager.getHistoricalProcessExitReasons(appContext.packageName, 0, 8)
+            clearUpdateCrashPrompt(appContext, exits, baseline)
+        }.onFailure { error ->
+            Logger.w(TAG, "Failed to ignore app update process exit", error)
+        }
     }
 
     /**
@@ -323,15 +432,22 @@ internal object Android17Diagnostics {
     fun persistLatestAbnormalExitSnapshot(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val appContext = context.applicationContext
-        // A Java uncaught handler may already have written a richer snapshot. Preserve it and
-        // only synthesize one when the process died before that handler could run.
-        if (Logger.hasPendingCrashSnapshot(appContext)) return
         val manager = appContext.getSystemService(ActivityManager::class.java) ?: return
+        val baseline = exitBaseline(appContext)
         runCatching {
             val exits = manager.getHistoricalProcessExitReasons(appContext.packageName, 0, 8)
+            clearUpdateCrashPrompt(appContext, exits, baseline)
+            val mainProcessName = appContext.applicationInfo.processName
+            val latestMain = exits
+                .filter { it.processName == mainProcessName }
+                .maxByOrNull { it.timestamp }
+            if (latestMain != null && isUpdateExit(latestMain, baseline)) return
+            // A Java uncaught handler may already have written a richer snapshot. Preserve it and
+            // only synthesize one when the process died before that handler could run.
+            if (Logger.hasPendingCrashSnapshot(appContext)) return
             val latestIndex = selectLatestAbnormalMainProcessExitIndex(
                 exits = exits.map { ProcessExitCandidate(it.processName, it.timestamp, it.reason) },
-                mainProcessName = appContext.applicationInfo.processName,
+                mainProcessName = mainProcessName,
             ) ?: return
             val exitInfo = exits[latestIndex]
             val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -363,22 +479,25 @@ internal object Android17Diagnostics {
             val processContext = readExitProcessContext(exitInfo)?.describe()
 
             val details = buildString {
-                append("系统记录的上次异常退出：")
+                append(localizedString(R.string.w18_exit_prev_prefix, "系统记录的上次异常退出："))
                 append(reason)
-                append("；退出时间=")
+                append(localizedString(R.string.w18_exit_time_kv, "；退出时间="))
                 append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault())
                     .format(Date(exitInfo.timestamp)))
-                append("；status=")
+                append("；退出码=")
                 append(exitInfo.status)
-                append("；importance=")
-                append(exitInfo.importance)
-                append("；pss=")
-                append(exitInfo.pss)
-                append("KB；rss=")
-                append(exitInfo.rss)
-                append("KB")
-                append("；系统回溯=")
-                append(if (trace.isNullOrBlank()) "不可用（系统未保留、已覆盖或读取失败）" else "已获取")
+                append("；进程状态=")
+                append(resolveProcessImportanceLabel(exitInfo.importance))
+                append("；内存=")
+                append(formatDiagnosticMemoryKb(exitInfo.pss))
+                append("(PSS) / ")
+                append(formatDiagnosticMemoryKb(exitInfo.rss))
+                append("(RSS)")
+                append(localizedString(R.string.w18_exit_trace_kv, "；系统回溯="))
+                append(
+                    if (trace.isNullOrBlank()) localizedString(R.string.w18_exit_trace_unavail, "不可用（系统未保留、已覆盖或读取失败）")
+                    else localizedString(R.string.w18_exit_trace_ok, "已获取")
+                )
                 subReason?.let {
                     append("；subReason=")
                     append(it)
@@ -399,6 +518,81 @@ internal object Android17Diagnostics {
         }.onFailure { error ->
             Logger.w(TAG, "Failed to persist historical process exit snapshot", error)
         }
+    }
+
+    private data class ExitBaseline(
+        val previousVersionCode: Int,
+        val updateInstallStartedAtMillis: Long,
+    )
+
+    /**
+     * 同一次进程启动只读一次「上次版本」和「安装标记」，随后把版本写成当前版本并清掉已消费的标记。
+     * 界面线程和快照线程都会进来，必须看到同一份基线，否则后到的一方会把更新误写成新的崩溃快照。
+     */
+    private fun exitBaseline(context: Context): ExitBaseline {
+        synchronized(exitBaselineLock) {
+            exitBaseline?.let { return it }
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val created = ExitBaseline(
+                previousVersionCode = prefs.getInt(KEY_LAST_LAUNCHED_VERSION_CODE, 0),
+                updateInstallStartedAtMillis = prefs.getLong(KEY_APP_UPDATE_INSTALL_STARTED_AT, 0L),
+            )
+            val editor = prefs.edit().putInt(KEY_LAST_LAUNCHED_VERSION_CODE, BuildConfig.VERSION_CODE)
+            if (
+                created.updateInstallStartedAtMillis != 0L &&
+                prefs.getLong(KEY_APP_UPDATE_INSTALL_STARTED_AT, 0L) == created.updateInstallStartedAtMillis
+            ) {
+                editor.remove(KEY_APP_UPDATE_INSTALL_STARTED_AT)
+            }
+            editor.apply()
+            exitBaseline = created
+            return created
+        }
+    }
+
+    private fun clearUpdateCrashPrompt(
+        context: Context,
+        exits: List<ApplicationExitInfo>,
+        baseline: ExitBaseline,
+    ) {
+        if (!Logger.hasPendingCrashSnapshot(context)) return
+        val mainProcessName = context.applicationInfo.processName
+        val recordedAt = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_LAST_CRASH_SNAPSHOT_TIMESTAMP, 0L)
+        val candidates = buildList {
+            exits.filter { it.processName == mainProcessName }.maxByOrNull { it.timestamp }?.let(::add)
+            if (recordedAt != 0L) {
+                exits.firstOrNull { it.timestamp == recordedAt && it.processName == mainProcessName }?.let(::add)
+            }
+        }
+        val belongsToUpdate = candidates.any { exitInfo ->
+            isUpdateExit(exitInfo, baseline) && snapshotContainsExitTime(context, exitInfo.timestamp)
+        }
+        if (belongsToUpdate) Logger.clearPendingCrashSnapshot(context)
+    }
+
+    private fun snapshotContainsExitTime(context: Context, exitTimestampMillis: Long): Boolean {
+        val file = com.android.purebilibili.core.util.resolveCrashSnapshotFile(context.filesDir)
+        if (!file.isFile) return false
+        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault())
+            .format(Date(exitTimestampMillis))
+        return runCatching {
+            file.bufferedReader().useLines { lines -> lines.any { stamp in it } }
+        }.getOrDefault(false)
+    }
+
+    private fun isUpdateExit(exitInfo: ApplicationExitInfo, baseline: ExitBaseline): Boolean {
+        val exitedVersion = readExitProcessContext(exitInfo)?.versionCode?.takeIf { it > 0 }
+            ?: baseline.previousVersionCode
+        return isAppUpdateProcessReplacement(
+            reason = exitInfo.reason,
+            status = exitInfo.status,
+            exitTimestampMillis = exitInfo.timestamp,
+            currentVersionCode = BuildConfig.VERSION_CODE,
+            exitedVersionCode = exitedVersion,
+            updateInstallStartedAtMillis = baseline.updateInstallStartedAtMillis,
+            description = exitInfo.description,
+        )
     }
 
     @RequiresApi(37)

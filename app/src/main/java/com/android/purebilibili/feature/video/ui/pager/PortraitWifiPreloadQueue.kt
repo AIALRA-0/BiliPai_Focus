@@ -14,7 +14,10 @@ import com.android.purebilibili.core.util.NetworkUtils
 import com.android.purebilibili.data.model.response.PlayUrlData
 import com.android.purebilibili.data.model.response.ViewInfo
 import com.android.purebilibili.data.repository.VideoRepository
+import com.android.purebilibili.core.util.VideoTrackCapabilities
 import com.android.purebilibili.plugin.sdk.PlaybackCdnPlugin
+import com.android.purebilibili.feature.plugin.PlaybackCdnPreference
+import com.android.purebilibili.feature.plugin.CdnSpeedTest
 import com.android.purebilibili.feature.video.playback.audio.collectAudioStreamCandidates
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -51,10 +54,32 @@ internal data class PortraitPreparedPlayback(
     val playData: PlayUrlData,
     val mediaId: String,
     val source: MediaSource,
+    val streamUrls: PortraitPlaybackStreamUrls,
+    val resolvedUrls: PortraitPlaybackStreamUrls,
     val quality: Int,
     val audioQuality: Int,
     val speed: Float,
+    val preferCodec: String,
+    val secondPreferCodec: String,
+    val cdnPreference: PlaybackCdnPreference,
+    val measuredCdnPreference: PlaybackCdnPreference?,
 )
+
+@UnstableApi
+internal fun createPortraitMediaSource(
+    factory: DefaultMediaSourceFactory,
+    mediaId: String,
+    urls: PortraitPlaybackStreamUrls,
+): MediaSource {
+    val video = factory.createMediaSource(
+        MediaItem.Builder().setUri(urls.videoUrl).setMediaId(mediaId).build(),
+    )
+    val audioUrl = urls.audioUrl?.takeIf { it.isNotBlank() } ?: return video
+    val audio = factory.createMediaSource(
+        MediaItem.Builder().setUri(audioUrl).setMediaId("audio_$mediaId").build(),
+    )
+    return MergingMediaSource(video, audio)
+}
 
 /** The calling effect owns warm() and its cancellation. All player operations stay on Main. */
 @UnstableApi
@@ -70,44 +95,63 @@ internal class PortraitWifiPreloadQueue(
     private var claimedMediaId: String? = null
     private var closed = false
 
-    suspend fun warm(identity: PortraitPagePlaybackIdentity, quality: Int, audioQuality: Int, speed: Float) {
-        if (closed || !NetworkUtils.isWifi(context) || NetworkUtils.isMobileData(context) || player.mediaItemCount != 1) return
+    suspend fun warm(
+        identity: PortraitPagePlaybackIdentity,
+        quality: Int,
+        audioQuality: Int,
+        speed: Float,
+        preferCodec: String,
+        secondPreferCodec: String,
+        cdnPreference: PlaybackCdnPreference,
+        onPreparedInfo: (ViewInfo) -> Unit,
+    ) {
+        if (closed ||
+            !com.android.purebilibili.core.store.DataSaverState.get(context).isOnWifiWithoutCellular ||
+            com.android.purebilibili.core.util.NetworkQualityGuard.isSlowNetwork() ||
+            player.mediaItemCount != 1
+        ) return
         val currentMediaId = player.currentMediaItem?.mediaId ?: return
         var owned: PortraitPreparedPlayback? = null
         try {
             val (info, data) = withContext(Dispatchers.IO) {
                 VideoRepository.getPortraitPlaybackDetails(identity.bvid, identity.aid, identity.cid, quality)
             }.getOrNull() ?: return
-            if (!NetworkUtils.isWifi(context) || NetworkUtils.isMobileData(context) ||
+            val dolbyAudioSupported = com.android.purebilibili.core.util.MediaUtils.isDolbyAtmosAudioSupported()
+            val streams = withContext(Dispatchers.Default) {
+                resolvePortraitPlaybackStreamUrls(
+                    data, quality,
+                    isHevcSupported = com.android.purebilibili.core.util.MediaUtils.isHevcSupportedForPlayback(context),
+                    isAv1Supported = com.android.purebilibili.core.util.MediaUtils.isAv1SupportedForPlayback(context),
+                    isDolbyVisionSupported = com.android.purebilibili.core.util.MediaUtils.isDolbyVisionSupported(context),
+                    isDolbyAudioSupported = dolbyAudioSupported,
+                    requestedAudioQuality = audioQuality, playbackSpeed = speed,
+                    preferCodec = preferCodec, secondPreferCodec = secondPreferCodec,
+                    videoTrackFilter = { VideoTrackCapabilities.filterForPlayback(context, it) },
+                )
+            } ?: return
+            if (!com.android.purebilibili.core.store.DataSaverState.get(context).isOnWifiWithoutCellular ||
+                com.android.purebilibili.core.util.NetworkQualityGuard.isSlowNetwork() ||
                 player.currentMediaItem?.mediaId != currentMediaId || player.mediaItemCount != 1
             ) return
-            val dolbyAudioCapabilities =
-                com.android.purebilibili.core.util.MediaUtils.awaitDolbyAudioCapabilities()
-            val streams = resolvePortraitPlaybackStreamUrls(
-                data,
-                quality,
-                isDolbyAudioSupported = dolbyAudioCapabilities.isDolbyAudioSupported,
-                isDolbyAudioSoftwareDecoded = dolbyAudioCapabilities.isDolbyAudioSoftwareDecoded,
-                requestedAudioQuality = audioQuality,
-                playbackSpeed = speed,
-            ) ?: return
+            val measured = if (cdnPreference == PlaybackCdnPreference.AUTO) CdnSpeedTest.recommendedPreference() else null
             val urls = resolvePortraitPlaybackCdnUrls(
                 streams, data.dash?.video.orEmpty(),
-                data.dash?.let(::collectAudioStreamCandidates)?.map { it.track }.orEmpty(), quality, cdnPlugin
+                data.dash?.let { collectAudioStreamCandidates(it, isDolbyAudioSupported = dolbyAudioSupported) }?.map { it.track }.orEmpty(),
+                quality, cdnPlugin, cdnPreference,
+                measuredPreference = measured,
             )
             val mediaId = resolvePortraitMediaId(identity.bvid, info.cid.takeIf { it > 0L } ?: identity.cid)
-            val video = factory.createMediaSource(MediaItem.Builder().setUri(urls.videoUrl).setMediaId(mediaId).build())
-            val source = urls.audioUrl?.takeIf { it.isNotBlank() }?.let { audio ->
-                MergingMediaSource(video, factory.createMediaSource(
-                    MediaItem.Builder().setUri(audio).setMediaId("audio_$mediaId").build()
-                ))
-            } ?: video
-            owned = PortraitPreparedPlayback(info, data, mediaId, source, quality, audioQuality, speed)
+            val source = createPortraitMediaSource(factory, mediaId, urls)
+            owned = PortraitPreparedPlayback(
+                info, data, mediaId, source, streams, urls, quality, audioQuality, speed,
+                preferCodec, secondPreferCodec, cdnPreference, measured,
+            )
             // Buffer the next item without letting the internal playlist advance ahead of the UI.
             player.setPauseAtEndOfMediaItems(true)
             player.setPreloadConfiguration(ExoPlayer.PreloadConfiguration(3_000_000L))
             player.addMediaSource(source)
             prepared = owned
+            onPreparedInfo(info)
             awaitCancellation()
         } catch (error: CancellationException) {
             throw error
@@ -118,12 +162,24 @@ internal class PortraitWifiPreloadQueue(
         }
     }
 
-    fun claim(identity: PortraitPagePlaybackIdentity, quality: Int, audioQuality: Int, speed: Float): PortraitPreparedPlayback? {
+    fun claim(
+        identity: PortraitPagePlaybackIdentity,
+        quality: Int,
+        audioQuality: Int,
+        speed: Float,
+        preferCodec: String,
+        secondPreferCodec: String,
+        cdnPreference: PlaybackCdnPreference,
+    ): PortraitPreparedPlayback? {
         if (closed) return null
         val candidate = prepared ?: return null
+        val measured = if (cdnPreference == PlaybackCdnPreference.AUTO) CdnSpeedTest.recommendedPreference() else null
         if (candidate.mediaId.substringBefore('#') != identity.bvid ||
             (identity.cid > 0L && candidate.info.cid != identity.cid) ||
             candidate.quality != quality || candidate.audioQuality != audioQuality || candidate.speed != speed ||
+            candidate.preferCodec != preferCodec || candidate.secondPreferCodec != secondPreferCodec ||
+            candidate.cdnPreference != cdnPreference ||
+            candidate.measuredCdnPreference != measured ||
             player.playerError != null || indexOf(candidate.mediaId) < 0
         ) return null
         claimedMediaId = candidate.mediaId

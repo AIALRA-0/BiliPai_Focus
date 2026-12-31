@@ -44,6 +44,8 @@ internal fun rememberBiliPaiBottomBarSearchLayoutState(
     searchExpanded: Boolean,
     labelMode: Int,
     searchLayoutMode: BottomBarSearchLayoutMode,
+    /** 联想开关开启时 FULL_DOCK 也要分配展开宽度，避免输入框被压成圆形。 */
+    forceExpandedSearchWidth: Boolean = false,
     hasUiSkinDecoration: Boolean,
     fillAllocatedDockWidth: Boolean = false,
     nativeMiuixNavigation: Boolean = false,
@@ -55,31 +57,53 @@ internal fun rememberBiliPaiBottomBarSearchLayoutState(
         hasUiSkinDecoration = hasUiSkinDecoration,
         nativeMiuixNavigation = nativeMiuixNavigation,
     )
-    val resolvedSearchLayout = resolveBiliPaiBottomBarSearchLayout(
-        containerWidth = containerWidth,
-        itemCount = itemCount,
-        minEdgePadding = minEdgePadding,
-        searchEnabled = searchEnabled,
-        searchExpanded = searchExpanded,
-        labelMode = labelMode,
-        cornerRadius = targetDockHeight / 2,
-        searchLayoutMode = searchLayoutMode
-    )
-    // Embedded navigation receives its final width from LinkedBottomDock. Applying
-    // preferred widths and outer margins again would inset only the lower capsule.
+    // 合并底栏已经预留搜索占位并分配导航宽度；内层不再计算一遍独立底栏的首选宽度。
     val targetSearchLayout = if (fillAllocatedDockWidth && !searchEnabled) {
-        resolvedSearchLayout.copy(dockWidth = containerWidth)
-    } else resolvedSearchLayout
+        BiliPaiBottomBarSearchLayout(
+            dockWidth = containerWidth,
+            searchWidth = AppSpacingTokens.None,
+            gap = AppSpacingTokens.None,
+            minimumIndicatorWidth = AppSpacingTokens.None,
+            indicatorReferenceWidth = resolveBiliPaiBottomBarItemSlotWidth(
+                dockWidth = containerWidth,
+                horizontalPadding = resolveBiliPaiFloatingBottomBarContentPadding(),
+                itemCount = itemCount,
+            ),
+        )
+    } else {
+        resolveBiliPaiBottomBarSearchLayout(
+            containerWidth = containerWidth,
+            itemCount = itemCount,
+            minEdgePadding = minEdgePadding,
+            searchEnabled = searchEnabled,
+            searchExpanded = searchExpanded,
+            labelMode = labelMode,
+            cornerRadius = targetDockHeight / 2,
+            searchLayoutMode = searchLayoutMode,
+            forceExpandedSearchWidth = forceExpandedSearchWidth,
+        )
+    }
     val emptySize = remember { mutableStateOf(AppSpacingTokens.None) }
+    val reduceMotion = com.android.purebilibili.core.ui.LocalSystemReduceMotion.current ||
+        !com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current
+    val nativeStandardDpSpec = com.android.purebilibili.core.ui.motion.AppMotionTokens.standardSpec<Dp>()
     if (!searchEnabled) {
         val dockWidth = animateDpAsState(
             targetValue = targetSearchLayout.dockWidth,
-            animationSpec = bottomBarDockWidthMotionSpec(),
+            animationSpec = when {
+                reduceMotion -> snap()
+                glassMotionEnabled -> bottomBarDockWidthMotionSpec()
+                else -> nativeStandardDpSpec
+            },
             label = "bottomBarDockWidth"
         )
         val dockHeight = animateDpAsState(
             targetValue = targetDockHeight,
-            animationSpec = bottomBarChromeHeightMotionSpec(),
+            animationSpec = when {
+                reduceMotion -> snap()
+                glassMotionEnabled -> bottomBarChromeHeightMotionSpec()
+                else -> nativeStandardDpSpec
+            },
             label = "bottomBarDockHeight"
         )
         return remember(
@@ -102,8 +126,6 @@ internal fun rememberBiliPaiBottomBarSearchLayoutState(
 
     // One transition owns all geometry so a reversal starts from the displayed sizes
     // and width, height and spacing reach their targets together.
-    val reduceMotion = com.android.purebilibili.core.ui.motion.rememberSystemReduceMotion() ||
-        !com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current
     val motionStyle = rememberGlassDockMotionStyle(glassMotionEnabled && !hasUiSkinDecoration)
     val geometry = updateTransition(
         targetState = BottomBarSearchGeometry(
@@ -115,25 +137,29 @@ internal fun rememberBiliPaiBottomBarSearchLayoutState(
         ),
         label = "bottomBarSearchGeometry",
     )
+    fun androidx.compose.animation.core.Transition.Segment<BottomBarSearchGeometry>.resolveGeometrySpec():
+        androidx.compose.animation.core.FiniteAnimationSpec<Dp> = when {
+        reduceMotion -> snap()
+        glassMotionEnabled -> glassDockMorphSpring(
+            motionStyle,
+            expanding = targetState.searchWidth > initialState.searchWidth,
+        )
+        else -> nativeStandardDpSpec
+    }
     val dockWidth = geometry.animateDp(
-        transitionSpec = { if (reduceMotion) snap() else glassDockMorphSpring(motionStyle,
-            expanding = targetState.searchWidth > initialState.searchWidth) }, label = "bottomBarDockWidth",
+        transitionSpec = { resolveGeometrySpec() }, label = "bottomBarDockWidth",
     ) { it.dockWidth }
     val searchWidth = geometry.animateDp(
-        transitionSpec = { if (reduceMotion) snap() else glassDockMorphSpring(motionStyle,
-            expanding = targetState.searchWidth > initialState.searchWidth) }, label = "bottomBarSearchWidth",
+        transitionSpec = { resolveGeometrySpec() }, label = "bottomBarSearchWidth",
     ) { it.searchWidth }
     val searchGap = geometry.animateDp(
-        transitionSpec = { if (reduceMotion) snap() else glassDockMorphSpring(motionStyle,
-            expanding = targetState.searchWidth > initialState.searchWidth) }, label = "bottomBarSearchGap",
+        transitionSpec = { resolveGeometrySpec() }, label = "bottomBarSearchGap",
     ) { it.gap }
     val dockHeight = geometry.animateDp(
-        transitionSpec = { if (reduceMotion) snap() else glassDockMorphSpring(motionStyle,
-            expanding = targetState.searchWidth > initialState.searchWidth) }, label = "bottomBarDockHeight",
+        transitionSpec = { resolveGeometrySpec() }, label = "bottomBarDockHeight",
     ) { it.dockHeight }
     val searchHeight = geometry.animateDp(
-        transitionSpec = { if (reduceMotion) snap() else glassDockMorphSpring(motionStyle,
-            expanding = targetState.searchWidth > initialState.searchWidth) }, label = "bottomBarSearchHeight",
+        transitionSpec = { resolveGeometrySpec() }, label = "bottomBarSearchHeight",
     ) { it.searchHeight }
     val shellHeight = remember(dockHeight, searchHeight) {
         derivedStateOf { maxOf(dockHeight.value, searchHeight.value) }

@@ -32,11 +32,32 @@ import java.nio.charset.StandardCharsets
      */
 object DanmakuProto {
 
-    /** DmSegMobileReply 解析结果：elems + 顶层 state（1 = UP主已关闭弹幕） */
+    /** 服务端下发的渐变/彩色弹幕样式配置 (DmSegMobileReply field 5) */
+    data class DmColorful(
+        val type: Int = DmColorfulTypeNone,
+        val src: String = ""
+    )
+
+    /** 解析后的彩色弹幕渲染样式 */
+    data class DmColorfulStyle(
+        val fillColors: IntArray,
+        val strokeColor: Int? = null
+    ) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is DmColorfulStyle) return false
+            return fillColors.contentEquals(other.fillColors) && strokeColor == other.strokeColor
+        }
+
+        override fun hashCode(): Int = 31 * fillColors.contentHashCode() + (strokeColor ?: 0)
+    }
+
+    /** DmSegMobileReply 解析结果：elems + 顶层 state（1 = UP主已关闭弹幕）+ colorfulSrc */
     data class DanmakuSegReply(
         val elems: List<DanmakuElem>,
         val state: Int,
-        val parseFailed: Boolean = false
+        val parseFailed: Boolean = false,
+        val colorfulSrc: List<DmColorful> = emptyList()
     )
 
     
@@ -437,7 +458,8 @@ object DanmakuProto {
 
     /** 解析 DmSegMobileReply，同时返回 state 字段（1 = UP主已关闭弹幕） */
     fun parseReply(data: ByteArray): DanmakuSegReply {
-        val result = mutableListOf<DanmakuElem>()
+        val result = ArrayList<DanmakuElem>((data.size / 96).coerceAtLeast(0))
+        val colorfulSrc = mutableListOf<DmColorful>()
         var state = 0
         var parseFailed = false
 
@@ -449,7 +471,7 @@ object DanmakuProto {
         try {
             val input = ProtoInput(data)
 
-            // DmSegMobileReply: field 1 = repeated DanmakuElem, field 2 = state
+            // DmSegMobileReply: field 1 = repeated DanmakuElem, field 2 = state, field 5 = repeated DmColorful
             while (!input.isAtEnd()) {
                 val tag = input.readTag()
                 val fieldNumber = tag ushr 3
@@ -459,9 +481,9 @@ object DanmakuProto {
                     1 -> {
                         // DanmakuElem 是 length-delimited (wireType = 2)
                         if (wireType == 2) {
-                            val elemData = input.readBytes()
-                            val elem = parseDanmakuElem(elemData)
-                            if (elem == null && elemData.isNotEmpty()) parseFailed = true
+                            val parsed = parseDanmakuElem(input.readMessage())
+                            if (parsed.failed) parseFailed = true
+                            val elem = parsed.elem
                             if (elem != null && elem.content.isNotEmpty()) {
                                 result.add(elem)
                             }
@@ -476,26 +498,151 @@ object DanmakuProto {
                             input.skipField(wireType)
                         }
                     }
+                    5 -> {
+                        if (wireType == 2) {
+                            parseDmColorful(input.readMessage())?.let { colorfulSrc.add(it) }
+                        } else {
+                            input.skipField(wireType)
+                        }
+                    }
                     else -> input.skipField(wireType)
                 }
             }
 
-            Log.d(TAG, " Parsed ${result.size} danmakus from protobuf (state=$state)")
+            Log.d(TAG, " Parsed ${result.size} danmakus from protobuf (state=$state, colorfulSrc=${colorfulSrc.size})")
 
         } catch (e: Exception) {
             parseFailed = true
             Log.e(TAG, " Parse protobuf error: ${e.message}", e)
         }
 
-        return DanmakuSegReply(result, state, parseFailed)
+        return DanmakuSegReply(result, state, parseFailed, colorfulSrc)
+    }
+
+    private fun parseDmColorful(input: ProtoInput): DmColorful? {
+        var type = DmColorfulTypeNone
+        var src = ""
+        try {
+            while (!input.isAtEnd()) {
+                val tag = input.readTag()
+                val fieldNumber = tag ushr 3
+                val wireType = tag and 0x07
+                when (fieldNumber) {
+                    1 -> if (wireType == 0) type = input.readVarint().toInt() else input.skipField(wireType)
+                    2 -> if (wireType == 2) src = input.readString() else input.skipField(wireType)
+                    else -> input.skipField(wireType)
+                }
+            }
+        } catch (_: Exception) {
+            return null
+        }
+        return if (type != DmColorfulTypeNone) DmColorful(type = type, src = src) else null
+    }
+
+    /**
+     * 解析服务端 colorfulSrc.src 下发的渐变样式 JSON（如 fill_color / stroke_color）。
+     * 若为 URL、空串或格式未知则返回 null，调用方回退默认粉蓝渐变。
+     */
+    fun parseDmColorfulStyle(src: String): DmColorfulStyle? {
+        val trimmed = src.trim()
+        if (!trimmed.startsWith("{")) return null
+        return try {
+            val root = org.json.JSONObject(trimmed)
+            val fillColors = extractColorList(root.opt("fill_color") ?: root.opt("fillColor"))
+            if (fillColors.size < 2) return null
+            val strokeColor = extractSingleColor(root.opt("stroke_color") ?: root.opt("strokeColor"))
+            DmColorfulStyle(fillColors = fillColors.toIntArray(), strokeColor = strokeColor)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun extractColorList(raw: Any?): List<Int> {
+        val colors = mutableListOf<Int>()
+        when (raw) {
+            is String -> parseCssHexOrRgbColor(raw)?.let(colors::add)
+            is org.json.JSONArray -> {
+                for (i in 0 until raw.length()) {
+                    colors.addAll(extractColorList(raw.opt(i)))
+                }
+            }
+            is org.json.JSONObject -> {
+                val arrayCandidate = raw.optJSONArray("colors")
+                    ?: raw.optJSONArray("color_list")
+                    ?: raw.optJSONArray("stops")
+                if (arrayCandidate != null) {
+                    colors.addAll(extractColorList(arrayCandidate))
+                } else {
+                    val orderedKeys = listOf("start", "from", "start_color", "middle", "mid", "end", "to", "end_color", "color")
+                    for (key in orderedKeys) {
+                        if (raw.has(key)) {
+                            colors.addAll(extractColorList(raw.opt(key)))
+                        }
+                    }
+                }
+            }
+        }
+        return colors
+    }
+
+    private fun extractSingleColor(raw: Any?): Int? = when (raw) {
+        is String -> parseCssHexOrRgbColor(raw)
+        is org.json.JSONObject -> {
+            extractSingleColor(raw.opt("color") ?: raw.opt("start") ?: raw.opt("value"))
+                ?: extractColorList(raw).firstOrNull()
+        }
+        is org.json.JSONArray -> extractColorList(raw).firstOrNull()
+        else -> null
+    }
+
+    private fun parseCssHexOrRgbColor(raw: String): Int? {
+        val value = raw.trim()
+        if (value.isEmpty()) return null
+        if (value.startsWith("#")) {
+            val hex = value.substring(1)
+            return when (hex.length) {
+                6 -> hex.toLongOrNull(16)?.toInt()?.or(0xFF000000.toInt())
+                8 -> {
+                    // CSS 8位颜色通常为 #RRGGBBAA，若末两位为 FF 且前两位非 FF 按 RRGGBBAA 转换，否则兼容 Android #AARRGGBB
+                    val parsed = hex.toLongOrNull(16) ?: return null
+                    val b0 = ((parsed ushr 24) and 0xFF).toInt()
+                    val b3 = (parsed and 0xFF).toInt()
+                    if (b3 == 0xFF && b0 != 0xFF) {
+                        val rgb = ((parsed ushr 8) and 0xFFFFFF).toInt()
+                        (b3 shl 24) or rgb
+                    } else {
+                        parsed.toInt()
+                    }
+                }
+                else -> null
+            }
+        }
+        val rgbMatch = Regex(
+            "^rgba?\\(\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})(?:\\s*,\\s*([0-9.]+))?\\s*\\)$",
+            RegexOption.IGNORE_CASE
+        ).matchEntire(value) ?: return null
+        val r = rgbMatch.groupValues[1].toIntOrNull()?.coerceIn(0, 255) ?: return null
+        val g = rgbMatch.groupValues[2].toIntOrNull()?.coerceIn(0, 255) ?: return null
+        val b = rgbMatch.groupValues[3].toIntOrNull()?.coerceIn(0, 255) ?: return null
+        val aRaw = rgbMatch.groupValues[4]
+        val a = if (aRaw.isEmpty()) 255 else {
+            val parsed = aRaw.toFloatOrNull() ?: return null
+            if (parsed <= 1f) (parsed.coerceIn(0f, 1f) * 255f + 0.5f).toInt() else parsed.toInt().coerceIn(0, 255)
+        }
+        return (a shl 24) or (r shl 16) or (g shl 8) or b
     }
     
     /**
      * 解析单个 DanmakuElem 消息
      */
-    private fun parseDanmakuElem(data: ByteArray): DanmakuElem? {
-        if (data.isEmpty()) return null
-        
+    private data class ElemParseResult(
+        val elem: DanmakuElem?,
+        val failed: Boolean,
+    )
+
+    private fun parseDanmakuElem(input: ProtoInput): ElemParseResult {
+        if (input.isAtEnd()) return ElemParseResult(null, false)
+
         var id = 0L
         var progress = 0
         var mode = 1
@@ -512,8 +659,6 @@ object DanmakuProto {
         var isSelf = false
         
         try {
-            val input = ProtoInput(data)
-            
             while (!input.isAtEnd()) {
                 val tag = input.readTag()
                 val fieldNumber = tag ushr 3
@@ -529,13 +674,13 @@ object DanmakuProto {
                     7 -> content = input.readString()           // content
                     8 -> input.readVarint()                     // ctime (skip)
                     9 -> weight = input.readVarint().toInt()    // weight
-                    10 -> input.readString()                    // action (skip)
+                    10 -> input.skipField(wireType)             // action (skip)
                     11 -> pool = input.readVarint().toInt()     // pool
-                    12 -> input.readString()                    // idStr (skip)
+                    12 -> input.skipField(wireType)             // idStr (skip)
                     13 -> attr = input.readVarint().toInt()    // attr
                     15 -> like = input.readVarint()              // like
-                    22 -> input.readString()                    // animation (skip)
-                    23 -> input.readString()                    // extra (skip)
+                    22 -> input.skipField(wireType)             // animation (skip)
+                    23 -> input.skipField(wireType)             // extra (skip)
                     24 -> colorful = input.readVarint().toInt() // colorful
                     25 -> input.readVarint()                    // type (skip)
                     26 -> input.readVarint()                    // oid (skip)
@@ -547,34 +692,41 @@ object DanmakuProto {
             }
         } catch (e: Exception) {
             Log.w(TAG, " Parse elem error: ${e.message}")
-            return null
+            return ElemParseResult(null, true)
         }
         
-        return DanmakuElem(
-            id = id,
-            progress = progress,
-            mode = mode,
-            fontsize = fontsize,
-            color = color,
-            midHash = midHash,
-            content = content,
-            weight = weight,
-            pool = pool,
-            attr = attr,
-            like = like,
-            colorful = colorful,
-            count = count,
-            isSelf = isSelf
+        return ElemParseResult(
+            elem = DanmakuElem(
+                id = id,
+                progress = progress,
+                mode = mode,
+                fontsize = fontsize,
+                color = color,
+                midHash = midHash,
+                content = content,
+                weight = weight,
+                pool = pool,
+                attr = attr,
+                like = like,
+                colorful = colorful,
+                count = count,
+                isSelf = isSelf
+            ),
+            failed = false
         )
     }
     
     /**
      * 简易 Protobuf 输入流读取器
      */
-    private class ProtoInput(private val data: ByteArray) {
-        private var position = 0
+    private class ProtoInput(
+        private val data: ByteArray,
+        start: Int = 0,
+        private val limit: Int = data.size,
+    ) {
+        private var position = start
         
-        fun isAtEnd(): Boolean = position >= data.size
+        fun isAtEnd(): Boolean = position >= limit
         
         fun readTag(): Int {
             val value = readVarint()
@@ -594,7 +746,7 @@ object DanmakuProto {
             var result = 0L
             var shift = 0
             
-            while (position < data.size) {
+            while (position < limit) {
                 val byte = data[position++].toInt() and 0xFF
                 result = result or ((byte and 0x7F).toLong() shl shift)
                 
@@ -617,23 +769,37 @@ object DanmakuProto {
          */
         fun readBytes(): ByteArray {
             val rawLength = readVarint()
-            require(rawLength >= 0L && rawLength <= (data.size - position).toLong()) { "Truncated protobuf bytes" }
+            require(rawLength >= 0L && rawLength <= (limit - position).toLong()) { "Truncated protobuf bytes" }
             val length = rawLength.toInt()
             val result = data.copyOfRange(position, position + length)
             position += length
             return result
+        }
+
+        /** Returns a view over a nested length-delimited message without copying its bytes. */
+        fun readMessage(): ProtoInput {
+            val rawLength = readVarint()
+            require(rawLength >= 0L && rawLength <= (limit - position).toLong()) { "Truncated protobuf message" }
+            val length = rawLength.toInt()
+            val messageStart = position
+            position += length
+            return ProtoInput(data, messageStart, messageStart + length)
         }
         
         /**
          * 读取字符串 (UTF-8)
          */
         fun readString(): String {
-            val bytes = readBytes()
-            return String(bytes, StandardCharsets.UTF_8)
+            val rawLength = readVarint()
+            require(rawLength >= 0L && rawLength <= (limit - position).toLong()) { "Truncated protobuf string" }
+            val length = rawLength.toInt()
+            val value = String(data, position, length, StandardCharsets.UTF_8)
+            position += length
+            return value
         }
 
         fun readFloat(): Float {
-            require(data.size - position >= 4) { "Truncated protobuf float" }
+            require(limit - position >= 4) { "Truncated protobuf float" }
             val bits = (data[position].toInt() and 0xFF) or
                 ((data[position + 1].toInt() and 0xFF) shl 8) or
                 ((data[position + 2].toInt() and 0xFF) shl 16) or
@@ -651,7 +817,7 @@ object DanmakuProto {
                 1 -> skipBytes(8)           // 64-bit
                 2 -> {                      // Length-delimited
                     val length = readVarint()
-                    require(length >= 0L && length <= (data.size - position).toLong()) { "Truncated protobuf field" }
+                    require(length >= 0L && length <= (limit - position).toLong()) { "Truncated protobuf field" }
                     skipBytes(length.toInt())
                 }
                 5 -> skipBytes(4)           // 32-bit
@@ -660,7 +826,7 @@ object DanmakuProto {
         }
 
         private fun skipBytes(length: Int) {
-            require(length >= 0 && length <= data.size - position) { "Truncated protobuf field" }
+            require(length >= 0 && length <= limit - position) { "Truncated protobuf field" }
             position += length
         }
     }

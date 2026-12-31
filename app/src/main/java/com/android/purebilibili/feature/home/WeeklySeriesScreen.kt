@@ -1,5 +1,9 @@
 package com.android.purebilibili.feature.home
 
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+import com.android.purebilibili.app.StatusBarScrollableContent
+
 import androidx.compose.foundation.layout.*
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -47,6 +51,7 @@ import com.android.purebilibili.feature.home.components.shouldUseBiliPaiProgress
 import com.android.purebilibili.core.ui.components.*
 import com.android.purebilibili.data.model.response.VideoItem
 import com.android.purebilibili.feature.home.components.cards.ElegantVideoCard
+import com.android.purebilibili.core.ui.AppDialogAction
 
 @Composable
 internal fun WeeklySeriesScreen(
@@ -59,7 +64,7 @@ internal fun WeeklySeriesScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val homeSettings by SettingsManager.getHomeSettings(context)
-        .collectAsStateWithLifecycle(initialValue = HomeSettings())
+        .collectAsStateWithLifecycle(initialValue = SettingsManager.getInitialHomeSettings())
     LaunchedEffect(viewModel, initialNumber) { viewModel.initialize(initialNumber) }
     WeeklySeriesContent(
         state = state,
@@ -85,6 +90,7 @@ private fun WeeklySeriesContent(
 ) {
     var showPeriods by rememberSaveable { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
+    StatusBarScrollableContent(gridState, enabled = !showPeriods)
     LaunchedEffect(state.number) { gridState.scrollToItem(0) }
     val windowSizeClass = LocalWindowSizeClass.current
     val layoutDirection = LocalLayoutDirection.current
@@ -100,9 +106,9 @@ private fun WeeklySeriesContent(
     ) && !lowBlurBudget
     // Keep one content source through loading/period changes. It never records the header itself.
     val chromeSource = if (progressiveRequested || themeConfig.liquidGlassEnabled) {
-        rememberChromeBackdropSource()
+        rememberChromeBackdropSource(progressiveTopBlur = progressiveRequested)
     } else null
-    val chromeBackdrop = chromeSource?.takeIf { it.isReady }?.backdrop
+    val chromeBackdrop = chromeSource?.takeIf { it.canDrawTopChrome }?.backdrop
     val progressiveActive = progressiveRequested && chromeBackdrop != null
     val fadeActive = themeConfig.progressiveTopFadeEnabled && !themeConfig.headerBlurEnabled
     val chromeActive = hazeActive || progressiveActive || fadeActive
@@ -110,6 +116,8 @@ private fun WeeklySeriesContent(
     val chromeColor = globalWallpaperAwareChromeColor(pageColor)
 
     AppScaffold(
+        topBarBlurHandledExternally = true,
+        topBarIconBackdropSource = chromeSource,
         modifier = modifier,
         containerColor = pageColor,
         topBar = {
@@ -129,17 +137,17 @@ private fun WeeklySeriesContent(
             ) {
                 CompositionLocalProvider(LocalAppTopBarIconBackdrop provides chromeBackdrop) {
                     AppTopBar(
-                        title = "每周必看",
+                        title = stringResource(R.string.w8h_weekly_title),
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = if (chromeActive) Color.Transparent else chromeColor,
                             scrolledContainerColor = if (chromeActive) Color.Transparent else chromeColor,
                         ),
                         navigationIcon = {
-                            AppIconButton(onClick = onBack) { AppIcon(rememberAppBackIcon(), contentDescription = "返回") }
+                            AppIconButton(onClick = onBack) { AppIcon(rememberAppBackIcon(), contentDescription = stringResource(R.string.w8h_back)) }
                         },
                         actions = {
                             AppTextButton(onClick = { showPeriods = true }, enabled = !state.loading, modifier = Modifier.heightIn(min = 48.dp)) {
-                                AppText(state.number?.let { "第${it}期 · 选期" } ?: "选择期数")
+                                AppText(state.number?.let { stringResource(R.string.w8h_weekly_issue_select_format, it) } ?: stringResource(R.string.w8h_weekly_select_issue))
                             }
                         }
                     )
@@ -179,7 +187,57 @@ private fun WeeklySeriesContent(
                 style = homeSettings.homeFeedCardStyle,
                 gridColumns = gridColumns,
                 widthSizeClass = windowSizeClass.widthSizeClass,
+                nativeMiuix = com.android.purebilibili.core.ui.isMiuixNonGlassEnabled(),
             )
+            val alignRows = gridColumns > 1 && !homeSettings.showFullVideoCardContent
+            val weeklyCardWidthDp = remember(contentWidth, gridColumns, cardLayout) {
+                val totalSpacing = cardLayout.outerPaddingDp * 2f + cardLayout.itemSpacingDp * (gridColumns - 1).coerceAtLeast(0)
+                ((contentWidth.value - totalSpacing) / gridColumns.coerceAtLeast(1)).coerceAtLeast(120f)
+            }
+            val weeklyCoverDensity = androidx.compose.ui.platform.LocalDensity.current.density
+            val weeklyCoverRequestSpec = remember(weeklyCardWidthDp, weeklyCoverDensity, cardLayout.coverAspectRatio) {
+                resolveHomeCoverRequestSpec(
+                    cardWidthDp = weeklyCardWidthDp,
+                    density = weeklyCoverDensity,
+                    useLowQualityCover = false,
+                    coverAspectRatio = cardLayout.coverAspectRatio,
+                )
+            }
+            val weeklyCardStyleConfig = remember(
+                cardLayout,
+                homeSettings.compactVideoStatsOnCover,
+                homeSettings.homeDurationStyle,
+                homeSettings.showHomeUpBadges,
+                homeSettings.showHomeUpAvatars,
+                alignRows,
+                gridColumns,
+                weeklyCardWidthDp,
+                homeSettings.singleColumnCardStyle,
+                weeklyCoverRequestSpec,
+            ) {
+                com.android.purebilibili.feature.home.components.cards.VideoCardStyleConfig(
+                    animationEnabled = false,
+                    glassEnabled = false,
+                    blurEnabled = false,
+                    compactStatsOnCover = homeSettings.compactVideoStatsOnCover || cardLayout.compactStatsOnCover,
+                    showUpBadge = homeSettings.showHomeUpBadges,
+                    showUpAvatar = homeSettings.showHomeUpAvatars,
+                    homeDurationStyle = homeSettings.homeDurationStyle,
+                    coverRequestSpec = weeklyCoverRequestSpec,
+                    coverAspectRatio = cardLayout.coverAspectRatio,
+                    compactMetadata = cardLayout.compactMetadata,
+                    titleMinLines = if (alignRows) cardLayout.titleMaxLines else cardLayout.titleMinLines,
+                    titleMaxLines = cardLayout.titleMaxLines,
+                    compactCornerFooter = true,
+                    bottomAlignedMetadata = false,
+                    singleColumn = useHorizontalSingleColumnCard(
+                        gridColumns,
+                        homeSettings.singleColumnCardStyle,
+                    ),
+                    cardWidthDp = weeklyCardWidthDp,
+                    cardCornerRadiusDp = cardLayout.cardCornerOverrideDp,
+                )
+            }
             when {
                 state.loading -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) { AppCircularProgressIndicator() }
                 state.error != null -> Column(
@@ -187,7 +245,7 @@ private fun WeeklySeriesContent(
                     verticalArrangement = Arrangement.Center
                 ) {
                     AppText(state.error)
-                    AppTextButton(onClick = onRetry) { AppText("重试") }
+                    AppTextButton(onClick = onRetry) { AppText(stringResource(R.string.w8h_retry)) }
                 }
                 else -> LazyVerticalGrid(
                     columns = GridCells.Fixed(gridColumns),
@@ -205,8 +263,11 @@ private fun WeeklySeriesContent(
                         .width(contentWidth)
                         .fillMaxHeight(),
                 ) {
+                    val videoKeys = com.android.purebilibili.feature.list.resolveCommonListRenderKeys(state.videos.map { video ->
+                        "${video.bvid.ifBlank { video.id.toString() }}:${video.cid}"
+                    })
                     if (state.label.isNotBlank() || state.subject.isNotBlank()) {
-                        item(key = "weekly_description", span = { GridItemSpan(maxLineSpan) }) {
+                        item(key = "weekly_description", contentType = "weekly_description", span = { GridItemSpan(maxLineSpan) }) {
                             AppText(
                                 listOf(state.label, state.subject).filter { it.isNotBlank() }.joinToString("\n"),
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -215,7 +276,7 @@ private fun WeeklySeriesContent(
                         }
                     }
                     if (state.reminder.isNotBlank()) {
-                        item(key = "weekly_reminder", span = { GridItemSpan(maxLineSpan) }) {
+                        item(key = "weekly_reminder", contentType = "weekly_reminder", span = { GridItemSpan(maxLineSpan) }) {
                             AppText(
                                 state.reminder,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -225,50 +286,23 @@ private fun WeeklySeriesContent(
                         }
                     }
                     if (state.videos.isEmpty()) {
-                        item(key = "weekly_empty", span = { GridItemSpan(maxLineSpan) }) {
+                        item(key = "weekly_empty", contentType = "weekly_empty", span = { GridItemSpan(maxLineSpan) }) {
                             Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                                AppText("本期暂无视频")
+                                AppText(stringResource(R.string.w8h_weekly_issue_empty))
                             }
                         }
                     }
-                    val videoKeys = state.videos.mapIndexed { index, video -> "${video.bvid}:$index" }
-                    val alignRows = gridColumns > 1 && !homeSettings.showFullVideoCardContent
                     val renderCard: @Composable (Int, Modifier) -> Unit = { index, cardModifier ->
                         val video = state.videos[index]
                         ElegantVideoCard(
                             video = video,
-                            modifier = cardModifier,
                             index = index,
-                            animationEnabled = false,
-                            glassEnabled = false,
-                            blurEnabled = false,
-                            coverAspectRatio = cardLayout.coverAspectRatio,
-                            compactMetadata = cardLayout.compactMetadata,
-                            titleMinLines = cardLayout.titleMinLines,
-                            titleMaxLines = cardLayout.titleMaxLines,
-                            compactStatsOnCover = homeSettings.compactVideoStatsOnCover || cardLayout.compactStatsOnCover,
-                            homeDurationStyle = homeSettings.homeDurationStyle,
-                            showUpBadge = homeSettings.showHomeUpBadges,
-                            showUpAvatar = homeSettings.showHomeUpAvatars,
+                            styleConfig = weeklyCardStyleConfig,
+                            modifier = cardModifier,
                             onClick = { _, _ -> onVideoClick(video) },
                         )
                     }
-                    if (!alignRows) {
-                        itemsIndexed(state.videos, key = { index, _ -> videoKeys[index] }) { index, _ -> renderCard(index, Modifier) }
-                    } else {
-                        resolveHomeFeedAlignedRows(state.videos.size, gridColumns).forEach { row ->
-                            item(key = "weekly_row_${videoKeys[row.first]}", span = { GridItemSpan(maxLineSpan) }) {
-                                HomeAlignedVideoRow(
-                                    indices = row,
-                                    itemKeys = videoKeys,
-                                    columns = gridColumns,
-                                    horizontalArrangement = Arrangement.spacedBy(cardLayout.itemSpacingDp.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                    content = renderCard,
-                                )
-                            }
-                        }
-                    }
+                    itemsIndexed(state.videos, key = { index, _ -> videoKeys[index] }, contentType = { _, _ -> "weekly_video" }) { index, _ -> renderCard(index, Modifier) }
                 }
             }
         }
@@ -276,12 +310,12 @@ private fun WeeklySeriesContent(
     if (showPeriods) {
         AppAlertDialog(
             onDismissRequest = { showPeriods = false },
-            title = { AppText("选择期数") },
+            title = { AppText(stringResource(R.string.w8h_weekly_select_issue)) },
             text = {
                 if (state.periods.isEmpty()) {
                     Column {
-                        AppText(state.periodsError ?: "暂无可选期数")
-                        AppTextButton(onClick = { showPeriods = false; onRetry() }) { AppText("重试") }
+                        AppText(state.periodsError ?: stringResource(R.string.w8h_weekly_periods_empty))
+                        AppTextButton(onClick = { showPeriods = false; onRetry() }) { AppText(stringResource(R.string.w8h_retry)) }
                     }
                 } else {
                     val periodListState = rememberLazyListState(
@@ -293,13 +327,13 @@ private fun WeeklySeriesContent(
                                 selected = period.number == state.number,
                                 onClick = { showPeriods = false; onSelect(period.number) }
                             ) {
-                                AppText(period.name.ifBlank { "第${period.number}期" }, modifier = Modifier.weight(1f))
+                                AppText(period.name.ifBlank { stringResource(R.string.w8h_weekly_issue_num, period.number) }, modifier = Modifier.weight(1f))
                             }
                         }
                     }
                 }
             },
-            confirmButton = { AppTextButton(onClick = { showPeriods = false }) { AppText("关闭") } }
+            confirmButton = { AppDialogAction(onClick = { showPeriods = false }) { AppText(stringResource(R.string.w8h_close)) } }
         )
     }
 }

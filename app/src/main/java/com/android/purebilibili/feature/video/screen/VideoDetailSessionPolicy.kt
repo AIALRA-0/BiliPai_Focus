@@ -84,14 +84,15 @@ internal fun shouldShowExternalPlaylistQueueBarOnContentTab(
 }
 
 internal fun resolveExternalPlaylistQueueTitle(
-    externalPlaylistSource: ExternalPlaylistSource
+    externalPlaylistSource: ExternalPlaylistSource,
+    context: android.content.Context? = null,
 ): String {
     return when (externalPlaylistSource) {
-        ExternalPlaylistSource.WATCH_LATER -> "稍后再看"
-        ExternalPlaylistSource.FAVORITE -> "收藏夹"
-        ExternalPlaylistSource.SPACE -> "UP主视频"
+        ExternalPlaylistSource.WATCH_LATER -> context?.getString(com.android.purebilibili.R.string.w10v_ext_watch_later) ?: "稍后再看"
+        ExternalPlaylistSource.FAVORITE -> context?.getString(com.android.purebilibili.R.string.w10v_ext_favorite) ?: "收藏夹"
+        ExternalPlaylistSource.SPACE -> context?.getString(com.android.purebilibili.R.string.w10v_ext_space) ?: "UP主视频"
         ExternalPlaylistSource.NONE,
-        ExternalPlaylistSource.UNKNOWN -> "播放队列"
+        ExternalPlaylistSource.UNKNOWN -> context?.getString(com.android.purebilibili.R.string.w10v_ext_queue) ?: "播放队列"
     }
 }
 
@@ -185,10 +186,12 @@ internal fun shouldApplyPipParamsUpdate(
     modeChanged: Boolean,
     boundsChanged: Boolean,
     elapsedSinceLastUpdateMs: Long,
-    minUpdateIntervalMs: Long = 400L
+    minUpdateIntervalMs: Long = 400L,
+    playbackStateChanged: Boolean = false,
+    initialBoundsAcquired: Boolean = false,
 ): Boolean {
     if (!pipModeEnabled) return false
-    if (modeChanged) return true
+    if (modeChanged || playbackStateChanged || initialBoundsAcquired) return true
     if (!boundsChanged) return false
     return elapsedSinceLastUpdateMs >= minUpdateIntervalMs
 }
@@ -292,6 +295,24 @@ internal fun shouldSyncMainPlayerToInternalBvid(
 }
 
 /**
+ * When the requested [currentBvidCid] (for example a stale cid from a `ugc_season` episode list)
+ * does not match [loadedCid] and is absent from the video's real [availablePageCids], adopt the
+ * server's authoritative [loadedCid] instead of triggering an infinite reload loop.
+ */
+internal fun shouldAdoptLoadedCidInsteadOfReloading(
+    currentBvid: String,
+    currentBvidCid: Long,
+    loadedBvid: String,
+    loadedCid: Long,
+    availablePageCids: List<Long>,
+): Boolean {
+    if (currentBvid.isBlank() || currentBvid != loadedBvid) return false
+    if (currentBvidCid <= 0L || loadedCid <= 0L || currentBvidCid == loadedCid) return false
+    if (availablePageCids.isEmpty()) return true
+    return currentBvidCid !in availablePageCids
+}
+
+/**
  * Whether a mismatch between the presentation identity and the freshly loaded player identity is
  * the *expected* result of a player-initiated in-page advance (season/playlist auto-continue).
  * In that case the detail screen must neither reload the old video nor sync presentation:
@@ -328,12 +349,16 @@ internal fun resolveAutoPlayOverrideForInternalBvidSync(
 internal fun shouldSwitchCollectionVideoInsideCurrentDetailPage(
     targetBvid: String,
     currentBvid: String,
-    ugcSeason: UgcSeason?
+    ugcSeason: UgcSeason?,
+    fromRecommendation: Boolean = false,
 ): Boolean {
     val normalizedTargetBvid = targetBvid.trim()
-    if (normalizedTargetBvid.isBlank() || normalizedTargetBvid == currentBvid.trim()) {
+    if (normalizedTargetBvid.isBlank()) {
         return false
     }
+    // 合集内同一稿件的不同分 P 共用 BVID，也必须留在当前详情处理。
+    if (normalizedTargetBvid == currentBvid.trim()) return true
+    if (fromRecommendation) return false
     return ugcSeason
         ?.sections
         .orEmpty()
@@ -373,14 +398,16 @@ internal data class VideoPlayerSectionTarget(
      * Shared-element identity for the player shell. Keep route-entry bvid stable during in-page
      * collection switches so SharedTransition does not rekey the live surface into a black hole.
      */
-    val sharedElementBvid: String
+    val sharedElementBvid: String,
+    val requestCid: Long,
 )
 
 internal fun resolveVideoPlayerSectionTarget(
     routeBvid: String,
     routeCoverUrl: String,
     currentBvid: String,
-    switchedCoverUrl: String = ""
+    switchedCoverUrl: String = "",
+    requestCid: Long = 0L,
 ): VideoPlayerSectionTarget {
     val normalizedCurrentBvid = currentBvid.trim()
     val normalizedRouteBvid = routeBvid.trim()
@@ -389,17 +416,15 @@ internal fun resolveVideoPlayerSectionTarget(
     val normalizedRouteCover = routeCoverUrl.trim()
     // 竖屏流滑到非路由片后，必须优先用该片封面；否则横屏过渡会闪路由首个视频封面。
     val resolvedCoverUrl = when {
-        resolvedBvid != normalizedRouteBvid && normalizedSwitchedCover.isNotEmpty() ->
-            normalizedSwitchedCover
-        resolvedBvid == normalizedRouteBvid && normalizedRouteCover.isNotEmpty() ->
-            normalizedRouteCover
-        normalizedSwitchedCover.isNotEmpty() -> normalizedSwitchedCover
-        else -> ""
+        resolvedBvid != normalizedRouteBvid -> normalizedSwitchedCover
+        normalizedRouteCover.isNotEmpty() -> normalizedRouteCover
+        else -> normalizedSwitchedCover
     }
     val sharedElementBvid = normalizedRouteBvid.ifBlank { resolvedBvid }
     return VideoPlayerSectionTarget(
         bvid = resolvedBvid,
         entryCoverUrl = resolvedCoverUrl,
-        sharedElementBvid = sharedElementBvid
+        sharedElementBvid = sharedElementBvid,
+        requestCid = requestCid,
     )
 }

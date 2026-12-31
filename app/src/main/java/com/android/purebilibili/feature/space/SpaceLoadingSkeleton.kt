@@ -1,7 +1,16 @@
 package com.android.purebilibili.feature.space
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import com.android.purebilibili.core.ui.components.AppText
+import com.android.purebilibili.navigation3.ChatSpaceAvatar
+import com.android.purebilibili.navigation3.ChatSpaceSource
+import com.android.purebilibili.navigation3.currentChatSpacePeer
+import com.android.purebilibili.navigation3.spaceIdentityAnchor
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -28,12 +37,8 @@ import com.android.purebilibili.core.ui.skeleton.ContentSkeletonBlock
 internal const val SPACE_SKELETON_CARD_CONTENT_TYPE = "space_skeleton_card"
 
 /**
- * UP 空间首屏骨架的 item 提供者：资料头、主标签条、分段标题和投稿网格都与真实
- * [SpaceContent] 同构。
- *
- * 关键点：它**不再自建 `LazyVerticalStaggeredGrid`**，而是把骨架 item 铺进 [SpaceContent]
- * 的内容网格（同一个 LazyVerticalStaggeredGrid、同一个 `gridState`）。Loading → Success 因此
- * 只是 item 原地替换，网格与滚动锚点都不会重建，首屏不再跳。
+ * UP 空间首屏骨架的 item 提供者，沿用正式列表的网格排版。骨架和正式 Pager 各自管理
+ * 分页槽位，外层持有各标签的滚动状态。
  *
  * 列数、封面比例、内边距、头部形态都由调用方按真实内容同规则算好传入；色块用固定色
  * 而非呼吸脉冲（`rememberStaticSkeletonBlockColor`），避免「灰块呼吸 + 内容淡入」叠成闪烁。
@@ -76,12 +81,66 @@ internal fun LazyStaggeredGridScope.SpaceLoadingSkeleton(
     }
 }
 
+/** 私信已知的头像与昵称只用于展示，不让占位用户参与关注、私信等业务操作。 */
+@Composable
+private fun ChatSpaceHeaderPlaceholder(
+    peer: ChatSpaceSource,
+    bannerHeightDp: Float,
+    expanded: Boolean,
+    blockColor: Color,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth()) {
+            ContentSkeletonBlock(
+                blockColor,
+                Modifier.fillMaxWidth().height(bannerHeightDp.dp),
+                AppShapes.container(ContainerLevel.Card),
+            )
+            Row(Modifier.padding(start = 4.dp, top = (bannerHeightDp - 20f).coerceAtLeast(0f).dp)) {
+                ChatSpaceAvatar(peer, Modifier.size(80.dp).spaceIdentityAnchor(peer.mid, avatar = true))
+                Spacer(Modifier.width(16.dp))
+                if (expanded) {
+                    ChatSpacePlaceholderName(peer, Modifier.weight(1f).padding(top = 20.dp))
+                    Spacer(Modifier.width(24.dp))
+                }
+                Column(
+                    Modifier.weight(if (expanded) 0.8f else 1f).padding(top = 25.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    ContentSkeletonBlock(blockColor, Modifier.fillMaxWidth().height(36.dp))
+                    ContentSkeletonBlock(blockColor, Modifier.fillMaxWidth().height(40.dp))
+                }
+            }
+        }
+        if (!expanded) ChatSpacePlaceholderName(peer, Modifier.padding(start = 4.dp, top = 10.dp))
+        ContentSkeletonBlock(blockColor, Modifier.padding(4.dp).fillMaxWidth(0.6f).height(14.dp))
+    }
+}
+
+@Composable
+private fun ChatSpacePlaceholderName(peer: ChatSpaceSource, modifier: Modifier) {
+    Box(modifier) {
+        AppText(
+            text = peer.name,
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.spaceIdentityAnchor(peer.mid, avatar = false),
+        )
+    }
+}
+
 @Composable
 private fun SpaceHeaderSkeleton(
     bannerHeightDp: Float,
     useExpandedHeader: Boolean,
     blockColor: Color,
 ) {
+    val peer = currentChatSpacePeer()
+    if (peer != null) {
+        ChatSpaceHeaderPlaceholder(peer, bannerHeightDp, useExpandedHeader, blockColor)
+        return
+    }
     Column(Modifier.fillMaxWidth()) {
         ContentSkeletonBlock(
             blockColor,

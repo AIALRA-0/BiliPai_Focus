@@ -1,13 +1,21 @@
 package com.android.purebilibili.feature.home.components.cards
 
 import com.android.purebilibili.core.ui.wallpaper.WallpaperReadabilityProfile
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ProvidableCompositionLocal
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import com.android.purebilibili.core.ui.LocalGlobalWallpaperBackdropVisible
+import com.android.purebilibili.core.ui.wallpaper.LocalGlobalWallpaperBackdropSource
 
 /**
  * 全局壁纸调色板数据结构
@@ -19,7 +27,18 @@ data class WallpaperPalette(
     val dominantColor: Color = topColor,
     val stops: List<Color> = listOf(topColor, bottomColor),
     val readability: WallpaperReadabilityProfile? = null,
+    val blurredViewport: WallpaperBlurSample? = null,
 )
+
+@Immutable
+data class WallpaperBlurSample(
+    val image: ImageBitmap,
+    val viewport: IntSize,
+    val colorBounds: WallpaperBackdropColorBounds,
+)
+
+@Immutable
+data class WallpaperBackdropColorBounds(val lower: Color, val upper: Color)
 
 /**
  * CompositionLocal 共享当前全局壁纸调色板（单向只读数据，杜绝视图层循环采样）
@@ -30,7 +49,16 @@ val LocalWallpaperPalette = staticCompositionLocalOf<WallpaperPalette?> { null }
  * CompositionLocal 分别控制卡片动态取色和毛玻璃。
  */
 val LocalHomeCardDynamicTintEnabled = staticCompositionLocalOf { false }
+val LocalHomeCardFixedBlurEnabled = staticCompositionLocalOf { false }
 val LocalHomeCardFrostedGlassEnabled = staticCompositionLocalOf { false }
+
+@Composable
+@ReadOnlyComposable
+internal fun isGlobalWallpaperVisibleForHomeCard(): Boolean =
+    LocalGlobalWallpaperBackdropVisible.current &&
+        (LocalHomeCardDynamicTintEnabled.current || LocalHomeCardFixedBlurEnabled.current ||
+            LocalHomeCardFrostedGlassEnabled.current) &&
+        LocalGlobalWallpaperBackdropSource.current != null
 
 /**
  * CompositionLocal 提供实时滚动 Tick（在 DrawPhase 中按需读取，零重组实现 120fps 极速刷新）
@@ -41,8 +69,14 @@ val LocalHomeScrollTickProvider = staticCompositionLocalOf<(() -> Int)?> { null 
 val LocalHomeCardScrolling = compositionLocalOf<State<Boolean>?> { null }
 val LocalHomeCardTransitionRunning = compositionLocalOf<State<Boolean>?> { null }
 
-/** Only home defers optional network/color work; other card callers keep normal behavior. */
-internal val LocalHomeCardAuxiliaryWorkAllowed = compositionLocalOf { true }
+private val AlwaysAllowedHomeCardAuxiliaryWorkState: State<Boolean> = mutableStateOf(true)
+
+/**
+ * Only home defers optional network/color work; other card callers keep normal behavior.
+ * Provided as a stable State holder so scroll start/stop and settle windows do not recompose cards.
+ */
+internal val LocalHomeCardAuxiliaryWorkAllowed: ProvidableCompositionLocal<State<Boolean>> =
+    staticCompositionLocalOf { AlwaysAllowedHomeCardAuxiliaryWorkState }
 
 /**
  * 纯 Kotlin 采样区域定义（无 Android 运行库依赖，便于快速单元测试）
@@ -134,6 +168,7 @@ fun resolveVideoCardAmbientDrawSpec(
     isDataSaverActive: Boolean = false,
     frostedGlassEnabled: Boolean = true,
     dynamicTintEnabled: Boolean = true,
+    wallpaperSurfacePalette: WallpaperPalette? = null,
 ): VideoCardAmbientDrawSpec {
     if (!dynamicTintEnabled) {
         return VideoCardAmbientDrawSpec(
@@ -162,14 +197,26 @@ fun resolveVideoCardAmbientDrawSpec(
         isDataSaverActive = isDataSaverActive
     )
 
-    // 1. 壁纸色彩联动（图一）：直接采用壁纸取色插值后的真实色彩，杜绝与白色容器底色混合稀释
-    val baseColor = if (wallpaperTintEnabled && wallpaperPalette != null) {
+    // 壁纸联动保留原色的色相，以主题容器约束明度，避免整块高饱和信息面板。
+    val baseColor = if (wallpaperTintEnabled && wallpaperSurfacePalette != null) {
+        interpolateWallpaperColor(wallpaperSurfacePalette, yFraction)
+    } else if (wallpaperTintEnabled && wallpaperPalette != null) {
         val rawWallpaperColor = interpolateWallpaperColor(wallpaperPalette, yFraction)
-        rawWallpaperColor.copy(alpha = glassTransparency)
+        resolveWallpaperCardTint(
+            wallpaperColor = rawWallpaperColor,
+            defaultContainerColor = defaultContainerColor,
+            frostedGlassEnabled = frostedGlassEnabled,
+            isDataSaverActive = isDataSaverActive,
+        )
     } else if (wallpaperTintEnabled) {
         // Wallpaper is enabled but still loading: hold a neutral glass surface instead of
         // flashing the previous cover's color while the backdrop/palette catches up.
-        defaultContainerColor.copy(alpha = glassTransparency)
+        resolveWallpaperCardTint(
+            wallpaperColor = defaultContainerColor,
+            defaultContainerColor = defaultContainerColor,
+            frostedGlassEnabled = frostedGlassEnabled,
+            isDataSaverActive = isDataSaverActive,
+        )
     } else if (hasValidCoverTint) {
         val blendFraction = if (isDarkTheme) 0.85f else 0.75f
         lerp(defaultContainerColor, coverTint!!, blendFraction).copy(alpha = glassTransparency)
@@ -191,7 +238,9 @@ fun resolveVideoCardAmbientDrawSpec(
         val baseBorder = Color.White.copy(alpha = borderAlpha)
         lerp(baseBorder, coverTint!!, borderBlendFraction).copy(alpha = borderAlpha)
     } else {
-        if (isDarkTheme) Color.White.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.40f)
+        if (isDarkTheme) {
+            Color.White.copy(alpha = if (wallpaperTintEnabled) 0.12f else 0.25f)
+        } else Color.White.copy(alpha = 0.40f)
     }
 
     return VideoCardAmbientDrawSpec(
@@ -225,6 +274,8 @@ fun resolveVideoCardAdaptiveContentColors(
     homeCardDynamicTintEnabled: Boolean = true,
     wallpaperYFraction: Float = 0.5f,
     wallpaperGlassAlpha: Float = 0f,
+    // 已按主题容器调色的卡片不再用壁纸原色决定文字；其他透壁纸表面保留自适应判断。
+    wallpaperSurfaceToned: Boolean = false,
 ): VideoCardAdaptiveContentColors {
     if (!homeCardDynamicTintEnabled) {
         return VideoCardAdaptiveContentColors(
@@ -237,7 +288,7 @@ fun resolveVideoCardAdaptiveContentColors(
     val isDarkSurface = if (isDarkTheme) {
         true
     } else {
-        val hasDarkWallpaper = wallpaperTintEnabled &&
+        val hasDarkWallpaper = !wallpaperSurfaceToned && wallpaperTintEnabled &&
             wallpaperPalette != null &&
             run {
                 // 与容器同一来源的局部取色色值，而不是整张壁纸的主导色：

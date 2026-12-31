@@ -11,6 +11,12 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class WindowSizeUtilsTest {
+    @Test
+    fun dimensionsUseScaledMetricsAndFallBackAsAPair() {
+        assertEquals(600.dp to 400.dp, resolveWindowDimensions(900f, 600f, 599, 399, 1.5f))
+        assertEquals(599.dp to 399.dp, resolveWindowDimensions(900f, 0f, 599, 399, 1f))
+    }
+
 
     @Test
     fun `material adaptive V2 size class maps all app breakpoints`() {
@@ -33,7 +39,7 @@ class WindowSizeUtilsTest {
     @Test
     fun `current configuration width overrides a stale adaptive class after activity return`() {
         val staleLargeClass = androidx.window.core.layout.WindowSizeClass(1200, 900)
-        val resolvedWidthClass = resolveWindowWidthSizeClass(staleLargeClass, 411.dp)
+        val resolvedWidthClass = resolveScaledWindowSizeClasses(1f, 411f, 800f, staleLargeClass).first
         val currentWindow = WindowSizeClass(
             widthSizeClass = resolvedWidthClass,
             heightSizeClass = WindowHeightSizeClass.Medium,
@@ -53,17 +59,11 @@ class WindowSizeUtilsTest {
     fun `current configuration width preserves app breakpoints when adaptive class is stale`() {
         assertEquals(
             WindowWidthSizeClass.Expanded,
-            resolveWindowWidthSizeClass(
-                adaptiveSizeClass = androidx.window.core.layout.WindowSizeClass(411, 800),
-                currentWindowWidthDp = 840.dp,
-            ),
+            resolveScaledWindowSizeClasses(1f, 840f, 800f, androidx.window.core.layout.WindowSizeClass(411, 800)).first,
         )
         assertEquals(
             WindowWidthSizeClass.Large,
-            resolveWindowWidthSizeClass(
-                adaptiveSizeClass = androidx.window.core.layout.WindowSizeClass(411, 800),
-                currentWindowWidthDp = 1200.dp,
-            ),
+            resolveScaledWindowSizeClasses(1f, 1200f, 800f, androidx.window.core.layout.WindowSizeClass(411, 800)).first,
         )
     }
 
@@ -92,6 +92,40 @@ class WindowSizeUtilsTest {
         assertEquals(
             WindowWidthSizeClass.Medium,
             resolveStableDeviceWidthSizeClass(600)
+        )
+    }
+
+    @Test
+    fun `scaled window size class matches effective Compose canvas under UI scale`() {
+        val rawExpanded = androidx.window.core.layout.WindowSizeClass(900, 620)
+        assertEquals(
+            WindowWidthSizeClass.Expanded to WindowHeightSizeClass.Medium,
+            resolveScaledWindowSizeClasses(
+                densityMultiplier = 1f,
+                metricsWidthDp = 900f,
+                metricsHeightDp = 620f,
+                adaptiveWindowSizeClass = rawExpanded,
+            ),
+        )
+        // 900dp / 1.25 = 720dp (Medium), 620dp / 1.25 = 496dp (Medium)
+        assertEquals(
+            WindowWidthSizeClass.Medium to WindowHeightSizeClass.Medium,
+            resolveScaledWindowSizeClasses(
+                densityMultiplier = 1.25f,
+                metricsWidthDp = 900f,
+                metricsHeightDp = 620f,
+                adaptiveWindowSizeClass = rawExpanded,
+            ),
+        )
+        // 1100dp / 0.85 = 1294dp (Large)
+        assertEquals(
+            WindowWidthSizeClass.Large to WindowHeightSizeClass.Medium,
+            resolveScaledWindowSizeClasses(
+                densityMultiplier = 0.85f,
+                metricsWidthDp = 1100f,
+                metricsHeightDp = 620f,
+                adaptiveWindowSizeClass = androidx.window.core.layout.WindowSizeClass(1100, 620),
+            ),
         )
     }
 

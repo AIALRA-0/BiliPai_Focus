@@ -9,8 +9,15 @@ import com.android.purebilibili.core.util.AnalyticsHelper
 import com.android.purebilibili.core.util.Logger
 import com.android.purebilibili.data.model.response.SponsorActionType
 import com.android.purebilibili.data.model.response.SponsorCategory
+import com.android.purebilibili.data.model.response.SponsorProgressMarker
 import com.android.purebilibili.data.model.response.SponsorSegment
+import com.android.purebilibili.data.model.response.SponsorSegmentSource
+import com.android.purebilibili.data.model.response.ViewPoint
+import com.android.purebilibili.data.repository.SponsorBlockPlaybackSegments
 import com.android.purebilibili.data.repository.SponsorBlockRepository
+import com.android.purebilibili.feature.video.ui.overlay.formatSponsorSeekPreviewLabel
+import com.android.purebilibili.feature.video.ui.overlay.resolveSponsorMarkerAtSeekPosition
+import com.android.purebilibili.feature.video.viewmodel.buildSponsorUndoSkipUiState
 import com.android.purebilibili.plugin.sdk.SkipAction
 import com.android.purebilibili.feature.video.viewmodel.resolveSponsorBlockSkipTargetPositionMs
 import io.mockk.Runs
@@ -57,7 +64,12 @@ class SponsorBlockPlaybackSessionTest {
         every { Logger.d(any(), any<String>()) } just Runs
         every { Logger.e(any(), any(), any()) } just Runs
         every { AnalyticsHelper.logSponsorBlockSkip(any(), any()) } just Runs
-        storedJson = Json.encodeToString(SponsorBlockConfig(userId = "persistent-user"))
+        storedJson = Json.encodeToString(
+            SponsorBlockConfig(
+                userId = "persistent-user",
+                dataSourceModeRaw = SponsorBlockDataSourceMode.REMOTE_ONLY.name,
+            )
+        )
         coEvery { PluginStore.getConfigJson(context, BuiltinPluginIds.SPONSOR_BLOCK) } answers { storedJson }
         coEvery { PluginStore.setConfigJson(context, BuiltinPluginIds.SPONSOR_BLOCK, any()) } answers {
             storedJson = thirdArg()
@@ -149,7 +161,13 @@ class SponsorBlockPlaybackSessionTest {
 
     @Test
     fun manualTailSkipStaysConsumedUntilUserReturnsToTheSegment() = runTest {
-        storedJson = Json.encodeToString(SponsorBlockConfig(autoSkip = false, userId = "persistent-user"))
+        storedJson = Json.encodeToString(
+            SponsorBlockConfig(
+                autoSkip = false,
+                userId = "persistent-user",
+                dataSourceModeRaw = SponsorBlockDataSourceMode.REMOTE_ONLY.name,
+            )
+        )
         for (endSeconds in listOf(120f, 121.5f)) {
             val tail = segment.copy(segment = listOf(115f, endSeconds))
             coEvery { SponsorBlockRepository.loadSegments(any(), any(), any(), any()) } returns listOf(tail)
@@ -174,7 +192,13 @@ class SponsorBlockPlaybackSessionTest {
 
     @Test
     fun manualMarkSkippedAndSeekRearmingAreIsolatedToTheirSession() = runTest {
-        storedJson = Json.encodeToString(SponsorBlockConfig(autoSkip = false, userId = "persistent-user"))
+        storedJson = Json.encodeToString(
+            SponsorBlockConfig(
+                autoSkip = false,
+                userId = "persistent-user",
+                dataSourceModeRaw = SponsorBlockDataSourceMode.REMOTE_ONLY.name,
+            )
+        )
         val first = SponsorBlockPlaybackSession()
         val second = SponsorBlockPlaybackSession()
         first.onVideoLoad("BV1", 1L)
@@ -195,9 +219,16 @@ class SponsorBlockPlaybackSessionTest {
         val muted = segment.copy(actionType = SponsorActionType.MUTE)
         coEvery { SponsorBlockRepository.loadSegments(any(), any(), any(), any()) } returns listOf(muted)
         for (showToast in listOf(false, true)) {
-            storedJson = Json.encodeToString(SponsorBlockConfig(userId = "persistent-user", skipToastEnabled = showToast))
+            storedJson = Json.encodeToString(
+                SponsorBlockConfig(
+                    userId = "persistent-user",
+                    skipToastEnabled = showToast,
+                    dataSourceModeRaw = SponsorBlockDataSourceMode.REMOTE_ONLY.name,
+                )
+            )
             val session = SponsorBlockPlaybackSession()
             session.onVideoLoad("BV1", 1L)
+            assertEquals(SponsorActionType.MUTE, session.getProgressMarkers().single().actionType)
             assertEquals(
                 SkipAction.Mute(
                     untilMs = muted.endTimeMs,
@@ -211,6 +242,93 @@ class SponsorBlockPlaybackSessionTest {
             assertNull(session.getActiveSegment())
         }
         verify(exactly = 0) { AnalyticsHelper.logSponsorBlockSkip(any(), any()) }
+    }
+
+    @Test
+    fun defaultModeUsesRemoteSegmentsAndRunsLocalDetectionOnlyWhenRemoteIsEmpty() = runTest {
+        storedJson = Json.encodeToString(SponsorBlockConfig(userId = "persistent-user"))
+        mockkObject(LocalSponsorStore, LocalSponsorDetector)
+        coEvery { LocalSponsorStore.filterSuppressed(context, any(), any(), any()) } answers { lastArg() }
+        coEvery { LocalSponsorStore.queryLocalSegments(context, "BV1", 1L, any(), any(), false, false) } returns emptyList()
+        val local = segment.copy(UUID = "local", source = SponsorSegmentSource.LOCAL_MANUAL)
+        coEvery { LocalSponsorDetector.resolveLocalSegments(context, "BV2", 2L, any()) } returns listOf(local)
+        coEvery { SponsorBlockRepository.loadSegments("BV2", 2L, any(), SponsorBlockRepository.DEFAULT_BASE_URL) } returns emptyList()
+
+        val session = SponsorBlockPlaybackSession()
+        session.onVideoLoad("BV1", 1L)
+
+        assertEquals(listOf(segment), session.getSegments())
+        coVerify(exactly = 0) { LocalSponsorDetector.resolveLocalSegments(any(), any(), any(), any()) }
+        coVerify { SponsorBlockRepository.loadSegments("BV1", 1L, any(), SponsorBlockRepository.DEFAULT_BASE_URL) }
+
+        session.onVideoLoad("BV2", 2L)
+
+        assertEquals(listOf(local), session.getSegments())
+    }
+
+    @Test
+    fun skipOnceDoesNotRearmAfterExplicitSeekButTheNextVideoStartsFresh() = runTest {
+        storedJson = Json.encodeToString(
+            SponsorBlockConfig(
+                userId = "persistent-user",
+                dataSourceModeRaw = SponsorBlockDataSourceMode.REMOTE_ONLY.name,
+                categoryBehaviorRaw = mapOf(SponsorCategory.SPONSOR to SponsorBlockSegmentBehavior.SKIP_ONCE.name),
+            )
+        )
+        val session = SponsorBlockPlaybackSession()
+        session.onVideoLoad("BV1", 1L)
+        assertIs<SkipAction.SkipTo>(session.onPositionUpdate(12_000L))
+
+        session.onUserSeek(12_000L)
+        assertEquals(SkipAction.None, session.onPositionUpdate(12_000L))
+
+        session.onVideoLoad("BV2", 2L)
+        assertIs<SkipAction.SkipTo>(session.onPositionUpdate(12_000L))
+    }
+
+    @Test
+    fun shortSegmentsAndWholeVideoLabelsRemainInTheListWithTimelineHidden() = runTest {
+        val whole = segment.copy(segment = listOf(0f, 0f), UUID = "whole", actionType = SponsorActionType.FULL)
+        storedJson = Json.encodeToString(
+            SponsorBlockConfig(
+                userId = "persistent-user",
+                dataSourceModeRaw = SponsorBlockDataSourceMode.REMOTE_ONLY.name,
+                markerModeRaw = "OFF",
+                minimumSegmentDurationSeconds = 15f,
+            )
+        )
+        coEvery { SponsorBlockRepository.loadSegments(any(), any(), any(), any()) } returns listOf(segment, whole)
+        val session = SponsorBlockPlaybackSession()
+        session.onVideoLoad("BV1", 1L)
+
+        assertTrue(session.getProgressMarkers().isEmpty())
+        assertEquals(listOf("whole", segment.UUID), session.getSegmentInfo().map { it.segmentId })
+        assertEquals(SkipAction.None, session.onPositionUpdate(12_000L))
+    }
+
+    @Test
+    fun chapterKeywordShowsAManualPromptAndPoiNeverSeeks() = runTest {
+        storedJson = Json.encodeToString(
+            SponsorBlockConfig(userId = "persistent-user", dataSourceModeRaw = SponsorBlockDataSourceMode.LOCAL_ONLY.name)
+        )
+        mockkObject(LocalSponsorDetector)
+        val chapter = detectSponsorSegmentsFromViewPoints(
+            listOf(ViewPoint(content = "广告投放教程", from = 10, to = 120)),
+        ).single()
+        val poi = SponsorSegment(
+            segment = listOf(150f, 151f),
+            UUID = "hint",
+            category = SponsorCategory.POI_HIGHLIGHT,
+            actionType = SponsorActionType.POI,
+            source = SponsorSegmentSource.LOCAL_COMMENT,
+        )
+        coEvery { LocalSponsorDetector.resolveLocalSegments(context, "BV1", 1L, any()) } returns listOf(chapter, poi)
+        val session = SponsorBlockPlaybackSession()
+        session.onVideoLoad("BV1", 1L)
+
+        assertIs<SkipAction.ShowButton>(session.onPositionUpdate(12_000L))
+        assertEquals(SkipAction.None, session.onPositionUpdate(150_000L))
+        coVerify(exactly = 0) { SponsorBlockRepository.loadSegments(any(), any(), any(), any()) }
     }
 
     @Test
@@ -239,6 +357,7 @@ class SponsorBlockPlaybackSessionTest {
             userId = "retained-user",
             serverBaseUrl = "https://community.example/api/",
             skipToastEnabled = false,
+            dataSourceModeRaw = SponsorBlockDataSourceMode.REMOTE_ONLY.name,
         ))
         val session = SponsorBlockPlaybackSession()
         session.onVideoLoad("BV1", 1L)
@@ -279,6 +398,7 @@ class SponsorBlockPlaybackSessionTest {
             serverBaseUrl = "https://community.example/api",
             communityTrackingEnabled = true,
             communityContributionEnabled = true,
+            dataSourceModeRaw = SponsorBlockDataSourceMode.REMOTE_ONLY.name,
         ))
         val optedIn = SponsorBlockPlaybackSession()
         optedIn.onVideoLoad("BV1", 1L)
@@ -304,5 +424,74 @@ class SponsorBlockPlaybackSessionTest {
             )
             SponsorBlockRepository.voteOnSegment("https://community.example/api", "contributor", segment.UUID, 1, null)
         }
+    }
+
+    @Test
+    fun whitelistedUpDowngradesAutomaticSkipToManualButton() = runTest {
+        mockkObject(LocalSponsorStore)
+        try {
+            coEvery {
+                SponsorBlockRepository.loadPlaybackSegments(any(), any(), any(), any(), any(), any())
+            } returns SponsorBlockPlaybackSegments(current = listOf(segment))
+            LocalSponsorVideoContextCache.publish(
+                LocalSponsorVideoContext(bvid = "BV_wl", cid = 9L, upMid = 888L, upName = "白名单UP")
+            )
+            coEvery { LocalSponsorStore.isUpWhitelisted(context, 888L) } returns true
+            val session = SponsorBlockPlaybackSession()
+            session.onVideoLoad("BV_wl", 9L)
+
+            val action = assertIs<SkipAction.ShowButton>(session.onPositionUpdate(12_000L))
+            assertEquals(segment.UUID, action.segmentId)
+
+            coEvery { LocalSponsorStore.isUpWhitelisted(context, 888L) } returns false
+            session.refreshLocalSegments()
+            assertIs<SkipAction.SkipTo>(session.onPositionUpdate(12_000L))
+        } finally {
+            LocalSponsorVideoContextCache.clear()
+        }
+    }
+
+    @Test
+    fun suppressAutoSkipForSessionPreventsReSkippingAfterUndoSeek() = runTest {
+        coEvery {
+            SponsorBlockRepository.loadPlaybackSegments(any(), any(), any(), any(), any(), any())
+        } returns SponsorBlockPlaybackSegments(current = listOf(segment))
+        val session = SponsorBlockPlaybackSession()
+        session.onVideoLoad("BV1", 1L)
+        assertEquals(false, session.isSkipUndoBannerEnabled())
+        assertIs<SkipAction.SkipTo>(session.onPositionUpdate(10_500L))
+
+        session.suppressAutoSkipForSession(segment.UUID)
+        session.onUserSeek(10_000L)
+        assertEquals(SkipAction.None, session.onPositionUpdate(10_000L))
+        assertEquals(SkipAction.None, session.onPositionUpdate(15_000L))
+    }
+
+    @Test
+    fun undoSkipStateAndScrubMarkerLabelMatchExpectedBoundaries() {
+        val undo = buildSponsorUndoSkipUiState(
+            segmentId = "seg-1",
+            categoryName = "广告/恰饭",
+            startMs = 10_000L,
+            endMs = 45_500L,
+        )
+        assertEquals("seg-1", undo?.segmentId)
+        assertEquals(35, undo?.savedSeconds)
+        assertNull(buildSponsorUndoSkipUiState(null, "广告/恰饭", 10_000L, 20_000L))
+        assertNull(buildSponsorUndoSkipUiState("seg-1", "广告/恰饭", 20_000L, 10_000L))
+
+        val markers = listOf(
+            SponsorProgressMarker("full", SponsorCategory.EXCLUSIVE_ACCESS, 0L, 0L, actionType = SponsorActionType.FULL),
+            SponsorProgressMarker("sp", SponsorCategory.SPONSOR, 80_000L, 125_000L, actionType = SponsorActionType.SKIP),
+            SponsorProgressMarker("poi", SponsorCategory.POI_HIGHLIGHT, 180_000L, 180_000L, actionType = SponsorActionType.POI),
+        )
+        assertNull(resolveSponsorMarkerAtSeekPosition(30_000L, 300_000L, markers))
+        val sponsorHit = resolveSponsorMarkerAtSeekPosition(95_000L, 300_000L, markers)
+        assertEquals("sp", sponsorHit?.segmentId)
+        assertTrue(formatSponsorSeekPreviewLabel(sponsorHit!!).contains("01:20-02:05"))
+
+        val poiHit = resolveSponsorMarkerAtSeekPosition(181_500L, 300_000L, markers)
+        assertEquals("poi", poiHit?.segmentId)
+        assertTrue(formatSponsorSeekPreviewLabel(poiHit!!).contains("03:00"))
     }
 }

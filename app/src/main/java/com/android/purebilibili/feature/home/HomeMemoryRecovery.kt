@@ -11,9 +11,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.Density
+import com.android.purebilibili.core.store.AccountSessionIdentity
 import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.core.lifecycle.FairMemoryNavigationRegistry
 import com.android.purebilibili.data.model.response.VideoItem
+import com.android.purebilibili.data.repository.HomeStartupFeedKey
 import com.android.purebilibili.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,10 +47,40 @@ internal data class HomeFeedMemorySnapshot(
     val anchor: HomeFeedScrollAnchor? = null,
     val headerOffsetDp: Float = 0f,
     val tabsCollapsed: Boolean = false,
+    val recommendationFeedKey: HomeStartupFeedKey? = null,
+    val recommendSourceCursors: Map<String, Int> = emptyMap(),
 )
 
 internal fun supportsHomeFeedMemoryRecovery(category: HomeCategory): Boolean =
     category != HomeCategory.LIVE && category != HomeCategory.ANIME
+
+internal data class HomeActivityFeedSnapshot(
+    val identity: AccountSessionIdentity,
+    val feed: HomeFeedMemorySnapshot,
+)
+
+/** MainActivity 是 singleTask，进程内只保留最近一次主页保存；Bundle 只携带 ID。 */
+internal object HomeActivityFeedCheckpoint {
+    private var saved: HomeActivityFeedSnapshot? = null
+
+    fun save(owner: MainActivity, restoring: HomeActivityFeedSnapshot?): String? {
+        val identity = TokenManager.accountIdentity.value
+        val snapshot = FairMemoryNavigationRegistry.captureHome(owner)
+        saved = if (snapshot != null) HomeActivityFeedSnapshot(identity, snapshot)
+        else restoring?.takeIf { it.identity == identity }
+        return saved?.feed?.id
+    }
+
+    fun take(id: String?): HomeActivityFeedSnapshot? {
+        val snapshot = saved?.takeIf { it.feed.id == id } ?: return null
+        saved = null
+        return snapshot.takeIf { it.identity == TokenManager.accountIdentity.value }
+    }
+
+    fun discard(id: String?) {
+        if (saved?.feed?.id == id) saved = null
+    }
+}
 
 /** 大列表只进入本地持久化与 ViewModel，不进入 Activity 保存的 Bundle。 */
 internal object HomeMemoryRecoveryRuntime {
@@ -68,12 +100,19 @@ internal object HomeMemoryRecoveryRuntime {
 
 @Composable
 internal fun rememberHomeMemoryRecoveryReady(viewModel: HomeViewModel): Boolean {
-    val ownsHome = LocalActivity.current is MainActivity
-    var ready by remember(viewModel) { mutableStateOf(false) }
-    LaunchedEffect(viewModel, ownsHome) {
+    val activity = LocalActivity.current as? MainActivity ?: return true
+    // 没有待恢复快照时无需每次重新挂载都先返回空内容。
+    var ready by remember(viewModel, activity) {
+        mutableStateOf(activity.restoredHomeFeed == null && HomeMemoryRecoveryRuntime.pending.value == null)
+    }
+    LaunchedEffect(viewModel, activity) {
+        activity.restoredHomeFeed?.let { restored ->
+            viewModel.restoreActivityFeed(restored)
+            activity.consumeRestoredHomeFeed()
+        }
         // 视频宿主不能取走主首页的数据；它晚于主页读到快照时也要通知已挂载的首页。
         HomeMemoryRecoveryRuntime.pending.collect { transfer ->
-            if (ownsHome && transfer != null) {
+            if (transfer != null) {
                 val snapshot = HomeMemoryRecoveryRuntime.take(TokenManager.midCache ?: 0L)
                 if (snapshot != null) {
                     ready = false

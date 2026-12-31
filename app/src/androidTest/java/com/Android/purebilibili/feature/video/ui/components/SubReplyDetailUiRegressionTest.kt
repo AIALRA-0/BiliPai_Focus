@@ -16,6 +16,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -32,12 +33,14 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.android.purebilibili.R
+import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.data.model.response.ReplyContent
 import com.android.purebilibili.data.model.response.ReplyItem
 import com.android.purebilibili.data.model.response.ReplyMember
 import com.android.purebilibili.feature.dynamic.components.dynamicInlineCommentItems
 import com.android.purebilibili.data.model.response.ReplyPicture
-import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.feature.video.ui.components.COMMENT_SUB_REPLY_PREVIEW_TAG_PREFIX
 import com.android.purebilibili.feature.video.ui.components.COMMENT_VIEW_ALL_REPLIES_TAG_PREFIX
 import com.android.purebilibili.feature.video.ui.components.COMMENT_PICTURE_TAG_PREFIX
@@ -50,6 +53,8 @@ import com.android.purebilibili.feature.video.ui.components.SubReplySheet
 import com.android.purebilibili.feature.video.viewmodel.SubReplySortMode
 import com.android.purebilibili.feature.video.viewmodel.SubReplyUiState
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -157,7 +162,6 @@ class SubReplyDetailUiRegressionTest {
                 LazyColumn {
                     dynamicInlineCommentItems(
                         comments = listOf(reply),
-                        collapsedSubReplyPreviewLimit = SettingsManager.DEFAULT_COMMENT_COLLAPSED_REPLY_PREVIEW_LIMIT,
                         isLoading = false,
                         isLoadingMore = false,
                         dynamicAuthorMid = 99L,
@@ -171,33 +175,36 @@ class SubReplyDetailUiRegressionTest {
             }
         }
 
-        val delete = composeTestRule.onNodeWithContentDescription("删除")
+        val resources = InstrumentationRegistry.getInstrumentation().targetContext.resources
+        val delete = composeTestRule.onNodeWithContentDescription(resources.getString(R.string.common_delete))
         delete.assertIsDisplayed()
         val deleteBounds = delete.fetchSemanticsNode().boundsInRoot
-        val likeBounds = composeTestRule.onNodeWithContentDescription("Like", useUnmergedTree = true)
+        val likeBounds = composeTestRule.onNodeWithContentDescription(resources.getString(R.string.w9v_like))
             .fetchSemanticsNode().boundsInRoot
-        val hateBounds = composeTestRule.onNodeWithContentDescription("点踩评论", useUnmergedTree = true)
+        val hateBounds = composeTestRule.onNodeWithContentDescription(resources.getString(R.string.vp_cmt_dislike))
             .fetchSemanticsNode().boundsInRoot
+        assertEquals(likeBounds.center.y, deleteBounds.center.y, 1f)
+        assertEquals(likeBounds.center.y, hateBounds.center.y, 1f)
         assertTrue(deleteBounds.right <= likeBounds.left)
         assertTrue(likeBounds.right <= hateBounds.left)
         delete.performClick()
         composeTestRule.runOnIdle { assertEquals(1, deleteCount) }
 
-        composeTestRule.onNodeWithContentDescription("评论操作").performClick()
-        composeTestRule.onNodeWithText("复制全部").assertIsDisplayed()
-        composeTestRule.onAllNodesWithText("删除").assertCountEquals(0)
-        composeTestRule.onAllNodesWithText("删除评论").assertCountEquals(0)
-        composeTestRule.onNodeWithText("复制用户名").performClick()
+        composeTestRule.onNodeWithContentDescription(resources.getString(R.string.vp_cmt_actions_desc)).performClick()
+        composeTestRule.onNodeWithText(resources.getString(R.string.vp_cmt_act_copy_all)).assertIsDisplayed()
+        composeTestRule.onNodeWithText(resources.getString(R.string.common_delete)).assertDoesNotExist()
+        composeTestRule.onNodeWithText(resources.getString(R.string.w10v_delete_comment)).assertDoesNotExist()
+        composeTestRule.onNodeWithText(resources.getString(R.string.vp_cmt_act_copy_username)).performClick()
 
         // A dynamic's owner is still not allowed to delete somebody else's comment.
         composeTestRule.runOnIdle { currentMid.value = 99L }
-        composeTestRule.onAllNodesWithContentDescription("删除").assertCountEquals(0)
+        delete.assertDoesNotExist()
         composeTestRule.runOnIdle { currentMid.value = 77L }
-        composeTestRule.onAllNodesWithContentDescription("删除").assertCountEquals(0)
+        delete.assertDoesNotExist()
         composeTestRule.runOnIdle { currentMid.value = 0L }
-        composeTestRule.onAllNodesWithContentDescription("删除").assertCountEquals(0)
+        delete.assertDoesNotExist()
         composeTestRule.runOnIdle { currentMid.value = null }
-        composeTestRule.onAllNodesWithContentDescription("删除").assertCountEquals(0)
+        delete.assertDoesNotExist()
     }
 
     @Test
@@ -347,7 +354,6 @@ class SubReplyDetailUiRegressionTest {
             MaterialTheme {
                 ReplyItemView(
                     item = buildReplyWithPreview(),
-                    collapsedSubReplyPreviewLimit = SettingsManager.DEFAULT_COMMENT_COLLAPSED_REPLY_PREVIEW_LIMIT,
                     emoteMap = emptyMap(),
                     onClick = {},
                     onSubClick = { reply, _ -> openedReplyId = reply.rpid },
@@ -373,7 +379,6 @@ class SubReplyDetailUiRegressionTest {
             MaterialTheme {
                 ReplyItemView(
                     item = buildReplyWithPreview(),
-                    collapsedSubReplyPreviewLimit = SettingsManager.DEFAULT_COMMENT_COLLAPSED_REPLY_PREVIEW_LIMIT,
                     emoteMap = emptyMap(),
                     onClick = {},
                     onSubClick = { reply, _ -> openedReplyId = reply.rpid },
@@ -399,7 +404,6 @@ class SubReplyDetailUiRegressionTest {
             MaterialTheme {
                 ReplyItemView(
                     item = buildReplyWithPreview(),
-                    collapsedSubReplyPreviewLimit = SettingsManager.DEFAULT_COMMENT_COLLAPSED_REPLY_PREVIEW_LIMIT,
                     emoteMap = emptyMap(),
                     onClick = {},
                     onSubClick = { reply, _ -> openedReplyId = reply.rpid },
@@ -427,7 +431,6 @@ class SubReplyDetailUiRegressionTest {
             MaterialTheme {
                 ReplyItemView(
                     item = buildReplyWithPreview(),
-                    collapsedSubReplyPreviewLimit = SettingsManager.DEFAULT_COMMENT_COLLAPSED_REPLY_PREVIEW_LIMIT,
                     emoteMap = emptyMap(),
                     onClick = {},
                     onSubClick = { reply, _ -> openedReplyId = reply.rpid },
@@ -455,7 +458,6 @@ class SubReplyDetailUiRegressionTest {
             MaterialTheme {
                 ReplyItemView(
                     item = buildReplyWithPreview(),
-                    collapsedSubReplyPreviewLimit = SettingsManager.DEFAULT_COMMENT_COLLAPSED_REPLY_PREVIEW_LIMIT,
                     emoteMap = emptyMap(),
                     onClick = {},
                     onSubClick = { reply, _ -> openedReplyId = reply.rpid },
@@ -486,7 +488,6 @@ class SubReplyDetailUiRegressionTest {
             MaterialTheme {
                 ReplyItemView(
                     item = buildReplyWithPreview(),
-                    collapsedSubReplyPreviewLimit = SettingsManager.DEFAULT_COMMENT_COLLAPSED_REPLY_PREVIEW_LIMIT,
                     emoteMap = emptyMap(),
                     onClick = {},
                     onSubClick = { _, _ -> },
@@ -512,7 +513,7 @@ class SubReplyDetailUiRegressionTest {
     }
 
     @Test
-    fun collapsedSubReplyPreviewUsesPassedLimit() {
+    fun collapsedSubReplyPreviewUsesSavedLimit() {
         val reply = buildReplyWithPreview().copy(
             replies = buildReplyWithPreview().replies.orEmpty() + ReplyItem(
                 rpid = 302L,
@@ -523,24 +524,30 @@ class SubReplyDetailUiRegressionTest {
             )
         )
 
-        composeTestRule.setContent {
-            MaterialTheme {
-                ReplyItemView(
-                    item = reply,
-                    collapsedSubReplyPreviewLimit = 1,
-                    onClick = {},
-                    onSubClick = { _, _ -> },
-                    onAvatarClick = {}
-                )
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val previous = runBlocking { SettingsManager.getCommentCollapsedReplyPreviewLimit(context).first() }
+        try {
+            runBlocking { SettingsManager.setCommentCollapsedReplyPreviewLimit(context, 1) }
+            composeTestRule.setContent {
+                MaterialTheme {
+                    ReplyItemView(
+                        item = reply,
+                        onClick = {},
+                        onSubClick = { _, _ -> },
+                        onAvatarClick = {}
+                    )
+                }
             }
-        }
 
-        composeTestRule
-            .onNodeWithTag("${COMMENT_SUB_REPLY_PREVIEW_TAG_PREFIX}301")
-            .assertIsDisplayed()
-        composeTestRule
-            .onAllNodesWithTag("${COMMENT_SUB_REPLY_PREVIEW_TAG_PREFIX}302")
-            .assertCountEquals(0)
+            composeTestRule
+                .onNodeWithTag("${COMMENT_SUB_REPLY_PREVIEW_TAG_PREFIX}301")
+                .assertIsDisplayed()
+            composeTestRule
+                .onAllNodesWithTag("${COMMENT_SUB_REPLY_PREVIEW_TAG_PREFIX}302")
+                .assertCountEquals(0)
+        } finally {
+            runBlocking { SettingsManager.setCommentCollapsedReplyPreviewLimit(context, previous) }
+        }
     }
 
     @Test
@@ -597,6 +604,191 @@ class SubReplyDetailUiRegressionTest {
             state.value = state.value.copy(error = null, isEnd = true)
         }
         composeTestRule.onNodeWithText("未找到目标回复，可能已删除或不可见").assertIsDisplayed()
+    }
+
+    @Test
+    fun appendedParent_keepsTheReadingPositionWhenItsReplyMovesFarDown() = withThreadedReplies {
+        val initial = buildSubReplyState()
+        val rootId = requireNotNull(initial.rootReply).rpid
+        val parent = ReplyItem(rpid = 401L, root = rootId, parent = rootId)
+        val child = ReplyItem(rpid = 402L, root = rootId, parent = parent.rpid,
+            content = ReplyContent(message = "正在读的回复"))
+        val otherReplies = (1L..120L).map { index ->
+            ReplyItem(rpid = 1_000L + index, root = rootId, parent = rootId)
+        }
+        val nextPage = listOf(parent) + (1L..15L).map { index ->
+            ReplyItem(rpid = 2_000L + index, root = rootId, parent = parent.rpid)
+        }
+        val state = mutableStateOf(initial.copy(items = (listOf(child) + otherReplies).toImmutableList(), isEnd = true))
+        composeTestRule.setContent {
+            MaterialTheme {
+                SubReplySheet(
+                    state = state.value, emoteMap = emptyMap(),
+                    onDismiss = {}, onSortModeChange = {}, onRefresh = {}, onLoadMore = {},
+                )
+            }
+        }
+
+        val list = composeTestRule.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasTestTag(SUB_REPLY_DETAIL_LIST_TAG)))
+        list.performScrollToIndex(1)
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            composeTestRule.onAllNodes(androidx.compose.ui.test.hasText("上一级回复暂不可见"))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        val replyRow = composeTestRule.onNodeWithTag("$SUB_REPLY_DETAIL_ITEM_TAG_PREFIX${child.rpid}")
+        val before = replyRow.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        composeTestRule.runOnIdle {
+            state.value = state.value.copy(items = (state.value.items + nextPage).toImmutableList(), page = 2)
+        }
+
+        val after = replyRow.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertEquals(before.top, after.top, 1f)
+        assertTrue(after.left > before.left)
+        composeTestRule.onNodeWithText("上一级回复暂不可见").assertDoesNotExist()
+    }
+
+    @Test
+    fun collapsedBranch_loadsAtTheBottomAndStopsWhenThePageAddsOnlyHiddenReplies() = withThreadedReplies {
+        val initial = buildSubReplyState()
+        val rootId = requireNotNull(initial.rootReply).rpid
+        val branch = ReplyItem(rpid = 401L, root = rootId, parent = rootId)
+        val child = ReplyItem(rpid = 402L, root = rootId, parent = branch.rpid,
+            content = ReplyContent(message = "折叠中的回复"))
+        val otherReplies = (1L..14L).map { index ->
+            ReplyItem(rpid = 1_000L + index, root = rootId, parent = rootId)
+        }
+        val state = mutableStateOf(initial.copy(
+            items = (listOf(branch, child) + otherReplies).toImmutableList(), isEnd = true,
+        ))
+        var requests = 0
+        composeTestRule.setContent {
+            MaterialTheme {
+                SubReplySheet(
+                    state = state.value, emoteMap = emptyMap(),
+                    onDismiss = {}, onSortModeChange = {}, onRefresh = {},
+                    onLoadMore = {
+                        requests++
+                        val newChild = child.copy(rpid = 3_000L + requests)
+                        state.value = state.value.copy(
+                            items = (state.value.items + newChild).toImmutableList(),
+                            page = state.value.page + 1,
+                            isEnd = requests >= 2,
+                        )
+                    },
+                )
+            }
+        }
+
+        val list = composeTestRule.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasTestTag(SUB_REPLY_DETAIL_LIST_TAG)))
+        val collapse = androidx.compose.ui.test.hasText("收起回复")
+        list.performScrollToIndex(1)
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            composeTestRule.onAllNodes(collapse).fetchSemanticsNodes().isNotEmpty()
+        }
+        list.performScrollToNode(collapse)
+        composeTestRule.onNode(collapse).performClick()
+        composeTestRule.runOnIdle { state.value = state.value.copy(isEnd = false) }
+
+        list.performScrollToIndex(otherReplies.size + 2)
+        composeTestRule.waitUntil(timeoutMillis = 5_000) { state.value.page >= 2 }
+        composeTestRule.runOnIdle { assertEquals(1, requests) }
+        composeTestRule.onNodeWithText("加载更多回复").assertIsDisplayed()
+        composeTestRule.onNodeWithText("折叠中的回复").assertDoesNotExist()
+        composeTestRule.runOnIdle { state.value = state.value.copy(isEnd = true) }
+    }
+
+    @Test
+    fun deepThread_collapsingAncestorPreservesNestedCollapseAndSiblingBranches() = withThreadedReplies {
+        val initial = buildSubReplyState()
+        val root = requireNotNull(initial.rootReply).copy(content = ReplyContent(message = "主评论"))
+        fun reply(id: Long, parent: Long, name: String, body: String) = ReplyItem(
+            rpid = id, root = root.rpid, parent = parent, mid = id,
+            member = ReplyMember(mid = id.toString(), uname = name),
+            content = ReplyContent(message = body),
+        )
+        val state = initial.copy(
+            rootReply = root, isEnd = true,
+            items = listOf(
+                reply(201, root.rpid, "小雨", "第一条讨论"),
+                reply(202, 201, "山茶", "分支一"),
+                reply(203, 202, "青松", "第三层：这里有两个并列回复"),
+                reply(204, 203, "白露", "第四层：较长的正文应当自然换行，不应被树状连线或右边的按钮遮挡。"),
+                reply(205, 204, "秋水", "第五层"),
+                reply(206, 205, "远山", "第六层"),
+                reply(207, 203, "星河", "第四层的另一条回复"),
+                reply(208, 202, "竹影", "第三层的另一条回复"),
+                reply(209, 201, "落日", "分支二"),
+                reply(210, root.rpid, "海风", "独立讨论"),
+                reply(211, 210, "云朵", "独立讨论的回复"),
+            ).toImmutableList(),
+        )
+        composeTestRule.setContent {
+            MaterialTheme {
+                SubReplySheet(
+                    state = state, emoteMap = emptyMap(), onDismiss = {},
+                    onSortModeChange = {}, onRefresh = {}, onLoadMore = {},
+                )
+            }
+        }
+        val list = composeTestRule.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasTestTag(SUB_REPLY_DETAIL_LIST_TAG)))
+        fun item(id: Int) = composeTestRule.onNodeWithTag("$SUB_REPLY_DETAIL_ITEM_TAG_PREFIX$id", useUnmergedTree = true)
+        fun action(id: Int, label: String) = composeTestRule.onNode(
+            hasText(label) and hasAnyAncestor(hasTestTag("$SUB_REPLY_DETAIL_ITEM_TAG_PREFIX$id")),
+        )
+        fun left(index: Int, id: Int): Float {
+            list.performScrollToIndex(index)
+            return item(id).assertIsDisplayed().fetchSemanticsNode().boundsInRoot.left
+        }
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            composeTestRule.onAllNodes(hasText("收起回复")).fetchSemanticsNodes().isNotEmpty()
+        }
+        val first = left(1, 201)
+        val second = left(2, 202)
+        val third = left(3, 203)
+        assertTrue(first < second && second < third)
+        val railX = third + with(composeTestRule.density) { 30.dp.toPx() }
+        assertTrue(action(203, "收起回复").fetchSemanticsNode().boundsInRoot.left > railX)
+        assertTrue(
+            composeTestRule.onNodeWithText("第三层：这里有两个并列回复", useUnmergedTree = true)
+                .fetchSemanticsNode().boundsInRoot.left > railX
+        )
+        val fourth = left(4, 204)
+        val fifth = left(5, 205)
+        val sixth = left(6, 206)
+        assertTrue(third <= fourth && fourth <= fifth && fifth <= sixth)
+        assertEquals(fourth, left(7, 207), 1f)
+        assertEquals(third, left(8, 208), 1f)
+        assertEquals(second, left(9, 209), 1f)
+        assertEquals(first, left(10, 210), 1f)
+
+        list.performScrollToIndex(3)
+        action(203, "收起回复").performClick()
+        action(203, "展开 4 条回复").assertIsDisplayed()
+        item(204).assertDoesNotExist()
+        list.performScrollToIndex(1)
+        action(201, "收起回复").performClick()
+        action(201, "展开 8 条回复").assertIsDisplayed()
+        item(202).assertDoesNotExist()
+        item(211).assertIsDisplayed()
+        action(201, "展开 8 条回复").performClick()
+        list.performScrollToIndex(3)
+        action(203, "展开 4 条回复").performClick()
+        assertEquals(sixth, left(6, 206), 1f)
+        assertEquals(first, left(10, 210), 1f)
+    }
+
+    private fun withThreadedReplies(test: () -> Unit) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val previous = runBlocking {
+            SettingsManager.getSubReplyThreadedEnabled(context).first().also {
+                SettingsManager.setSubReplyThreadedEnabled(context, true)
+            }
+        }
+        try {
+            test()
+        } finally {
+            runBlocking { SettingsManager.setSubReplyThreadedEnabled(context, previous) }
+        }
     }
 
     @Test

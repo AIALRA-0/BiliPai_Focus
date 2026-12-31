@@ -73,19 +73,25 @@ class AppSemanticVisualPolicyTest {
     }
 
     @Test
-    fun settingsSemanticPoliciesDoNotReadConcreteStyles() {
-        val paths = listOf(
+    fun settingsSemanticMappingKeepsStyleChoiceAtTheVisualBoundary() {
+        val entryVisual = loadSource(
             "app/src/main/java/com/android/purebilibili/feature/settings/SettingsEntryVisualPolicy.kt",
+        )
+        val semanticIcons = loadSource(
             "app/src/main/java/com/android/purebilibili/feature/settings/SettingsSemanticIconPolicy.kt",
         )
         val styleDependency = Regex(
             """\b(UiPreset|UiStyle|AppUiStyle|AndroidNativeVariant|LocalUiPreset|LocalUiStyle|LocalAppUiStyle|LocalAndroidNativeVariant)\b"""
         )
 
-        paths.forEach { path ->
-            val source = loadSource(path)
-            assertFalse(styleDependency.containsMatchIn(source), "Concrete style dependency remains in $path")
-        }
+        assertFalse(styleDependency.containsMatchIn(semanticIcons))
+        assertTrue(entryVisual.contains("internal fun rememberSettingsEntryTint("))
+        assertTrue(entryVisual.contains("if (uiStyle == AppUiStyle.MIUIX) iosTint else neutralColor"))
+        assertTrue(entryVisual.contains("colorful: Boolean = false"))
+        assertTrue(entryVisual.contains("resolveSettingsSemanticIconSizeDp(role, policy.effectiveIconFamily)"))
+
+        val pureResolver = entryVisual.substringAfter("internal fun resolveSettingsEntryVisual(")
+        assertFalse(styleDependency.containsMatchIn(pureResolver))
     }
 
     private fun loadSource(path: String): String {

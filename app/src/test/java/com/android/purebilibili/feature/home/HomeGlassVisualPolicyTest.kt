@@ -6,6 +6,8 @@ import com.android.purebilibili.core.store.HomeCardInfoGlassMode
 import com.android.purebilibili.core.store.HomeWallpaperEffectMode
 import com.android.purebilibili.core.store.HomeWallpaperEffectScope
 import com.android.purebilibili.core.ui.transition.VideoCardTransitionBackgroundPhase
+import com.android.purebilibili.navigation3.BiliPaiNavKey
+import com.android.purebilibili.navigation3.toLegacyRoute
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -216,40 +218,316 @@ class HomeGlassVisualPolicyTest {
     }
 
     @Test
-    fun globalWallpaperCoversSupportedPagesAndRetainsMediaBoundaries() {
-        val supportedRoutes = listOf(
-            "home", "dynamic", "profile", "settings", "settings_category/HOME",
-            "appearance_settings", "history", "favorite", "watch_later", "inbox",
-            "message/reply_me", "chat/123/1?name=UP主", "search?keyword=壁纸", "bangumi",
+    fun homeWallpaperCustomBlurInterpolatesBetweenPresetsAndRespectsDataSaver() {
+        val original = resolveHomeWallpaperBackdropAppearance(
+            hasWallpaper = true,
+            effectMode = HomeWallpaperEffectMode.ORIGINAL,
+            isDarkTheme = false,
+            isDataSaverActive = false,
         )
-        supportedRoutes.forEach { route ->
+        val soft = resolveHomeWallpaperBackdropAppearance(
+            hasWallpaper = true,
+            effectMode = HomeWallpaperEffectMode.SOFT_BLUR,
+            isDarkTheme = false,
+            isDataSaverActive = false,
+        )
+        val strong = resolveHomeWallpaperBackdropAppearance(
+            hasWallpaper = true,
+            effectMode = HomeWallpaperEffectMode.STRONG_BLUR,
+            isDarkTheme = false,
+            isDataSaverActive = false,
+        )
+        val atZero = resolveHomeWallpaperBackdropAppearance(
+            hasWallpaper = true,
+            effectMode = HomeWallpaperEffectMode.SOFT_BLUR,
+            isDarkTheme = false,
+            isDataSaverActive = false,
+            customBlurRadiusDp = 0f,
+        )
+        val atSoft = resolveHomeWallpaperBackdropAppearance(
+            hasWallpaper = true,
+            effectMode = HomeWallpaperEffectMode.ORIGINAL,
+            isDarkTheme = false,
+            isDataSaverActive = false,
+            customBlurRadiusDp = soft.blurRadiusDp,
+        )
+        val mid = resolveHomeWallpaperBackdropAppearance(
+            hasWallpaper = true,
+            effectMode = HomeWallpaperEffectMode.SOFT_BLUR,
+            isDarkTheme = false,
+            isDataSaverActive = false,
+            customBlurRadiusDp = 11f,
+        )
+        val cappedInDataSaver = resolveHomeWallpaperBackdropAppearance(
+            hasWallpaper = true,
+            effectMode = HomeWallpaperEffectMode.SOFT_BLUR,
+            isDarkTheme = false,
+            isDataSaverActive = true,
+            customBlurRadiusDp = 50f,
+        )
+        val off = resolveHomeWallpaperBackdropAppearance(
+            hasWallpaper = true,
+            effectMode = HomeWallpaperEffectMode.OFF,
+            isDarkTheme = false,
+            isDataSaverActive = false,
+            customBlurRadiusDp = 30f,
+            customDimPercent = 50,
+        )
+
+        assertEquals(original, atZero)
+        assertEquals(soft, atSoft)
+        assertEquals(11f, mid.blurRadiusDp)
+        assertTrue(mid.baseBackgroundAlpha in original.baseBackgroundAlpha..soft.baseBackgroundAlpha)
+        assertEquals(18f, cappedInDataSaver.blurRadiusDp)
+        assertEquals(false, off.visible)
+        assertTrue(strong.blurRadiusDp > mid.blurRadiusDp)
+    }
+
+    @Test
+    fun homeWallpaperCustomDimOverridesScrimWithoutChangingBlur() {
+        val appearance = resolveHomeWallpaperBackdropAppearance(
+            hasWallpaper = true,
+            effectMode = HomeWallpaperEffectMode.SOFT_BLUR,
+            isDarkTheme = true,
+            isDataSaverActive = false,
+            customBlurRadiusDp = 28f,
+            customDimPercent = 60,
+        )
+
+        assertEquals(28f, appearance.blurRadiusDp)
+        assertTrue(kotlin.math.abs(appearance.baseBackgroundAlpha - 0.51f) < 0.001f)
+        assertTrue(kotlin.math.abs(appearance.scrimAlpha - 0.39f) < 0.001f)
+        assertTrue(kotlin.math.abs(appearance.bottomScrimAlpha - 0.48f) < 0.001f)
+    }
+
+    @Test
+    fun homeWallpaperCustomSliderSanitizationClampsOutOfRangeValues() {
+        assertEquals(
+            com.android.purebilibili.core.store.UNSET_HOME_WALLPAPER_BLUR_DP,
+            com.android.purebilibili.core.store.sanitizeHomeWallpaperCustomBlurDp(Float.NaN),
+        )
+        assertEquals(
+            com.android.purebilibili.core.store.UNSET_HOME_WALLPAPER_BLUR_DP,
+            com.android.purebilibili.core.store.sanitizeHomeWallpaperCustomBlurDp(-5f),
+        )
+        assertEquals(
+            com.android.purebilibili.core.store.MAX_HOME_WALLPAPER_BLUR_DP,
+            com.android.purebilibili.core.store.sanitizeHomeWallpaperCustomBlurDp(120f),
+        )
+        assertEquals(
+            com.android.purebilibili.core.store.UNSET_HOME_WALLPAPER_DIM_PERCENT,
+            com.android.purebilibili.core.store.sanitizeHomeWallpaperDimPercent(-1),
+        )
+        assertEquals(
+            com.android.purebilibili.core.store.MAX_HOME_WALLPAPER_DIM_PERCENT,
+            com.android.purebilibili.core.store.sanitizeHomeWallpaperDimPercent(99),
+        )
+    }
+
+    @Test
+    fun staticWallpaperKeepsBlurUnderLowBlurBudgetAndDynamicNeverDropsToOriginal() {
+        // 静态壁纸不受滚动触发的低模糊预算影响，始终保持设定模糊半径。
+        assertEquals(
+            24f,
+            resolveEffectiveHomeWallpaperBlurRadiusDp(
+                requestedBlurRadiusDp = 24f,
+                isStaticWallpaper = true,
+                lowBlurBudgetForced = true,
+            ),
+        )
+        assertEquals(
+            60f,
+            resolveEffectiveHomeWallpaperBlurRadiusDp(
+                requestedBlurRadiusDp = 60f,
+                isStaticWallpaper = true,
+                lowBlurBudgetForced = true,
+            ),
+        )
+        // 动态壁纸在低预算下折半并保留下限，不退化回 0dp 原图。
+        assertEquals(
+            30f,
+            resolveEffectiveHomeWallpaperBlurRadiusDp(
+                requestedBlurRadiusDp = 60f,
+                isStaticWallpaper = false,
+                lowBlurBudgetForced = true,
+            ),
+        )
+        assertEquals(
+            12f,
+            resolveEffectiveHomeWallpaperBlurRadiusDp(
+                requestedBlurRadiusDp = 24f,
+                isStaticWallpaper = false,
+                lowBlurBudgetForced = true,
+            ),
+        )
+        assertEquals(
+            10f,
+            resolveEffectiveHomeWallpaperBlurRadiusDp(
+                requestedBlurRadiusDp = 16f,
+                isStaticWallpaper = false,
+                lowBlurBudgetForced = true,
+            ),
+        )
+        assertEquals(
+            8f,
+            resolveEffectiveHomeWallpaperBlurRadiusDp(
+                requestedBlurRadiusDp = 8f,
+                isStaticWallpaper = false,
+                lowBlurBudgetForced = true,
+            ),
+        )
+        // 正常预算下动态壁纸保持原半径；原图模式（0dp）始终为 0dp。
+        assertEquals(
+            24f,
+            resolveEffectiveHomeWallpaperBlurRadiusDp(
+                requestedBlurRadiusDp = 24f,
+                isStaticWallpaper = false,
+                lowBlurBudgetForced = false,
+            ),
+        )
+        assertEquals(
+            0f,
+            resolveEffectiveHomeWallpaperBlurRadiusDp(
+                requestedBlurRadiusDp = 0f,
+                isStaticWallpaper = false,
+                lowBlurBudgetForced = true,
+            ),
+        )
+    }
+
+    @Test
+    fun wallpaperScopesDifferentiateBrowsingSettingsOwnedHeadersAndMedia() {
+        val browsingRoutes = listOf(
+            "home", "dynamic", "subscriptions", "history", "personal_recap", "personal_recap_ups",
+            "favorite", "favorite_subscribed", "watch_later", "inbox", "message/reply_me",
+            "chat/123/1?name=UP主", "search?keyword=壁纸", "bangumi", "category/1?name=动画",
+            "fans/123", "live_match", "match_info/123", "space_web_videos/123",
+            "upower_rank", "member_guard", "js_plugin/demo",
+        )
+        browsingRoutes.forEach { route ->
+            assertTrue(shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.BROWSING, route), route)
             assertTrue(shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.GLOBAL, route), route)
             assertFalse(shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.HOME_ONLY, route), route)
         }
-        listOf(null, "", "main_host", "video/BV1", "story", "live/123", "bangumi/play/1/2",
-            "offline_video/1", "external_media/123", "web", "login", "space/123", "unknown"
+
+        val settingsRoutes = listOf(
+            "settings", "settings_search", "settings_category/HOME", "appearance_settings", "custom_push_settings",
+            "builtin_plugin_settings/demo", "json_plugin_editor/demo", "plugin_skin_catalog",
+            "blocked_list_settings", "comment_fraud_history_settings", "profile_account_edit",
+            "keyboard_shortcuts_settings", "open_source_licenses", "performance_history",
+        )
+        settingsRoutes.forEach { route ->
+            HomeWallpaperEffectScope.entries.forEach { scope ->
+                assertFalse(shouldRenderGlobalHomeWallpaperBackdrop(scope, route), route)
+            }
+        }
+
+        val detailRoutes = listOf(
+            "dynamic_detail/123?openComments=true", "article/123", "article_collection/123",
+            "comment_detail/123/456?type=1", "bangumi/12345", "bangumi_review/12345",
+            "bgm_detail/m1", "music/123", "account_ledger/coin", "aicu/123",
+        )
+        detailRoutes.forEach { route ->
+            assertFalse(shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.BROWSING, route), route)
+            assertTrue(shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.GLOBAL, route), route)
+            assertFalse(shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.HOME_ONLY, route), route)
+        }
+
+        // 自带头图页（我的、UP 主空间）与沉浸播放/独立画布均不叠加首页壁纸。
+        listOf(
+            null, "", "main_host", "profile", "space/123",
+            "video/BV1", "story", "listen_video", "audio_mode", "native_music",
+            "live/123", "bangumi/play/1/2", "offline_video/1", "external_media/123",
+            "web", "login", "onboarding", "unknown",
         ).forEach { route ->
+            assertFalse(shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.BROWSING, route), route)
             assertFalse(shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.GLOBAL, route), route)
         }
-        assertTrue(shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.GLOBAL, "main_host", "home"))
-        assertTrue(shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.GLOBAL, "main_host", "dynamic"))
+
+        assertTrue(shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.BROWSING, "main_host", "home"))
+        assertTrue(shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.BROWSING, "main_host", "dynamic"))
+        assertTrue(shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.BROWSING, "main_host", "subscriptions"))
+        assertFalse(shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.GLOBAL, "main_host", "profile"))
         assertFalse(shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.GLOBAL, "main_host", "story"))
-        assertTrue(shouldExposeGlobalHomeWallpaperChrome(HomeWallpaperEffectScope.GLOBAL, true, "history"))
-        assertFalse(shouldExposeGlobalHomeWallpaperChrome(HomeWallpaperEffectScope.GLOBAL, false, "history"))
+        assertFalse(shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.GLOBAL, "main_host", "listen_video"))
+        assertTrue(shouldExposeGlobalHomeWallpaperChrome(HomeWallpaperEffectScope.BROWSING, true, "history"))
+        assertFalse(shouldExposeGlobalHomeWallpaperChrome(HomeWallpaperEffectScope.BROWSING, false, "history"))
         assertEquals("home", resolveGlobalHomeWallpaperRoute("main_host", "home"))
         assertEquals("video/BV1", resolveGlobalHomeWallpaperRoute("video/BV1", "home"))
     }
 
     @Test
-    fun rootMediaDefersToExistingHomeAndChatPlayers() {
-        listOf("home", "chat/123/1").forEach { route ->
-            assertFalse(shouldRenderRootHomeWallpaperMedia(true, false, route))
-            assertTrue(shouldRenderRootHomeWallpaperMedia(true, true, route))
+    fun settingsTabUsesThemeBackgroundWhileContentSearchRetainsWallpaper() {
+        for (scope in HomeWallpaperEffectScope.entries) {
+            assertFalse(shouldRenderGlobalHomeWallpaperBackdrop(scope, "main_host", "settings"))
+            assertFalse(shouldRenderGlobalHomeWallpaperBackdrop(scope, BiliPaiNavKey.MainHost, BiliPaiNavKey.Settings))
+            assertFalse(shouldExposeGlobalHomeWallpaperChrome(scope, true, BiliPaiNavKey.Settings))
+            assertFalse(shouldRenderGlobalHomeWallpaperBackdrop(scope, BiliPaiNavKey.SettingsSearch))
+            val settingsVisible = shouldRenderGlobalHomeWallpaperBackdrop(scope, "appearance_settings")
+            assertFalse(shouldRenderRootHomeWallpaperMedia(true, false, settingsVisible))
         }
-        assertFalse(shouldRenderRootHomeWallpaperMedia(true, false, "main_host", "home"))
-        assertTrue(shouldRenderRootHomeWallpaperMedia(true, false, "main_host", "dynamic"))
-        assertTrue(shouldRenderRootHomeWallpaperMedia(true, false, "settings"))
-        assertFalse(shouldRenderRootHomeWallpaperMedia(false, true, "settings"))
+        for (scope in listOf(HomeWallpaperEffectScope.BROWSING, HomeWallpaperEffectScope.GLOBAL)) {
+            assertTrue(shouldRenderGlobalHomeWallpaperBackdrop(scope, "main_host", "search"))
+            assertTrue(shouldRenderGlobalHomeWallpaperBackdrop(scope, "search?keyword=test"))
+            assertTrue(shouldRenderGlobalHomeWallpaperBackdrop(scope, BiliPaiNavKey.SearchTrending))
+            assertTrue(shouldExposeGlobalHomeWallpaperChrome(scope, true, "history_search"))
+            assertTrue(shouldExposeGlobalHomeWallpaperChrome(scope, true, "favorite_search"))
+        }
+    }
+
+    @Test
+    fun typedNavKeyWallpaperZonesMatchLegacyRouteZones() {
+        val sampleKeys = listOf(
+            BiliPaiNavKey.Home,
+            BiliPaiNavKey.Dynamic,
+            BiliPaiNavKey.Subscriptions,
+            BiliPaiNavKey.PersonalRecap,
+            BiliPaiNavKey.Bangumi(),
+            BiliPaiNavKey.BangumiDetail(seasonId = 100L),
+            BiliPaiNavKey.BangumiReview(mediaId = 200L),
+            BiliPaiNavKey.BangumiPlayer(seasonId = 100L, epId = 1L),
+            BiliPaiNavKey.Settings,
+            BiliPaiNavKey.CustomPushSettings,
+            BiliPaiNavKey.BuiltinPluginSettings("p1"),
+            BiliPaiNavKey.JsonPluginEditor("p1"),
+            BiliPaiNavKey.PluginSkinCatalog,
+            BiliPaiNavKey.BlockedListSettings,
+            BiliPaiNavKey.CommentFraudHistorySettings,
+            BiliPaiNavKey.ProfileAccountEdit,
+            BiliPaiNavKey.ArticleDetail(articleId = 1L),
+            BiliPaiNavKey.DynamicDetail(dynamicId = "1"),
+            BiliPaiNavKey.Profile,
+            BiliPaiNavKey.Space(mid = 1L),
+            BiliPaiNavKey.SpaceWebVideos(mid = 1L, ownerName = "UP"),
+            BiliPaiNavKey.VideoDetail(bvid = "BV1"),
+            BiliPaiNavKey.ListenVideo,
+            BiliPaiNavKey.Story(),
+            BiliPaiNavKey.Web(url = "https://example.com"),
+        )
+        sampleKeys.forEach { key ->
+            assertEquals(
+                resolveWallpaperPageZone(key),
+                resolveWallpaperPageZone(key.toLegacyRoute()),
+                "Zone mismatch for $key (${key.toLegacyRoute()})",
+            )
+        }
+        assertTrue(shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.BROWSING, BiliPaiNavKey.Bangumi()))
+        assertFalse(shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.BROWSING, BiliPaiNavKey.BangumiDetail(100L)))
+        assertTrue(shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.GLOBAL, BiliPaiNavKey.BangumiDetail(100L)))
+        assertFalse(shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.GLOBAL, BiliPaiNavKey.BangumiPlayer(100L, 1L)))
+    }
+
+    @Test
+    fun movingWallpaperStaysMountedAcrossEligibleRoutes() {
+        val wallpaperRoutes = listOf("home", "chat/123/1", "dynamic", "article/123", "search?keyword=test")
+        wallpaperRoutes.forEach { route ->
+            val usesWallpaper = shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.GLOBAL, route)
+            assertTrue(shouldRenderRootHomeWallpaperMedia(true, false, usesWallpaper), route)
+        }
+        val usesWallpaper = shouldRenderGlobalHomeWallpaperBackdrop(HomeWallpaperEffectScope.GLOBAL, "video/BV1")
+        assertFalse(shouldRenderRootHomeWallpaperMedia(true, false, usesWallpaper))
+        assertTrue(shouldRenderRootHomeWallpaperMedia(true, true, usesWallpaper))
+        assertFalse(shouldRenderRootHomeWallpaperMedia(false, true, activeRouteUsesWallpaper = true))
     }
 
     @Test
@@ -576,33 +854,23 @@ class HomeGlassVisualPolicyTest {
 
         assertEquals(1, Regex("""\bWallpaperMedia\(""").findAll(source).count())
         assertTrue(source.contains("imageModel = imageRequest"))
-        assertEquals(1, Regex("""\bAsyncImage\(""").findAll(mediaRenderer).count())
+        assertEquals(1, Regex("""\bPageAwareAsyncImage\(""").findAll(mediaRenderer).count())
     }
 
     @Test
-    fun overlayPillsShareOneGlassCapsuleComponent() {
-        // 「撤销刷新」「定位上次刷新」必须共用 HomeOverlayPillButton，
-        // 避免同屏出现实心 primaryContainer 与毛玻璃两种胶囊。
-        listOf(
-            "app/src/main/java/com/android/purebilibili/feature/home/HomeRefreshOverlays.kt",
-            "app/src/main/java/com/android/purebilibili/feature/home/HomeCategoryPage.kt",
-            "app/src/main/java/com/android/purebilibili/feature/dynamic/DynamicScreen.kt",
-        ).forEach { path ->
-            val source = listOf(File(path), File(path.removePrefix("app/"))).first(File::exists).readText()
-            assertTrue(
-                source.contains("HomeOverlayPillButton("),
-                "$path 未接入统一的悬浮玻璃胶囊组件",
-            )
-        }
-        val pill = File(
-            "app/src/main/java/com/android/purebilibili/feature/home/components/HomeOverlayPillButton.kt"
-        ).readText()
-        assertTrue(pill.contains("AppShapes.container(ContainerLevel.Pill)"))
-        assertTrue(pill.contains("overlayPillColors.borderColor"))
-        // 动态页在本地解析同一套颜色，玻璃/模糊开关关闭时与首页退化形态一致。
-        val dynamic = File(
-            "app/src/main/java/com/android/purebilibili/feature/dynamic/DynamicScreen.kt"
-        ).readText()
-        assertTrue(dynamic.contains("rememberHomeGlassPillColors("))
+    fun homeAndDynamicHistoryPillsUseTheSharedOverlayButton() {
+        val refreshSource = File("src/main/java/com/android/purebilibili/feature/home/HomeRefreshOverlays.kt").readText()
+        val pageSource = File("src/main/java/com/android/purebilibili/feature/home/HomeCategoryPage.kt").readText()
+        val dynamicSource = File("src/main/java/com/android/purebilibili/feature/dynamic/DynamicScreen.kt").readText()
+        val historyPillSource = File("src/main/java/com/android/purebilibili/feature/home/components/LastPositionPill.kt").readText()
+        val pillSource = File("src/main/java/com/android/purebilibili/feature/home/components/HomeOverlayPillButton.kt").readText()
+
+        assertTrue(refreshSource.contains("HomeOverlayPillButton("))
+        assertTrue(pageSource.contains("LastPositionPill("))
+        assertTrue(dynamicSource.contains("LastPositionPill("))
+        assertTrue(historyPillSource.contains("HomeOverlayPillButton("))
+        assertTrue(pillSource.contains("AppShapes.container(ContainerLevel.Pill)"))
+        assertTrue(pillSource.contains("overlayPillColors.borderColor"))
+        assertTrue(dynamicSource.contains("AppLiquidGlassBackToTopButton("))
     }
 }

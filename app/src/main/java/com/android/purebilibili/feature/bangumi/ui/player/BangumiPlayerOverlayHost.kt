@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.bangumi.ui.player
 
+import com.android.purebilibili.feature.video.ui.overlay.rememberPlayerQualityOptions
 import androidx.compose.runtime.Composable
 import android.os.SystemClock
 import com.android.purebilibili.core.player.SeekTickHapticPolicy
@@ -16,13 +17,14 @@ import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.store.DanmakuSettings
 import com.android.purebilibili.core.store.resolveDanmakuSettingsScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import androidx.compose.ui.platform.LocalContext
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.android.purebilibili.feature.bangumi.BangumiOverlayUnsupportedAction
 import com.android.purebilibili.data.model.response.Page
 import com.android.purebilibili.data.model.response.VideoshotData
+import com.android.purebilibili.feature.bangumi.resolveBangumiQuickSeekTargetPosition
+import com.android.purebilibili.feature.video.ui.overlay.PlayerQuickSeekForwardButton
 import com.android.purebilibili.feature.bangumi.resolveBangumiOverlayQualityLabel
 import com.android.purebilibili.feature.bangumi.resolveBangumiOverlayShareTitle
 import com.android.purebilibili.feature.bangumi.resolveBangumiOverlaySwitchableQualityIds
@@ -37,6 +39,8 @@ import com.android.purebilibili.feature.video.ui.overlay.PlaybackDebugInfo
 import com.android.purebilibili.feature.video.ui.overlay.VideoPlayerOverlay
 import com.android.purebilibili.feature.video.ui.overlay.VideoPlayerOverlayState
 import com.android.purebilibili.feature.video.ui.overlay.VideoPlayerOverlayActions
+import com.android.purebilibili.feature.video.ui.overlay.observeVideoPlayerProgress
+import com.android.purebilibili.feature.video.ui.overlay.rememberPlayerProgressSamplingActive
 import com.android.purebilibili.feature.video.playback.audio.AudioQualityOption
 import com.android.purebilibili.feature.video.danmaku.DanmakuManager
 import com.android.purebilibili.feature.video.playback.session.PlaybackSeekSessionState
@@ -47,6 +51,7 @@ import com.android.purebilibili.feature.video.playback.session.startPlaybackSeek
 import com.android.purebilibili.feature.video.playback.session.syncPlaybackSeekSession
 import com.android.purebilibili.feature.video.playback.session.updatePlaybackSeekInteraction
 import com.android.purebilibili.feature.video.usecase.seekPlayerFromUserAction
+import com.android.purebilibili.R
 
 @Composable
 internal fun BangumiPlayerOverlayHost(
@@ -137,29 +142,78 @@ internal fun BangumiPlayerOverlayHost(
     val settingsScope = rememberCoroutineScope()
     val danmakuSettingsScope = resolveDanmakuSettingsScope(isFullscreen)
     val settings by SettingsManager.getDanmakuSettings(context, danmakuSettingsScope)
-        .collectAsStateWithLifecycle(initialValue = DanmakuSettings())
+        .collectAsStateWithLifecycle(
+            initialValue = com.android.purebilibili.core.store.danmaku.DanmakuSettingsStore
+                .getCachedDanmakuSettings(danmakuSettingsScope)
+                ?: DanmakuSettings()
+        )
     val currentQualityLabel = resolveBangumiOverlayQualityLabel(
         currentQuality = currentQuality,
         acceptQuality = acceptQuality,
         acceptDescription = acceptDescription
     )
-    val switchableQualityIds = resolveBangumiOverlaySwitchableQualityIds(acceptQuality)
+    val switchableQualityIds = remember(acceptQuality) { resolveBangumiOverlaySwitchableQualityIds(acceptQuality) }
     // 拖动与待落地进度绑定当前剧集，玻璃和原生控制栏共用同一会话。
     var seekSession by remember(player, epId, bvid, cid) {
         mutableStateOf(PlaybackSeekSessionState())
     }
-    LaunchedEffect(player, epId, bvid, cid) {
-        while (isActive) {
-            if (seekSession.isSliderMoving || seekSession.pendingSeekPositionMs != null) {
-                seekSession = syncPlaybackSeekSession(
-                    state = seekSession,
-                    playbackPositionMs = player.currentPosition,
-                    hasPlaybackResumedAfterPendingSeek = player.isPlaying || !player.playWhenReady,
-                )
-            }
-            delay(100L)
+    val samplingActive = rememberPlayerProgressSamplingActive()
+    val seekNeedsSync = seekSession.isSliderMoving || seekSession.pendingSeekPositionMs != null
+    LaunchedEffect(player, epId, bvid, cid, samplingActive, seekNeedsSync) {
+        if (!samplingActive || !seekNeedsSync) return@LaunchedEffect
+        observeVideoPlayerProgress(
+            player = player,
+            videoDuration = 0L,
+            pollingIntervalMs = 100L,
+            pollWhilePaused = true,
+        ) { progress ->
+            seekSession = syncPlaybackSeekSession(
+                state = seekSession,
+                playbackPositionMs = progress.current,
+                hasPlaybackResumedAfterPendingSeek = player.isPlaying || !player.playWhenReady,
+                playbackEnded = player.playbackState == Player.STATE_ENDED,
+            )
         }
     }
+
+    val commitSeek: (Long) -> Unit = { position ->
+        seekHaptics.finish()
+        val result = commitPlaybackSeekInteraction(
+            state = seekSession.copy(playbackPositionMs = player.currentPosition),
+            player = player,
+            positionMs = position,
+        )
+        seekSession = result.state
+        seekPlayerFromUserAction(
+            player = player,
+            positionMs = result.committedPositionMs,
+            shouldResumePlaybackOverride = result.shouldResumePlayback,
+        )
+        danmakuManager.seekTo(result.committedPositionMs)
+    }
+
+    val bangumiSubtitleState = com.android.purebilibili.feature.video.ui.overlay.rememberPlayerOverlaySubtitleState(
+        controlState = features.subtitle.controls,
+    )
+    val bangumiPlaylistState = com.android.purebilibili.feature.video.ui.overlay.rememberPlayerOverlayPlaylistState(
+        pages = pages,
+        currentPageIndex = currentPageIndex,
+    )
+    val bangumiEngagementState = com.android.purebilibili.feature.video.ui.overlay.PlayerOverlayEngagementState(
+        isLoggedIn = isLoggedIn,
+        isVip = isVip,
+        isLiked = isLiked,
+        likeStatusKnown = likeStatusKnown,
+        isCoined = coinCount > 0,
+        coinCount = coinCount,
+        showDislikeAction = shouldShowBangumiOverlayDislikeAction(),
+    )
+    val bangumiMediaMetaState = com.android.purebilibili.feature.video.ui.overlay.rememberPlayerOverlayMediaMetaState(
+        currentAudioQuality = requestedAudioQuality,
+        selectedAudioQuality = selectedAudioQuality,
+        availableAudioQualities = availableAudioQualities,
+        videoshotData = videoshotData,
+    )
 
     VideoPlayerOverlay(
         state = VideoPlayerOverlayState(
@@ -169,31 +223,27 @@ internal fun BangumiPlayerOverlayHost(
             isVisible = isVisible,
             isFullscreen = isFullscreen,
             currentQualityLabel = currentQualityLabel,
-            qualityLabels = acceptDescription,
-            qualityIds = acceptQuality,
-            switchableQualityIds = switchableQualityIds,
-            isLoggedIn = isLoggedIn,
+            qualityOptions = rememberPlayerQualityOptions(
+                acceptDescription,
+                acceptQuality, switchableQualityIds,
+            ),
+            subtitleState = bangumiSubtitleState,
+            playlistState = bangumiPlaylistState,
+            engagementState = bangumiEngagementState,
+            mediaMetaState = bangumiMediaMetaState,
             bvid = bvid,
             cid = cid,
-            videoshotData = videoshotData,
             isSeekScrubbing = seekSession.isSliderMoving,
             videoOwnerName = title,
             videoSharePlayCountText = "",
             videoDuration = player.duration.coerceAtLeast(0L),
             videoTitle = subtitle.ifBlank { title },
             currentAid = aid,
+            currentEpId = epId,
             currentQuality = currentQuality,
             currentVideoUrl = currentVideoUrl,
             currentAudioUrl = currentAudioUrl,
             debugInfo = debugInfo,
-            isVip = isVip,
-            currentAudioQuality = requestedAudioQuality,
-            selectedAudioQuality = selectedAudioQuality,
-            availableAudioQualities = availableAudioQualities,
-            isLiked = isLiked,
-            likeStatusKnown = likeStatusKnown,
-            isCoined = coinCount > 0,
-            coinCount = coinCount,
             isScreenLocked = isScreenLocked,
             danmakuEnabled = danmakuEnabled,
             danmakuOpacity = danmakuOpacity,
@@ -202,6 +252,7 @@ internal fun BangumiPlayerOverlayHost(
             danmakuDisplayArea = danmakuDisplayArea,
             danmakuFontWeight = settings.fontWeight,
             danmakuStrokeWidth = settings.strokeWidth,
+            danmakuTextColor = settings.textColor,
             danmakuLineHeight = settings.lineHeight,
             danmakuScrollDurationSeconds = settings.scrollDurationSeconds,
             danmakuStaticDurationSeconds = settings.staticDurationSeconds,
@@ -227,13 +278,13 @@ internal fun BangumiPlayerOverlayHost(
             landscapeCommentViewportAlreadyReserved = true,
             landscapeCommentPanelOnLeft = features.commentOnLeft,
             landscapeCommentCloseProgressProvider = features.commentCloseProgressProvider,
-            subtitleControlState = features.subtitle.controls,
             isAudioOnly = features.isAudioOnly,
             isFlippedHorizontal = features.isFlippedHorizontal,
             isFlippedVertical = features.isFlippedVertical,
             sleepTimerMinutes = features.sleepTimerMinutes,
+            abLoopState = features.abLoopState,
+            danmakuTimeOffsetMs = danmakuManager.timeOffsetMs,
             currentAspectRatio = currentAspectRatio,
-            showDislikeAction = shouldShowBangumiOverlayDislikeAction(),
             coverUrl = coverUrl,
             anime4kEnabled = anime4kEnabled,
             anime4kAvailable = anime4kAvailable,
@@ -241,8 +292,6 @@ internal fun BangumiPlayerOverlayHost(
             videoEnhancementAlgorithm = videoEnhancementAlgorithm,
             anime4kPreset = anime4kPreset,
             fsrSharpness = fsrSharpness,
-            pages = pages,
-            currentPageIndex = currentPageIndex,
         ),
         actions = VideoPlayerOverlayActions(
             onSeekStart = danmakuManager::prepareForSeekScrub,
@@ -267,21 +316,7 @@ internal fun BangumiPlayerOverlayHost(
                 seekSession = cancelPlaybackSeekInteraction(seekSession)
                 danmakuManager.cancelSeekScrub()
             },
-            onSeekTo = { position ->
-                seekHaptics.finish()
-                val result = commitPlaybackSeekInteraction(
-                    state = seekSession.copy(playbackPositionMs = player.currentPosition),
-                    player = player,
-                    positionMs = position,
-                )
-                seekSession = result.state
-                seekPlayerFromUserAction(
-                    player = player,
-                    positionMs = result.committedPositionMs,
-                    shouldResumePlaybackOverride = result.shouldResumePlayback,
-                )
-                danmakuManager.seekTo(result.committedPositionMs)
-            },
+            onSeekTo = commitSeek,
             progressDisplayOverridePositionProvider = {
                 gestureSeekPositionProvider()
                     ?: seekSession.sliderPositionMs.takeIf { shouldUsePlaybackSeekSessionPosition(seekSession) }
@@ -300,12 +335,45 @@ internal fun BangumiPlayerOverlayHost(
             onDanmakuInputClick = features.onDanmakuInputClick,
             onLandscapeCommentClick = features.onCommentClick,
             onSleepTimerChange = features.onSleepTimerChange,
+            onSetAbLoopPointA = features.onSetAbLoopPointA,
+            onSetAbLoopPointB = features.onSetAbLoopPointB,
+            onClearAbLoop = features.onClearAbLoop,
             onDanmakuOpacityChange = onDanmakuOpacityChange,
             onDanmakuFontScaleChange = onDanmakuFontScaleChange,
             onDanmakuSpeedChange = onDanmakuSpeedChange,
+            onDanmakuTimeOffsetMsChange = { offsetMs -> danmakuManager.updateTimeOffsetMs(offsetMs) },
+            onExportDanmaku = { format ->
+                val (exportCid, items) = danmakuManager.snapshotExportableDanmaku()
+                if (items.isEmpty()) {
+                    onShowMessage(context.getString(R.string.w12_pgm_no_exportable_dm))
+                } else {
+                    val exportTitle = resolveBangumiOverlayShareTitle(title = title, subtitle = subtitle).ifBlank { "bangumi_$epId" }
+                    settingsScope.launch {
+                        val content = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                            when (format) {
+                                com.android.purebilibili.feature.video.danmaku.DanmakuExportFormat.XML ->
+                                    com.android.purebilibili.feature.video.danmaku.encodeDanmakuToBilibiliXml(exportCid, items)
+                                com.android.purebilibili.feature.video.danmaku.DanmakuExportFormat.ASS ->
+                                    com.android.purebilibili.feature.video.danmaku.encodeDanmakuToAss(exportTitle, items)
+                            }
+                        }
+                        com.android.purebilibili.feature.video.danmaku.exportDanmakuToDownloads(
+                            context = context,
+                            fileNameBase = "${exportTitle}_ep${epId}",
+                            format = format,
+                            content = content,
+                        ).onSuccess { path ->
+                            onShowMessage(context.getString(R.string.w12_pgm_exported_dm_fmt, items.size, path))
+                        }.onFailure { error ->
+                            onShowMessage(context.getString(R.string.w12_pgm_export_dm_failed_fmt, error.message ?: context.getString(R.string.w12_unknown_error)))
+                        }
+                    }
+                }
+            },
             onDanmakuDisplayAreaChange = onDanmakuDisplayAreaChange,
             onDanmakuFontWeightChange = { value -> settingsScope.launch { SettingsManager.setDanmakuFontWeight(context, value, danmakuSettingsScope) } },
             onDanmakuStrokeWidthChange = { value -> settingsScope.launch { SettingsManager.setDanmakuStrokeWidth(context, value, danmakuSettingsScope) } },
+            onDanmakuTextColorChange = { value -> settingsScope.launch { SettingsManager.setDanmakuTextColor(context, value, danmakuSettingsScope) } },
             onDanmakuLineHeightChange = { value -> settingsScope.launch { SettingsManager.setDanmakuLineHeight(context, value, danmakuSettingsScope) } },
             onDanmakuScrollDurationSecondsChange = { value -> settingsScope.launch { SettingsManager.setDanmakuScrollDurationSeconds(context, value, danmakuSettingsScope) } },
             onDanmakuStaticDurationSecondsChange = { value -> settingsScope.launch { SettingsManager.setDanmakuStaticDurationSeconds(context, value, danmakuSettingsScope) } },
@@ -317,10 +385,13 @@ internal fun BangumiPlayerOverlayHost(
             onDanmakuAllowBottomChange = { value -> settingsScope.launch { SettingsManager.setDanmakuAllowBottom(context, value, danmakuSettingsScope) } },
             onDanmakuAllowColorfulChange = { value -> settingsScope.launch { SettingsManager.setDanmakuAllowColorful(context, value, danmakuSettingsScope) } },
             onDanmakuAllowSpecialChange = { value -> settingsScope.launch { SettingsManager.setDanmakuAllowSpecial(context, value, danmakuSettingsScope) } },
-            onDanmakuWeightFilterLevelChange = { value -> settingsScope.launch { SettingsManager.setDanmakuWeightFilterLevel(context, value) } },
+            onDanmakuWeightFilterLevelChange = { value ->
+                danmakuManager.weightFilterLevel = value
+                settingsScope.launch { SettingsManager.setDanmakuWeightFilterLevel(context, value) }
+            },
             onDanmakuHideInteractiveCommandsChange = { value -> settingsScope.launch { SettingsManager.setDanmakuHideInteractiveCommands(context, value) } },
             onDanmakuBlockRulesRawChange = { value -> settingsScope.launch { SettingsManager.setDanmakuBlockRulesRaw(context, value, danmakuSettingsScope) } },
-            onDanmakuSmartOcclusionChange = { value -> settingsScope.launch { SettingsManager.setDanmakuSmartOcclusion(context, value, danmakuSettingsScope) } },
+            onDanmakuSmartOcclusionChange = { value -> settingsScope.launch { SettingsManager.setDanmakuSmartOcclusion(context, value) } },
             onDanmakuFullscreenPanelWidthModeChange = { value -> settingsScope.launch { SettingsManager.setDanmakuFullscreenPanelWidthMode(context, value) } },
             onPortraitDanmakuDisplayAreaModeChange = { value -> settingsScope.launch { SettingsManager.setPortraitDanmakuDisplayAreaMode(context, value) } },
             onDoubleTapLike = { if (!isLiked) onToggleLike() },
@@ -331,7 +402,7 @@ internal fun BangumiPlayerOverlayHost(
             onAspectRatioChange = onAspectRatioChange,
             onShare = {
                 if (epId <= 0L) {
-                    onShowMessage("当前剧集暂时无法分享")
+                    onShowMessage(context.getString(R.string.w12_pgm_ep_share_unavailable))
                 } else if (features.shareSeasonType == 10) {
                     val shareTitle = resolveBangumiOverlayShareTitle(title = title, subtitle = subtitle)
                     try {
@@ -339,10 +410,10 @@ internal fun BangumiPlayerOverlayHost(
                             android.content.Intent(android.content.Intent.ACTION_SEND).apply {
                                 type = "text/plain"
                                 putExtra(android.content.Intent.EXTRA_TEXT, "$shareTitle\nhttps://www.bilibili.com/cheese/play/ep$epId")
-                            }, "分享课程"
+                            }, context.getString(R.string.w12_pgm_share_course)
                         ))
                     } catch (_: Exception) {
-                        onShowMessage("暂时无法打开分享面板")
+                        onShowMessage(context.getString(R.string.w12_pgm_share_sheet_unavailable))
                     }
                 } else {
                     pendingContentShare = com.android.purebilibili.feature.share.buildBangumiContentSharePayload(
@@ -379,5 +450,12 @@ internal fun BangumiPlayerOverlayHost(
             },
             onCoin = onCoin,
         ),
+        topBarExtraActions = if (isFullscreen && !features.isAudioOnly && !features.isInPipMode) {
+            {
+                PlayerQuickSeekForwardButton(onClick = {
+                    resolveBangumiQuickSeekTargetPosition(player.currentPosition, player.duration)?.let(commitSeek)
+                })
+            }
+        } else null,
     )
 }

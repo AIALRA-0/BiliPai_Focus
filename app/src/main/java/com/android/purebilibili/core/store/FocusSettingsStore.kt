@@ -10,9 +10,7 @@ import kotlinx.coroutines.flow.map
 object FocusSettingsStore {
     internal fun mapFromPreferences(preferences: Preferences): FocusSettings = FocusSettings(
         enableFollowGroupFiltering = preferences[KEY_FOCUS_FOLLOW_GROUP_FILTERING_ENABLED] ?: true,
-        showVideoRelatedVideosSection = preferences[KEY_FOCUS_VIDEO_RELATED_VIDEOS_SECTION_VISIBLE] ?: false,
         showHistoryClearAllAction = preferences[KEY_FOCUS_HISTORY_CLEAR_ALL_ACTION_ENABLED] ?: true,
-        showSearchHistorySection = preferences[KEY_SEARCH_HISTORY_SECTION_ENABLED] ?: false,
     )
 
     internal fun mapLegacyHomeTabVisibilityFromPreferences(
@@ -44,18 +42,10 @@ object FocusSettingsStore {
         .map(::mapFromPreferences)
         .distinctUntilChanged()
 
-    fun getSearchHotSectionEnabled(context: Context): Flow<Boolean> = observeBoolean(context, KEY_SEARCH_HOT_SECTION_ENABLED, false)
-    suspend fun setSearchHotSectionEnabled(context: Context, value: Boolean) = writeBoolean(context, KEY_SEARCH_HOT_SECTION_ENABLED, value)
     fun getFollowGroupFilteringEnabled(context: Context): Flow<Boolean> = observeBoolean(context, KEY_FOCUS_FOLLOW_GROUP_FILTERING_ENABLED, true)
     suspend fun setFollowGroupFilteringEnabled(context: Context, value: Boolean) = writeBoolean(context, KEY_FOCUS_FOLLOW_GROUP_FILTERING_ENABLED, value)
-    fun getVideoRelatedVideosSectionVisible(context: Context): Flow<Boolean> = observeBoolean(context, KEY_FOCUS_VIDEO_RELATED_VIDEOS_SECTION_VISIBLE, false)
-    suspend fun setVideoRelatedVideosSectionVisible(context: Context, value: Boolean) = writeBoolean(context, KEY_FOCUS_VIDEO_RELATED_VIDEOS_SECTION_VISIBLE, value)
     fun getHistoryClearAllActionEnabled(context: Context): Flow<Boolean> = observeBoolean(context, KEY_FOCUS_HISTORY_CLEAR_ALL_ACTION_ENABLED, true)
     suspend fun setHistoryClearAllActionEnabled(context: Context, value: Boolean) = writeBoolean(context, KEY_FOCUS_HISTORY_CLEAR_ALL_ACTION_ENABLED, value)
-    fun getSearchDiscoverSectionEnabled(context: Context): Flow<Boolean> = observeBoolean(context, KEY_SEARCH_DISCOVER_SECTION_ENABLED, false)
-    suspend fun setSearchDiscoverSectionEnabled(context: Context, value: Boolean) = writeBoolean(context, KEY_SEARCH_DISCOVER_SECTION_ENABLED, value)
-    fun getSearchHistorySectionEnabled(context: Context): Flow<Boolean> = observeBoolean(context, KEY_SEARCH_HISTORY_SECTION_ENABLED, false)
-    suspend fun setSearchHistorySectionEnabled(context: Context, value: Boolean) = writeBoolean(context, KEY_SEARCH_HISTORY_SECTION_ENABLED, value)
 
     private fun observeBoolean(context: Context, key: Preferences.Key<Boolean>, defaultValue: Boolean): Flow<Boolean> =
         context.settingsDataStore.data.map { preferences -> preferences[key] ?: defaultValue }

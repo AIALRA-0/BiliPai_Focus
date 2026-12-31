@@ -1,10 +1,14 @@
 package com.android.purebilibili.feature.video.ui.components
 
+import com.android.purebilibili.feature.plugin.FeedVideoStatusBadges
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
+import com.android.purebilibili.core.ui.AppSpacingTokens
 import com.android.purebilibili.core.ui.components.rememberFollowActionWithConfirmation
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.ScrollableDefaults
@@ -12,9 +16,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,10 +25,12 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import com.android.purebilibili.core.ui.components.AppLazyVerticalGrid as LazyVerticalGrid
@@ -44,9 +47,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -57,19 +63,22 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.zIndex
-import coil3.compose.AsyncImage
 import com.android.purebilibili.core.network.NetworkModule
 import com.android.purebilibili.core.network.WbiUtils
+import com.android.purebilibili.core.ui.AppDialogBackState
+import com.android.purebilibili.core.ui.AppDialogPredictiveBackHandler
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.videoCardTitleMaxLines
 import com.android.purebilibili.core.ui.videoCardTitleOverflow
 import com.android.purebilibili.core.ui.ContainerLevel
+import com.android.purebilibili.core.ui.components.AppButton
 import com.android.purebilibili.core.ui.components.AppCircularProgressIndicator
 import com.android.purebilibili.core.ui.components.AppSurface
 import com.android.purebilibili.core.ui.components.AppText
@@ -84,12 +93,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 /**
  * 竖屏详情点 UP 头像：半屏预览（关注 / 进入空间 / 近期投稿网格）。
  * 深浅色走 [resolveUpPreviewSheetSurfaceColors]。
  *
- * [onVisibilityProgressChange]：1=完全展开（播放器应上缩），0=收起；下拉时跟手回位。
+ * [onVisibilityProgressChange]：1=完全展开（播放器应上缩），0=收起；下拉和返回时跟手回位。
  */
 @Composable
 fun UpPreviewSheet(
@@ -124,15 +135,9 @@ fun UpPreviewSheet(
                 .take(12)
         )
     }
-    var resolvedFollower by remember(owner.mid, followerCount) {
-        mutableStateOf(followerCount)
-    }
-    var resolvedVideoCount by remember(owner.mid, videoCount) {
-        mutableStateOf(videoCount)
-    }
-    var resolvedLikeCount by remember(owner.mid, likeCount) {
-        mutableStateOf(likeCount)
-    }
+    var fetchedFollower by remember(owner.mid) { mutableStateOf<Int?>(null) }
+    var fetchedVideoCount by remember(owner.mid) { mutableStateOf<Int?>(null) }
+    var fetchedLikeCount by remember(owner.mid) { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(visible, owner.mid) {
         if (!visible || owner.mid <= 0L) return@LaunchedEffect
@@ -165,7 +170,7 @@ fun UpPreviewSheet(
                             .map { it.toUpPreviewVideoItem() }
                         if (list.isNotEmpty()) nextVideos = list
                         val count = videoResp.data?.page?.count
-                        if (count != null && count > 0) nextVideoCount = count
+                        if (count != null && count >= 0) nextVideoCount = count
                     }
                 }
                 val relation = NetworkModule.spaceApi.getRelationStat(owner.mid)
@@ -188,14 +193,26 @@ fun UpPreviewSheet(
         }
         if (fetched != null) {
             fetched.videos?.let { videos = it }
-            fetched.videoCount?.let { resolvedVideoCount = it }
-            fetched.follower?.let { resolvedFollower = it }
-            fetched.likes?.let { resolvedLikeCount = it }
+            fetched.follower?.let { fetchedFollower = it }
+            fetched.videoCount?.let { fetchedVideoCount = it }
+            fetched.likes?.let { fetchedLikeCount = it }
         }
         loading = false
     }
 
-    com.android.purebilibili.core.ui.LocalNavigationBackHandler(enabled = visible) { onDismiss() }
+    val back = remember(owner.mid) { AppDialogBackState() }
+    AppDialogPredictiveBackHandler(
+        state = back,
+        enabled = visible,
+        windowScoped = false,
+        animateCompletion = false,
+        // 关闭动画从当前手势位置继续，重新打开时才清除手势位移。
+        retainPreview = { true },
+        onBackCompleted = onDismiss,
+    )
+    LaunchedEffect(visible, back) {
+        if (visible) back.reset()
+    }
 
     // Header + grid share one LazyVerticalGrid so the top band is not a dead zone.
     val gridState = rememberLazyGridState()
@@ -210,7 +227,11 @@ fun UpPreviewSheet(
     val latestSheetMotion by rememberUpdatedState(sheetMotion)
     val latestVisible by rememberUpdatedState(visible)
     val latestOnDismiss by rememberUpdatedState(onDismiss)
-    val hostVisibilityProgress by animateFloatAsState(
+    val sheetOffsetPx = {
+        val dragOffset = sheetDragOffsetPx
+        dragOffset + (maxSheetDragPx - dragOffset) * back.progress
+    }
+    val hostVisibilityProgress = animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = tween(durationMillis = if (visible) {
             sheetMotion.contentEnterFadeDurationMillis
@@ -219,17 +240,19 @@ fun UpPreviewSheet(
         }),
         label = "upPreviewHostVisibility",
     )
-    val presentationProgress = resolveUpPreviewSheetVisibilityProgress(
-        hostVisible = visible,
-        hostVisibilityProgress = hostVisibilityProgress,
-        sheetDragOffsetPx = sheetDragOffsetPx,
-        sheetHeightPx = maxSheetDragPx,
-    )
     val latestOnVisibilityProgressChange by rememberUpdatedState(onVisibilityProgressChange)
-    LaunchedEffect(presentationProgress) {
-        latestOnVisibilityProgressChange(presentationProgress)
+    LaunchedEffect(visible, back, maxSheetDragPx) {
+        snapshotFlow {
+            resolveUpPreviewSheetVisibilityProgress(
+                hostVisible = visible,
+                hostVisibilityProgress = hostVisibilityProgress.value,
+                sheetDragOffsetPx = sheetOffsetPx(),
+                sheetHeightPx = maxSheetDragPx,
+            )
+        }.collect { latestOnVisibilityProgressChange(it) }
     }
     val sheetNestedScrollConnection = remember(
+        owner.mid,
         dismissThresholdPx,
         maxSheetDragPx,
     ) {
@@ -305,17 +328,11 @@ fun UpPreviewSheet(
     androidx.compose.runtime.DisposableEffect(owner.mid) {
         onDispose { settleJob?.cancel() }
     }
-    // Ensure progress clears after fully hidden (host animation finished).
-    LaunchedEffect(visible, hostVisibilityProgress) {
-        if (!visible && hostVisibilityProgress <= 0.001f) {
-            latestOnVisibilityProgressChange(0f)
-        }
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .zIndex(if (visible || hostVisibilityProgress > 0.001f) 8f else 0f),
+            .clipToBounds()
+            .zIndex(if (visible || hostVisibilityProgress.value > 0.001f) 8f else 0f),
         contentAlignment = Alignment.BottomCenter,
     ) {
         AnimatedVisibility(
@@ -326,6 +343,7 @@ fun UpPreviewSheet(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer { alpha = 1f - back.progress }
                     .background(colors.scrimColor)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -344,14 +362,14 @@ fun UpPreviewSheet(
             // (Surface shape alone can still let grid content paint square edges under shadow).
             AppSurface(
                 modifier = Modifier
+                    .widthIn(max = 600.dp)
                     .fillMaxWidth()
                     .height(sheetHeightDp)
                     .clip(sheetShape)
                     .nestedScroll(sheetNestedScrollConnection)
-                    .graphicsLayer { translationY = sheetDragOffsetPx },
+                    .graphicsLayer { translationY = sheetOffsetPx() },
                 shape = sheetShape,
                 color = colors.sheetColor,
-                tonalElevation = 6.dp,
                 shadowElevation = 12.dp,
             ) {
                 val bottomPad = WindowInsets.navigationBars
@@ -374,6 +392,11 @@ fun UpPreviewSheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    // key 必须在这里按当前 videos 计算：该 lambda 由 LazyGrid 的派生状态
+                    // 执行，可能早于重组读到新的 videos，组合阶段缓存的旧 key 列表会与条目数错位。
+                    val videoKeys = videos.mapIndexed { index, item ->
+                        resolveIndexedVideoLazyKey(namespace = "up_preview_video", index = index, bvid = item.bvid)
+                    }
                     item(
                         key = "up_preview_header",
                         span = { GridItemSpan(maxLineSpan) },
@@ -382,12 +405,13 @@ fun UpPreviewSheet(
                             owner = owner,
                             isFollowing = isFollowing,
                             followStatusKnown = followStatusKnown,
-                            followerCount = resolvedFollower,
-                            videoCount = resolvedVideoCount,
-                            likeCount = resolvedLikeCount,
+                            followerCount = fetchedFollower ?: followerCount,
+                            videoCount = fetchedVideoCount ?: videoCount,
+                            likeCount = fetchedLikeCount ?: likeCount,
                             colors = colors,
                             onFollowClick = onFollowClick,
                             onEnterSpace = { onEnterSpace(owner.mid) },
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
 
@@ -423,7 +447,7 @@ fun UpPreviewSheet(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     AppText(
-                                        text = "暂无投稿",
+                                        text = stringResource(R.string.w10v_no_uploads_yet),
                                         color = colors.supportingColor,
                                         style = MaterialTheme.typography.bodyMedium,
                                     )
@@ -431,15 +455,13 @@ fun UpPreviewSheet(
                             }
                         }
                         else -> {
-                            val videoKeys = videos.mapIndexed { index, item ->
-                                resolveIndexedVideoLazyKey(namespace = "up_preview_video", index = index, bvid = item.bvid)
-                            }
                             val renderVideo: @Composable (Int, Modifier) -> Unit = { index, cardModifier ->
                                 val video = videos[index]
                                 UpPreviewVideoCard(
                                     item = video,
                                     modifier = cardModifier,
                                     colors = colors,
+                                    bottomAligned = alignVideos,
                                     onClick = {
                                         resolveUpPreviewVideoClickTarget(video.bvid)?.let {
                                             onVideoClick(it.first, it.second)
@@ -447,22 +469,7 @@ fun UpPreviewSheet(
                                     },
                                 )
                             }
-                            if (!alignVideos) {
-                                itemsIndexed(videos, key = { index, _ -> videoKeys[index] }) { index, _ -> renderVideo(index, Modifier) }
-                            } else {
-                                com.android.purebilibili.feature.home.resolveHomeFeedAlignedRows(videos.size, 2).forEach { row ->
-                                    item(key = "up_preview_row_${videoKeys[row.first]}", span = { GridItemSpan(maxLineSpan) }) {
-                                        com.android.purebilibili.feature.home.HomeAlignedVideoRow(
-                                            indices = row,
-                                            itemKeys = videoKeys,
-                                            columns = 2,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                            modifier = Modifier.fillMaxWidth(),
-                                            content = renderVideo,
-                                        )
-                                    }
-                                }
-                            }
+                            itemsIndexed(videos, key = { index, _ -> videoKeys[index] }, contentType = { _, _ -> "up_preview_video" }) { index, _ -> renderVideo(index, Modifier) }
                         }
                     }
                 }
@@ -478,7 +485,6 @@ private data class UpPreviewFetchResult(
     val likes: Int?,
 )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UpPreviewSheetHeader(
     owner: Owner,
@@ -492,120 +498,103 @@ private fun UpPreviewSheetHeader(
     onEnterSpace: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier.fillMaxWidth()) {
+    val followClick = rememberFollowActionWithConfirmation(
+        targetKey = owner.mid,
+        userName = owner.name,
+        isFollowing = isFollowing,
+        onFollowClick = onFollowClick,
+    )
+    val useNeutralFollow = !followStatusKnown || isFollowing
+    val actionPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+
+    Column(modifier = modifier) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(96.dp)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            colors.followFillColor.copy(alpha = 0.28f),
-                            colors.sheetColor,
-                        )
-                    )
-                )
+                .align(Alignment.CenterHorizontally)
+                .padding(top = 8.dp, bottom = 10.dp)
+                .size(width = 36.dp, height = 4.dp)
+                .background(colors.handleColor, CircleShape)
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
+            PageAwareAsyncImage(
+                model = FormatUtils.fixImageUrl(owner.face),
+                contentDescription = null,
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 8.dp)
-                    .size(width = 36.dp, height = 4.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .background(colors.supportingColor.copy(alpha = 0.35f))
+                    .background(colors.coverPlaceholderColor),
+                contentScale = ContentScale.Crop,
+            )
+            Spacer(Modifier.width(12.dp))
+            AppText(
+                text = owner.name.ifBlank { stringResource(R.string.w10v_up_short) },
+                color = colors.titleColor,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
         }
 
-        FlowRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(top = 4.dp, bottom = 12.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
+            UpPreviewStat(stringResource(R.string.w10v_followers), followerCount, colors, Modifier.weight(1f))
+            UpPreviewStat(stringResource(R.string.w10v_uploads), videoCount, colors, Modifier.weight(1f))
+            UpPreviewStat(stringResource(R.string.w10v_likes_received), likeCount, colors, Modifier.weight(1f))
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val recheckFollowLabel = stringResource(R.string.w10v_follow_recheck_follow)
+            AppButton(
+                onClick = followClick,
                 modifier = Modifier
                     .weight(1f)
-                    .widthIn(min = 160.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AsyncImage(
-                    model = FormatUtils.fixImageUrl(owner.face),
-                    contentDescription = "UP主头像",
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(CircleShape)
-                        .background(colors.coverPlaceholderColor),
-                    contentScale = ContentScale.Crop,
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    AppText(
-                        text = owner.name.ifBlank { "UP主" },
-                        color = colors.titleColor,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    AppText(
-                        text = resolveUpPreviewStatLine(
-                            followerCount = followerCount,
-                            videoCount = videoCount,
-                            likeCount = likeCount,
-                        ).ifBlank { " " },
-                        color = colors.supportingColor,
-                        style = MaterialTheme.typography.bodySmall,
-                        overflow = TextOverflow.Visible,
-                    )
-                }
-            }
-            AppSurface(
-                modifier = Modifier.clickable(
-                    onClickLabel = if (followStatusKnown) null else "重新确认状态并关注",
-                    onClick = rememberFollowActionWithConfirmation(
-                        targetKey = owner.mid,
-                        userName = owner.name,
-                        isFollowing = isFollowing,
-                        onFollowClick = onFollowClick,
-                    ),
-                ),
+                    .heightIn(min = 48.dp)
+                    .semantics {
+                        if (!followStatusKnown) onClick(label = recheckFollowLabel, action = null)
+                    },
                 shape = CircleShape,
-                color = if (!followStatusKnown || isFollowing) {
-                    colors.followingFillColor
-                } else {
-                    colors.followFillColor
-                },
+                containerColor = if (useNeutralFollow) colors.followingFillColor else colors.followFillColor,
+                contentColor = if (useNeutralFollow) colors.followingContentColor else colors.followContentColor,
+                contentPadding = actionPadding,
             ) {
                 AppText(
-                    text = if (!followStatusKnown) "待确认" else if (isFollowing) "已关注" else "+ 关注",
-                    maxLines = 1,
-                    softWrap = false,
-                    color = if (!followStatusKnown || isFollowing) {
-                        colors.followingContentColor
-                    } else {
-                        colors.followContentColor
+                    text = when {
+                        !followStatusKnown -> stringResource(R.string.w10v_follow_pending)
+                        isFollowing -> stringResource(R.string.w10v_followed)
+                        else -> stringResource(R.string.w10v_follow_plus)
                     },
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    tapToCopyEnabled = false,
                 )
             }
-            AppText(
-                text = "进入空间  >",
-                maxLines = 1,
-                softWrap = false,
-                color = colors.enterSpaceColor,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .clip(AppShapes.container(ContainerLevel.Field))
-                    .clickable(onClick = onEnterSpace)
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
-            )
+            AppButton(
+                onClick = onEnterSpace,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                shape = CircleShape,
+                containerColor = Color.Transparent,
+                contentColor = colors.titleColor,
+                border = BorderStroke(1.dp, colors.dividerColor),
+                contentPadding = actionPadding,
+            ) {
+                AppText(
+                    text = stringResource(R.string.w10v_enter_space),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Medium,
+                    tapToCopyEnabled = false,
+                )
+            }
         }
 
         Box(
@@ -614,7 +603,35 @@ private fun UpPreviewSheetHeader(
                 .height(1.dp)
                 .background(colors.dividerColor)
         )
-        Spacer(Modifier.height(4.dp))
+    }
+}
+
+@Composable
+private fun UpPreviewStat(
+    label: String,
+    count: Int?,
+    colors: UpPreviewSheetSurfaceColors,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.semantics(mergeDescendants = true) {},
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        val lfmtUpStatCtx = androidx.compose.ui.platform.LocalContext.current
+        AppText(
+            text = formatUpPreviewStat(count) { com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtUpStatCtx, it) },
+            color = colors.titleColor,
+            style = com.android.purebilibili.core.ui.appCompactChipBaseTextStyle(),
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        AppText(
+            text = label,
+            color = colors.supportingColor,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+        )
     }
 }
 
@@ -624,25 +641,36 @@ private fun UpPreviewVideoCard(
     colors: UpPreviewSheetSurfaceColors,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    bottomAligned: Boolean = false,
 ) {
+    val contentTypography = com.android.purebilibili.core.ui.feedContentTypography()
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(AppShapes.container(ContainerLevel.Field))
             .clickable(onClick = onClick)
     ) {
+        // UP 主预览卡固定走完整封面显示样式（16:9 + Fit），不受首页卡片比例设置影响。
+        val coverAspectRatio = com.android.purebilibili.feature.home.HOME_FEED_FULL_COVER_ASPECT_RATIO
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 10f)
+                .aspectRatio(coverAspectRatio)
                 .clip(AppShapes.container(ContainerLevel.Field))
                 .background(colors.coverPlaceholderColor)
         ) {
-            AsyncImage(
+            PageAwareAsyncImage(
                 model = FormatUtils.fixImageUrl(item.coverUrl),
                 contentDescription = item.title,
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
+                contentScale = com.android.purebilibili.feature.home.resolveHomeFeedCoverContentScale(coverAspectRatio),
+            )
+            FeedVideoStatusBadges(
+                bvid = item.bvid,
+                labels = item.statusLabels,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(AppSpacingTokens.ExtraSmall),
             )
             // 左下播放量 / 右下时长
             Row(
@@ -658,8 +686,9 @@ private fun UpPreviewVideoCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val lfmtUpPlayCtx = androidx.compose.ui.platform.LocalContext.current
                 AppText(
-                    text = formatUpPreviewCount(item.playCount),
+                    text = formatUpPreviewCount(item.playCount) { com.android.purebilibili.core.util.LocalizedFormatUtils.formatStat(lfmtUpPlayCtx, it) },
                     color = Color.White,
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
@@ -678,17 +707,17 @@ private fun UpPreviewVideoCard(
         AppText(
             text = item.title,
             color = colors.titleColor,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.Medium,
+            style = contentTypography.title,
+            minLines = if (bottomAligned) videoCardTitleMaxLines().coerceIn(1, 2) else 1,
             maxLines = videoCardTitleMaxLines(),
             overflow = videoCardTitleOverflow(),
         )
         if (item.createdAtSeconds > 0L) {
             Spacer(Modifier.height(2.dp))
             AppText(
-                text = formatUpPreviewRelativeDate(item.createdAtSeconds),
+                text = formatUpPreviewRelativeDate(item.createdAtSeconds, LocalContext.current),
                 color = colors.supportingColor,
-                style = MaterialTheme.typography.labelSmall,
+                style = contentTypography.statistic,
                 maxLines = 1,
             )
         }
@@ -704,6 +733,7 @@ private fun RelatedVideo.toUpPreviewVideoItem(): UpPreviewVideoItem? {
         playCount = stat.view,
         durationText = FormatUtils.formatDuration(duration),
         createdAtSeconds = 0L,
+        statusLabels = statusLabels,
     )
 }
 
@@ -715,19 +745,20 @@ private fun SpaceVideoItem.toUpPreviewVideoItem(): UpPreviewVideoItem {
         playCount = play,
         durationText = length,
         createdAtSeconds = created,
+        statusLabels = statusLabels,
     )
 }
 
-private fun formatUpPreviewRelativeDate(createdAtSeconds: Long): String {
+private fun formatUpPreviewRelativeDate(createdAtSeconds: Long, context: android.content.Context? = null): String {
     if (createdAtSeconds <= 0L) return ""
     val nowSec = System.currentTimeMillis() / 1000L
     val delta = (nowSec - createdAtSeconds).coerceAtLeast(0L)
     val days = TimeUnit.SECONDS.toDays(delta)
     return when {
-        days <= 0L -> "今天"
-        days == 1L -> "昨天"
-        days < 30L -> "${days}天前"
-        days < 365L -> "${days / 30}个月前"
-        else -> "${days / 365}年前"
+        days <= 0L -> context?.getString(R.string.w10v_today) ?: "今天"
+        days == 1L -> context?.getString(R.string.w10v_yesterday) ?: "昨天"
+        days < 30L -> context?.getString(R.string.w10v_days_ago_fmt, days.toInt()) ?: "${days}天前"
+        days < 365L -> context?.getString(R.string.w10v_months_ago_fmt, (days / 30).toInt()) ?: "${days / 30}个月前"
+        else -> context?.getString(R.string.w10v_years_ago_fmt, (days / 365).toInt()) ?: "${days / 365}年前"
     }
 }

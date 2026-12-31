@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -19,6 +20,21 @@ class PlaybackQualityDiscoveryTest {
     private fun track(id: Int, codec: String = "avc1") = DashVideo(
         id = id, codecs = codec, baseUrl = "https://example.com/$id/$codec.m4s"
     )
+
+    @Test
+    fun `VIP badge follows the server flag even when the quality name suggests otherwise`() {
+        val data = Json.decodeFromString<PlayUrlData>(
+            """{
+                "support_formats": [
+                    {"quality": 120, "description": "4K", "need_vip": false},
+                    {"quality": 125, "description": "HDR"},
+                    {"quality": 112, "description": "1080P+", "need_vip": true}
+                ]
+            }""".trimIndent(),
+        )
+
+        assertEquals(setOf(112), data.vipVideoQualityIds())
+    }
 
     @Test
     fun `supplement requests highest missing lower tier once and keeps first response metadata`() = runTest {
@@ -114,6 +130,35 @@ class PlaybackQualityDiscoveryTest {
         )
         assertEquals(listOf(80, 64), data.playableVideoQualityIds())
         assertEquals(listOf(120, 80, 64), data.advertisedVideoQualityIds())
+    }
+
+    @Test
+    fun `shouldBlockForQualitySupplement skips blocking when target or SDR is already playable`() {
+        val sdrMissingMid = PlayUrlData(
+            quality = 120,
+            supportFormats = listOf(120, 112, 80, 64).map { FormatItem(quality = it) },
+            dash = Dash(video = listOf(track(120), track(80), track(64))),
+        )
+        assertEquals(false, shouldBlockForQualitySupplement(sdrMissingMid, targetQuality = 127))
+        assertEquals(false, shouldBlockForQualitySupplement(sdrMissingMid, targetQuality = 120))
+        assertEquals(false, shouldBlockForQualitySupplement(sdrMissingMid, targetQuality = 80))
+        assertEquals(false, shouldBlockForQualitySupplement(sdrMissingMid, targetQuality = null))
+        assertEquals(true, shouldBlockForQualitySupplement(sdrMissingMid, targetQuality = 112))
+
+        val hdrOnly = PlayUrlData(
+            quality = 129,
+            supportFormats = listOf(129, 120, 80).map { FormatItem(quality = it) },
+            dash = Dash(video = listOf(track(129, "hev1"))),
+        )
+        assertEquals(true, shouldBlockForQualitySupplement(hdrOnly, targetQuality = 127))
+        assertEquals(true, shouldBlockForQualitySupplement(hdrOnly, targetQuality = 80))
+
+        val complete = PlayUrlData(
+            quality = 80,
+            supportFormats = listOf(80, 64).map { FormatItem(quality = it) },
+            dash = Dash(video = listOf(track(80), track(64))),
+        )
+        assertEquals(false, shouldBlockForQualitySupplement(complete, targetQuality = 80))
     }
 
     @Test

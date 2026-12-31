@@ -5,8 +5,34 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
 
 class BiliPaiNavKeyMappingPolicyTest {
+    @Test
+    fun dynamicFolderAndWebLinkKeepDistinctNavigationTargets() {
+        val url = "https://www.bilibili.com/medialist/detail/ml123"
+        val folder = resolveDynamicCollectionTarget(123L, 45L, "收藏", url)
+        assertEquals(BiliPaiNavKey.SeasonSeriesDetail("favorite", 123L, 45L, "收藏"), folder)
+        assertEquals(BiliPaiNavKey.Web(url, "收藏"), resolveDynamicCollectionTarget(0L, 45L, "收藏", url))
+        assertEquals(null, resolveDynamicCollectionTarget(0L, 45L, "", ""))
+    }
+
+    @Test
+    fun pluginCenterSubpagesRestoreTheirOwnDestinationAndContainerSource() {
+        val owner = BiliPaiNavKey.PluginsSettings()
+        val targets = listOf(
+            BiliPaiNavKey.BuiltinPluginSettings("过滤 + 内容"),
+            BiliPaiNavKey.JsonPluginEditor(),
+            BiliPaiNavKey.JsonPluginEditor("规则/a"),
+            BiliPaiNavKey.PluginSkinCatalog,
+        )
+        for (target in targets) {
+            assertEquals(target, legacyRouteToBiliPaiNavKey(target.toLegacyRoute()))
+            assertEquals(BiliPaiNavEntryContentRole.PLUGIN_CENTER_DETAIL, resolveBiliPaiNavEntryContentRole(target))
+            assertTrue(isSettingsContainerBoundary(true, listOf(owner, target), target, owner))
+        }
+    }
+
     @Test
     fun webUploadsRestoreOwnerAndCurrentCollectionWithoutBecomingAWebPage() {
         listOf(
@@ -67,6 +93,15 @@ class BiliPaiNavKeyMappingPolicyTest {
     }
 
     @Test
+    fun settingsCategoryLegacyRouteRestoresCategoryKey() {
+        val animationKey = legacyRouteToBiliPaiNavKey("settings_category/ANIMATION_HAPTICS")
+        assertEquals(
+            BiliPaiNavKey.SettingsCategory(com.android.purebilibili.feature.settings.SettingsRootCategory.ANIMATION_HAPTICS),
+            animationKey,
+        )
+    }
+
+    @Test
     fun audioCollectionKeysPreserveSourceAndTitleAcrossRouteRestoration() {
         for (key in listOf(
             BiliPaiNavKey.AudioMode(collectionMediaId = 42L, collectionTitle = "默认收藏夹 + 100% & 音乐"),
@@ -99,6 +134,22 @@ class BiliPaiNavKeyMappingPolicyTest {
         )
 
         keys.forEach { key -> assertEquals(key, legacyRouteToBiliPaiNavKey(key.toLegacyRoute())) }
+    }
+
+    @Test
+    fun pgcFavoritesRestoreTheCategoryAndKeepTheirOriginOnBack() {
+        val home = listOf(BiliPaiNavKey.MainHost)
+        val hub = home + BiliPaiNavKey.Bangumi(initialType = 2)
+        for (origin in listOf(home, hub)) {
+            for (cinema in listOf(false, true)) {
+                val key = BiliPaiNavKey.FavoritePgc(cinema = cinema)
+                assertEquals(key, legacyRouteToBiliPaiNavKey(key.toLegacyRoute()))
+                assertEquals(BiliPaiNavEntryContentRole.FAVORITE, resolveBiliPaiNavEntryContentRole(key))
+                assertTrue(isCardReturnTargetNavKey(key))
+                assertEquals(origin, popBiliPaiNavKey(pushBiliPaiNavKey(origin, key)))
+            }
+        }
+        assertEquals(BiliPaiNavKey.Favorite, legacyRouteToBiliPaiNavKey(ScreenRoutes.Favorite.route))
     }
 
     @Test
@@ -144,8 +195,8 @@ class BiliPaiNavKeyMappingPolicyTest {
     fun `navigation state eviction keeps a key retained elsewhere in replacement stack`() {
         val duplicateSearchStack = listOf(
             BiliPaiNavKey.MainHost,
-            BiliPaiNavKey.Search,
-            BiliPaiNavKey.Search,
+            BiliPaiNavKey.Search(),
+            BiliPaiNavKey.Search(),
         )
 
         assertEquals(
@@ -162,7 +213,7 @@ class BiliPaiNavKeyMappingPolicyTest {
         assertEquals(BiliPaiNavKey.MainHost, legacyRouteToBiliPaiNavKey("main_host"))
         assertEquals(BiliPaiNavKey.Home, legacyRouteToBiliPaiNavKey(ScreenRoutes.Home.route))
         assertEquals(BiliPaiNavKey.Dynamic, legacyRouteToBiliPaiNavKey(ScreenRoutes.Dynamic.route))
-        assertEquals(BiliPaiNavKey.Search, legacyRouteToBiliPaiNavKey(ScreenRoutes.Search.route))
+        assertEquals(BiliPaiNavKey.Search(), legacyRouteToBiliPaiNavKey(ScreenRoutes.Search.route))
         assertEquals(BiliPaiNavKey.Profile, legacyRouteToBiliPaiNavKey(ScreenRoutes.Profile.route))
     }
 
@@ -255,6 +306,22 @@ class BiliPaiNavKeyMappingPolicyTest {
         assertEquals(BiliPaiNavKey.SettingsShare, legacyRouteToBiliPaiNavKey(ScreenRoutes.SettingsShare.route))
         assertEquals(BiliPaiNavKey.WebDavBackup, legacyRouteToBiliPaiNavKey(ScreenRoutes.WebDavBackup.route))
         assertEquals(BiliPaiNavKey.TipsSettings, legacyRouteToBiliPaiNavKey(ScreenRoutes.TipsSettings.route))
+        assertEquals(
+            BiliPaiNavKey.KeyboardShortcutsSettings,
+            legacyRouteToBiliPaiNavKey(ScreenRoutes.KeyboardShortcutsSettings.route)
+        )
+        assertEquals(
+            BiliPaiNavKey.GamepadControlSettings,
+            legacyRouteToBiliPaiNavKey(ScreenRoutes.GamepadControlSettings.route)
+        )
+        assertEquals(
+            BiliPaiNavKey.BlockedListSettings,
+            legacyRouteToBiliPaiNavKey(ScreenRoutes.BlockedListSettings.route)
+        )
+        assertEquals(
+            BiliPaiNavKey.CommentFraudHistorySettings,
+            legacyRouteToBiliPaiNavKey(ScreenRoutes.CommentFraudHistorySettings.route)
+        )
     }
 
     @Test
@@ -367,9 +434,9 @@ class BiliPaiNavKeyMappingPolicyTest {
     fun cardReturnTargets_matchExistingSharedElementDestinations() {
         assertEquals(true, isCardReturnTargetNavKey(BiliPaiNavKey.MainHost))
         assertEquals(true, isCardReturnTargetNavKey(BiliPaiNavKey.Home))
-        assertEquals(true, isCardReturnTargetNavKey(BiliPaiNavKey.Search))
+        assertEquals(true, isCardReturnTargetNavKey(BiliPaiNavKey.Search()))
         assertEquals(true, isCardReturnTargetNavKey(BiliPaiNavKey.Space(42L)))
-        assertEquals(true, isCardReturnTargetNavKey(BiliPaiNavKey.LikedVideos))
+        assertEquals(true, isCardReturnTargetNavKey(BiliPaiNavKey.LikedVideos()))
         assertEquals(
             true,
             isCardReturnTargetNavKey(

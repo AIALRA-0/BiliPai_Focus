@@ -7,7 +7,11 @@ import kotlin.math.sqrt
 internal const val THANOS_LONGEVITY = 1.5f
 internal const val THANOS_TIME_SCALE = 1.15f
 internal const val THANOS_TAIL_SECONDS = 0.9f
+internal const val THANOS_DURATION_SECONDS = THANOS_LONGEVITY + THANOS_TAIL_SECONDS
+internal const val THANOS_QUICK_TIME_SCALE = THANOS_DURATION_SECONDS / 0.7f
 internal const val THANOS_PARTICLE_STRIDE_BYTES = 28
+internal const val THANOS_MAX_DELTA_SECONDS = 0.05f
+internal const val THANOS_DEFAULT_MAX_TEXTURE_SIZE = 4096
 
 internal fun supportsThanosGlVersion(glEsVersion: Int): Boolean = glEsVersion >= 0x30000
 
@@ -39,6 +43,46 @@ internal fun resolveThanosParticleGrid(
     return ThanosParticleGrid(columns, rows, max(width.toFloat() / columns, height.toFloat() / rows))
 }
 
+internal fun resolveThanosDeltaSeconds(
+    frameNanos: Long,
+    lastDrawNanos: Long,
+): Float {
+    if (lastDrawNanos < 0L) return 0f
+    return ((frameNanos - lastDrawNanos) / 1_000_000_000f).coerceIn(0f, THANOS_MAX_DELTA_SECONDS)
+}
+
+internal fun resolveThanosDissolveOrigin(
+    originX: Float,
+    originY: Float,
+    boundsLeft: Float,
+    boundsTop: Float,
+    boundsWidth: Float,
+    boundsHeight: Float,
+): Pair<Float, Float>? {
+    if (!originX.isFinite() || !originY.isFinite() ||
+        !boundsLeft.isFinite() || !boundsTop.isFinite() ||
+        !boundsWidth.isFinite() || !boundsHeight.isFinite() ||
+        boundsWidth <= 0f || boundsHeight <= 0f
+    ) {
+        return null
+    }
+    return ((originX - boundsLeft) / boundsWidth) to ((originY - boundsTop) / boundsHeight)
+}
+
+internal fun resolveThanosTextureDimensions(
+    width: Int,
+    height: Int,
+    maxTextureSize: Int = THANOS_DEFAULT_MAX_TEXTURE_SIZE,
+): Pair<Int, Int> {
+    if (width <= 0 || height <= 0) return 1 to 1
+    val limit = maxTextureSize.coerceAtLeast(1)
+    if (width <= limit && height <= limit) return width to height
+    val scale = limit.toDouble() / max(width, height).toDouble()
+    val scaledWidth = (width * scale).roundToInt().coerceIn(1, limit)
+    val scaledHeight = (height * scale).roundToInt().coerceIn(1, limit)
+    return scaledWidth to scaledHeight
+}
+
 internal fun shouldNotifyParticleAnimationComplete(
     hasAnimationCompleted: Boolean,
     currentTimeSec: Float,
@@ -47,7 +91,7 @@ internal fun shouldNotifyParticleAnimationComplete(
 
 // Begin UI reflow only during the final 180 ms; particle simulation remains unchanged.
 internal const val THANOS_REFLOW_OVERLAP_SECONDS = 0.18f
-internal fun shouldBeginThanosReflow(currentTimeSec: Float): Boolean {
-    val end = THANOS_LONGEVITY + THANOS_TAIL_SECONDS
-    return currentTimeSec >= end - THANOS_REFLOW_OVERLAP_SECONDS * THANOS_TIME_SCALE
-}
+internal fun shouldBeginThanosReflow(
+    currentTimeSec: Float,
+    timeScale: Float = THANOS_TIME_SCALE,
+): Boolean = currentTimeSec >= THANOS_DURATION_SECONDS - THANOS_REFLOW_OVERLAP_SECONDS * timeScale

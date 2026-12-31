@@ -7,14 +7,12 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -23,10 +21,10 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
@@ -37,28 +35,14 @@ import kotlinx.coroutines.withContext
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-/**
- * Apple-Music-style "flowing" cover background, ported from LunaBeat's dynamic background.
- *
- * The key difference from a naive Compose-Canvas flow effect (which recomputes full-screen gradients
- * and blur on the UI thread every frame) is that all pixel work happens **off the UI thread on a
- * tiny downsampled bitmap**, throttled to ~24 fps, and the UI thread merely blits + upscales the
- * result via [Image]. That is what keeps it both good-looking and low-power:
- *
- *  - the frame bitmap is rendered at ~1/16 (1/24 on high-dpi) of viewport size — pixel cost ≈ 1/256;
- *  - three slowly counter-rotating, over-saturated copies of the cover are blended, then box-blurred,
- *    producing an organic "aurora" flow with very cheap, long-period motion (70 s / 90 s / 120 s);
- *  - regeneration is quantized to [FRAME_INTERVAL_MS] buckets and runs on [Dispatchers.Default];
- *  - the animation clock freezes while the player surface is hidden (via [LocalPlayerSurfaceActive]).
- */
+/** Render the cover on a downsampled worker canvas. Only the draw pass reads each published frame. */
 private const val FRAME_INTERVAL_MS = 32L
 
-/** Per-worker scratch storage for the tiny CPU renderer. The renderer runs on Dispatchers.Default,
- * so thread-local buffers avoid reallocating two pixel arrays and three Matrix/Paint helpers on
- * every 24 fps frame without sharing mutable Android graphics objects across workers. */
+/** Reuse the pixel buffers and transform matrix between renders on the same worker. */
 private class AppleFlowBlurScratch {
     var pixels = IntArray(0)
     var temp = IntArray(0)
+    val matrix = Matrix()
 
     fun ensure(size: Int) {
         if (pixels.size < size) pixels = IntArray(size)
@@ -101,11 +85,19 @@ internal fun AppleCoverFlowBackground(
 
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
 
-    // 只累计可见且正在播放的时间，暂停、遮挡和换封面都延续当前相位。
+    // 只累计可见且正在播放的时间，暂停、遮挡、热降级和换封面都延续当前相位。
     val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate()
-    val sharedClockMs = rememberThrottledFlowTimeMs(sourceBitmap, animate && animationGate.active)
-    val scaledTimeMs = scaledAppleFlowTimeMs(sharedClockMs, speed)
-    val frameTimeMs = (scaledTimeMs / FRAME_INTERVAL_MS) * FRAME_INTERVAL_MS
+    val lowBlurBudgetForced = com.android.purebilibili.core.ui.performance.isLowBlurBudgetForced()
+    val glassQualityTier = com.android.purebilibili.core.ui.liquidglass.policy.LocalGlassQualityTier.current
+    val surfaceActive = animationGate.active && LocalPlayerSurfaceActive.current
+    val flowAnimating = sourceBitmap != null &&
+        animate &&
+        isPlaying &&
+        !reduceMotion &&
+        surfaceActive &&
+        !lowBlurBudgetForced &&
+        glassQualityTier.value.allowsRealtimeBackdrop
+    val phaseClock = remember { longArrayOf(0L) }
 
     val normalizedBlur = blur.coerceIn(30f, 100f)
     val washPrimary = remember(backgroundColor, isDark) {
@@ -120,11 +112,10 @@ internal fun AppleCoverFlowBackground(
     }.toArgb()
 
     // 新封面的首张流动帧准备好后再混合，旧帧只用于过渡，不额外启动背景渲染器。
-    var frameBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var previousFrame by remember { mutableStateOf<Bitmap?>(null) }
+    var frameBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var previousFrame by remember { mutableStateOf<ImageBitmap?>(null) }
     var renderedSource by remember { mutableStateOf<Bitmap?>(null) }
     val artworkReveal = remember { Animatable(0f) }
-    val surfaceActive = animationGate.active && LocalPlayerSurfaceActive.current
     LaunchedEffect(renderedSource, sourceBitmap == null, surfaceActive, reduceMotion) {
         if (sourceBitmap == null) {
             if (!surfaceActive || reduceMotion) artworkReveal.snapTo(0f)
@@ -139,14 +130,16 @@ internal fun AppleCoverFlowBackground(
         else artworkReveal.animateTo(1f, tween(450))
         previousFrame = null
     }
+    // 将相位推进与离屏帧渲染合并在单个长生命周期协程中，避免 30fps 重组整棵子树和重建协程。
     LaunchedEffect(
         sourceBitmap,
         viewportSize,
-        frameTimeMs,
         normalizedBlur,
         densityDpi,
         washPrimary,
-        washSecondary
+        washSecondary,
+        speed,
+        flowAnimating,
     ) {
         val cover = sourceBitmap
         val w = viewportSize.width
@@ -154,15 +147,47 @@ internal fun AppleCoverFlowBackground(
         if (cover == null || w <= 0 || h <= 0) {
             return@LaunchedEffect
         }
-        val next = withContext(Dispatchers.Default) {
-            createAppleFlowFrameBitmap(cover, w, h, frameTimeMs, densityDpi, normalizedBlur, washPrimary, washSecondary)
+        var lastFrameTimeMs: Long? = null
+        val work = AppleFlowCanvas()
+        suspend fun renderCurrentPhaseFrame() {
+            val frameTimeMs = (scaledAppleFlowTimeMs(phaseClock[0], speed) / FRAME_INTERVAL_MS) * FRAME_INTERVAL_MS
+            if (frameTimeMs == lastFrameTimeMs) return
+            val next = withContext(Dispatchers.Default) {
+                createAppleFlowFrameBitmap(
+                    cover, w, h, frameTimeMs, densityDpi, normalizedBlur, washPrimary, washSecondary, work
+                ).asImageBitmap()
+            }
+            if (renderedSource !== cover) {
+                previousFrame = frameBitmap
+                artworkReveal.snapTo(if (reduceMotion || !surfaceActive) 1f else 0f)
+                renderedSource = cover
+            }
+            frameBitmap = next
+            lastFrameTimeMs = frameTimeMs
         }
-        if (renderedSource !== cover) {
-            previousFrame = frameBitmap
-            artworkReveal.snapTo(if (reduceMotion || !surfaceActive) 1f else 0f)
-            renderedSource = cover
+
+        renderCurrentPhaseFrame()
+        if (!flowAnimating) return@LaunchedEffect
+
+        var previousNanos = System.nanoTime()
+        while (isActive) {
+            delay(FRAME_INTERVAL_MS)
+            val now = System.nanoTime()
+            phaseClock[0] = advanceAppleFlowTimeMs(phaseClock[0], (now - previousNanos) / 1_000_000L)
+            previousNanos = now
+            renderCurrentPhaseFrame()
         }
-        frameBitmap = next
+    }
+
+    val scrimBrush = remember(isDark) {
+        val scrim = if (isDark) Color.Black else Color.White
+        Brush.verticalGradient(
+            colors = listOf(
+                scrim.copy(alpha = if (isDark) 0.18f else 0.14f),
+                Color.Transparent,
+                scrim.copy(alpha = if (isDark) 0.30f else 0.22f)
+            )
+        )
     }
 
     Box(modifier = modifier.background(fallbackColor).then(animationGate.modifier)) {
@@ -179,69 +204,29 @@ internal fun AppleCoverFlowBackground(
                     scaleY = 1f + energy * 0.035f
                 }
                 .drawWithContent {
-                    drawContent()
+                    val target = IntSize(size.width.roundToInt(), size.height.roundToInt())
+                    if (target.width > 0 && target.height > 0) {
+                        previousFrame?.let { drawImage(it, dstSize = target) }
+                        frameBitmap?.let { drawImage(it, dstSize = target, alpha = artworkReveal.value) }
+                    }
                     val energy = audioEnergyProvider().coerceIn(0f, 1f)
                     if (energy > 0f) drawRect(Color.White.copy(alpha = energy * 0.035f))
                 }
-        ) {
-            previousFrame?.let { previous ->
-                Image(
-                    bitmap = previous.asImageBitmap(),
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.FillBounds,
-                )
-            }
-            frameBitmap?.let { ready ->
-                Image(
-                    bitmap = ready.asImageBitmap(),
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize().graphicsLayer { alpha = artworkReveal.value },
-                    contentScale = ContentScale.FillBounds,
-                )
-            }
-        }
+        )
         // Soft scrim so foreground text stays legible.
-        val scrim = if (isDark) Color.Black else Color.White
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
                     alpha = if (previousFrame != null) 1f else artworkReveal.value
                 }
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            scrim.copy(alpha = if (isDark) 0.18f else 0.14f),
-                            Color.Transparent,
-                            scrim.copy(alpha = if (isDark) 0.30f else 0.22f)
-                        )
-                    )
-                )
+                .background(scrimBrush)
         )
     }
 }
 
 internal fun scaledAppleFlowTimeMs(elapsedMs: Long, speedTenths: Int): Long =
     elapsedMs.coerceAtLeast(0L) * speedTenths.coerceIn(5, 60) / 10L
-
-/** 隐藏、失焦、暂停时冻结；恢复时从当前相位推进，不补算离场时间。 */
-@Composable
-private fun rememberThrottledFlowTimeMs(key: Any?, animate: Boolean): Long {
-    val active = key != null && animate && LocalPlayerSurfaceActive.current
-    var elapsedMs by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(key, active) {
-        if (!active) return@LaunchedEffect
-        var previousNanos = System.nanoTime()
-        while (isActive) {
-            delay(FRAME_INTERVAL_MS)
-            val now = System.nanoTime()
-            elapsedMs = advanceAppleFlowTimeMs(elapsedMs, (now - previousNanos) / 1_000_000L)
-            previousNanos = now
-        }
-    }
-    return elapsedMs
-}
 
 internal fun advanceAppleFlowTimeMs(currentMs: Long, elapsedMs: Long, active: Boolean = true): Long =
     currentMs.coerceAtLeast(0L) + if (active) elapsedMs.coerceIn(0L, 100L) else 0L
@@ -260,6 +245,20 @@ internal fun Bitmap.scaledForFlowSource(maxDimension: Int = 256): Bitmap {
 
 private fun appleFlowDownsampleFactor(densityDpi: Int): Float = if (densityDpi >= 420) 24f else 16f
 
+/** Private to one animation coroutine. The UI only receives the independently cropped output. */
+internal class AppleFlowCanvas {
+    private var buffer: Bitmap? = null
+
+    fun acquire(width: Int, height: Int): Bitmap {
+        val previous = buffer
+        if (previous != null && previous.width == width && previous.height == height) {
+            previous.eraseColor(android.graphics.Color.TRANSPARENT)
+            return previous
+        }
+        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { buffer = it }
+    }
+}
+
 /**
  * Renders one flow frame into a tiny bitmap. All heavy work is confined to this ~1/16-scale canvas.
  */
@@ -271,12 +270,13 @@ internal fun createAppleFlowFrameBitmap(
     densityDpi: Int,
     blur: Float,
     washPrimaryArgb: Int,
-    washSecondaryArgb: Int
+    washSecondaryArgb: Int,
+    work: AppleFlowCanvas = AppleFlowCanvas(),
 ): Bitmap {
     val downsample = appleFlowDownsampleFactor(densityDpi)
     val w = ((viewportW * 1.3f) / downsample).roundToInt().coerceAtLeast(1)
     val h = ((viewportH * 1.3f) / downsample).roundToInt().coerceAtLeast(1)
-    val frame = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val frame = work.acquire(w, h)
     val canvas = Canvas(frame)
 
     // Oversize the drawn cover so rotation never exposes canvas edges; the excess is cropped later.
@@ -289,7 +289,8 @@ internal fun createAppleFlowFrameBitmap(
     val centerY = h / 2f
 
     val paint = appleFlowPaint.get()!!
-    val matrix = Matrix()
+    val scratch = appleFlowBlurScratch.get()!!
+    val matrix = scratch.matrix
 
     val rot = (timeMs % 70_000L) / 70_000f * 360f
     drawFlowLayer(
@@ -312,21 +313,19 @@ internal fun createAppleFlowFrameBitmap(
     canvas.drawColor(washSecondaryArgb)
 
     val blurRadius = (((blur.coerceIn(30f, 100f) - 30f) / 70f) * 17f + 8f).roundToInt().coerceIn(8, 25)
-    val blurred = blurBitmapFast(frame, blurRadius)
+    blurBitmapInPlace(frame, blurRadius, scratch)
 
     // Center-crop the 1.3x overscan.
-    val cropW = (blurred.width / 1.3f).roundToInt().coerceIn(1, blurred.width)
-    val cropH = (blurred.height / 1.3f).roundToInt().coerceIn(1, blurred.height)
+    val cropW = (w / 1.3f).roundToInt().coerceIn(1, w)
+    val cropH = (h / 1.3f).roundToInt().coerceIn(1, h)
     val result = Bitmap.createBitmap(
-        blurred,
-        ((blurred.width - cropW) / 2).coerceAtLeast(0),
-        ((blurred.height - cropH) / 2).coerceAtLeast(0),
+        frame,
+        (w - cropW) / 2,
+        (h - cropH) / 2,
         cropW,
         cropH
     )
-    if (result !== blurred) blurred.recycle()
-    if (frame !== blurred && frame !== result) frame.recycle()
-    return result
+    return if (result === frame) checkNotNull(frame.copy(Bitmap.Config.ARGB_8888, false)) else result
 }
 
 private fun drawFlowLayer(
@@ -361,14 +360,12 @@ private fun drawFlowLayer(
 }
 
 /** Pure-CPU two-pass box blur over a small pixel array; cheap because the input frame is tiny. */
-private fun blurBitmapFast(bitmap: Bitmap, radius: Int): Bitmap {
-    if (radius <= 0) return bitmap
-    val r = radius.coerceIn(1, 25)
+private fun blurBitmapInPlace(bitmap: Bitmap, radius: Int, scratch: AppleFlowBlurScratch) {
+    val r = radius
     val width = bitmap.width
     val height = bitmap.height
-    if (width <= 1 || height <= 1) return bitmap
+    if (width <= 1 || height <= 1) return
 
-    val scratch = appleFlowBlurScratch.get()!!
     val pixelCount = width * height
     scratch.ensure(pixelCount)
     val pixels = scratch.pixels
@@ -423,9 +420,7 @@ private fun blurBitmapFast(bitmap: Bitmap, radius: Int): Bitmap {
         }
     }
 
-    val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    result.setPixels(pixels, 0, width, 0, 0, width, height)
-    return result
+    bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
 }
 
 private fun blendColors(a: Color, b: Color, t: Float): Color {

@@ -1,6 +1,8 @@
 // 文件路径: feature/settings/PermissionSettingsScreen.kt
 package com.android.purebilibili.feature.settings
 
+import com.android.purebilibili.app.StatusBarScrollableContent
+
 import com.android.purebilibili.core.theme.LocalAppUiStyle
 import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.ui.AppContentColors
@@ -20,7 +22,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -47,7 +49,10 @@ import com.android.purebilibili.feature.settings.SettingsPageScrollHost
 import com.android.purebilibili.feature.cast.hasRawLocalNetworkAccess
 import com.android.purebilibili.feature.cast.localNetworkRuntimePermissions
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.core.app.NotificationManagerCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  *  权限管理页面
@@ -85,14 +90,15 @@ fun PermissionSettingsContent(
     val context = LocalContext.current
 
     // 权限列表数据
+    val glyphs = currentSettingsIconGlyphs()
     val rememberedSecondaryTextColor = AppContentColors.secondaryText()
-    val permissions = remember(rememberedSecondaryTextColor) {
+    val permissions = remember(rememberedSecondaryTextColor, glyphs) {
         listOf(
             PermissionInfo(
                 nameResId = R.string.permission_network_access,
                 permission = Manifest.permission.INTERNET,
                 descriptionResId = R.string.permission_network_access_description,
-                iconResId = R.drawable.ms_wifi_24,
+                iconResId = glyphs.selectResource(R.drawable.ph_wifi_high_24, R.drawable.ms_wifi_24),
                 iconTint = rememberedSecondaryTextColor,
                 isNormal = true,
                 alwaysGranted = true
@@ -101,7 +107,7 @@ fun PermissionSettingsContent(
                 nameResId = R.string.permission_network_status,
                 permission = Manifest.permission.ACCESS_NETWORK_STATE,
                 descriptionResId = R.string.permission_network_status_description,
-                iconResId = R.drawable.ms_bar_chart_24,
+                iconResId = glyphs.selectResource(R.drawable.ph_chart_bar_24, R.drawable.ms_bar_chart_24),
                 iconTint = rememberedSecondaryTextColor,
                 isNormal = true,
                 alwaysGranted = true
@@ -114,16 +120,34 @@ fun PermissionSettingsContent(
                     "android.permission.POST_NOTIFICATIONS"
                 },
                 descriptionResId = R.string.permission_notifications_description,
-                iconResId = R.drawable.ms_notifications_24,
+                iconResId = glyphs.selectResource(R.drawable.ph_bell_24, R.drawable.ms_notifications_24),
                 iconTint = rememberedSecondaryTextColor,
                 isNormal = false,
-                alwaysGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                customCheck = { NotificationManagerCompat.from(it).areNotificationsEnabled() }
             ),
+            *(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+                arrayOf(
+                    PermissionInfo(
+                        nameResId = R.string.permission_live_updates,
+                        permission = "android.permission.POST_PROMOTED_NOTIFICATIONS",
+                        descriptionResId = R.string.permission_live_updates_description,
+                        iconResId = glyphs.selectResource(R.drawable.ph_pulse_24, R.drawable.ms_speed_24),
+                        iconTint = rememberedSecondaryTextColor,
+                        isNormal = false,
+                        customCheck = {
+                            com.android.purebilibili.core.notification.liveupdate.LiveUpdateNotificationFactory
+                                .canPromoteLiveUpdates(it)
+                        }
+                    )
+                )
+            } else {
+                emptyArray()
+            }),
             PermissionInfo(
                 nameResId = R.string.permission_background_service,
                 permission = Manifest.permission.FOREGROUND_SERVICE,
                 descriptionResId = R.string.permission_background_service_description,
-                iconResId = R.drawable.ms_play_circle_24,
+                iconResId = glyphs.selectResource(R.drawable.ph_play_circle_24, R.drawable.ms_play_circle_24),
                 iconTint = rememberedSecondaryTextColor,
                 isNormal = true,
                 alwaysGranted = true
@@ -132,7 +156,7 @@ fun PermissionSettingsContent(
                 nameResId = R.string.permission_media_playback_service,
                 permission = "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
                 descriptionResId = R.string.permission_media_playback_service_description,
-                iconResId = R.drawable.ms_audio_file_24,
+                iconResId = glyphs.selectResource(R.drawable.ph_file_audio_24, R.drawable.ms_audio_file_24),
                 iconTint = rememberedSecondaryTextColor,
                 isNormal = true,
                 alwaysGranted = true
@@ -143,7 +167,7 @@ fun PermissionSettingsContent(
                 permission = localNetworkRuntimePermissions().firstOrNull()
                     ?: "android.permission.ACCESS_LOCAL_NETWORK",
                 descriptionResId = if (Build.VERSION.SDK_INT >= 37) R.string.permission_local_network_cast_description else R.string.permission_local_network_dlna_description,
-                iconResId = R.drawable.ms_tv_24,
+                iconResId = glyphs.selectResource(R.drawable.ph_television_simple_24, R.drawable.ms_tv_24),
                 iconTint = rememberedSecondaryTextColor,
                 isNormal = false,
                 alwaysGranted = localNetworkRuntimePermissions().isEmpty(),
@@ -154,7 +178,7 @@ fun PermissionSettingsContent(
                 nameResId = R.string.permission_save_images_downloads,
                 permission = "scoped_storage",
                 descriptionResId = R.string.permission_save_images_downloads_description,
-                iconResId = R.drawable.ms_folder_shared_24,
+                iconResId = glyphs.selectResource(R.drawable.ph_folder_user_24, R.drawable.ms_folder_shared_24),
                 iconTint = rememberedSecondaryTextColor,
                 isNormal = true,
                 alwaysGranted = true
@@ -166,29 +190,23 @@ fun PermissionSettingsContent(
     // 检查权限状态
     var permissionStates by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
 
-    fun refreshPermissionStates() {
-        permissionStates = permissions.associate { info ->
-            info.permission to if (info.alwaysGranted) {
-                true
-            } else {
-                info.customCheck?.invoke(context)
-                    ?: (ContextCompat.checkSelfPermission(context, info.permission) == PackageManager.PERMISSION_GRANTED)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, permissions, context) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            permissionStates = withContext(Dispatchers.IO) {
+                permissions.filterNot { it.isNormal }.associate { info ->
+                    info.permission to (info.alwaysGranted || (info.customCheck?.invoke(context)
+                        ?: (ContextCompat.checkSelfPermission(context, info.permission) == PackageManager.PERMISSION_GRANTED)))
+                }
             }
         }
     }
-    LaunchedEffect(permissions) { refreshPermissionStates() }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, permissions) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) refreshPermissionStates()
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    val scrollState = rememberScrollState()
+    StatusBarScrollableContent(scrollState)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(scrollState),
     ) {
             Spacer(modifier = Modifier.height(LocalSettingsTopContentPadding.current))
             Box(modifier = Modifier.entrance()) {
@@ -209,8 +227,14 @@ fun PermissionSettingsContent(
                         if (index > 0) AppHorizontalDivider()
                         PermissionItem(
                             info = info,
-                            isGranted = permissionStates[info.permission] ?: false,
-                            onOpenSettings = { openAppSettings(context) },
+                            isGranted = permissionStates[info.permission],
+                            onOpenSettings = {
+                                when (info.nameResId) {
+                                    R.string.permission_notifications -> openSystemNotificationSettings(context)
+                                    R.string.permission_live_updates -> openSystemLiveUpdateSettings(context)
+                                    else -> openAppSettings(context)
+                                }
+                            },
                         )
                     }
                 }
@@ -263,10 +287,10 @@ private data class PermissionInfo(
 @Composable
 private fun PermissionItem(
     info: PermissionInfo,
-    isGranted: Boolean,
+    isGranted: Boolean?,
     onOpenSettings: (() -> Unit)?
 ) {
-    val permissionIcon = rememberMaterialSymbol(info.iconResId)
+    val permissionIcon = rememberSettingsVector(info.iconResId)
     val name = stringResource(info.nameResId)
     val description = stringResource(info.descriptionResId)
     val grantedLabel = stringResource(R.string.permission_status_granted)
@@ -324,17 +348,17 @@ private fun PermissionItem(
         }
 
         // 状态指示器
-        if (isGranted) {
+        if (isGranted == true) {
             AppIcon(
-                com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_check_circle_outline_24),
+                rememberSettingsVector(R.drawable.ph_check_circle_24, R.drawable.ms_check_circle_outline_24),
                 contentDescription = grantedLabel,
                 tint = grantedTint,
                 modifier = Modifier.size(22.dp)
             )
-        } else {
+        } else if (isGranted == false) {
             // 未授权时显示红色的 X
             AppIcon(
-                com.android.purebilibili.feature.settings.rememberMaterialSymbol(com.android.purebilibili.R.drawable.ms_cancel_24),
+                rememberSettingsVector(R.drawable.ph_x_circle_24, R.drawable.ms_cancel_24),
                 contentDescription = deniedLabel,
                 tint = deniedTint,
                 modifier = Modifier.size(22.dp)
@@ -351,5 +375,37 @@ private fun openAppSettings(context: Context) {
         data = Uri.fromParts("package", context.packageName, null)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    context.startActivity(intent)
+    try {
+        context.startActivity(intent)
+    } catch (_: android.content.ActivityNotFoundException) {
+        com.android.purebilibili.core.ui.AppStatusPillBus.showOrToast(context, context.getString(R.string.notify_open_settings_failed))
+    }
+}
+
+internal fun openSystemNotificationSettings(context: Context) {
+    try {
+        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        })
+    } catch (_: android.content.ActivityNotFoundException) {
+        openAppSettings(context)
+    } catch (_: SecurityException) {
+        openAppSettings(context)
+    }
+}
+
+internal fun openSystemLiveUpdateSettings(context: Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
+        openSystemNotificationSettings(context)
+        return
+    }
+    try {
+        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        })
+    } catch (_: android.content.ActivityNotFoundException) {
+        openSystemNotificationSettings(context)
+    } catch (_: SecurityException) {
+        openSystemNotificationSettings(context)
+    }
 }

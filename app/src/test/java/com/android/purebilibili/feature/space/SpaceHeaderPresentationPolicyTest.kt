@@ -26,13 +26,17 @@ class SpaceHeaderPresentationPolicyTest {
     }
 
     @Test
-    fun `header metrics fall back to zero for missing stats`() {
+    fun `header metrics distinguish missing stats from real zero`() {
         val metrics = resolveSpaceHeaderMetricItems(
             relationStat = null,
             upStat = null
         )
 
-        assertEquals(listOf(0L, 0L, 0L), metrics.map { it.value })
+        assertEquals(listOf(null, null, null), metrics.map { it.value })
+        val zero = resolveSpaceHeaderMetricItems(RelationStatData(), UpStatData())
+        assertEquals(listOf(0L, 0L, 0L), zero.map { it.value })
+        val partial = resolveSpaceHeaderMetricItems(RelationStatData(follower = 12), null)
+        assertEquals(listOf(12L, 0L, null), partial.map { it.value })
     }
 
     @Test
@@ -122,5 +126,103 @@ class SpaceHeaderPresentationPolicyTest {
         assertEquals("IP属地：北京", result[0].title)
         assertEquals("location", result[0].type)
         assertEquals("已实名认证", result[1].title)
+    }
+
+    @Test
+    fun `resolveSpaceDisplayTags puts sex after location only when enabled`() {
+        val tags = listOf(
+            SpaceTagItem(type = "location", title = "IP属地：广东"),
+            SpaceTagItem(type = "real_name", title = "已实名认证")
+        )
+
+        val enabled = resolveSpaceDisplayTags(tags, sex = "男", showSex = true)
+        assertEquals(listOf("location", "sex", "real_name"), enabled.map { it.type })
+        assertEquals("男", enabled[1].title)
+
+        val disabled = resolveSpaceDisplayTags(tags, sex = "男", showSex = false)
+        assertEquals(listOf("location", "real_name"), disabled.map { it.type })
+
+        val privacy = resolveSpaceDisplayTags(tags, sex = "保密", showSex = true)
+        assertEquals("保密", privacy[1].title)
+
+        val unknown = resolveSpaceDisplayTags(tags, sex = "未知", showSex = true)
+        assertEquals(listOf("location", "real_name"), unknown.map { it.type })
+    }
+
+    @Test
+    fun `resolveSpaceBannerScrollEffect interpolates scale and blur for scroll and pull down`() {
+        val atRest = resolveSpaceBannerScrollEffect(
+            scrollOffsetPx = 0f,
+            scrollRangePx = 400f,
+        )
+        assertEquals(1f, atRest.scale, 0.001f)
+        assertEquals(0f, atRest.blurRadiusDp, 0.001f)
+
+        val quarter = resolveSpaceBannerScrollEffect(
+            scrollOffsetPx = 100f,
+            scrollRangePx = 400f,
+        )
+        // ease-out(0.25) = 1 - 0.75^2 = 0.4375
+        assertEquals(1f + (SPACE_BANNER_MAX_SCROLL_SCALE - 1f) * 0.4375f, quarter.scale, 0.001f)
+        assertEquals(SPACE_BANNER_MAX_SCROLL_BLUR_DP * 0.4375f, quarter.blurRadiusDp, 0.001f)
+
+        val pullDown = resolveSpaceBannerScrollEffect(
+            scrollOffsetPx = 0f,
+            scrollRangePx = 400f,
+            pullDownPx = 200f,
+            pullRangePx = 200f,
+            heroHeightPx = 300f,
+        )
+        // minFillScale = (300 + 200) / 300 = 1.6667 > SPACE_BANNER_MAX_SCROLL_SCALE
+        assertEquals(500f / 300f, pullDown.scale, 0.001f)
+        assertEquals(SPACE_BANNER_MAX_PULL_BLUR_DP, pullDown.blurRadiusDp, 0.001f)
+
+        val clamped = resolveSpaceBannerScrollEffect(
+            scrollOffsetPx = Float.MAX_VALUE,
+            scrollRangePx = 400f,
+        )
+        assertEquals(SPACE_BANNER_MAX_SCROLL_SCALE, clamped.scale, 0.001f)
+        assertEquals(SPACE_BANNER_MAX_SCROLL_BLUR_DP, clamped.blurRadiusDp, 0.001f)
+    }
+
+    @Test
+    fun `resolveSpaceBannerScrollEffect respects scale and blur gates`() {
+        val blurDisabled = resolveSpaceBannerScrollEffect(
+            scrollOffsetPx = 400f,
+            scrollRangePx = 400f,
+            scaleEnabled = true,
+            blurEnabled = false,
+        )
+        assertEquals(SPACE_BANNER_MAX_SCROLL_SCALE, blurDisabled.scale, 0.001f)
+        assertEquals(0f, blurDisabled.blurRadiusDp, 0.001f)
+
+        val allDisabled = resolveSpaceBannerScrollEffect(
+            scrollOffsetPx = 400f,
+            scrollRangePx = 400f,
+            scaleEnabled = false,
+            blurEnabled = false,
+        )
+        assertEquals(1f, allDisabled.scale, 0.001f)
+        assertEquals(0f, allDisabled.blurRadiusDp, 0.001f)
+    }
+
+    @Test
+    fun `resolveSpaceBannerZoomHapticStep quantizes zoom progress into discrete steps`() {
+        assertEquals(0, resolveSpaceBannerZoomHapticStep(scrollOffsetPx = 0f, scrollRangePx = 400f))
+        assertEquals(0, resolveSpaceBannerZoomHapticStep(scrollOffsetPx = 99f, scrollRangePx = 400f))
+        assertEquals(1, resolveSpaceBannerZoomHapticStep(scrollOffsetPx = 100f, scrollRangePx = 400f))
+        assertEquals(2, resolveSpaceBannerZoomHapticStep(scrollOffsetPx = 200f, scrollRangePx = 400f))
+        assertEquals(3, resolveSpaceBannerZoomHapticStep(scrollOffsetPx = 300f, scrollRangePx = 400f))
+        assertEquals(SPACE_BANNER_ZOOM_HAPTIC_STEPS, resolveSpaceBannerZoomHapticStep(scrollOffsetPx = 400f, scrollRangePx = 400f))
+        assertEquals(SPACE_BANNER_ZOOM_HAPTIC_STEPS, resolveSpaceBannerZoomHapticStep(scrollOffsetPx = Float.MAX_VALUE, scrollRangePx = 400f))
+        assertEquals(
+            2,
+            resolveSpaceBannerZoomHapticStep(
+                scrollOffsetPx = 0f,
+                scrollRangePx = 400f,
+                pullDownPx = 100f,
+                pullRangePx = 200f,
+            ),
+        )
     }
 }

@@ -13,14 +13,14 @@ class DynamicFocusPrefetchStructureTest {
         val source = loadSource("app/src/main/java/com/android/purebilibili/feature/dynamic/DynamicScreen.kt")
             .replace("\r\n", "\n")
         val prefetchSource = source
-            .substringAfter("LaunchedEffect(\n        accountIdentity.generation,")
-            .substringBefore("val oldContentDividerLabel")
+            .substringAfter("private fun rememberFocusFilteredDynamicPresentation(")
+            .substringBefore("@Composable\nprivate fun DynamicFocusFollowGroupSheetHost(")
 
-        assertTrue(prefetchSource.contains("unfilteredActivePresentation.items.size"))
-        assertTrue(prefetchSource.contains("activePresentation.items.size"))
+        assertTrue(prefetchSource.contains("unfilteredPresentation.items.size"))
+        assertTrue(prefetchSource.contains("presentation.items.size"))
         assertTrue(prefetchSource.contains("shouldPrefetchMoreFocusDynamicItems("))
         assertTrue(prefetchSource.contains("refresh = false"))
-        assertTrue(prefetchSource.contains("resolveDynamicFeedRequestType(displayedLogicalTab)"))
+        assertTrue(prefetchSource.contains("resolveDynamicFeedRequestType(logicalTab)"))
     }
 
     @Test
@@ -55,10 +55,10 @@ class DynamicFocusPrefetchStructureTest {
         val source = loadSource("app/src/main/java/com/android/purebilibili/feature/dynamic/DynamicScreen.kt")
             .replace("\r\n", "\n")
         val prefetchStateSource = source
-            .substringAfter("var focusPrefetchProgress by remember(")
-            .substringBefore("val oldContentDividerLabel")
-        assertTrue(prefetchStateSource.contains("accountIdentity.generation"))
-        assertTrue(prefetchStateSource.contains("LaunchedEffect(\n        accountIdentity.generation,"))
+            .substringAfter("var prefetchProgress by remember(")
+            .substringBefore("return presentation")
+        assertTrue(prefetchStateSource.contains("accountGeneration"))
+        assertTrue(prefetchStateSource.contains("LaunchedEffect(\n        accountGeneration,"))
     }
 
     @Test

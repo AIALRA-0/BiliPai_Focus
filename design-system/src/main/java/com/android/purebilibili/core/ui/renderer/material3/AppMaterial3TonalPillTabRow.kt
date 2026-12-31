@@ -2,13 +2,16 @@ package com.android.purebilibili.core.ui.renderer.material3
 
 import com.android.purebilibili.core.ui.components.ElasticTabIndicatorBounds
 import com.android.purebilibili.core.ui.components.tabIndicatorBounds
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.horizontalScroll
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -30,11 +33,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CollectionInfo
+import androidx.compose.ui.semantics.CollectionItemInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.collectionInfo
+import androidx.compose.ui.semantics.collectionItemInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -44,18 +56,20 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
+import com.android.purebilibili.core.theme.AppUiStyle
+import com.android.purebilibili.core.ui.AppInteractionColors
+import com.android.purebilibili.core.ui.LocalAppThemeConfig
+import com.android.purebilibili.core.ui.LocalSystemReduceMotion
 import com.android.purebilibili.core.ui.components.AppSegmentOption
 import com.android.purebilibili.core.ui.components.AppExactTouchTargets
-import com.android.purebilibili.core.ui.components.resolveAppTabSlotGeometry
 import com.android.purebilibili.core.ui.components.resolveElasticTabIndicatorBounds
+import com.android.purebilibili.core.ui.motion.AppMotionTokens
+import com.android.purebilibili.core.ui.resolveMaterial3SegmentMotionEnabled
+import com.android.purebilibili.core.ui.resolveMaterial3SegmentPressScale
 
 /**
- * PiliPlus 风格的 tonal 胶囊 Tab 行(MD3 非玻璃次级筛选行专用)。
- *
- * 选中项衬一块 secondaryContainer 圆角胶囊(20dp 圆角),文字切换为 onSecondaryContainer,
- * 未选中使用可读的次要文字色;行内没有分隔线与默认水波纹。动画与 AppElasticTabIndicator 共用同一套
- * PiliPlus 缓动插值:[indicatorPositionProvider](Pager 连续驱动)优先,否则按选中索引做
- * 位置动画。
+ * 原生 MD3 胶囊标签。默认选中态与原生底栏共用主色配对，未选中项使用次要文字色。
+ * [indicatorPositionProvider] 优先跟随 Pager，其他入口按选中索引移动指示器。
  */
 @Composable
 fun <T> AppTonalPillTabRow(
@@ -78,7 +92,10 @@ fun <T> AppTonalPillTabRow(
 ) {
     if (options.isEmpty()) return
     val selectedIndex = options.indexOfFirst { it.value == selectedValue }.coerceAtLeast(0)
-    val colorScheme = MaterialTheme.colorScheme
+    val scheme = MaterialTheme.colorScheme
+    val selection = if (!LocalAppThemeConfig.current.liquidGlassEnabled) {
+        AppInteractionColors.rememberMaterialNavigationSelection()
+    } else null
     val density = LocalDensity.current
     val resolvedFontSize = if (labelFontSize.isSpecified) {
         labelFontSize
@@ -95,22 +112,41 @@ fun <T> AppTonalPillTabRow(
         )
     )
 
-    val measuredItemWidths: List<Dp> = if (scrollable && fixedItemWidth == null) {
-        val textMeasurer = rememberTextMeasurer()
-        remember(options, textStyle, density, textMeasurer) {
-            options.map { option ->
-                with(density) {
-                    val labelWidthPx = textMeasurer.measure(
-                        option.label, style = textStyle, maxLines = 1, softWrap = false,
-                    ).size.width
-                    // Padding rounds each edge separately. Adding dp first can leave the
-                    // label one pixel short and ellipsize even a two-character title.
-                    val paddingPx = resolveTonalPillTabItemHorizontalPadding().roundToPx()
-                    (labelWidthPx + paddingPx * 2).toDp()
+    val textMeasurer = rememberTextMeasurer()
+    val measuredItemSizes: List<androidx.compose.ui.unit.IntSize> = remember(options, textStyle, density, textMeasurer) {
+        options.map { option ->
+            val measurementLabel = option.measurementLabel
+            val labelForWidth = if (option.fixedMeasurementLabelWidth) {
+                measurementLabel ?: option.label
+            } else option.label
+            val primarySize = textMeasurer.measure(
+                labelForWidth, style = textStyle, maxLines = 1, softWrap = false,
+            ).size
+            val measurementSize = measurementLabel
+                ?.takeIf { it != labelForWidth }
+                ?.let { candidate ->
+                    textMeasurer.measure(
+                        candidate, style = textStyle, maxLines = 1, softWrap = false,
+                    ).size
                 }
-            }
+            androidx.compose.ui.unit.IntSize(
+                width = maxOf(primarySize.width, measurementSize?.width ?: 0),
+                height = maxOf(primarySize.height, measurementSize?.height ?: 0),
+            )
         }
-    } else emptyList()
+    }
+    val measuredItemWidths: List<Dp> = remember(measuredItemSizes, density) {
+        with(density) {
+            val paddingPx = resolveTonalPillTabItemHorizontalPadding().roundToPx()
+            measuredItemSizes.map { (it.width + paddingPx * 2).toDp() }
+        }
+    }
+    val effectiveHeight = remember(height, measuredItemSizes, density) {
+        val textHeightDp = with(density) { (measuredItemSizes.maxOfOrNull { it.height } ?: 0).toDp() }
+        maxOf(height, textHeightDp + 12.dp)
+    }
+    val requiredItemWidth = measuredItemWidths.maxOrNull() ?: 0.dp
+    val fixedShellItemWidth = fixedItemWidth?.let { maxOf(it, requiredItemWidth) }
 
     val animatedPosition = animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
@@ -119,78 +155,93 @@ fun <T> AppTonalPillTabRow(
         label = "tonalPillTabPosition",
     )
 
-    fun pillBounds(lefts: List<Dp>, widths: List<Dp>): ElasticTabIndicatorBounds {
-        val bounds = resolveElasticTabIndicatorBounds(
-            position = indicatorPositionProvider?.invoke() ?: animatedPosition.value,
-            tabLeftsDp = lefts.map { it.value },
-            tabWidthsDp = widths.map { it.value },
-            contentWidthsDp = widths.map { it.value },
-            matchContentSize = false,
-        )
-        return bounds
-    }
-
-    val pillColor = selectedContainerColor ?: colorScheme.secondaryContainer
+    val pillColor = selectedContainerColor ?: selection?.backgroundColor ?: scheme.secondaryContainer
     val pillShape = RoundedCornerShape(resolveTonalPillTabCornerRadius())
     val motionEnabled = com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current
     AppExactTouchTargets {
         BoxWithConstraints(
             modifier = modifier
-                .then(if (fixedItemWidth != null) {
-                    Modifier.width(fixedItemWidth * options.size + containerHorizontalPadding * 2)
+                .then(if (fixedShellItemWidth != null) {
+                    Modifier.width(fixedShellItemWidth * options.size + containerHorizontalPadding * 2)
                 } else if (scrollable) Modifier.widthIn(max = LocalConfigurationMaxWidth()) else Modifier.fillMaxWidth())
-                .height(height),
+                .height(effectiveHeight),
         ) {
-            val geometry = fixedItemWidth?.let {
-                resolveAppTabSlotGeometry(options.size, it, containerHorizontalPadding, maxWidth, scrollable)
-            }
-            val padding = geometry?.horizontalPadding ?: minOf(containerHorizontalPadding, maxWidth / 2)
-            val widths = if (geometry != null) List(options.size) { geometry.itemWidth } else if (scrollable) {
-                measuredItemWidths
-            } else List(options.size) { (maxWidth - padding * 2) / options.size }
+            val layout = resolveTonalPillTabLayout(
+                optionCount = options.size,
+                maxWidth = maxWidth,
+                containerHorizontalPadding = containerHorizontalPadding,
+                fixedItemWidth = fixedItemWidth,
+                measuredItemWidths = measuredItemWidths,
+                requestedScrollable = scrollable,
+            )
+            val effectiveScrollable = layout.scrollable
+            val padding = minOf(containerHorizontalPadding, maxWidth / 2)
+            val widths = remember(options.size, layout.itemWidth) { List(options.size) { layout.itemWidth } }
             val lefts = remember(widths, padding) {
                 var left = padding
                 widths.map { width -> left.also { left += width } }
             }
-            val contentWidth = widths.fold(padding * 2) { total, width -> total + width }
+            val indicatorLeftsDp = remember(lefts) { lefts.map { it.value } }
+            val indicatorWidthsDp = remember(widths) { widths.map { it.value } }
+            val contentWidth = layout.contentWidth
             val viewportWidth = minOf(contentWidth, maxWidth)
-            LaunchedEffect(selectedIndex, widths, viewportWidth, rowScrollState.maxValue, motionEnabled, density, scrollable, centerSelectedTab) {
-                if (scrollable) {
-                    val left = with(density) { lefts[selectedIndex].roundToPx() }
-                    val right = left + with(density) { widths[selectedIndex].roundToPx() }
-                    val viewport = with(density) { viewportWidth.roundToPx() }
-                    val target = when {
-                        centerSelectedTab -> left + (right - left) / 2 - viewport / 2
-                        left < rowScrollState.value -> left
-                        right > rowScrollState.value + viewport -> right - viewport
-                        else -> rowScrollState.value
-                    }.coerceIn(0, rowScrollState.maxValue)
-                    if (motionEnabled) {
-                        rowScrollState.animateScrollTo(target)
-                    } else rowScrollState.scrollTo(target)
+            LaunchedEffect(selectedIndex, lefts, widths, viewportWidth, motionEnabled, density, effectiveScrollable, centerSelectedTab) {
+                if (effectiveScrollable) {
+                    snapshotFlow { rowScrollState.maxValue }
+                        .distinctUntilChanged()
+                        .collect { maxScroll ->
+                            val left = with(density) { lefts[selectedIndex].roundToPx() }
+                            val right = left + with(density) { widths[selectedIndex].roundToPx() }
+                            val viewport = with(density) { viewportWidth.roundToPx() }
+                            val target = when {
+                                centerSelectedTab -> left + (right - left) / 2 - viewport / 2
+                                left < rowScrollState.value -> left
+                                right > rowScrollState.value + viewport -> right - viewport
+                                else -> rowScrollState.value
+                            }.coerceIn(0, maxScroll)
+                            if (motionEnabled) {
+                                rowScrollState.animateScrollTo(target)
+                            } else rowScrollState.scrollTo(target)
+                        }
                 }
             }
             Box(
-                modifier = Modifier.width(viewportWidth).height(height)
-                    .horizontalScroll(rowScrollState, enabled = scrollable)
-                    .selectableGroup(),
+                modifier = Modifier.width(viewportWidth).height(effectiveHeight)
+                    .horizontalScroll(rowScrollState, enabled = effectiveScrollable)
+                    .selectableGroup()
+                    .semantics { collectionInfo = CollectionInfo(rowCount = 1, columnCount = options.size) },
             ) {
                 Box(
-                    modifier = Modifier.tabIndicatorBounds { pillBounds(lefts, widths) }.fillMaxHeight()
+                    modifier = Modifier.tabIndicatorBounds {
+                        resolveElasticTabIndicatorBounds(
+                            position = indicatorPositionProvider?.invoke() ?: animatedPosition.value,
+                            tabLeftsDp = indicatorLeftsDp,
+                            tabWidthsDp = indicatorWidthsDp,
+                            contentWidthsDp = indicatorWidthsDp,
+                            matchContentSize = false,
+                        )
+                    }.fillMaxHeight()
                         .clip(pillShape).background(pillColor),
                 )
-                Row(modifier = Modifier.height(height).padding(horizontal = padding)) {
+                Row(modifier = Modifier.height(effectiveHeight).padding(horizontal = padding)) {
                     options.forEachIndexed { index, option ->
                         TonalPillTabItem(
                             label = option.label,
                             selected = index == selectedIndex,
                             enabled = enabled,
                             labelColor = if (index == selectedIndex) {
-                                selectedContentColor ?: colorScheme.onSecondaryContainer
+                                selectedContentColor ?: selection?.contentColor ?: scheme.onSecondaryContainer
                             } else unselectedContentColor ?: com.android.purebilibili.core.ui.AppContentColors.secondaryText(),
                             textStyle = textStyle,
                             onClick = { onSelectionChange(option.value) },
-                            modifier = Modifier.width(widths[index]).fillMaxHeight(),
+                            modifier = Modifier
+                                .width(widths[index])
+                                .fillMaxHeight()
+                                .semantics {
+                                    collectionItemInfo = CollectionItemInfo(
+                                        rowIndex = 0, rowSpan = 1, columnIndex = index, columnSpan = 1,
+                                    )
+                                },
                         )
                     }
                 }
@@ -199,10 +250,17 @@ fun <T> AppTonalPillTabRow(
     }
 }
 
-/** LocalConfiguration 屏宽上限,滚动行不允许超出视口。 */
+/** 窗口可用宽度上限，避免窄分屏下滚动行超出当前窗口。 */
 @Composable
-private fun LocalConfigurationMaxWidth(): Dp =
-    androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
+private fun LocalConfigurationMaxWidth(): Dp {
+    val windowWidthPx = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width
+    val density = LocalDensity.current
+    return if (windowWidthPx > 0) {
+        with(density) { windowWidthPx.toDp() }
+    } else {
+        androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
+    }
+}
 
 @Composable
 private fun TonalPillTabItem(
@@ -215,6 +273,33 @@ private fun TonalPillTabItem(
     modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val motionEnabled = resolveMaterial3SegmentMotionEnabled(
+        componentMotionEnabled = com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current,
+        systemReduceMotion = LocalSystemReduceMotion.current,
+    )
+    val animatedLabelColor by animateColorAsState(
+        targetValue = labelColor,
+        animationSpec = if (motionEnabled) {
+            AppMotionTokens.resolveStandardSpec<Color>(AppUiStyle.MATERIAL3)
+        } else {
+            snap()
+        },
+        label = "tonalPillTabLabelColor",
+    )
+    val pressScaleState = animateFloatAsState(
+        targetValue = resolveMaterial3SegmentPressScale(
+            enabled = enabled,
+            pressed = isPressed,
+            motionEnabled = motionEnabled,
+        ),
+        animationSpec = if (motionEnabled) {
+            AppMotionTokens.resolveSpatialStandardSpec(AppUiStyle.MATERIAL3)
+        } else {
+            snap()
+        },
+        label = "tonalPillTabPressScale",
+    )
     val labelPadding = Modifier.padding(horizontal = resolveTonalPillTabItemHorizontalPadding())
     Box(
         modifier = modifier
@@ -222,21 +307,25 @@ private fun TonalPillTabItem(
             .selectable(
                 selected = selected,
                 interactionSource = interactionSource,
-                indication = null,
+                indication = LocalIndication.current,
                 enabled = enabled,
                 role = Role.Tab,
                 onClick = onClick,
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
+        com.android.purebilibili.core.ui.components.AppBlurredNumericText(
             text = label,
-            color = labelColor,
+            color = animatedLabelColor,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
             style = textStyle,
-            modifier = labelPadding,
+            modifier = labelPadding.graphicsLayer {
+                val scale = pressScaleState.value
+                scaleX = scale
+                scaleY = scale
+            },
         )
     }
 }

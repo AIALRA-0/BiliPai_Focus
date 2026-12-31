@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.android.purebilibili.data.core"
-    compileSdk { version = release(37) { minorApiLevel = 0 } }
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
     defaultConfig { minSdk = 26 }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
@@ -22,14 +22,23 @@ dependencies {
     api("com.squareup.retrofit2:retrofit:3.0.0")
     implementation("com.squareup.retrofit2:converter-kotlinx-serialization:3.0.0")
     api("com.squareup.okhttp3:okhttp:5.5.0")
+    implementation("com.squareup.okhttp3:okhttp-brotli:5.5.0")
     api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
     api("androidx.datastore:datastore-preferences:1.2.1")
     api("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.jetbrains.kotlin:kotlin-test-junit5:2.4.0")
+    testImplementation("org.jetbrains.kotlin:kotlin-test-junit5:${libs.versions.kotlin.get()}")
     testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine:5.10.2")
     testRuntimeOnly("org.junit.vintage:junit-vintage-engine:5.10.2")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.10.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
+}
+
+// 本地 JVM 不提供 Android 的 AssetManager，OkHttp 需要从同版本的 JVM 资源读取公共后缀表。
+configurations.matching { it.name.endsWith("UnitTestRuntimeClasspath") }.configureEach {
+    resolutionStrategy.dependencySubstitution {
+        substitute(module("com.squareup.okhttp3:okhttp:5.5.0"))
+            .using(module("com.squareup.okhttp3:okhttp-jvm:5.5.0"))
+    }
 }

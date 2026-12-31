@@ -1,5 +1,10 @@
 package com.android.purebilibili.feature.search
 
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+import com.android.purebilibili.app.rememberStatusBarLazyListState
+
 import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.components.AppHorizontalDivider
 import com.android.purebilibili.core.ui.components.AppIcon
@@ -7,11 +12,10 @@ import com.android.purebilibili.core.ui.components.AppIconButton
 import com.android.purebilibili.core.ui.components.AppSurface
 import com.android.purebilibili.core.ui.components.AppText
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import com.android.purebilibili.core.ui.components.appActionClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -33,18 +37,17 @@ import com.android.purebilibili.core.ui.skeleton.TrendingListSkeleton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import com.android.purebilibili.core.ui.ImmersiveAppScaffold as AppScaffold
+import com.android.purebilibili.core.util.responsiveContentWidth
 import com.android.purebilibili.core.ui.AppTopBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,12 +72,12 @@ fun SearchTrendingScreen(
         blurContentReady = !state.isLoading,
         topBar = {
             AppTopBar(
-                title = "bilibili 热搜",
+                title = stringResource(R.string.w8h_search_trending_title),
                 navigationIcon = {
                     AppIconButton(onClick = onBack) {
                         AppIcon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "返回"
+                            contentDescription = stringResource(R.string.w8h_back)
                         )
                     }
                 },
@@ -82,7 +85,7 @@ fun SearchTrendingScreen(
                     AppIconButton(onClick = viewModel::refresh) {
                         AppIcon(
                             imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "刷新"
+                            contentDescription = stringResource(R.string.w8h_refresh)
                         )
                     }
                 },
@@ -110,7 +113,7 @@ fun SearchTrendingScreen(
                 contentAlignment = Alignment.Center
             ) {
                 AppText(
-                    text = state.error ?: "加载失败，点击重试",
+                    text = state.error ?: stringResource(R.string.w8h_search_trending_err),
                     color = AppContentColors.secondaryText()
                 )
             }
@@ -125,13 +128,17 @@ fun SearchTrendingScreen(
                     .fillMaxSize()
             ) {
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    state = rememberStatusBarLazyListState(),
+                    modifier = Modifier.fillMaxSize().responsiveContentWidth(),
                     contentPadding = PaddingValues(top = paddingValues.calculateTopPadding(), bottom = paddingValues.calculateBottomPadding() + 24.dp)
                 ) {
-                    item {
+                    val keywordKeys = com.android.purebilibili.feature.list.resolveCommonListRenderKeys(
+                        state.items.map { it.keyword },
+                    )
+                    item(key = "trending_header", contentType = "trending_header") {
                         SearchTrendingHero()
                     }
-                    itemsIndexed(state.items, key = { index, item -> "${index}_${item.keyword}" }) { index, item ->
+                    itemsIndexed(state.items, key = { index, _ -> "keyword_${keywordKeys[index]}" }, contentType = { _, _ -> "trending_keyword" }) { index, item ->
                         SearchTrendingRow(
                             index = index,
                             item = item,
@@ -147,75 +154,12 @@ fun SearchTrendingScreen(
 
 @Composable
 private fun SearchTrendingHero() {
-    val heroPrimary = AppContentColors.accent()
-    val heroPrimaryContainer = MaterialTheme.colorScheme.primaryContainer
-    val heroTertiary = MaterialTheme.colorScheme.tertiary
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(240.dp)
-            .background(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        heroPrimary,
-                        heroPrimaryContainer,
-                        heroTertiary,
-                    )
-                )
-            )
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawCircle(
-                color = Color.White.copy(alpha = 0.10f),
-                radius = size.minDimension * 0.33f,
-                center = Offset(x = size.width * 0.18f, y = size.height * 0.46f)
-            )
-            drawCircle(
-                color = heroTertiary.copy(alpha = 0.25f),
-                radius = size.minDimension * 0.20f,
-                center = Offset(x = size.width * 0.88f, y = size.height * 0.82f)
-            )
-            drawCircle(
-                color = Color.White.copy(alpha = 0.12f),
-                radius = size.minDimension * 0.12f,
-                center = Offset(x = size.width * 0.21f, y = size.height * 0.48f),
-                style = Stroke(width = 36f)
-            )
-            repeat(3) { index ->
-                drawArc(
-                    color = Color.White.copy(alpha = 0.10f - index * 0.02f),
-                    startAngle = 210f,
-                    sweepAngle = 150f,
-                    useCenter = false,
-                    topLeft = Offset(x = size.width * 0.36f, y = size.height * (0.04f + index * 0.08f)),
-                    size = androidx.compose.ui.geometry.Size(
-                        width = size.width * 0.72f,
-                        height = size.height * 0.52f
-                    ),
-                    style = Stroke(width = 3f)
-                )
-            }
-        }
-        AppIcon(
-            imageVector = Icons.Rounded.Search,
-            contentDescription = null,
-            tint = Color.White.copy(alpha = 0.18f),
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 28.dp)
-                .size(164.dp)
-        )
-        AppText(
-            text = "bilibili 热搜",
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = 24.dp),
-            color = Color.White,
-            style = MaterialTheme.typography.displayMedium.copy(
-                fontWeight = FontWeight.Black
-            )
-        )
-    }
+    PageAwareAsyncImage(
+        model = com.android.purebilibili.R.drawable.bili_trending_banner,
+        contentDescription = stringResource(R.string.w8h_search_trending_title),
+        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+        modifier = Modifier.fillMaxWidth().aspectRatio(1125f / 528f),
+    )
 }
 
 @Composable
@@ -257,7 +201,7 @@ private fun SearchTrendingRow(
                         modifier = Modifier.width(28.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        coil3.compose.AsyncImage(
+                        PageAwareAsyncImage(
                             model = item.iconUrl,
                             contentDescription = null,
                             modifier = Modifier.size(width = 24.dp, height = 18.dp)
@@ -265,7 +209,7 @@ private fun SearchTrendingRow(
                     }
 
                     item.showLiveBadge -> SearchKeywordBadge(
-                        text = "直播中",
+                        text = stringResource(R.string.w8h_live_streaming_badge),
                         containerColor = AppContentColors.error(),
                         contentColor = MaterialTheme.colorScheme.onError
                     )

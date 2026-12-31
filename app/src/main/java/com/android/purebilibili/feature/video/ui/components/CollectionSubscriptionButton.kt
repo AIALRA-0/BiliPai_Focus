@@ -1,22 +1,18 @@
 package com.android.purebilibili.feature.video.ui.components
 
-import com.android.purebilibili.core.util.rememberHapticFeedback
 import com.android.purebilibili.core.util.HapticType
 
 import com.android.purebilibili.core.ui.AppContentColors
-
-import android.widget.Toast
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Box
-import androidx.compose.runtime.key
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.runtime.key
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
-import androidx.compose.material3.MaterialTheme
-import com.android.purebilibili.core.ui.components.AppText
+import com.android.purebilibili.core.ui.components.AppIcon
 import com.android.purebilibili.core.ui.components.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,48 +24,58 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import com.android.purebilibili.core.store.SettingsManager
+import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.data.repository.ActionRepository
 import kotlinx.coroutines.launch
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+import com.android.purebilibili.core.ui.AppStatusPillBus
 
 @Composable
 internal fun CollectionSubscriptionButton(
     collectionId: Long,
     currentBvid: String,
     currentAid: Long,
-    fontSize: TextUnit,
     immersive: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
 ) {
-    key(collectionId) {
+    val accountIdentity by TokenManager.accountIdentity.collectAsStateWithLifecycle()
+    key(collectionId, accountIdentity) {
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
-        val subscriptionHaptic = rememberHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.VIDEO_ACTIONS)
-        val cachedSubscription = remember(context, collectionId) {
+        val subscriptionHaptic = com.android.purebilibili.core.util.rememberVisibleHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.VIDEO_ACTIONS)
+        val cachedSubscription = remember(context, collectionId, accountIdentity) {
             SettingsManager.getCollectionSubscriptionState(context, collectionId)
         }
         val cachedIsSubscribed by cachedSubscription.collectAsStateWithLifecycle(initialValue = null)
-        var remoteIsSubscribed by remember(collectionId) {
+        var remoteIsSubscribed by remember(collectionId, accountIdentity) {
             mutableStateOf<Boolean?>(null)
         }
-        var isUpdating by remember(collectionId) { mutableStateOf(false) }
-        var queryFailed by remember { mutableStateOf(false) }
-        var retryRequest by remember { mutableStateOf(0) }
+        var isUpdating by remember(collectionId, accountIdentity) { mutableStateOf(false) }
+        var queryFailed by remember(accountIdentity) { mutableStateOf(false) }
+        var retryRequest by remember(accountIdentity) { mutableStateOf(0) }
         val isSubscribed = remoteIsSubscribed ?: cachedIsSubscribed
 
-        LaunchedEffect(collectionId, currentBvid, currentAid, isUpdating, retryRequest) {
+        LaunchedEffect(collectionId, currentBvid, currentAid, accountIdentity, isUpdating, retryRequest) {
             if (collectionId <= 0L || currentBvid.isBlank() || isUpdating) return@LaunchedEffect
+            val identity = TokenManager.accountIdentity.value
             val result = ActionRepository.checkCollectionSubscriptionStatus(bvid = currentBvid, aid = currentAid)
             currentCoroutineContext().ensureActive()
+            if (identity != TokenManager.accountIdentity.value) return@LaunchedEffect
             result
                 .onSuccess { subscribed ->
-                    remoteIsSubscribed = subscribed
-                    SettingsManager.setCollectionSubscription(context, collectionId, subscribed)
+                    if (identity == TokenManager.accountIdentity.value) {
+                        remoteIsSubscribed = subscribed
+                        SettingsManager.setCollectionSubscription(context, collectionId, subscribed)
+                    }
                 }
-                .onFailure { queryFailed = true }
+                .onFailure {
+                    if (identity == TokenManager.accountIdentity.value) {
+                        queryFailed = true
+                    }
+                }
         }
 
         AppTextButton(
@@ -81,10 +87,11 @@ internal fun CollectionSubscriptionButton(
                     return@AppTextButton
                 }
                 if (collectionId <= 0L) {
-                    Toast.makeText(context, "无法识别合集 ID", Toast.LENGTH_SHORT).show()
+                    AppStatusPillBus.showOrToast(context, context.getString(R.string.w10v_collection_id_invalid))
                     return@AppTextButton
                 }
                 if (isUpdating) return@AppTextButton
+                val identity = TokenManager.accountIdentity.value
                 isUpdating = true
                 scope.launch {
                     try {
@@ -96,54 +103,51 @@ internal fun CollectionSubscriptionButton(
                             )
                             .onSuccess { subscribed ->
                                 currentCoroutineContext().ensureActive()
+                                if (identity != TokenManager.accountIdentity.value) return@onSuccess
                                 if (subscribed != isSubscribed) subscriptionHaptic(HapticType.LIGHT)
                                 remoteIsSubscribed = subscribed
                                 SettingsManager.setCollectionSubscription(context, collectionId, subscribed)
-                                Toast.makeText(
+                                AppStatusPillBus.showOrToast(
                                     context,
-                                    if (subscribed) "已订阅合集" else "已取消订阅合集",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                    context.getString(if (subscribed) R.string.w10v_collection_subscribed else R.string.w10v_collection_unsubscribed))
                             }
                             .onFailure { error ->
-                                Toast.makeText(
+                                if (identity != TokenManager.accountIdentity.value) return@onFailure
+                                AppStatusPillBus.showOrToast(
                                     context,
-                                    error.message ?: "合集订阅操作失败",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                    error.message ?: context.getString(R.string.w10v_collection_sub_failed))
                             }
                     } finally {
-                        isUpdating = false
+                        if (identity == TokenManager.accountIdentity.value) {
+                            isUpdating = false
+                        }
                     }
                 }
             },
             contentPadding = contentPadding
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                // 按最长文案测量，缓存与服务器回填只更新文字，不改变合集行尾宽度。
-                AppText(
-                    text = "已订阅",
-                    fontSize = fontSize,
-                    maxLines = 1,
-                    softWrap = false,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics {},
-                )
-                AppText(
-                    text = when (isSubscribed) { true -> "已订阅"; false -> "订阅"; null -> if (queryFailed) "重试" else "…" },
-                    color = if (immersive) {
-                        Color.White.copy(alpha = if (isSubscribed == true) 0.92f else 0.78f)
-                    } else if (isSubscribed == true) {
-                        AppContentColors.accent()
-                    } else {
-                        AppContentColors.secondaryText()
-                    },
-                    fontSize = fontSize,
-                    maxLines = 1,
-                    softWrap = false,
-                    fontWeight = FontWeight.Medium
-                )
-            }
+            // 与选集面板订阅动作同一组图标语义：已订阅显示关闭铃铛。
+            AppIcon(
+                imageVector = if (isSubscribed == true) {
+                    Icons.Default.NotificationsOff
+                } else {
+                    Icons.Default.NotificationsActive
+                },
+                contentDescription = when {
+                    isSubscribed == true -> stringResource(R.string.w10v_unsubscribe_collection)
+                    isSubscribed == false -> stringResource(R.string.w10v_subscribe_collection)
+                    queryFailed -> stringResource(R.string.w10v_retry_sub_query)
+                    else -> null
+                },
+                tint = if (immersive) {
+                    Color.White.copy(alpha = if (isSubscribed == true) 0.92f else 0.78f)
+                } else if (isSubscribed == true) {
+                    AppContentColors.accent()
+                } else {
+                    AppContentColors.secondaryText()
+                },
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }

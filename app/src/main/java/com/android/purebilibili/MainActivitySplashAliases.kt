@@ -10,8 +10,14 @@ import android.os.Bundle
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 
 internal const val EXTRA_LAUNCHER_COMPONENT = "com.android.purebilibili.extra.LAUNCHER_COMPONENT"
+internal const val EXTRA_LAUNCHER_TARGET_CLASS = "com.android.purebilibili.extra.LAUNCHER_TARGET_CLASS"
 
 internal fun resolveSplashThemeResIdForActivityClassName(className: String?): Int {
+    val themePrefix = "com.android.purebilibili.MainActivitySplashBiliPaiTheme"
+    if (className?.startsWith(themePrefix) == true) {
+        val index = className.removePrefix(themePrefix).toIntOrNull() ?: return 0
+        return biliPaiThemeSplashThemes.getOrElse(index) { 0 }
+    }
     return when (className) {
         "com.android.purebilibili.MainActivitySplashBlueSnowMaid" -> R.style.Theme_PureBiliBili_Splash_BlueSnowMaid
         "com.android.purebilibili.MainActivitySplashBlueSnowMaidAnnouncement" -> R.style.Theme_PureBiliBili_Splash_BlueSnowMaidAnnouncement
@@ -32,6 +38,23 @@ internal fun resolveSplashThemeResIdForActivityClassName(className: String?): In
         "com.android.purebilibili.MainActivitySplashNoIcon" -> R.style.Theme_PureBiliBili_Splash_NoIcon
         else -> 0
     }
+}
+
+internal fun resolveForwardedLauncherTargetClassName(
+    context: Context,
+    launchIntent: Intent?,
+): String? {
+    val forwardedTarget = launchIntent?.getStringExtra(EXTRA_LAUNCHER_TARGET_CLASS)
+    if (!forwardedTarget.isNullOrBlank() &&
+        resolveSplashThemeResIdForActivityClassName(forwardedTarget) != 0
+    ) {
+        val component = launchIntent.getStringExtra(EXTRA_LAUNCHER_COMPONENT)
+            ?.let(ComponentName::unflattenFromString)
+        if (component == null || component.packageName == context.packageName) {
+            return forwardedTarget
+        }
+    }
+    return null
 }
 
 @Suppress("DEPRECATION")
@@ -62,6 +85,10 @@ abstract class MainActivityLauncherEntry : Activity() {
             putExtra(
                 EXTRA_LAUNCHER_COMPONENT,
                 (intent.component ?: componentName).flattenToString()
+            )
+            putExtra(
+                EXTRA_LAUNCHER_TARGET_CLASS,
+                this@MainActivityLauncherEntry.javaClass.name
             )
             setClass(this@MainActivityLauncherEntry, MainActivity::class.java)
         })

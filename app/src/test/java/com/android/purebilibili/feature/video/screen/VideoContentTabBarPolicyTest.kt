@@ -2,6 +2,7 @@ package com.android.purebilibili.feature.video.screen
 
 import com.android.purebilibili.core.ui.AppTopTabPresentation
 import java.io.File
+import com.android.purebilibili.feature.video.policy.reduceVideoDetailPreScroll
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -9,6 +10,32 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class VideoContentTabBarPolicyTest {
+
+    @Test
+    fun `native header follows the first comment in both directions without jumping at the top`() {
+        val offsets = listOf(0, 1, 21, 57, 68, 80, 68, 42, 4, 0)
+        assertEquals(
+            listOf(68, 67, 47, 11, 0, 0, 0, 26, 64, 68),
+            offsets.map { visibleCommentHeaderHeightPx(68, 0, it) },
+        )
+        assertEquals(0, visibleCommentHeaderHeightPx(68, 2, 0))
+        assertEquals(0, visibleCommentHeaderHeightPx(0, 0, 0))
+    }
+
+    @Test
+    fun `remaining drag moves the native header and comments together when the player reaches its limit`() {
+        val update = requireNotNull(reduceVideoDetailPreScroll(
+            currentOffsetPx = -190f,
+            deltaPx = -30f,
+            minOffsetPx = -200f,
+            inlinePortraitScrollEnabled = true,
+            isPortraitFullscreen = false,
+        ))
+        assertEquals(-10f, update.consumedDeltaPx)
+        val listOffset = (30f + update.consumedDeltaPx).toInt()
+        assertEquals(36, visibleCommentHeaderHeightPx(56, 0, listOffset))
+        assertEquals(76, visibleCommentHeaderHeightPx(96, 0, listOffset))
+    }
 
     @Test
     fun `shared top material follows visible comment fraction continuously through pager settle`() {
@@ -447,7 +474,7 @@ class VideoContentTabBarPolicyTest {
         val md3Spec = resolveVideoContentTabSwitchAnimationSpec(AppTopTabPresentation.MATERIAL_UNDERLINE)
 
         assertEquals(360, iosSpec.durationMs)
-        assertEquals(240, md3Spec.durationMs)
+        assertEquals(300, md3Spec.durationMs)
         assertTrue(iosSpec.durationMs > md3Spec.durationMs)
         assertEquals(iosSpec.durationMs, resolveInlinePortraitPlayerCommentCollapseDurationMillis(iosSpec))
         assertEquals(md3Spec.durationMs, resolveInlinePortraitPlayerCommentCollapseDurationMillis(md3Spec))
@@ -460,10 +487,10 @@ class VideoContentTabBarPolicyTest {
             assertEquals(360, glassSpec.durationMs)
             assertEquals(glassSpec.durationMs, resolveInlinePortraitPlayerCommentCollapseDurationMillis(glassSpec))
         }
-        assertEquals(240, resolveVideoContentTabSwitchAnimationSpec(
+        assertEquals(300, resolveVideoContentTabSwitchAnimationSpec(
             AppTopTabPresentation.MATERIAL_UNDERLINE, liquidGlassEnabled = false,
         ).durationMs)
-        assertEquals(240, resolveVideoContentTabSwitchAnimationSpec(
+        assertEquals(300, resolveVideoContentTabSwitchAnimationSpec(
             AppTopTabPresentation.TONAL_CAPSULE, liquidGlassEnabled = false,
         ).durationMs)
     }

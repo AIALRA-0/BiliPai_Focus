@@ -9,7 +9,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
+@androidx.compose.runtime.Immutable
 data class SearchTrendingUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
@@ -58,7 +61,7 @@ class SearchTrendingViewModel(
                         it.copy(
                             isLoading = false,
                             isRefreshing = false,
-                            error = throwable.message ?: "热搜加载失败"
+                            error = throwable.message ?: localizedString(R.string.w14_srch_hot_load_err, "热搜加载失败")
                         )
                     }
                 }

@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.video.ui.components
 
+import androidx.compose.ui.layout.ContentScale
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.android.purebilibili.feature.anime4k.gl.Anime4KDisplayScaleMode
 import kotlin.test.Test
@@ -177,5 +178,105 @@ class VideoAspectRatioLayoutPolicyTest {
         assertEquals(Anime4KDisplayScaleMode.FIT, VideoAspectRatio.RATIO_16_9.toAnime4KDisplayScaleMode())
         assertEquals(Anime4KDisplayScaleMode.FIT, VideoAspectRatio.RATIO_4_3.toAnime4KDisplayScaleMode())
         assertEquals(Anime4KDisplayScaleMode.STRETCH, VideoAspectRatio.STRETCH.toAnime4KDisplayScaleMode())
+    }
+
+    @Test
+    fun `compose surface sync workaround targets Android 14 through Android 17 plus SurfaceViews`() {
+        assertFalse(shouldRunComposeSurfaceSyncWorkaround(sdkInt = 33, isSurfaceView = true))
+        listOf(34, 35, 36, 37).forEach { sdkInt ->
+            assertTrue(shouldRunComposeSurfaceSyncWorkaround(sdkInt = sdkInt, isSurfaceView = true))
+            assertFalse(shouldRunComposeSurfaceSyncWorkaround(sdkInt = sdkInt, isSurfaceView = false))
+        }
+    }
+
+    @Test
+    fun `inline viewport always uses FIT while fullscreen preserves selected aspect ratio`() {
+        VideoAspectRatio.entries.forEach { ratio ->
+            assertEquals(
+                VideoAspectRatio.FIT,
+                resolvePlayerViewportAspectRatio(isFullscreen = false, selectedAspectRatio = ratio),
+            )
+            assertEquals(
+                ratio,
+                resolvePlayerViewportAspectRatio(isFullscreen = true, selectedAspectRatio = ratio),
+            )
+        }
+    }
+
+    @Test
+    fun `handoff frame content scale matches viewport aspect ratio without stretching FIT`() {
+        assertEquals(ContentScale.Fit, resolvePlayerHandoffContentScale(VideoAspectRatio.FIT))
+        assertEquals(ContentScale.Crop, resolvePlayerHandoffContentScale(VideoAspectRatio.FILL))
+        assertEquals(ContentScale.FillBounds, resolvePlayerHandoffContentScale(VideoAspectRatio.STRETCH))
+        assertEquals(ContentScale.Fit, resolvePlayerHandoffContentScale(VideoAspectRatio.RATIO_4_3))
+        assertEquals(ContentScale.Fit, resolvePlayerHandoffContentScale(VideoAspectRatio.ORIGINAL))
+    }
+
+    @Test
+    fun `surface viewport sync retries when SurfaceView surfaceFrame lags behind fullscreen bounds`() {
+        assertTrue(
+            shouldRetrySurfaceViewportSync(
+                expectedWidth = 2880,
+                expectedHeight = 1800,
+                playerViewWidth = 2880,
+                playerViewHeight = 1800,
+                surfaceViewWidth = 2880,
+                surfaceViewHeight = 1620,
+                surfaceFrameWidth = 1760,
+                surfaceFrameHeight = 990,
+            ),
+        )
+        assertFalse(
+            shouldRetrySurfaceViewportSync(
+                expectedWidth = 2880,
+                expectedHeight = 1800,
+                playerViewWidth = 2880,
+                playerViewHeight = 1800,
+                surfaceViewWidth = 2880,
+                surfaceViewHeight = 1620,
+                surfaceFrameWidth = 2880,
+                surfaceFrameHeight = 1620,
+            ),
+        )
+        assertTrue(
+            shouldRetrySurfaceViewportSync(
+                expectedWidth = 2880,
+                expectedHeight = 1800,
+                playerViewWidth = 1760,
+                playerViewHeight = 990,
+                surfaceViewWidth = 1760,
+                surfaceViewHeight = 990,
+                surfaceFrameWidth = 1760,
+                surfaceFrameHeight = 990,
+            ),
+        )
+    }
+
+    @Test
+    fun `surface viewport sync retries when native host exits fullscreen with stale surfaceFrame`() {
+        assertTrue(
+            shouldRetrySurfaceViewportSync(
+                expectedWidth = 0,
+                expectedHeight = 0,
+                playerViewWidth = 1080,
+                playerViewHeight = 608,
+                surfaceViewWidth = 1080,
+                surfaceViewHeight = 608,
+                surfaceFrameWidth = 2400,
+                surfaceFrameHeight = 1080,
+            ),
+        )
+        assertFalse(
+            shouldRetrySurfaceViewportSync(
+                expectedWidth = 0,
+                expectedHeight = 0,
+                playerViewWidth = 1080,
+                playerViewHeight = 608,
+                surfaceViewWidth = 1080,
+                surfaceViewHeight = 608,
+                surfaceFrameWidth = 1080,
+                surfaceFrameHeight = 608,
+            ),
+        )
     }
 }

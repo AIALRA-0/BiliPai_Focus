@@ -50,9 +50,11 @@ import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.NotificationsNone
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder as MaterialFolder
 import androidx.compose.material.icons.outlined.Photo as MaterialPhoto
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
@@ -60,7 +62,83 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Add as MiuixAdd
+import top.yukonga.miuix.kmp.icon.symbol.AddCircle as MiuixAddCircle
+import top.yukonga.miuix.kmp.icon.symbol.Back as MiuixBack
+import top.yukonga.miuix.kmp.icon.symbol.Backup as MiuixBackup
+import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward as MiuixChevronBackward
+import top.yukonga.miuix.kmp.icon.symbol.ChevronForward as MiuixChevronForward
+import top.yukonga.miuix.kmp.icon.symbol.Close1 as MiuixClose
+import top.yukonga.miuix.kmp.icon.symbol.Community as MiuixCommunity
+import top.yukonga.miuix.kmp.icon.symbol.Contacts as MiuixContacts
+import top.yukonga.miuix.kmp.icon.symbol.ContactsCircle as MiuixContactsCircle
+import top.yukonga.miuix.kmp.icon.symbol.Copy as MiuixCopy
+import top.yukonga.miuix.kmp.icon.symbol.Cut as MiuixCut
+import top.yukonga.miuix.kmp.icon.symbol.Delete as MiuixDelete
+import top.yukonga.miuix.kmp.icon.symbol.Download as MiuixDownload
+import top.yukonga.miuix.kmp.icon.symbol.Edit as MiuixEdit
+import top.yukonga.miuix.kmp.icon.symbol.Email as MiuixEmail
+import top.yukonga.miuix.kmp.icon.symbol.ExpandLess as MiuixExpandLess
+import top.yukonga.miuix.kmp.icon.symbol.ExpandMore1 as MiuixExpandMore
+import top.yukonga.miuix.kmp.icon.symbol.Favorites as MiuixFavorites
+import top.yukonga.miuix.kmp.icon.symbol.FavoritesFill as MiuixFavoritesFill
+import top.yukonga.miuix.kmp.icon.symbol.Filter as MiuixFilter
+import top.yukonga.miuix.kmp.icon.symbol.Folder as MiuixFolder
+import top.yukonga.miuix.kmp.icon.symbol.FolderFill as MiuixFolderFill
+import top.yukonga.miuix.kmp.icon.symbol.Forward as MiuixForward
+import top.yukonga.miuix.kmp.icon.symbol.GridView as MiuixGridView
+import top.yukonga.miuix.kmp.icon.symbol.Help as MiuixHelp
+import top.yukonga.miuix.kmp.icon.symbol.Hide as MiuixHide
+import top.yukonga.miuix.kmp.icon.symbol.HomeScreen as MiuixHome
+import top.yukonga.miuix.kmp.icon.symbol.Image as MiuixImage
+import top.yukonga.miuix.kmp.icon.symbol.Import as MiuixImport
+import top.yukonga.miuix.kmp.icon.symbol.Info as MiuixInfo
+import top.yukonga.miuix.kmp.icon.symbol.Link as MiuixLink
+import top.yukonga.miuix.kmp.icon.symbol.ListView as MiuixListView
+import top.yukonga.miuix.kmp.icon.symbol.Location as MiuixLocation
+import top.yukonga.miuix.kmp.icon.symbol.Lock as MiuixLock
+import top.yukonga.miuix.kmp.icon.symbol.Mic as MiuixMic
+import top.yukonga.miuix.kmp.icon.symbol.MicSlash as MiuixMicSlash
+import top.yukonga.miuix.kmp.icon.symbol.More as MiuixMore
+import top.yukonga.miuix.kmp.icon.symbol.Music1 as MiuixMusic
+import top.yukonga.miuix.kmp.icon.symbol.Notes as MiuixNotes
+import top.yukonga.miuix.kmp.icon.symbol.Ok as MiuixOk
+import top.yukonga.miuix.kmp.icon.symbol.Pause as MiuixPause
+import top.yukonga.miuix.kmp.icon.symbol.Phone as MiuixPhone
+import top.yukonga.miuix.kmp.icon.symbol.Pin as MiuixPin
+import top.yukonga.miuix.kmp.icon.symbol.Play as MiuixPlay
+import top.yukonga.miuix.kmp.icon.symbol.Playlist as MiuixPlaylist
+import top.yukonga.miuix.kmp.icon.symbol.Recent as MiuixRecent
+import top.yukonga.miuix.kmp.icon.symbol.Redo as MiuixRedo
+import top.yukonga.miuix.kmp.icon.symbol.Refresh as MiuixRefresh
+import top.yukonga.miuix.kmp.icon.symbol.Remove1 as MiuixRemove
+import top.yukonga.miuix.kmp.icon.symbol.Report as MiuixReport
+import top.yukonga.miuix.kmp.icon.symbol.Reset as MiuixReset
+import top.yukonga.miuix.kmp.icon.symbol.RotateLeft as MiuixRotateLeft
+import top.yukonga.miuix.kmp.icon.symbol.Scan as MiuixScan
+import top.yukonga.miuix.kmp.icon.symbol.ScreenCapture as MiuixScreenCapture
+import top.yukonga.miuix.kmp.icon.symbol.ScreenMirroring as MiuixScreenMirroring
+import top.yukonga.miuix.kmp.icon.symbol.Search as MiuixSearch
+import top.yukonga.miuix.kmp.icon.symbol.SelectAll as MiuixSelectAll
+import top.yukonga.miuix.kmp.icon.symbol.Send as MiuixSend
+import top.yukonga.miuix.kmp.icon.symbol.Settings as MiuixSettings
+import top.yukonga.miuix.kmp.icon.symbol.Share as MiuixShare
+import top.yukonga.miuix.kmp.icon.symbol.Show as MiuixShow
+import top.yukonga.miuix.kmp.icon.symbol.Sidebar as MiuixSidebar
+import top.yukonga.miuix.kmp.icon.symbol.Sort1 as MiuixSort
+import top.yukonga.miuix.kmp.icon.symbol.Stopwatch as MiuixStopwatch
+import top.yukonga.miuix.kmp.icon.symbol.Theme as MiuixThemeIcon
+import top.yukonga.miuix.kmp.icon.symbol.Timer as MiuixTimer
+import top.yukonga.miuix.kmp.icon.symbol.Translate as MiuixTranslate
+import top.yukonga.miuix.kmp.icon.symbol.Tune as MiuixTune
+import top.yukonga.miuix.kmp.icon.symbol.Undo as MiuixUndo
+import top.yukonga.miuix.kmp.icon.symbol.Unlock as MiuixUnlock
+import top.yukonga.miuix.kmp.icon.symbol.UploadCloud as MiuixUploadCloud
+import top.yukonga.miuix.kmp.icon.symbol.VolumeOff as MiuixVolumeOff
+import top.yukonga.miuix.kmp.icon.symbol.VolumeUp as MiuixVolumeUp
 
 object AppIcons {
     val Telegram: ImageVector
@@ -240,362 +318,622 @@ object AppIcons {
      * 🪙 硬币图标 - 圆形硬币 + 中心"币"字
      */
     val BiliCoin: ImageVector
-        get() {
-            if (_biliCoin != null) return _biliCoin!!
-            _biliCoin = ImageVector.Builder(
-                name = "BiliCoin",
-                defaultWidth = 24.0.dp,
-                defaultHeight = 24.0.dp,
-                viewportWidth = 24.0f,
-                viewportHeight = 24.0f
-            ).apply {
-                // 外圈 (硬币边缘)
-                path(
-                    fill = null,
-                    stroke = SolidColor(Color(0xFF000000)),
-                    strokeLineWidth = 2f,
-                    strokeLineCap = StrokeCap.Round,
-                    strokeLineJoin = StrokeJoin.Round,
-                    pathFillType = PathFillType.NonZero
-                ) {
-                    moveTo(12f, 2f)
-                    arcTo(10f, 10f, 0f, true, true, 12f, 22f)
-                    arcTo(10f, 10f, 0f, true, true, 12f, 2f)
-                    close()
-                }
-                // 币字 - 上横
-                path(
-                    fill = null,
-                    stroke = SolidColor(Color(0xFF000000)),
-                    strokeLineWidth = 1.8f,
-                    strokeLineCap = StrokeCap.Round,
-                    strokeLineJoin = StrokeJoin.Round,
-                    pathFillType = PathFillType.NonZero
-                ) {
-                    moveTo(8f, 8f)
-                    lineTo(16f, 8f)
-                }
-                // 币字 - 中竖
-                path(
-                    fill = null,
-                    stroke = SolidColor(Color(0xFF000000)),
-                    strokeLineWidth = 1.8f,
-                    strokeLineCap = StrokeCap.Round,
-                    strokeLineJoin = StrokeJoin.Round,
-                    pathFillType = PathFillType.NonZero
-                ) {
-                    moveTo(12f, 6f)
-                    lineTo(12f, 18f)
-                }
-                // 币字 - 下横
-                path(
-                    fill = null,
-                    stroke = SolidColor(Color(0xFF000000)),
-                    strokeLineWidth = 1.8f,
-                    strokeLineCap = StrokeCap.Round,
-                    strokeLineJoin = StrokeJoin.Round,
-                    pathFillType = PathFillType.NonZero
-                ) {
-                    moveTo(8f, 12f)
-                    lineTo(16f, 12f)
-                }
-                // 币字 - 左撇
-                path(
-                    fill = null,
-                    stroke = SolidColor(Color(0xFF000000)),
-                    strokeLineWidth = 1.8f,
-                    strokeLineCap = StrokeCap.Round,
-                    strokeLineJoin = StrokeJoin.Round,
-                    pathFillType = PathFillType.NonZero
-                ) {
-                    moveTo(8f, 12f)
-                    lineTo(7f, 16f)
-                }
-                // 币字 - 右捺
-                path(
-                    fill = null,
-                    stroke = SolidColor(Color(0xFF000000)),
-                    strokeLineWidth = 1.8f,
-                    strokeLineCap = StrokeCap.Round,
-                    strokeLineJoin = StrokeJoin.Round,
-                    pathFillType = PathFillType.NonZero
-                ) {
-                    moveTo(16f, 12f)
-                    lineTo(17f, 16f)
-                }
-            }.build()
-            return _biliCoin!!
-        }
+        get() = _biliCoin ?: buildBiliCoinVector(
+            name = "BiliCoin",
+            radius = 9.5f,
+            outerStrokeWidth = 1.85f,
+            innerStrokeWidth = 1.65f,
+        ).also { _biliCoin = it }
+
+    val BiliCoinPhosphor: ImageVector
+        get() = _biliCoinPhosphor ?: buildBiliCoinVector(
+            name = "BiliCoinPhosphor",
+            radius = 9.0f,
+            outerStrokeWidth = 1.5f,
+            innerStrokeWidth = 1.45f,
+        ).also { _biliCoinPhosphor = it }
+
     private var _biliCoin: ImageVector? = null
+    private var _biliCoinPhosphor: ImageVector? = null
+}
+
+private fun buildBiliCoinVector(
+    name: String,
+    radius: Float,
+    outerStrokeWidth: Float,
+    innerStrokeWidth: Float,
+): ImageVector = ImageVector.Builder(
+    name = name,
+    defaultWidth = 24.0.dp,
+    defaultHeight = 24.0.dp,
+    viewportWidth = 24.0f,
+    viewportHeight = 24.0f,
+).apply {
+    // 外圈 (硬币边缘)
+    path(
+        fill = null,
+        stroke = SolidColor(Color(0xFF000000)),
+        strokeLineWidth = outerStrokeWidth,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round,
+        pathFillType = PathFillType.NonZero,
+    ) {
+        moveTo(12f, 12f - radius)
+        arcTo(radius, radius, 0f, true, true, 12f, 12f + radius)
+        arcTo(radius, radius, 0f, true, true, 12f, 12f - radius)
+        close()
+    }
+    // 币字 - 顶部斜撇
+    path(
+        fill = null,
+        stroke = SolidColor(Color(0xFF000000)),
+        strokeLineWidth = innerStrokeWidth,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round,
+        pathFillType = PathFillType.NonZero,
+    ) {
+        moveTo(15.6f, 7.0f)
+        quadTo(12.2f, 7.9f, 8.4f, 8.4f)
+    }
+    // 币字 - 中竖
+    path(
+        fill = null,
+        stroke = SolidColor(Color(0xFF000000)),
+        strokeLineWidth = innerStrokeWidth,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round,
+        pathFillType = PathFillType.NonZero,
+    ) {
+        moveTo(12.0f, 7.9f)
+        lineTo(12.0f, 17.5f)
+    }
+    // 币字 - 巾部（左竖、横折、右竖微钩）
+    path(
+        fill = null,
+        stroke = SolidColor(Color(0xFF000000)),
+        strokeLineWidth = innerStrokeWidth,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round,
+        pathFillType = PathFillType.NonZero,
+    ) {
+        moveTo(8.5f, 15.6f)
+        lineTo(8.5f, 11.2f)
+        lineTo(15.5f, 11.2f)
+        lineTo(15.5f, 14.8f)
+        quadTo(15.5f, 15.8f, 14.2f, 15.7f)
+    }
+}.build()
+
+/**
+ * 可选的全局 Phosphor 字形映射：给定标准化图标键与填充态（如 "ThumbUp" + filled=true），
+ * 返回宿主模块内的 `@DrawableRes Int`；为 `null` 或返回 `null` 时回退到当前主题原生字形。
+ */
+val LocalAppPhosphorDrawableResolver = staticCompositionLocalOf<((String, Boolean) -> Int?)?> { null }
+
+@Composable
+fun rememberAppPhosphorIconOrNull(
+    canonicalKey: String,
+    filled: Boolean = false,
+): ImageVector? {
+    val resId = LocalAppPhosphorDrawableResolver.current?.invoke(canonicalKey, filled) ?: return null
+    return ImageVector.vectorResource(resId)
 }
 
 @Composable
-fun rememberAppBackIcon(): ImageVector = resolveAppBackIcon()
+fun rememberPlatformIcon(materialIcon: ImageVector): ImageVector {
+    val phosphorRes = LocalAppPhosphorDrawableResolver.current?.let { resolver ->
+        resolveMaterialIconCanonicalKey(materialIcon)?.let { key ->
+            resolver(key, isMaterialIconFilledStyle(materialIcon))
+        }
+    }
+    if (phosphorRes != null) {
+        return ImageVector.vectorResource(phosphorRes)
+    }
+    return resolvePlatformIcon(materialIcon, currentAppSemanticIconFamily())
+}
 
 @Composable
-fun rememberAppSettingsIcon(): ImageVector = resolveAppSettingsIcon()
+fun rememberAppBackIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("ArrowBack") ?: resolveAppBackIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppMoreIcon(): ImageVector = resolveAppMoreIcon()
+fun rememberAppSettingsIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Settings") ?: resolveAppSettingsIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppPhotoIcon(): ImageVector = resolveAppPhotoIcon()
+fun rememberAppMoreIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("MoreVert") ?: resolveAppMoreIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppFolderIcon(): ImageVector = resolveAppFolderIcon()
+fun rememberAppPhotoIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Photo") ?: resolveAppPhotoIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppRestoreIcon(): ImageVector = resolveAppRestoreIcon()
+fun rememberAppFolderIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Folder") ?: resolveAppFolderIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppWarningIcon(): ImageVector = resolveAppWarningIcon()
+fun rememberAppRestoreIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Restore") ?: resolveAppRestoreIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppRefreshIcon(): ImageVector = resolveAppRefreshIcon()
+fun rememberAppWarningIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("WarningAmber") ?: resolveAppWarningIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppDownloadIcon(): ImageVector = resolveAppDownloadIcon()
+fun rememberAppErrorIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("ErrorOutline") ?: resolveAppErrorIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppSearchIcon(): ImageVector = resolveAppSearchIcon()
+fun rememberAppRefreshIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Refresh") ?: resolveAppRefreshIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppClearIcon(): ImageVector = resolveAppClearIcon()
+fun rememberAppDownloadIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Download") ?: resolveAppDownloadIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppHistoryIcon(): ImageVector = resolveAppHistoryIcon()
+fun rememberAppSearchIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Search") ?: resolveAppSearchIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppBookmarkIcon(): ImageVector = resolveAppBookmarkIcon()
+fun rememberAppClearIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Clear") ?: resolveAppClearIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppInboxIcon(): ImageVector = resolveAppInboxIcon()
+fun rememberAppHistoryIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("History") ?: resolveAppHistoryIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppEmptyIcon(): ImageVector = resolveAppEmptyIcon()
+fun rememberAppBookmarkIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("BookmarkBorder") ?: resolveAppBookmarkIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppTvIcon(): ImageVector = resolveAppTvIcon()
+fun rememberAppInboxIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("MailOutline") ?: resolveAppInboxIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppLogoutIcon(): ImageVector = resolveAppLogoutIcon()
+fun rememberAppEmptyIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Search") ?: resolveAppEmptyIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppTimerIcon(): ImageVector = resolveAppTimerIcon()
+fun rememberAppTvIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("LiveTv") ?: resolveAppTvIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppMusicIcon(): ImageVector = resolveAppMusicIcon()
+fun rememberAppLogoutIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("ExitToApp") ?: resolveAppLogoutIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppFlipHorizontalIcon(): ImageVector = resolveAppFlipHorizontalIcon()
+fun rememberAppTimerIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Timer") ?: resolveAppTimerIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppFlipVerticalIcon(): ImageVector = resolveAppFlipVerticalIcon()
+fun rememberAppMusicIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("MusicNote") ?: resolveAppMusicIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppHeadphonesIcon(): ImageVector = resolveAppHeadphonesIcon()
+fun rememberAppFlipHorizontalIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("SwapHoriz") ?: resolveAppFlipHorizontalIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppQualityIcon(): ImageVector = resolveAppQualityIcon()
+fun rememberAppFlipVerticalIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("SwapVert") ?: resolveAppFlipVerticalIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppCodecIcon(): ImageVector = resolveAppCodecIcon()
+fun rememberAppHeadphonesIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Headphones") ?: resolveAppHeadphonesIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppSpeedIcon(): ImageVector = resolveAppSpeedIcon()
+fun rememberAppQualityIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("PlayCircleOutline") ?: resolveAppQualityIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppGestureTapIcon(): ImageVector = resolveAppGestureTapIcon()
+fun rememberAppCodecIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Memory") ?: resolveAppCodecIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppWifiIcon(): ImageVector = resolveAppWifiIcon()
+fun rememberAppSpeedIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Speed") ?: resolveAppSpeedIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppChevronForwardIcon(): ImageVector = resolveAppChevronForwardIcon()
+fun rememberAppGestureTapIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("TouchApp") ?: resolveAppGestureTapIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppChevronDownIcon(): ImageVector = resolveAppChevronDownIcon()
+fun rememberAppWifiIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Wifi") ?: resolveAppWifiIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppChevronUpIcon(): ImageVector = resolveAppChevronUpIcon()
+fun rememberAppChevronForwardIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("KeyboardArrowRight") ?: resolveAppChevronForwardIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppProfileAddIcon(): ImageVector = resolveAppProfileAddIcon()
+fun rememberAppChevronDownIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("KeyboardArrowDown") ?: resolveAppChevronDownIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppLockIcon(): ImageVector = resolveAppLockIcon()
+fun rememberAppChevronUpIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("KeyboardArrowUp") ?: resolveAppChevronUpIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppHomeIcon(): ImageVector = resolveAppHomeIcon()
+fun rememberAppProfileAddIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("PersonAddAlt1") ?: resolveAppProfileAddIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppDynamicIcon(): ImageVector = resolveAppDynamicIcon()
+fun rememberAppLockIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Lock") ?: resolveAppLockIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppPlayIcon(): ImageVector = resolveAppPlayIcon()
+fun rememberAppHomeIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Home") ?: resolveAppHomeIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppCollectionIcon(): ImageVector = resolveAppCollectionIcon()
+fun rememberAppDynamicIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("DynamicFeed") ?: resolveAppDynamicIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppCommentIcon(): ImageVector = resolveAppCommentIcon()
+fun rememberAppPlayIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("PlayArrow") ?: resolveAppPlayIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppLikeIcon(): ImageVector = resolveAppLikeIcon()
+fun rememberAppCollectionIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("FolderCopy") ?: resolveAppCollectionIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppLikeFilledIcon(): ImageVector = resolveAppLikeFilledIcon()
+fun rememberAppCommentIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Comment") ?: resolveAppCommentIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppShareIcon(): ImageVector = resolveAppShareIcon()
+fun rememberAppLikeIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("ThumbUpOffAlt") ?: resolveAppLikeIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppVisibilityOnIcon(): ImageVector = resolveAppVisibilityOnIcon()
+fun rememberAppLikeFilledIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("ThumbUp", filled = true) ?: resolveAppLikeFilledIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppVisibilityOffIcon(): ImageVector = resolveAppVisibilityOffIcon()
+fun rememberAppShareIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Share") ?: resolveAppShareIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppAnalyticsIcon(): ImageVector = resolveAppAnalyticsIcon()
+fun rememberAppVisibilityOnIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Visibility") ?: resolveAppVisibilityOnIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppInfoIcon(): ImageVector = resolveAppInfoIcon()
+fun rememberAppVisibilityOffIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("VisibilityOff") ?: resolveAppVisibilityOffIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppNotificationIcon(): ImageVector = resolveAppNotificationIcon()
+fun rememberAppAnalyticsIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("BarChart") ?: resolveAppAnalyticsIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppSparklesIcon(): ImageVector = resolveAppSparklesIcon()
+fun rememberAppInfoIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Info") ?: resolveAppInfoIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppWatchLaterIcon(): ImageVector = resolveAppWatchLaterIcon()
+fun rememberAppNotificationIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("NotificationsNone") ?: resolveAppNotificationIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppCoinIcon(): ImageVector = resolveAppCoinIcon()
+fun rememberAppSparklesIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("AutoAwesome") ?: resolveAppSparklesIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppLinkIcon(): ImageVector = resolveAppLinkIcon()
+fun rememberAppWatchLaterIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("WatchLater") ?: resolveAppWatchLaterIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppDeleteIcon(): ImageVector = resolveAppDeleteIcon()
+fun rememberAppCoinIcon(): ImageVector = if (LocalAppPhosphorDrawableResolver.current != null) {
+    AppIcons.BiliCoinPhosphor
+} else {
+    resolveAppCoinIcon(currentAppSemanticIconFamily())
+}
 
 @Composable
-fun rememberAppListLayoutIcon(): ImageVector = resolveAppListLayoutIcon()
+fun rememberAppLinkIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("Link") ?: resolveAppLinkIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppGridLayoutIcon(): ImageVector = resolveAppGridLayoutIcon()
+fun rememberAppDeleteIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("DeleteOutline") ?: resolveAppDeleteIcon(currentAppSemanticIconFamily())
 
 @Composable
-fun rememberAppCheckCircleIcon(): ImageVector = resolveAppCheckCircleIcon()
+fun rememberAppListLayoutIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("ViewList") ?: resolveAppListLayoutIcon(currentAppSemanticIconFamily())
+
+@Composable
+fun rememberAppGridLayoutIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("GridView") ?: resolveAppGridLayoutIcon(currentAppSemanticIconFamily())
+
+@Composable
+fun rememberAppCheckCircleIcon(): ImageVector =
+    rememberAppPhosphorIconOrNull("CheckCircle") ?: resolveAppCheckCircleIcon(currentAppSemanticIconFamily())
+
+fun isMaterialIconFilledStyle(materialIcon: ImageVector): Boolean {
+    val name = materialIcon.name
+    return name.startsWith("Filled.") ||
+        name.startsWith("AutoMirrored.Filled.") ||
+        name.startsWith("Rounded.") ||
+        name.startsWith("AutoMirrored.Rounded.")
+}
+
+fun resolveMaterialIconCanonicalKey(materialIcon: ImageVector): String? {
+    val name = materialIcon.name
+    if (name.isEmpty()) return null
+    val prefixEnd = when {
+        name.startsWith("AutoMirrored.Filled.") -> 20
+        name.startsWith("AutoMirrored.Outlined.") -> 22
+        name.startsWith("AutoMirrored.Rounded.") -> 21
+        name.startsWith("AutoMirrored.Sharp.") -> 19
+        name.startsWith("AutoMirrored.TwoTone.") -> 21
+        name.startsWith("Filled.") -> 7
+        name.startsWith("Outlined.") -> 9
+        name.startsWith("Rounded.") -> 8
+        name.startsWith("Sharp.") -> 6
+        name.startsWith("TwoTone.") -> 8
+        else -> return null
+    }
+    return name.substring(prefixEnd)
+}
 
 /**
- * 单一语义图标映射：MIUIX 与 MD3 共用同一套图标，不再按主题分发。
+ * 语义图标主题分发：MIUIX 主题下将具备明确语义对应的 Material 图标映射为原生 MiuixIcons；
+ * MD3 主题及无对应原生字形的图标保留原始 Material 矢量。
  */
-fun resolvePlatformIcon(materialIcon: ImageVector): ImageVector = materialIcon
+fun resolvePlatformIcon(
+    materialIcon: ImageVector,
+    iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL,
+): ImageVector = if (iconFamily == AppSemanticIconFamily.MIUIX) {
+    resolveMiuixIconForMaterial(materialIcon)
+} else {
+    materialIcon
+}
 
-fun resolveAppBackIcon(): ImageVector = Icons.AutoMirrored.Filled.ArrowBack
+internal fun resolveMiuixIconForMaterial(materialIcon: ImageVector): ImageVector {
+    val canonicalKey = resolveMaterialIconCanonicalKey(materialIcon) ?: return materialIcon
+    val name = materialIcon.name
+    val isFilled = name.startsWith("Filled.") || name.startsWith("AutoMirrored.Filled.")
+    val symbol = when (canonicalKey) {
+        "ArrowBack" -> MiuixIcons.Symbol.MiuixBack
+        "KeyboardArrowLeft", "ChevronLeft", "ArrowBackIos", "ArrowBackIosNew" -> MiuixIcons.Symbol.MiuixChevronBackward
+        "KeyboardArrowRight", "ChevronRight", "ArrowForwardIos" -> MiuixIcons.Symbol.MiuixChevronForward
+        "OpenInNew" -> MiuixIcons.Symbol.MiuixForward
+        "Fullscreen", "OpenInFull" -> MiuixIcons.Symbol.MiuixExpandMore
+        "FullscreenExit", "CloseFullscreen" -> MiuixIcons.Symbol.MiuixExpandLess
+        "Close", "Clear" -> MiuixIcons.Symbol.MiuixClose
+        "Check", "Done" -> MiuixIcons.Symbol.MiuixOk
+        "MoreVert" -> MiuixIcons.Symbol.MiuixMore
+        "Search" -> MiuixIcons.Symbol.MiuixSearch
+        "Settings" -> MiuixIcons.Symbol.MiuixSettings
+        "Refresh", "Sync" -> MiuixIcons.Symbol.MiuixRefresh
+        "Restore", "Replay" -> MiuixIcons.Symbol.MiuixReset
+        "Undo" -> MiuixIcons.Symbol.MiuixUndo
+        "Redo" -> MiuixIcons.Symbol.MiuixRedo
+        "Download", "FileDownload" -> MiuixIcons.Symbol.MiuixDownload
+        "CloudUpload", "Backup" -> MiuixIcons.Symbol.MiuixUploadCloud
+        "Share" -> MiuixIcons.Symbol.MiuixShare
+        "Delete", "DeleteOutline", "DeleteForever" -> MiuixIcons.Symbol.MiuixDelete
+        "ContentCopy" -> MiuixIcons.Symbol.MiuixCopy
+        "Edit" -> MiuixIcons.Symbol.MiuixEdit
+        "Add" -> MiuixIcons.Symbol.MiuixAdd
+        "AddCircle", "AddCircleOutline" -> MiuixIcons.Symbol.MiuixAddCircle
+        "Link" -> MiuixIcons.Symbol.MiuixLink
+        "Lock" -> MiuixIcons.Symbol.MiuixLock
+        "LockOpen" -> MiuixIcons.Symbol.MiuixUnlock
+        "Visibility" -> MiuixIcons.Symbol.MiuixShow
+        "VisibilityOff" -> MiuixIcons.Symbol.MiuixHide
+        "PlayArrow" -> MiuixIcons.Symbol.MiuixPlay
+        "Pause" -> MiuixIcons.Symbol.MiuixPause
+        "VolumeUp" -> MiuixIcons.Symbol.MiuixVolumeUp
+        "VolumeOff" -> MiuixIcons.Symbol.MiuixVolumeOff
+        "Mic", "MicNone" -> MiuixIcons.Symbol.MiuixMic
+        "MicOff" -> MiuixIcons.Symbol.MiuixMicSlash
+        "MusicNote", "LibraryMusic" -> MiuixIcons.Symbol.MiuixMusic
+        "QueueMusic" -> MiuixIcons.Symbol.MiuixPlaylist
+        "Cast", "LiveTv", "Tv" -> MiuixIcons.Symbol.MiuixScreenMirroring
+        "Send" -> MiuixIcons.Symbol.MiuixSend
+        "Comment", "ChatBubbleOutline", "ModeComment", "DynamicFeed" -> MiuixIcons.Symbol.MiuixCommunity
+        "Email", "MailOutline", "Mail" -> MiuixIcons.Symbol.MiuixEmail
+        "ExitToApp", "Logout" -> MiuixIcons.Symbol.MiuixRemove
+        "Login" -> MiuixIcons.Symbol.MiuixImport
+        "Info", "InfoOutline" -> MiuixIcons.Symbol.MiuixInfo
+        "Help", "HelpOutline" -> MiuixIcons.Symbol.MiuixHelp
+        "WarningAmber", "Warning", "Report", "ReportProblem", "ErrorOutline" -> MiuixIcons.Symbol.MiuixReport
+        "Tune" -> MiuixIcons.Symbol.MiuixTune
+        "FilterList", "FilterAlt" -> MiuixIcons.Symbol.MiuixFilter
+        "Sort" -> MiuixIcons.Symbol.MiuixSort
+        "ViewList", "FormatListBulleted" -> MiuixIcons.Symbol.MiuixListView
+        "GridView" -> MiuixIcons.Symbol.MiuixGridView
+        "ViewSidebar" -> MiuixIcons.Symbol.MiuixSidebar
+        "Image", "Photo", "PhotoLibrary" -> MiuixIcons.Symbol.MiuixImage
+        "Folder" -> if (isFilled) MiuixIcons.Symbol.MiuixFolderFill else MiuixIcons.Symbol.MiuixFolder
+        "FolderOpen", "FolderCopy" -> MiuixIcons.Symbol.MiuixFolder
+        "Home" -> MiuixIcons.Symbol.MiuixHome
+        "Person", "PersonOutline" -> MiuixIcons.Symbol.MiuixContacts
+        "AccountCircle" -> MiuixIcons.Symbol.MiuixContactsCircle
+        "Favorite" -> MiuixIcons.Symbol.MiuixFavoritesFill
+        "FavoriteBorder" -> MiuixIcons.Symbol.MiuixFavorites
+        "PushPin" -> MiuixIcons.Symbol.MiuixPin
+        "QrCodeScanner" -> MiuixIcons.Symbol.MiuixScan
+        "Translate" -> MiuixIcons.Symbol.MiuixTranslate
+        "Layers" -> MiuixIcons.Symbol.MiuixBackup
+        "LocationOn" -> MiuixIcons.Symbol.MiuixLocation
+        "Description", "Article", "Notes" -> MiuixIcons.Symbol.MiuixNotes
+        "Brush", "FormatPaint" -> MiuixIcons.Symbol.MiuixThemeIcon
+        "ContentCut" -> MiuixIcons.Symbol.MiuixCut
+        "Screenshot" -> MiuixIcons.Symbol.MiuixScreenCapture
+        "ScreenRotation", "RotateLeft" -> MiuixIcons.Symbol.MiuixRotateLeft
+        "Phone", "Call" -> MiuixIcons.Symbol.MiuixPhone
+        "Timer", "HourglassEmpty", "HourglassTop" -> MiuixIcons.Symbol.MiuixTimer
+        "WatchLater" -> MiuixIcons.Symbol.MiuixStopwatch
+        "History" -> MiuixIcons.Symbol.MiuixRecent
+        "Checklist", "FactCheck", "SelectAll" -> MiuixIcons.Symbol.MiuixSelectAll
+        else -> return materialIcon
+    }
+    return symbol.toCachedImageVector()
+}
 
-fun resolveAppSettingsIcon(): ImageVector = Icons.Outlined.Settings
+fun resolveAppBackIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.AutoMirrored.Filled.ArrowBack, iconFamily)
 
-fun resolveAppMoreIcon(): ImageVector = Icons.Filled.MoreVert
+fun resolveAppSettingsIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.Settings, iconFamily)
 
-fun resolveAppPhotoIcon(): ImageVector = Icons.Outlined.MaterialPhoto
+fun resolveAppMoreIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Filled.MoreVert, iconFamily)
 
-fun resolveAppFolderIcon(): ImageVector = Icons.Outlined.MaterialFolder
+fun resolveAppPhotoIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.MaterialPhoto, iconFamily)
 
-fun resolveAppRestoreIcon(): ImageVector = Icons.Outlined.Restore
+fun resolveAppFolderIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.MaterialFolder, iconFamily)
 
-fun resolveAppWarningIcon(): ImageVector = Icons.Outlined.WarningAmber
+fun resolveAppRestoreIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.Restore, iconFamily)
 
-fun resolveAppRefreshIcon(): ImageVector = Icons.Outlined.Refresh
+fun resolveAppWarningIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.WarningAmber, iconFamily)
 
-fun resolveAppDownloadIcon(): ImageVector = Icons.Outlined.Download
+fun resolveAppErrorIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.ErrorOutline, iconFamily)
 
-fun resolveAppSearchIcon(): ImageVector = Icons.Filled.Search
+fun resolveAppRefreshIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.Refresh, iconFamily)
 
-fun resolveAppClearIcon(): ImageVector = Icons.Filled.Clear
+fun resolveAppDownloadIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.Download, iconFamily)
 
-fun resolveAppHistoryIcon(): ImageVector = Icons.Outlined.History
+fun resolveAppSearchIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Filled.Search, iconFamily)
 
-fun resolveAppBookmarkIcon(): ImageVector = Icons.Outlined.BookmarkBorder
+fun resolveAppClearIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Filled.Clear, iconFamily)
 
-fun resolveAppInboxIcon(): ImageVector = Icons.Outlined.MailOutline
+fun resolveAppHistoryIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.History, iconFamily)
+
+fun resolveAppBookmarkIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.BookmarkBorder, iconFamily)
+
+fun resolveAppInboxIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.MailOutline, iconFamily)
 
 /** Empty list / no-results chrome — not mail (inbox is separate). */
-fun resolveAppEmptyIcon(): ImageVector = Icons.Filled.Search
+fun resolveAppEmptyIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Filled.Search, iconFamily)
 
-fun resolveAppTvIcon(): ImageVector = Icons.Outlined.LiveTv
+fun resolveAppTvIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.LiveTv, iconFamily)
 
-fun resolveAppLogoutIcon(): ImageVector = Icons.AutoMirrored.Outlined.ExitToApp
+fun resolveAppLogoutIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.AutoMirrored.Outlined.ExitToApp, iconFamily)
 
-fun resolveAppTimerIcon(): ImageVector = Icons.Outlined.Timer
+fun resolveAppTimerIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.Timer, iconFamily)
 
-fun resolveAppMusicIcon(): ImageVector = Icons.Outlined.MusicNote
+fun resolveAppMusicIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.MusicNote, iconFamily)
 
-fun resolveAppFlipHorizontalIcon(): ImageVector = Icons.Outlined.SwapHoriz
+fun resolveAppFlipHorizontalIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.SwapHoriz, iconFamily)
 
-fun resolveAppFlipVerticalIcon(): ImageVector = Icons.Outlined.SwapVert
+fun resolveAppFlipVerticalIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.SwapVert, iconFamily)
 
-fun resolveAppHeadphonesIcon(): ImageVector = Icons.Outlined.Headphones
+fun resolveAppHeadphonesIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.Headphones, iconFamily)
 
-fun resolveAppQualityIcon(): ImageVector = Icons.Outlined.PlayCircleOutline
+fun resolveAppQualityIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.PlayCircleOutline, iconFamily)
 
-fun resolveAppCodecIcon(): ImageVector = Icons.Outlined.Memory
+fun resolveAppCodecIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.Memory, iconFamily)
 
-fun resolveAppSpeedIcon(): ImageVector = Icons.Outlined.Speed
+fun resolveAppSpeedIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.Speed, iconFamily)
 
-fun resolveAppGestureTapIcon(): ImageVector = Icons.Outlined.TouchApp
+fun resolveAppGestureTapIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.TouchApp, iconFamily)
 
-fun resolveAppWifiIcon(): ImageVector = Icons.Outlined.Wifi
+fun resolveAppWifiIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.Wifi, iconFamily)
 
-fun resolveAppChevronForwardIcon(): ImageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight
+fun resolveAppChevronForwardIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, iconFamily)
 
-fun resolveAppChevronDownIcon(): ImageVector = Icons.Outlined.KeyboardArrowDown
+fun resolveAppChevronDownIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.KeyboardArrowDown, iconFamily)
 
-fun resolveAppChevronUpIcon(): ImageVector = Icons.Outlined.KeyboardArrowUp
+fun resolveAppChevronUpIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.KeyboardArrowUp, iconFamily)
 
-fun resolveAppProfileAddIcon(): ImageVector = Icons.Outlined.PersonAddAlt1
+fun resolveAppProfileAddIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.PersonAddAlt1, iconFamily)
 
-fun resolveAppLockIcon(): ImageVector = Icons.Outlined.Lock
+fun resolveAppLockIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.Lock, iconFamily)
 
-fun resolveAppHomeIcon(): ImageVector = Icons.Outlined.Home
+fun resolveAppHomeIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.Home, iconFamily)
 
-fun resolveAppDynamicIcon(): ImageVector = Icons.Outlined.DynamicFeed
+fun resolveAppDynamicIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.DynamicFeed, iconFamily)
 
-fun resolveAppPlayIcon(): ImageVector = Icons.Outlined.PlayArrow
+fun resolveAppPlayIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.PlayArrow, iconFamily)
 
-fun resolveAppCollectionIcon(): ImageVector = Icons.Outlined.FolderCopy
+fun resolveAppCollectionIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.FolderCopy, iconFamily)
 
-fun resolveAppCommentIcon(): ImageVector = Icons.AutoMirrored.Outlined.Comment
+fun resolveAppCommentIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.AutoMirrored.Outlined.Comment, iconFamily)
 
-fun resolveAppLikeIcon(): ImageVector = Icons.Outlined.ThumbUpOffAlt
+fun resolveAppLikeIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.ThumbUpOffAlt, iconFamily)
 
-fun resolveAppLikeFilledIcon(): ImageVector = Icons.Filled.ThumbUp
+fun resolveAppLikeFilledIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Filled.ThumbUp, iconFamily)
 
-fun resolveAppShareIcon(): ImageVector = Icons.Outlined.Share
+fun resolveAppShareIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.Share, iconFamily)
 
-fun resolveAppVisibilityOnIcon(): ImageVector = Icons.Outlined.Visibility
+fun resolveAppVisibilityOnIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.Visibility, iconFamily)
 
-fun resolveAppVisibilityOffIcon(): ImageVector = Icons.Outlined.VisibilityOff
+fun resolveAppVisibilityOffIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.VisibilityOff, iconFamily)
 
-fun resolveAppAnalyticsIcon(): ImageVector = Icons.Outlined.BarChart
+fun resolveAppAnalyticsIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.BarChart, iconFamily)
 
-fun resolveAppInfoIcon(): ImageVector = Icons.Outlined.Info
+fun resolveAppInfoIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.Info, iconFamily)
 
-fun resolveAppNotificationIcon(): ImageVector = Icons.Outlined.NotificationsNone
+fun resolveAppNotificationIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.NotificationsNone, iconFamily)
 
-fun resolveAppSparklesIcon(): ImageVector = Icons.Outlined.AutoAwesome
+fun resolveAppSparklesIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.AutoAwesome, iconFamily)
 
-fun resolveAppWatchLaterIcon(): ImageVector = Icons.Outlined.WatchLater
+fun resolveAppWatchLaterIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.WatchLater, iconFamily)
 
-fun resolveAppCoinIcon(): ImageVector = AppIcons.BiliCoin
+fun resolveAppCoinIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(AppIcons.BiliCoin, iconFamily)
 
-fun resolveAppLinkIcon(): ImageVector = Icons.Outlined.Link
+fun resolveAppLinkIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.Link, iconFamily)
 
-fun resolveAppDeleteIcon(): ImageVector = Icons.Outlined.DeleteOutline
+fun resolveAppDeleteIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.DeleteOutline, iconFamily)
 
-fun resolveAppListLayoutIcon(): ImageVector = Icons.AutoMirrored.Outlined.ViewList
+fun resolveAppListLayoutIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.AutoMirrored.Outlined.ViewList, iconFamily)
 
-fun resolveAppGridLayoutIcon(): ImageVector = Icons.Outlined.GridView
+fun resolveAppGridLayoutIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.GridView, iconFamily)
 
-fun resolveAppCheckCircleIcon(): ImageVector = Icons.Outlined.CheckCircle
+fun resolveAppCheckCircleIcon(iconFamily: AppSemanticIconFamily = AppSemanticIconFamily.MATERIAL): ImageVector =
+    resolvePlatformIcon(Icons.Outlined.CheckCircle, iconFamily)

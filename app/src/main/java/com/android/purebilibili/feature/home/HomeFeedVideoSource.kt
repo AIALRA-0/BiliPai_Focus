@@ -1,12 +1,18 @@
 package com.android.purebilibili.feature.home
 
 import com.android.purebilibili.data.model.response.VideoItem
+import com.android.purebilibili.data.repository.HomeFeedSource
+import com.android.purebilibili.data.repository.HomeFeedSourceCursors
+import com.android.purebilibili.data.repository.HomeStartupFeedKey
 import com.android.purebilibili.data.repository.VideoRepository
 import com.android.purebilibili.plugin.sdk.FeedKind
 
 internal data class HomeFeedVideoResponse(
     val videos: List<VideoItem>,
     val notice: String? = null,
+    val startupFeedKey: HomeStartupFeedKey? = null,
+    val succeededSources: Set<HomeFeedSource> = emptySet(),
+    val nextSourceCursors: Map<HomeFeedSource, Int> = emptyMap(),
 )
 
 /** 仅选择视频信息流接口，不持有页面状态、请求协程或账号缓存。 */
@@ -15,17 +21,27 @@ internal suspend fun loadHomeFeedVideos(
     popularSubCategory: PopularSubCategory,
     pageToFetch: Int,
     recommendRequestIndex: Int,
-    columns: Int,
+    recommendSourceCursors: HomeFeedSourceCursors = HomeFeedSourceCursors(),
+    columns: Int = com.android.purebilibili.data.repository.DEFAULT_HOME_FEED_COLUMNS,
+    refreshCount: Int = com.android.purebilibili.core.store.DEFAULT_HOME_REFRESH_COUNT,
     isLoadMore: Boolean,
     isManualRefresh: Boolean,
 ): Result<HomeFeedVideoResponse> {
     if (category == HomeCategory.RECOMMEND) {
+        val isInitialLoad = !isLoadMore && !isManualRefresh
         return VideoRepository.getHomeFeed(
             idx = recommendRequestIndex,
-            refreshCount = resolveHomeFeedPageSize(columns),
+            refreshCount = com.android.purebilibili.core.store.normalizeHomeRefreshCount(refreshCount),
             columns = columns,
             flush = resolveHomeFeedFlush(isLoadMore, isManualRefresh),
-        ).map { HomeFeedVideoResponse(it.videos, it.notice) }
+            hdFeedIndex = pageToFetch - 1,
+            sourceCursors = if (isInitialLoad) HomeFeedSourceCursors() else recommendSourceCursors,
+            allowPreload = isInitialLoad,
+        ).map {
+            HomeFeedVideoResponse(
+                it.videos, it.notice, it.startupFeedKey, it.succeededSources, it.nextSourceCursors
+            )
+        }
     }
     val videos = if (category == HomeCategory.POPULAR) {
         when (popularSubCategory) {
@@ -87,8 +103,5 @@ internal fun resolveHomeFeedFlush(isLoadMore: Boolean, isManualRefresh: Boolean)
 }
 
 internal fun resolveHomeFeedPageSize(columns: Int): Int {
-    // 和请求里的 column 保持一致：统一按 7 列要量。
-    // 7 × 3 + 2 = 23，服务端 ps 上限在 30 左右（实测 ps=50 返回 -400）。
-    val requestColumns = com.android.purebilibili.data.repository.HOME_FEED_REQUEST_COLUMN
-    return (requestColumns * 3 + 2).coerceIn(10, 30)
+    return (columns * 3 + 2).coerceIn(10, 30)
 }

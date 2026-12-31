@@ -2,6 +2,7 @@ package com.android.purebilibili.data.repository
 
 import com.android.purebilibili.core.network.grpc.BiliGrpcClient
 import com.android.purebilibili.core.network.grpc.ProtoWire
+import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.data.model.response.SessionAccountInfo
 import com.android.purebilibili.data.model.response.SessionItem
 import com.android.purebilibili.data.model.response.SessionMessage
@@ -14,6 +15,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 data class ImMenuItem(val title: String, val type: Int, val url: String, val icon: String)
 data class ImSession(
@@ -82,19 +85,19 @@ internal object MessageImRepository {
     private const val GATEWAY_SERVICE = "/bilibili.im.gateway.interface.v1.ImGatewayApi/"
     private suspend fun <T> request(method: String, message: ByteArray = byteArrayOf(), parse: (ByteArray) -> T): Result<T> =
         withContext(Dispatchers.IO) {
-            runCatching { parse(BiliGrpcClient.request(SERVICE + method, message)) }
+            runCatching { parse(BiliGrpcClient.requestCancellable(SERVICE + method, message)) }
                 .onFailure { if (it is CancellationException) throw it }
         }
 
     private suspend fun <T> interfaceRequest(method: String, message: ByteArray, parse: (ByteArray) -> T): Result<T> =
         withContext(Dispatchers.IO) {
-            runCatching { parse(BiliGrpcClient.request(INTERFACE_SERVICE + method, message)) }
+            runCatching { parse(BiliGrpcClient.requestCancellable(INTERFACE_SERVICE + method, message)) }
                 .onFailure { if (it is CancellationException) throw it }
         }
 
     private suspend fun <T> gatewayRequest(method: String, message: ByteArray, parse: (ByteArray) -> T): Result<T> =
         withContext(Dispatchers.IO) {
-            runCatching { parse(BiliGrpcClient.request(GATEWAY_SERVICE + method, message)) }
+            runCatching { parse(BiliGrpcClient.requestCancellable(GATEWAY_SERVICE + method, message)) }
                 .onFailure { if (it is CancellationException) throw it }
         }
 
@@ -131,12 +134,43 @@ internal object MessageImRepository {
         )
     }
 
+    internal const val GATEWAY_UNAVAILABLE_TTL_MS = 5 * 60_000L
+
+    internal data class GatewayUnavailableState(
+        val unavailableUntilMs: Long = 0L,
+        val unavailableMid: Long? = null,
+    ) {
+        fun isUnavailableFor(currentMid: Long?, nowMs: Long): Boolean =
+            unavailableUntilMs > nowMs && unavailableMid == currentMid
+    }
+
     @Volatile
-    private var gatewayUnavailable = false
+    private var gatewayUnavailableState = GatewayUnavailableState()
+
+    internal fun isGatewayUnavailable(
+        currentMid: Long? = TokenManager.midCache,
+        nowMs: Long = System.nanoTime() / 1_000_000L,
+    ): Boolean = gatewayUnavailableState.isUnavailableFor(currentMid, nowMs)
+
+    internal fun markGatewayUnavailable(
+        currentMid: Long? = TokenManager.midCache,
+        nowMs: Long = System.nanoTime() / 1_000_000L,
+    ) {
+        gatewayUnavailableState = GatewayUnavailableState(
+            unavailableUntilMs = nowMs + GATEWAY_UNAVAILABLE_TTL_MS,
+            unavailableMid = currentMid,
+        )
+    }
+
+    internal fun resetGatewayUnavailable() {
+        gatewayUnavailableState = GatewayUnavailableState()
+    }
 
     /** 消息中心未读：官方 gateway 优先，失败回退 ImInterface。 */
     suspend fun messageCenterUnread(): Result<ImMessageCenterUnread> {
-        if (!gatewayUnavailable) {
+        TokenManager.awaitRestore()
+        val requestMid = TokenManager.midCache
+        if (!isGatewayUnavailable(currentMid = requestMid)) {
             val gateway = gatewayRequest(
                 "GetTotalUnread",
                 ProtoWire.message(
@@ -145,8 +179,13 @@ internal object MessageImRepository {
                     ProtoWire.int32(3, 0),
                 ),
             ) { parseMessageCenter(it) }
-            if (gateway.isSuccess) return gateway
-            gatewayUnavailable = true
+            if (gateway.isSuccess) {
+                resetGatewayUnavailable()
+                return gateway
+            }
+            if (TokenManager.midCache == requestMid) {
+                markGatewayUnavailable(currentMid = requestMid)
+            }
         }
         return interfaceRequest(
             "GetTotalUnread",
@@ -193,7 +232,7 @@ internal object MessageImRepository {
 
     suspend fun settings(type: Int = 0): Result<ImSettingsPage> = request("GetImSettings", ProtoWire.int32(1, type)) { bytes ->
         val fields = ImFields(bytes)
-        ImSettingsPage(fields.text(1).ifBlank { "消息设置" }, fields.all(2).map { entry ->
+        ImSettingsPage(fields.text(1).ifBlank { localizedString(R.string.w14_msg_settings_title, "消息设置") }, fields.all(2).map { entry ->
             val map = ImFields(entry.bytes)
             parseSetting(map.number(1).toInt(), map.bytes(2))
         }.sortedBy { it.key })
@@ -218,7 +257,7 @@ internal object MessageImRepository {
                     ProtoWire.string(1, window.text(1)), options,
                 ))).replace(5, ProtoWire.string(5, selected), nested = false))
             }
-            else -> error("此设置无法修改")
+            else -> error(localizedString(R.string.w17_msg_setting_ro, "此设置无法修改"))
         }
         return ProtoWire.bytes(1, ProtoWire.message(
             ProtoWire.int32(1, setting.key), ProtoWire.bytes(2, updated),
@@ -355,6 +394,6 @@ internal class ImFields(bytes: ByteArray) {
         ProtoWire.WIRE_LENGTH_DELIMITED -> ProtoWire.bytes(field.number, field.bytes)
         ProtoWire.WIRE_FIXED64 -> ProtoWire.fixed64(field.number, field.fixed64)
         ProtoWire.WIRE_FIXED32 -> ProtoWire.fixed32(field.number, field.fixed32)
-        else -> error("不支持的消息设置字段类型 ${field.wireType}")
+        else -> error(localizedString(R.string.w17_msg_bad_field_fmt, "不支持的消息设置字段类型 ${field.wireType}", field.wireType.toString()))
     }
 }

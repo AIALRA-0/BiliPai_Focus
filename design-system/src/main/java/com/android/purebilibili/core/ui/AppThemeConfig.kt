@@ -9,6 +9,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.theme.LocalAppUiStyle
 import com.android.purebilibili.core.ui.blur.BlurIntensity
@@ -30,9 +31,14 @@ data class AppThemeConfig(
     val progressiveTopFadeEnabled: Boolean = true,
     val hapticFeedbackEnabled: Boolean = true,
     val hapticSettings: AppHapticSettings = AppHapticSettings(),
+    val hapticTexture: AppHapticTexture = AppHapticTexture.CRISP_TIGHT,
     val globalTextTapCopyEnabled: Boolean = false,
     val uiEntranceAnimationEnabled: Boolean = true,
     val globalDragFeedbackEnabled: Boolean = true,
+    val statusPillEnabled: Boolean = true,
+    val modalSheetDepthEnabled: Boolean = true,
+    val interactiveImeScrollEnabled: Boolean = true,
+    val seekPreviewPendulumEnabled: Boolean = true,
     val runtimeVisualGuardEnabled: Boolean = true,
     val nativeMiuixPopupsEnabled: Boolean = true,
     // Matches the persisted default; each application host supplies the observed preference.
@@ -43,6 +49,8 @@ data class AppThemeConfig(
     val nowPlayingGlassEnabled: Boolean = liquidGlassEnabled,
     val liquidControlsUseThemeColor: Boolean = false,
     val liquidSwitchThumbMode: LiquidSwitchThumbMode = LiquidSwitchThumbMode.THEME,
+    val focusViewingHideStatsEnabled: Boolean = false,
+    val skeletonBreathingEnabled: Boolean = false,
 )
 
 fun isMiuixNonGlassEnabled(uiStyle: AppUiStyle, liquidGlassEnabled: Boolean): Boolean =
@@ -103,9 +111,15 @@ fun ProvideAppThemeConfig(
     CompositionLocalProvider(LocalAppThemeConfig provides config) {
         val platformHaptic = LocalHapticFeedback.current
         val delegate = (platformHaptic as? AppPolicyHapticFeedback)?.delegate ?: platformHaptic
+        val view = LocalView.current
+        val latestView = rememberUpdatedState(view)
         val latestConfig = rememberUpdatedState(config)
         val sceneHaptic = remember(delegate) {
-            AppPolicyHapticFeedback(delegate, { latestConfig.value })
+            AppPolicyHapticFeedback(
+                delegate = delegate,
+                configProvider = { latestConfig.value },
+                viewProvider = { latestView.value },
+            )
         }
         CompositionLocalProvider(
             LocalHapticFeedback provides sceneHaptic,

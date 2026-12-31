@@ -5,10 +5,28 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class LiveRealtimeMessagePolicyTest {
+    @Test
+    fun `room statistics coalesce without reordering chats or dropping real zero`() {
+        val gift = LiveRealtimeAction.EmitChat(LiveDanmakuItem(text = "礼物", isSystem = true))
+        val self = LiveRealtimeAction.EmitChat(LiveDanmakuItem(text = "我的消息", isSelf = true))
+        val zero = LiveRealtimeAction.UpdateOnlineRankCount(0)
+        val watched = LiveRealtimeAction.UpdateWatchedText("12")
+        assertFalse(gift.requiresImmediateDelivery())
+        assertTrue(self.requiresImmediateDelivery())
+        assertEquals(
+            listOf(gift, zero, watched, self),
+            coalesceLiveActions(listOf(
+                LiveRealtimeAction.UpdateWatchedText("10"), gift, LiveRealtimeAction.Ignore,
+                LiveRealtimeAction.UpdateOnlineRankCount(5), zero, watched, self,
+            )),
+        )
+    }
+
     @Test
     fun `super chat exposes modern lit medal without legacy duplication`() {
         val action = resolveLiveRealtimeAction(json("""{
@@ -39,11 +57,21 @@ class LiveRealtimeMessagePolicyTest {
         assertTrue(item.isSelf)
         assertEquals("粉丝牌", item.medalName)
         assertEquals(8, item.medalLevel)
+        assertFalse(item.userLevelKnown)
         assertEquals(123, item.color)
         assertEquals(5, item.mode)
         assertEquals(180, item.emoticon?.width)
         assertEquals(true, item.emoticon?.official)
         assertEquals(30, item.inlineEmotes["[加油]"]?.width)
+    }
+
+    @Test
+    fun `realtime danmaku uses the sender UL for blocking`() {
+        val item = assertIs<LiveRealtimeAction.EmitChat>(resolveLiveRealtimeAction(liveDanmakuJson())).item
+        assertEquals(5, item.userLevel)
+        assertTrue(item.userLevelKnown)
+        val filter = LiveDanmakuFilterPolicy(com.android.purebilibili.data.repository.LiveShieldInfo(level = 6))
+        assertTrue(filter.blocks(item))
     }
 
     @Test
@@ -158,6 +186,77 @@ class LiveRealtimeMessagePolicyTest {
     }
 
     @Test
+    fun `guard buy and user toast for same purchase share an event key`() {
+        val buy = resolveLiveRealtimeAction(
+            json(
+                """
+                {
+                  "cmd": "GUARD_BUY",
+                  "data": {
+                    "uid": 42,
+                    "username": "Bob",
+                    "guard_level": 3,
+                    "num": 1,
+                    "start_time": 1900,
+                    "end_time": 2000
+                  }
+                }
+                """
+            )
+        )
+        val toast = resolveLiveRealtimeAction(
+            json(
+                """
+                {
+                  "cmd": "USER_TOAST_MSG",
+                  "data": {
+                    "uid": 42,
+                    "username": "Bob",
+                    "guard_level": 3,
+                    "num": 1,
+                    "start_time": 1900,
+                    "end_time": 2000
+                  }
+                }
+                """
+            )
+        )
+
+        val buyItem = assertIs<LiveRealtimeAction.EmitChat>(buy).item
+        val toastItem = assertIs<LiveRealtimeAction.EmitChat>(toast).item
+        assertTrue(buyItem.eventKey.isNotBlank())
+        assertEquals(buyItem.eventKey, toastItem.eventKey)
+
+        val different = liveGuardEventKey(
+            Json.parseToJsonElement(
+                """
+                {
+                  "uid": 43,
+                  "guard_level": 3,
+                  "num": 1,
+                  "start_time": 1900,
+                  "end_time": 2000
+                }
+                """
+            ).jsonObject,
+        )
+        assertTrue(different != buyItem.eventKey)
+
+        val missingTimestamps = liveGuardEventKey(
+            Json.parseToJsonElement(
+                """
+                {
+                  "uid": 42,
+                  "guard_level": 3,
+                  "num": 1
+                }
+                """
+            ).jsonObject,
+        )
+        assertEquals("", missingTimestamps)
+    }
+
+    @Test
     fun `super chat retains server deadline over conflicting duration`() {
         val action = resolveLiveRealtimeAction(
             json(
@@ -230,6 +329,19 @@ class LiveRealtimeMessagePolicyTest {
         assertEquals(2_060L, item.superChatEndTime)
         assertEquals(57, remainingLiveSuperChatSeconds(item.superChatEndTime, 2_003L))
         assertEquals(0, remainingLiveSuperChatSeconds(item.superChatEndTime, 2_060L))
+    }
+
+    @Test
+    fun `short price super chat uses five second fallback when timing is missing`() {
+        val action = resolveLiveRealtimeAction(
+            json("""{"cmd":"SUPER_CHAT_MESSAGE","data":{"id":8,"price":2,"message":"短SC"}}"""),
+            nowEpochSeconds = 2_000L,
+        )
+        val item = assertIs<LiveRealtimeAction.EmitSuperChat>(action).item
+
+        assertEquals("¥2", item.superChatPrice)
+        assertEquals(2_005L, item.superChatEndTime)
+        assertEquals(5, remainingLiveSuperChatSeconds(item.superChatEndTime, 2_000L))
     }
 
     @Test

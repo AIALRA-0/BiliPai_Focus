@@ -1,8 +1,9 @@
 package com.android.purebilibili.feature.message.feed
 
+import com.android.purebilibili.app.rememberStatusBarLazyListState
+
 import com.android.purebilibili.core.ui.AppContentColors
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,20 +16,25 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
+import com.android.purebilibili.core.util.responsiveContentWidth
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.android.purebilibili.core.ui.components.AppIcon
 import androidx.compose.material3.MaterialTheme
 import com.android.purebilibili.core.ui.components.AppText
-import androidx.compose.foundation.combinedClickable
+import com.android.purebilibili.core.ui.components.asyncListItemMotion
+import com.android.purebilibili.core.ui.components.rememberAsyncListMotionPhase
+import com.android.purebilibili.core.ui.components.appCombinedClickable
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.android.purebilibili.feature.message.*
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
+import android.widget.Toast
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -40,27 +46,40 @@ import com.android.purebilibili.core.ui.AppTopBar
 import com.android.purebilibili.core.ui.AdaptivePullToRefreshBox
 import com.android.purebilibili.core.ui.rememberAppBackIcon
 import com.android.purebilibili.core.ui.components.AppIconButton
+import com.android.purebilibili.core.ui.components.LocalAppBulletinController
+import com.android.purebilibili.core.ui.components.showOrToast
 import com.android.purebilibili.data.model.response.MessageFeedLikeItem
 import com.android.purebilibili.data.repository.MessageRepository
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import com.android.purebilibili.core.coroutines.AccountScopedRequests
 import com.android.purebilibili.core.store.TokenManager
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
 
+@Immutable
 data class LikeMeUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val isLoadingMore: Boolean = false,
-    val latestItems: List<MessageFeedLikeItem> = emptyList(),
-    val totalItems: List<MessageFeedLikeItem> = emptyList(),
+    val latestItems: ImmutableList<MessageFeedLikeItem> = persistentListOf(),
+    val totalItems: ImmutableList<MessageFeedLikeItem> = persistentListOf(),
     val cursor: Long? = null,
     val cursorTime: Long? = null,
     val hasMore: Boolean = false,
     val error: String? = null,
-    val operationError: String? = null,
     val operationBusy: Boolean = false,
     val loadMoreError: String? = null,
 )
@@ -68,18 +87,20 @@ data class LikeMeUiState(
 private fun mergeLikeItems(
     existing: List<MessageFeedLikeItem>,
     incoming: List<MessageFeedLikeItem>
-): List<MessageFeedLikeItem> {
+): ImmutableList<MessageFeedLikeItem> {
     val seen = linkedSetOf<Long>()
     return buildList {
         (existing + incoming).forEach { item ->
             if (seen.add(item.id)) add(item)
         }
-    }
+    }.toImmutableList()
 }
 
 class LikeMeViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(LikeMeUiState())
     val uiState: StateFlow<LikeMeUiState> = _uiState.asStateFlow()
+    private val _events = Channel<String>(Channel.BUFFERED)
+    val events: Flow<String> = _events.receiveAsFlow()
     private val accountRequests = AccountScopedRequests(viewModelScope)
     private var listJob: Job? = null
     private var moreJob: Job? = null
@@ -97,22 +118,29 @@ class LikeMeViewModel : ViewModel() {
     fun loadInitial() {
         listJob?.cancel()
         moreJob?.cancel()
-        requestVersion++
+        val version = ++requestVersion
         listJob = accountRequests.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true, isLoadingMore = false, error = null, loadMoreError = null)
+            _uiState.update { it.copy(isLoading = true, isLoadingMore = false, error = null, loadMoreError = null) }
             MessageRepository.getLikeFeed().fold(
                 onSuccess = { data ->
-                    _uiState.value = _uiState.value.copy(
-                        isLoading = false,
-                        latestItems = data.latest?.items.orEmpty(),
-                        totalItems = data.total?.items.orEmpty(),
-                        cursor = data.total?.cursor?.id,
-                        cursorTime = data.total?.cursor?.time,
-                        hasMore = data.total?.cursor?.isEnd != true && !data.total?.items.isNullOrEmpty()
-                    )
+                    if (version != requestVersion) return@fold
+                    val latest = data.latest?.items.orEmpty().toImmutableList()
+                    val total = data.total?.items.orEmpty().toImmutableList()
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            latestItems = latest,
+                            totalItems = total,
+                            cursor = data.total?.cursor?.id,
+                            cursorTime = data.total?.cursor?.time,
+                            hasMore = data.total?.cursor?.isEnd != true && total.isNotEmpty()
+                        )
+                    }
                 },
                 onFailure = { error ->
-                    _uiState.value = _uiState.value.copy(isLoading = false, error = error.message ?: "加载失败")
+                    if (error is CancellationException) throw error
+                    if (version != requestVersion) return@fold
+                    _uiState.update { it.copy(isLoading = false, error = error.message ?: localizedString(R.string.w14_load_failed, "加载失败")) }
                 }
             )
         }
@@ -121,22 +149,29 @@ class LikeMeViewModel : ViewModel() {
     fun refresh() {
         listJob?.cancel()
         moreJob?.cancel()
-        requestVersion++
+        val version = ++requestVersion
         listJob = accountRequests.launch {
-            _uiState.value = _uiState.value.copy(isRefreshing = true, isLoadingMore = false, error = null, loadMoreError = null)
+            _uiState.update { it.copy(isRefreshing = true, isLoadingMore = false, error = null, loadMoreError = null) }
             MessageRepository.getLikeFeed().fold(
                 onSuccess = { data ->
-                    _uiState.value = _uiState.value.copy(
-                        isRefreshing = false,
-                        latestItems = data.latest?.items.orEmpty(),
-                        totalItems = data.total?.items.orEmpty(),
-                        cursor = data.total?.cursor?.id,
-                        cursorTime = data.total?.cursor?.time,
-                        hasMore = data.total?.cursor?.isEnd != true && !data.total?.items.isNullOrEmpty()
-                    )
+                    if (version != requestVersion) return@fold
+                    val latest = data.latest?.items.orEmpty().toImmutableList()
+                    val total = data.total?.items.orEmpty().toImmutableList()
+                    _uiState.update {
+                        it.copy(
+                            isRefreshing = false,
+                            latestItems = latest,
+                            totalItems = total,
+                            cursor = data.total?.cursor?.id,
+                            cursorTime = data.total?.cursor?.time,
+                            hasMore = data.total?.cursor?.isEnd != true && total.isNotEmpty()
+                        )
+                    }
                 },
                 onFailure = { error ->
-                    _uiState.value = _uiState.value.copy(isRefreshing = false, error = error.message ?: "刷新失败")
+                    if (error is CancellationException) throw error
+                    if (version != requestVersion) return@fold
+                    _uiState.update { it.copy(isRefreshing = false, error = error.message ?: localizedString(R.string.w14_refresh_failed, "刷新失败")) }
                 }
             )
         }
@@ -146,71 +181,101 @@ class LikeMeViewModel : ViewModel() {
         val current = _uiState.value
         if (current.isLoadingMore || current.isLoading || current.isRefreshing || !current.hasMore) return
         val version = requestVersion
+        val requestCursor = current.cursor
+        val requestCursorTime = current.cursorTime
         moreJob = accountRequests.launch {
-            _uiState.value = current.copy(isLoadingMore = true, loadMoreError = null)
-            MessageRepository.getLikeFeed(cursor = current.cursor, cursorTime = current.cursorTime).fold(
+            _uiState.update { it.copy(isLoadingMore = true, loadMoreError = null) }
+            MessageRepository.getLikeFeed(cursor = requestCursor, cursorTime = requestCursorTime).fold(
                 onSuccess = { data ->
                     if (version != requestVersion) return@fold
-                    _uiState.value = _uiState.value.copy(
-                        isLoadingMore = false,
-                        latestItems = mergeLikeItems(_uiState.value.latestItems, data.latest?.items.orEmpty()),
-                        totalItems = mergeLikeItems(_uiState.value.totalItems, data.total?.items.orEmpty()),
-                        cursor = data.total?.cursor?.id,
-                        cursorTime = data.total?.cursor?.time,
-                        hasMore = data.total?.cursor?.isEnd != true && !data.total?.items.isNullOrEmpty() && (data.total?.cursor?.id != current.cursor || data.total?.cursor?.time != current.cursorTime)
-                    )
+                    _uiState.update { state ->
+                        state.copy(
+                            isLoadingMore = false,
+                            latestItems = mergeLikeItems(state.latestItems, data.latest?.items.orEmpty()),
+                            totalItems = mergeLikeItems(state.totalItems, data.total?.items.orEmpty()),
+                            cursor = data.total?.cursor?.id,
+                            cursorTime = data.total?.cursor?.time,
+                            hasMore = data.total?.cursor?.isEnd != true && !data.total?.items.isNullOrEmpty() && (data.total?.cursor?.id != requestCursor || data.total?.cursor?.time != requestCursorTime)
+                        )
+                    }
                 },
                 onFailure = { error ->
+                    if (error is CancellationException) throw error
                     if (version != requestVersion) return@fold
-                    _uiState.value = _uiState.value.copy(isLoadingMore = false, loadMoreError = error.message ?: "加载更多失败")
+                    _uiState.update { it.copy(isLoadingMore = false, loadMoreError = error.message ?: localizedString(R.string.w14_load_more_failed, "加载更多失败")) }
                 }
             )
         }
     }
 
     fun remove(id: Long, latest: Boolean) {
-        if (_uiState.value.operationBusy) return
-        _uiState.value = _uiState.value.copy(operationBusy = true, operationError = null)
-        accountRequests.launch {
-            MessageRepository.deleteFeedItem(type = 0, id = id).onSuccess {
-                _uiState.value = _uiState.value.copy(
-                    latestItems = if (latest) _uiState.value.latestItems.filterNot { it.id == id } else _uiState.value.latestItems,
-                    totalItems = if (latest) _uiState.value.totalItems else _uiState.value.totalItems.filterNot { it.id == id }
-                )
-            }.onFailure { error ->
-                _uiState.value = _uiState.value.copy(operationError = error.message ?: "操作失败")
+        var started = false
+        _uiState.update { current ->
+            if (current.operationBusy) current
+            else {
+                started = true
+                current.copy(operationBusy = true)
             }
-            _uiState.value = _uiState.value.copy(operationBusy = false)
+        }
+        if (!started) return
+        accountRequests.launch {
+            try {
+                MessageRepository.deleteFeedItem(type = 0, id = id).onSuccess {
+                    _uiState.update { state ->
+                        state.copy(
+                            latestItems = if (latest) state.latestItems.filterNot { it.id == id }.toImmutableList() else state.latestItems,
+                            totalItems = if (latest) state.totalItems else state.totalItems.filterNot { it.id == id }.toImmutableList()
+                        )
+                    }
+                }.onFailure { error ->
+                    if (error is CancellationException) throw error
+                    _events.trySend(error.message ?: localizedString(R.string.w14_operation_failed, "操作失败"))
+                }
+            } finally {
+                _uiState.update { it.copy(operationBusy = false) }
+            }
         }
     }
 
     fun toggleNotice(item: MessageFeedLikeItem) {
-        if (_uiState.value.operationBusy) return
-        _uiState.value = _uiState.value.copy(operationBusy = true, operationError = null)
-        accountRequests.launch {
-            val enableNotifications = item.noticeState == 1
-            MessageRepository.setLikeFeedNotice(id = item.id, enabled = enableNotifications).onSuccess {
-                fun update(list: List<MessageFeedLikeItem>): List<MessageFeedLikeItem> {
-                    return list.map {
-                        if (it.id == item.id) {
-                            it.copy(noticeState = if (enableNotifications) 0 else 1)
-                        } else {
-                            it
-                        }
-                    }
-                }
-
-                _uiState.value = _uiState.value.copy(
-                    latestItems = update(_uiState.value.latestItems),
-                    totalItems = update(_uiState.value.totalItems)
-                )
-            }.onFailure { error ->
-                _uiState.value = _uiState.value.copy(operationError = error.message ?: "操作失败")
+        var started = false
+        _uiState.update { current ->
+            if (current.operationBusy) current
+            else {
+                started = true
+                current.copy(operationBusy = true)
             }
-            _uiState.value = _uiState.value.copy(operationBusy = false)
+        }
+        if (!started) return
+        accountRequests.launch {
+            try {
+                val enableNotifications = item.noticeState == 1
+                MessageRepository.setLikeFeedNotice(id = item.id, enabled = enableNotifications).onSuccess {
+                    fun updateList(list: List<MessageFeedLikeItem>): ImmutableList<MessageFeedLikeItem> {
+                        return list.map {
+                            if (it.id == item.id) {
+                                it.copy(noticeState = if (enableNotifications) 0 else 1)
+                            } else {
+                                it
+                            }
+                        }.toImmutableList()
+                    }
+
+                    _uiState.update { state ->
+                        state.copy(
+                            latestItems = updateList(state.latestItems),
+                            totalItems = updateList(state.totalItems)
+                        )
+                    }
+                }.onFailure { error ->
+                    if (error is CancellationException) throw error
+                    _events.trySend(error.message ?: localizedString(R.string.w14_operation_failed, "操作失败"))
+                }
+            } finally {
+                _uiState.update { it.copy(operationBusy = false) }
+            }
         }
     }
-    fun clearOperationError() { _uiState.value = _uiState.value.copy(operationError = null) }
 
 }
 
@@ -222,8 +287,17 @@ fun LikeMeScreen(
     onOpenSpace: (Long) -> Unit,
     viewModel: LikeMeViewModel = viewModel(key = "message_LikeMe_" + TokenManager.accountIdentity.collectAsStateWithLifecycle().value)
 ) {
+    val context = LocalContext.current
+    val bulletinController = com.android.purebilibili.core.ui.components.LocalAppBulletinController.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    uiState.operationError?.let { error -> MessageConfirmDialog("操作失败", error, onDismiss = viewModel::clearOperationError, onConfirm = viewModel::clearOperationError) }
+    LaunchedEffect(viewModel, context, bulletinController) {
+        viewModel.events.collect { message ->
+            bulletinController.showOrToast(
+                context = context,
+                message = message,
+            )
+        }
+    }
     val account by com.android.purebilibili.core.store.TokenManager.accountIdentity.collectAsStateWithLifecycle()
     var detailId by rememberSaveable(account) { mutableLongStateOf(0L) }
     var detailLink by rememberSaveable(account) { mutableStateOf("") }
@@ -237,10 +311,10 @@ fun LikeMeScreen(
         blurContentReady = !uiState.isLoading,
         topBar = {
             AppTopBar(
-                title = "收到的赞",
+                title = stringResource(R.string.w14_msg_like_me),
                 navigationIcon = {
                     AppIconButton(onClick = onBack) {
-                        AppIcon(rememberAppBackIcon(), contentDescription = "返回")
+                        AppIcon(rememberAppBackIcon(), contentDescription = stringResource(R.string.w14_back))
                     }
                 }
             )
@@ -259,8 +333,14 @@ fun LikeMeScreen(
                 indicatorTopInset = paddingValues.calculateTopPadding(),
                 modifier = Modifier.fillMaxSize()
             ) {
+                val listMotionPhase = rememberAsyncListMotionPhase(
+                    scopeKey = Unit,
+                    showSkeleton = uiState.isLoading,
+                    contentAvailable = uiState.latestItems.isNotEmpty() || uiState.totalItems.isNotEmpty(),
+                )
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    state = rememberStatusBarLazyListState(),
+                    modifier = Modifier.fillMaxSize().responsiveContentWidth(),
                     contentPadding = PaddingValues(top = paddingValues.calculateTopPadding() + 10.dp, bottom = paddingValues.calculateBottomPadding() + 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -273,9 +353,8 @@ fun LikeMeScreen(
                             ) { index ->
                                 MessageFeedCardSkeleton(
                                     slotIndex = index,
-                                    modifier = Modifier
-                                        .padding(horizontal = 16.dp)
-                                        .animateItem(),
+                                    modifier = asyncListItemMotion(listMotionPhase)
+                                        .padding(horizontal = 16.dp),
                                 )
                             }
                         }
@@ -283,7 +362,7 @@ fun LikeMeScreen(
                         uiState.error != null -> {
                             item(key = "like_me_error") {
                                 MessageFeedError(
-                                    text = uiState.error ?: "加载失败",
+                                    text = uiState.error ?: stringResource(R.string.w14_load_failed),
                                     onRetry = viewModel::loadInitial,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -295,7 +374,7 @@ fun LikeMeScreen(
                         uiState.latestItems.isEmpty() && uiState.totalItems.isEmpty() -> {
                             item(key = "like_me_empty") {
                                 MessageFeedEmpty(
-                                    text = "暂无点赞消息",
+                                    text = stringResource(R.string.w14_msg_no_like_msgs),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .fillParentMaxHeight(0.6f)
@@ -305,7 +384,7 @@ fun LikeMeScreen(
 
                         else -> {
                             if (uiState.latestItems.isNotEmpty()) {
-                                item(key = "like_me_latest_header") { MessageFeedSectionHeader("最新") }
+                                item(key = "like_me_latest_header") { MessageFeedSectionHeader(stringResource(R.string.w14_latest)) }
                                 items(
                                     items = uiState.latestItems,
                                     key = { "latest_${it.id}" },
@@ -313,12 +392,10 @@ fun LikeMeScreen(
                                 ) { item ->
                                     LikeMeCard(
                                         item = item,
-                                        modifier = Modifier
-                                            .padding(horizontal = 16.dp)
-                                            .animateItem(),
+                                        modifier = asyncListItemMotion(listMotionPhase)
+                                            .padding(horizontal = 16.dp),
                                         onClick = {
-                                            if (item.counts > 1) { detailId = item.id; detailLink = item.item?.nativeUri?.takeIf { it.contains("://") } ?: item.item?.uri.orEmpty() }
-                                            else item.item?.let { content ->
+                                            val link = item.item?.let { content ->
                                                 buildMessageFeedCommentNavigationLink(
                                                     nativeUri = content.nativeUri,
                                                     uri = content.uri,
@@ -327,8 +404,14 @@ fun LikeMeScreen(
                                                     rootId = content.rootId,
                                                     sourceId = content.sourceId,
                                                     targetId = content.targetId,
-                                                    business = content.business
-                                                )?.let(onOpenLink)
+                                                    business = content.business,
+                                                )
+                                            }
+                                            if (item.counts > 1) {
+                                                detailId = item.id
+                                                detailLink = link.orEmpty()
+                                            } else {
+                                                link?.let(onOpenLink)
                                             }
                                         },
                                         onUserClick = {
@@ -341,7 +424,7 @@ fun LikeMeScreen(
                             }
 
                             if (uiState.totalItems.isNotEmpty()) {
-                                item(key = "like_me_total_header") { MessageFeedSectionHeader("累计") }
+                                item(key = "like_me_total_header") { MessageFeedSectionHeader(stringResource(R.string.w14_msg_cumulative)) }
                                 items(
                                     items = uiState.totalItems,
                                     key = { "total_${it.id}" },
@@ -349,12 +432,10 @@ fun LikeMeScreen(
                                 ) { item ->
                                     LikeMeCard(
                                         item = item,
-                                        modifier = Modifier
-                                            .padding(horizontal = 16.dp)
-                                            .animateItem(),
+                                        modifier = asyncListItemMotion(listMotionPhase)
+                                            .padding(horizontal = 16.dp),
                                         onClick = {
-                                            if (item.counts > 1) { detailId = item.id; detailLink = item.item?.nativeUri?.takeIf { it.contains("://") } ?: item.item?.uri.orEmpty() }
-                                            else item.item?.let { content ->
+                                            val link = item.item?.let { content ->
                                                 buildMessageFeedCommentNavigationLink(
                                                     nativeUri = content.nativeUri,
                                                     uri = content.uri,
@@ -363,8 +444,14 @@ fun LikeMeScreen(
                                                     rootId = content.rootId,
                                                     sourceId = content.sourceId,
                                                     targetId = content.targetId,
-                                                    business = content.business
-                                                )?.let(onOpenLink)
+                                                    business = content.business,
+                                                )
+                                            }
+                                            if (item.counts > 1) {
+                                                detailId = item.id
+                                                detailLink = link.orEmpty()
+                                            } else {
+                                                link?.let(onOpenLink)
                                             }
                                         },
                                         onUserClick = {
@@ -411,34 +498,35 @@ private fun LikeMeCard(
     var confirmation by remember(item.id) { mutableStateOf<String?>(null) }
     if (showMenu) MessageActionDialog(
         actions = listOf(
-            MessageAction("删除") { confirmation = "delete" },
-            MessageAction(if (item.noticeState == 1) "接收通知" else "不再通知") { if (item.noticeState == 1) onToggleNotice() else confirmation = "notice" },
+            MessageAction(stringResource(R.string.w14_delete)) { confirmation = "delete" },
+            MessageAction(stringResource(if (item.noticeState == 1) R.string.w14_msg_enable_notify else R.string.w14_msg_mute_notify)) { if (item.noticeState == 1) onToggleNotice() else confirmation = "notice" },
         ), onDismiss = { showMenu = false },
     )
     confirmation?.let { action -> MessageConfirmDialog(
-        if (action == "delete") "删除" else "不再通知",
-        if (action == "delete") "该条通知删除后，当有新点赞时会重新出现在列表，是否继续？" else "这条内容的点赞将不再通知，但仍可在列表内查看，是否继续？",
+        stringResource(if (action == "delete") R.string.w14_delete else R.string.w14_msg_mute_notify),
+        stringResource(if (action == "delete") R.string.w14_msg_delete_like_confirm else R.string.w14_msg_mute_like_confirm),
         onDismiss = { confirmation = null },
     ) { confirmation = null; if (action == "delete") onRemove() else onToggleNotice() } }
     MessageFeedCard(
         modifier = modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = { showMenu = true })
+            .appCombinedClickable(onClick = onClick, onLongClick = { showMenu = true })
             .messageSecondaryClick { showMenu = true }
     ) {
         Row(modifier = Modifier.padding(14.dp)) {
-            MessageFeedAvatar(
+            MessageFeedUserAvatar(
                 avatarUrl = firstUser?.avatar.orEmpty(),
-                modifier = Modifier.clickable(onClick = onUserClick)
+                mid = firstUser?.mid,
+                onClick = onUserClick,
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 AppText(
                     text = buildString {
-                        append(firstUser?.nickname.orEmpty().ifBlank { "用户" })
-                        if (item.counts > 1) append(" 等${item.counts}人")
-                        append(" 赞了我的")
-                        append(item.item?.business.orEmpty().ifBlank { "内容" })
+                        append(firstUser?.nickname.orEmpty().ifBlank { localizedString(R.string.w14_user, "用户") })
+                        if (item.counts > 1) append(localizedString(R.string.w14_msg_and_n_others_fmt, " 等${item.counts}人", item.counts))
+                        append(localizedString(R.string.w14_msg_liked_my, " 赞了我的"))
+                        append(item.item?.business.orEmpty().ifBlank { localizedString(R.string.w14_content, "内容") })
                     },
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium
@@ -450,7 +538,7 @@ private fun LikeMeCard(
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AppText(
-                        text = formatMessageFeedTime(item.likeTime),
+                        text = formatMessageFeedTime(item.likeTime, androidx.compose.ui.platform.LocalContext.current),
                         style = MaterialTheme.typography.bodySmall,
                         color = AppContentColors.secondaryText()
                     )

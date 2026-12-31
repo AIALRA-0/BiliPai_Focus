@@ -53,8 +53,14 @@ class MainActivityAppCompatContractTest {
             "Night splash theme should use the rounded layered maid drawable"
         )
         assertTrue(
-            lightThemes.contains("""<item name="windowSplashScreenIconBackgroundColor">@android:color/transparent</item>"""),
-            "Light splash theme should not add a second icon background around the adaptive icon"
+            lightThemes.contains("""<style name="Theme.PureBiliBili" parent="Theme.SplashScreen">""") &&
+                !lightThemes.contains("windowSplashScreenIconBackgroundColor"),
+            "Light splash theme should inherit Theme.SplashScreen directly without adding a second icon background"
+        )
+        assertTrue(
+            nightThemes.contains("""<style name="Theme.PureBiliBili" parent="Theme.SplashScreen">""") &&
+                !nightThemes.contains("windowSplashScreenIconBackgroundColor"),
+            "Night splash theme should inherit Theme.SplashScreen directly without adding a second icon background"
         )
         listOf("drawable", "drawable-night").forEach { directory ->
             listOf("splash_icon_blue_snow_maid.xml", "splash_icon_blue_snow_maid_front.xml")
@@ -119,12 +125,13 @@ class MainActivityAppCompatContractTest {
         val canvasCenter = (imageWidth - 1) / 2f
 
         assertTrue(
-            artworkWidthRatio in 0.64f..0.67f && artworkHeightRatio in 0.57f..0.60f,
-            "BiliPai white TV and wordmark should stay large enough to read at launcher size"
+            artworkWidthRatio in 0.52f..0.58f && artworkHeightRatio in 0.46f..0.52f,
+            "BiliPai white TV and wordmark should fit inside Android's 66dp circular adaptive safe zone while remaining readable"
         )
         assertTrue(
-            artworkCenterX == canvasCenter && artworkCenterY == canvasCenter,
-            "BiliPai white TV and wordmark should remain exactly centered in the adaptive foreground"
+            kotlin.math.abs(artworkCenterX - canvasCenter) <= 1f &&
+                kotlin.math.abs(artworkCenterY - canvasCenter) <= 1f,
+            "BiliPai white TV and wordmark should remain centered in the adaptive foreground"
         )
     }
 
@@ -152,16 +159,10 @@ class MainActivityAppCompatContractTest {
         )
 
         val splashAdaptiveIcon = loadResourceText("mipmap-anydpi-v26/splash_icon_bilipai_monet.xml")
-        val splashForeground = loadResourceText("drawable/splash_icon_bilipai_monet_foreground.xml")
         assertTrue(
             splashAdaptiveIcon.contains("@color/splash_bilipai_monet_background") &&
                 splashAdaptiveIcon.contains("@drawable/splash_icon_bilipai_monet_foreground"),
             "BiliPai Monet splash should use a dedicated adaptive icon so the system starting window is dynamically colored"
-        )
-        assertTrue(
-            splashForeground.contains("@mipmap/ic_launcher_bilipai_monet_foreground") &&
-                splashForeground.contains("@color/splash_bilipai_monet_foreground"),
-            "BiliPai Monet splash should tint the same clean monochrome artwork as the launcher"
         )
         assertTrue(
             loadResourceText("values-v31/colors.xml").contains(
@@ -573,8 +574,8 @@ class MainActivityAppCompatContractTest {
         ).forEach { fileName ->
             assertTrue(
                 loadResourceText("mipmap-anydpi-v26/$fileName")
-                    .contains("@drawable/ic_launcher_blue_snow_maid_announcement_background"),
-                "$fileName should keep the announcement icon's white background"
+                    .contains("@drawable/ic_launcher_blue_snow_maid_announcement_background_light"),
+                "$fileName should keep the announcement icon's fixed light white background"
             )
         }
         listOf(
@@ -610,7 +611,7 @@ class MainActivityAppCompatContractTest {
         val manifest = loadResourceText("../AndroidManifest.xml")
 
         mapOf(
-            "MainActivityAliasBlueSnowMaid" to SplashAliasContract("MainActivitySplashBlueSnowMaid", "Theme.PureBiliBili.Splash.BlueSnowMaid", "ic_launcher_blue_snow_maid"),
+            "MainActivityAliasBlueSnowMaidV2" to SplashAliasContract("MainActivitySplashBlueSnowMaid", "Theme.PureBiliBili.Splash.BlueSnowMaid", "ic_launcher_blue_snow_maid"),
             "MainActivityAliasBlueSnowMaidAnnouncement" to SplashAliasContract("MainActivitySplashBlueSnowMaidAnnouncement", "Theme.PureBiliBili.Splash.BlueSnowMaidAnnouncement", "ic_launcher_blue_snow_maid_announcement"),
             "MainActivityAliasBlueSnowMaidAnnouncementLight" to SplashAliasContract("MainActivitySplashBlueSnowMaidAnnouncementLight", "Theme.PureBiliBili.Splash.BlueSnowMaidAnnouncementLight", "ic_launcher_blue_snow_maid_announcement_light"),
             "MainActivityAliasBlueSnowMaidAnnouncementDark" to SplashAliasContract("MainActivitySplashBlueSnowMaidAnnouncementDark", "Theme.PureBiliBili.Splash.BlueSnowMaidAnnouncementDark", "ic_launcher_blue_snow_maid_announcement_dark"),
@@ -719,7 +720,7 @@ class MainActivityAppCompatContractTest {
     @Test
     fun splashFlyout_shouldReuseLauncherIconForSelectedLauncherComponent() {
         mapOf(
-            "com.android.purebilibili.MainActivityAliasBlueSnowMaid" to R.mipmap.ic_launcher_blue_snow_maid,
+            "com.android.purebilibili.MainActivityAliasBlueSnowMaidV2" to R.mipmap.ic_launcher_blue_snow_maid,
             "com.android.purebilibili.MainActivitySplashBlueSnowMaid" to R.drawable.splash_icon_blue_snow_maid,
             "com.android.purebilibili.MainActivityAliasBlueSnowMaidAnnouncement" to R.mipmap.ic_launcher_blue_snow_maid_announcement,
             "com.android.purebilibili.MainActivitySplashBlueSnowMaidAnnouncement" to R.drawable.splash_icon_blue_snow_maid_announcement,
@@ -766,7 +767,7 @@ class MainActivityAppCompatContractTest {
     fun blueSnowMaid_shouldBeManifestDefaultAndPlayStoreAssetShouldBeValid() {
         val manifest = loadResourceText("../AndroidManifest.xml")
         val defaultAliasBlock = Regex(
-            """<activity-alias\b(?=[^>]*android:name="\.MainActivityAliasBlueSnowMaid")[\s\S]*?</activity-alias>"""
+            """<activity-alias\b(?=[^>]*android:name="\.MainActivityAliasBlueSnowMaidV2")[\s\S]*?</activity-alias>"""
         ).find(manifest)?.value.orEmpty()
         val legacyDefaultAliasBlock = Regex(
             """<activity-alias\b(?=[^>]*android:name="\.MainActivityAlias3DLauncher")[\s\S]*?</activity-alias>"""

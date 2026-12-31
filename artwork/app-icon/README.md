@@ -8,12 +8,12 @@
 
 ## 素材
 
-- `bilipai-selected-original.png`：弹幕窗最初的蓝色参考稿。
 - `bilipai-play-window-neutral-foreground.png`：当前无蓝色、无投影前景。
 - `bilipai-play-window-monochrome.svg`：对应主题单色矢量。
 - `blue_snow_maid_frameless_foreground.png`、`blue_snow_maid_front_frameless_foreground.png`：第一次去圆框的头像前景；当前资源只使用这两份人物素材。
 - `cleanup-2026-11-06-prompts.json`：去投影、去圆框的图像编辑记录。
-- 既有 `*4096.png`、`*_native.png`：原头像及历史制作来源，保留作品牌身份参考。
+- 两张 `*monochrome_4096.png` 是当前头像单色图层的导出源文件。
+- 弹幕窗最初的蓝色参考稿、彩色 4K 母版、旧尺寸头像及概念图见[图稿归档](../README.md)。
 
 ## Android 接入
 
@@ -25,13 +25,15 @@
 
 ## 导出与复查
 
-使用 Pillow，执行以下脚本即可更新资源，不调用 Gradle：
+使用 Python 3.9 及以上版本和 Pillow，执行以下脚本即可更新资源，不调用 Gradle：
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python artwork/app-icon/export_play_window.py
 PYTHONDONTWRITEBYTECODE=1 python artwork/app-icon/export_frameless_maids.py
 python scripts/deduplicate_launcher_images.py --check
 ```
+
+导出图片后运行 `python3 scripts/deduplicate_launcher_images.py` 更新去重资源、别名与 SHA 清单，再执行 `--check`。去重保留原来的密度和昼夜限定符；已有别名的目标再次参与去重时，直接改为引用最终图片。
 
 前景尺寸为 108/162/216/324/432px，普通与圆形后备尺寸为 48/72/96/144/192px。主题人物字形沿用已有的简化单色图案，并重新检查安全区；不会把复杂彩色头像直接压成实心块。
 
@@ -42,3 +44,34 @@ python scripts/deduplicate_launcher_images.py --check
 已完成静态资源、别名、透明度、关键安全区和示意遮罩检查。人物在 32px 下保留头像轮廓、发色和表情方向，细小蕾丝不作为可读性承诺。预览的主题颜色仅模拟系统着色，不是固定配色。
 
 未编译、未运行 Gradle 测试，实际桌面缓存刷新及系统启动动画尚未验证。
+
+## BiliPai 标志矢量与预设配色
+
+- `bilipai-mark.svg`：从既有蓝白标志轮廓提取的路径源文件，保留电视和文字造型。
+- `ic_bilipai_mark*.xml`：蓝白、紫、绿、墨色与主题单色层使用同一套路径。白色版前景与动态色启动页也使用矢量资源；`mipmap-anydpi` 入口优先于保留的历史密度 PNG。
+- 图标页直接选择预设配色，复用主启动图标的 Activity alias 切换。新增配色接入正常启动页、关闭启动页图标的入口、设置预览和通知单色图标；所有 alias 均由既有启用单个入口的策略管理。
+- 不创建自定义配色快捷方式，不保存任意颜色偏好。主启动图标与预览使用打包的相同矢量资源。
+
+### BiliPai 矢量图标比例与填充
+
+Android 的所有 `ic_bilipai_mark*.xml` 与动态色启动页前景直接使用原始 1254 坐标轮廓，不额外缩放。主启动图标、设置预览与启动页共用原图比例。桌面遮罩沿用系统行为，字形镂空由路径填充规则保留。
+
+SVG 路径采用 `fill-rule="evenodd"`，Android 必须保留对应的 `android:fillType="evenOdd"`，否则 b、P、a 的内部镂空会被填实。路径更新后执行 `python3 artwork/app-icon/sync_bilipai_vector_paths.py`，同步全部配色、单色层和动态色启动页前景；脚本同时传递路径与填充规则，保留各资源的颜色、着色和安全区参数。字形对照必须从 Android XML 中读取路径与填充规则进行渲染，不能只验证原始 SVG。
+
+### 跟随应用主题色
+
+图标页的「BiliPai 主题色」默认使用最终主色端点，支持系统壁纸、系统壁纸重新调色、自定义种子色与高级主色覆盖；开启独立调色时使用单独保存的标志颜色。自动背景模式保留每个 RGB 通道六级、共 216 档匹配，逐通道误差最多 25。独立背景使用 42 种标志色与 12 种背景色的 504 种组合，共打包 720 档图标。色板源数据位于 `bilipai-icon-color-palette.json`。自动背景下浅色标志使用墨色背景，其余使用白色背景。该选项不调用系统主题色接口改写用户壁纸或系统设置。
+
+执行 `python3 artwork/app-icon/export_theme_icon_palette.py` 可从 `bilipai-mark.svg` 重新导出矢量、adaptive-icon、启动主题、启动入口类与 Manifest 色板区块。每个色板保留正常启动和关闭启动图标的 alias，图标设置只显示一个主题色选项。入口启停与已有图标选择共用串行同步；Android 13 起批量提交启停状态，旧版本先启用目标再关闭当前入口。
+
+720 档配色保留各自的 adaptive-icon、背景色和启动主题；相同前景色共用 216 份矢量，其余 504 个 drawable 名称由 `bilipai_theme_icon_foreground_aliases.xml` 引用对应矢量。导出脚本同步维护这些别名，不重复生成相同的路径与颜色。
+
+只有主窗口将最终色板同步到桌面。取色弹窗与其他主题预览不写桌面状态，主题颜色动画帧不参与匹配；预览图标使用同一端点索引。图标选择和匹配档位分别保存，启动时恢复上次档位，主题就绪后再同步最新结果。
+
+### 实时调色预览
+
+应用图标页提供「调色与预览」编辑器。草稿保存在本地 Compose 可恢复状态，拖动取色控件只更新预览，取消不保存；点击「应用到主图标」后保存图标独立颜色或恢复跟随应用主题色，并选择对应的主启动图标。独立配色不会修改应用主题种子或主题颜色来源。
+
+所选颜色与桌面匹配色并排展示，均由 `AdaptiveIconDrawable` 绘制相同轮廓、填充规则和系统遮罩。桌面匹配色与实际色板共用配色组合索引和背景规则；匹配之前和之后的色值分别显示。独立标志色与背景色作为同一份设置在 DataStore 中保存，并缓存至 `app_icon_cache`；普通图标切换不删除独立颜色。
+
+调色编辑器直接复用主题取色的 `ThemeColorSelectionControls`：包含二维饱和度/亮度选色、色相条、HEX 输入及常用颜色的展开/收起。切换调色对象可分别编辑标志和背景；背景可恢复自动搭配。选色只更新草稿和预览，保存时匹配完整的前景/背景组合；连续取色不改变桌面预置色板的匹配范围。跟随应用主题色时仍可单独设置背景。无效 HEX 不能应用，离开当前调色对象时放弃尚未构成有效颜色的文字，保留最后一个有效颜色。

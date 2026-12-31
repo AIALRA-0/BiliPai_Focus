@@ -5,6 +5,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 data class TodayWatchDislikedVideoSnapshot(
     val bvid: String,
@@ -75,6 +77,37 @@ fun TodayWatchFeedbackSnapshot.withDislikedVideoFeedback(
             .toSet(),
         recentDislikedVideos = recentVideos
     )
+}
+
+fun TodayWatchFeedbackSnapshot.withoutDislikedCreator(creatorMid: Long): TodayWatchFeedbackSnapshot {
+    if (creatorMid <= 0L) return this
+    return copy(
+        dislikedCreatorMids = dislikedCreatorMids - creatorMid,
+    )
+}
+
+fun TodayWatchFeedbackSnapshot.withoutDislikedVideo(bvid: String): TodayWatchFeedbackSnapshot {
+    val normalized = bvid.trim()
+    if (normalized.isBlank()) return this
+    return copy(
+        dislikedBvids = dislikedBvids - normalized,
+        recentDislikedVideos = recentDislikedVideos.filterNot { it.bvid == normalized },
+    )
+}
+
+fun TodayWatchFeedbackSnapshot.withoutDislikedKeyword(keyword: String): TodayWatchFeedbackSnapshot {
+    val normalized = keyword.trim().lowercase()
+    if (normalized.isBlank()) return this
+    return copy(
+        dislikedKeywords = dislikedKeywords - normalized,
+    )
+}
+
+fun TodayWatchFeedbackSnapshot.resolveDislikedCreatorName(creatorMid: Long): String {
+    val matched = recentDislikedVideos
+        .lastOrNull { it.creatorMid == creatorMid && it.creatorName.isNotBlank() }
+        ?.creatorName
+    return matched ?: localizedString(R.string.w17_up_mid_fmt, "UP主$creatorMid", creatorMid)
 }
 
 object TodayWatchFeedbackStore {
@@ -168,13 +201,13 @@ object TodayWatchFeedbackStore {
         }
     }
 
-    fun clear(context: Context) {
-        synchronized(lock) {
+    fun clear(context: Context): Boolean {
+        return synchronized(lock) {
             context
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .remove(KEY_PAYLOAD)
-                .apply()
+                .commit()
         }
     }
 }

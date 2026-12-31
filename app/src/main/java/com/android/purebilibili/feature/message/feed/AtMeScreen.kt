@@ -1,11 +1,12 @@
 package com.android.purebilibili.feature.message.feed
 
+import com.android.purebilibili.app.rememberStatusBarLazyListState
+
 import com.android.purebilibili.core.ui.AppContentColors
 
-import androidx.compose.foundation.combinedClickable
+import com.android.purebilibili.core.ui.components.appCombinedClickable
 import androidx.compose.runtime.*
 import com.android.purebilibili.feature.message.*
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,16 +19,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
+import com.android.purebilibili.core.util.responsiveContentWidth
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.android.purebilibili.core.ui.components.AppIcon
 import androidx.compose.material3.MaterialTheme
 import com.android.purebilibili.core.ui.components.AppText
+import com.android.purebilibili.core.ui.components.asyncListItemMotion
+import com.android.purebilibili.core.ui.components.rememberAsyncListMotionPhase
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
+import android.widget.Toast
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,26 +45,39 @@ import com.android.purebilibili.core.ui.AppTopBar
 import com.android.purebilibili.core.ui.AdaptivePullToRefreshBox
 import com.android.purebilibili.core.ui.rememberAppBackIcon
 import com.android.purebilibili.core.ui.components.AppIconButton
+import com.android.purebilibili.core.ui.components.LocalAppBulletinController
+import com.android.purebilibili.core.ui.components.showOrToast
 import com.android.purebilibili.data.model.response.MessageFeedAtItem
 import com.android.purebilibili.data.repository.MessageRepository
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import com.android.purebilibili.core.coroutines.AccountScopedRequests
 import com.android.purebilibili.core.store.TokenManager
+import com.android.purebilibili.R
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.core.util.localizedString
 
+@Immutable
 data class AtMeUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val isLoadingMore: Boolean = false,
-    val items: List<MessageFeedAtItem> = emptyList(),
+    val items: ImmutableList<MessageFeedAtItem> = persistentListOf(),
     val cursor: Long? = null,
     val cursorTime: Long? = null,
     val hasMore: Boolean = false,
     val error: String? = null,
-    val operationError: String? = null,
     val operationBusy: Boolean = false,
     val loadMoreError: String? = null,
 )
@@ -66,6 +85,8 @@ data class AtMeUiState(
 class AtMeViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(AtMeUiState())
     val uiState: StateFlow<AtMeUiState> = _uiState.asStateFlow()
+    private val _events = Channel<String>(Channel.BUFFERED)
+    val events: Flow<String> = _events.receiveAsFlow()
     private val accountRequests = AccountScopedRequests(viewModelScope)
     private var listJob: Job? = null
     private var moreJob: Job? = null
@@ -83,21 +104,27 @@ class AtMeViewModel : ViewModel() {
     fun loadInitial() {
         listJob?.cancel()
         moreJob?.cancel()
-        requestVersion++
+        val version = ++requestVersion
         listJob = accountRequests.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true, isLoadingMore = false, error = null, loadMoreError = null)
+            _uiState.update { it.copy(isLoading = true, isLoadingMore = false, error = null, loadMoreError = null) }
             MessageRepository.getAtFeed().fold(
                 onSuccess = { data ->
-                    _uiState.value = _uiState.value.copy(
-                        isLoading = false,
-                        items = data.items.orEmpty(),
-                        cursor = data.cursor?.id,
-                        cursorTime = data.cursor?.time,
-                        hasMore = data.cursor?.isEnd != true && !data.items.isNullOrEmpty()
-                    )
+                    if (version != requestVersion) return@fold
+                    val loaded = data.items.orEmpty().toImmutableList()
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            items = loaded,
+                            cursor = data.cursor?.id,
+                            cursorTime = data.cursor?.time,
+                            hasMore = data.cursor?.isEnd != true && loaded.isNotEmpty()
+                        )
+                    }
                 },
                 onFailure = { error ->
-                    _uiState.value = _uiState.value.copy(isLoading = false, error = error.message ?: "加载失败")
+                    if (error is CancellationException) throw error
+                    if (version != requestVersion) return@fold
+                    _uiState.update { it.copy(isLoading = false, error = error.message ?: localizedString(R.string.w14_load_failed, "加载失败")) }
                 }
             )
         }
@@ -106,21 +133,27 @@ class AtMeViewModel : ViewModel() {
     fun refresh() {
         listJob?.cancel()
         moreJob?.cancel()
-        requestVersion++
+        val version = ++requestVersion
         listJob = accountRequests.launch {
-            _uiState.value = _uiState.value.copy(isRefreshing = true, isLoadingMore = false, error = null, loadMoreError = null)
+            _uiState.update { it.copy(isRefreshing = true, isLoadingMore = false, error = null, loadMoreError = null) }
             MessageRepository.getAtFeed().fold(
                 onSuccess = { data ->
-                    _uiState.value = _uiState.value.copy(
-                        isRefreshing = false,
-                        items = data.items.orEmpty(),
-                        cursor = data.cursor?.id,
-                        cursorTime = data.cursor?.time,
-                        hasMore = data.cursor?.isEnd != true && !data.items.isNullOrEmpty()
-                    )
+                    if (version != requestVersion) return@fold
+                    val loaded = data.items.orEmpty().toImmutableList()
+                    _uiState.update {
+                        it.copy(
+                            isRefreshing = false,
+                            items = loaded,
+                            cursor = data.cursor?.id,
+                            cursorTime = data.cursor?.time,
+                            hasMore = data.cursor?.isEnd != true && loaded.isNotEmpty()
+                        )
+                    }
                 },
                 onFailure = { error ->
-                    _uiState.value = _uiState.value.copy(isRefreshing = false, error = error.message ?: "刷新失败")
+                    if (error is CancellationException) throw error
+                    if (version != requestVersion) return@fold
+                    _uiState.update { it.copy(isRefreshing = false, error = error.message ?: localizedString(R.string.w14_refresh_failed, "刷新失败")) }
                 }
             )
         }
@@ -130,42 +163,57 @@ class AtMeViewModel : ViewModel() {
         val current = _uiState.value
         if (current.isLoadingMore || current.isLoading || current.isRefreshing || !current.hasMore) return
         val version = requestVersion
+        val requestCursor = current.cursor
+        val requestCursorTime = current.cursorTime
         moreJob = accountRequests.launch {
-            _uiState.value = current.copy(isLoadingMore = true, loadMoreError = null)
-            MessageRepository.getAtFeed(cursor = current.cursor, cursorTime = current.cursorTime).fold(
+            _uiState.update { it.copy(isLoadingMore = true, loadMoreError = null) }
+            MessageRepository.getAtFeed(cursor = requestCursor, cursorTime = requestCursorTime).fold(
                 onSuccess = { data ->
                     if (version != requestVersion) return@fold
-                    _uiState.value = _uiState.value.copy(
-                        isLoadingMore = false,
-                        items = (_uiState.value.items + data.items.orEmpty()).distinctBy { it.id },
-                        cursor = data.cursor?.id,
-                        cursorTime = data.cursor?.time,
-                        hasMore = data.cursor?.isEnd != true && !data.items.isNullOrEmpty() && (data.cursor?.id != current.cursor || data.cursor?.time != current.cursorTime)
-                    )
+                    _uiState.update { state ->
+                        state.copy(
+                            isLoadingMore = false,
+                            items = (state.items + data.items.orEmpty()).distinctBy { it.id }.toImmutableList(),
+                            cursor = data.cursor?.id,
+                            cursorTime = data.cursor?.time,
+                            hasMore = data.cursor?.isEnd != true && !data.items.isNullOrEmpty() && (data.cursor?.id != requestCursor || data.cursor?.time != requestCursorTime)
+                        )
+                    }
                 },
                 onFailure = { error ->
+                    if (error is CancellationException) throw error
                     if (version != requestVersion) return@fold
-                    _uiState.value = _uiState.value.copy(isLoadingMore = false, loadMoreError = error.message ?: "加载更多失败")
+                    _uiState.update { it.copy(isLoadingMore = false, loadMoreError = error.message ?: localizedString(R.string.w14_load_more_failed, "加载更多失败")) }
                 }
             )
         }
     }
 
     fun remove(id: Long) {
-        if (_uiState.value.operationBusy) return
-        _uiState.value = _uiState.value.copy(operationBusy = true, operationError = null)
-        accountRequests.launch {
-            MessageRepository.deleteFeedItem(type = 2, id = id).onSuccess {
-                _uiState.value = _uiState.value.copy(
-                    items = _uiState.value.items.filterNot { it.id == id }
-                )
-            }.onFailure { error ->
-                _uiState.value = _uiState.value.copy(operationError = error.message ?: "操作失败")
+        var started = false
+        _uiState.update { current ->
+            if (current.operationBusy) current
+            else {
+                started = true
+                current.copy(operationBusy = true)
             }
-            _uiState.value = _uiState.value.copy(operationBusy = false)
+        }
+        if (!started) return
+        accountRequests.launch {
+            try {
+                MessageRepository.deleteFeedItem(type = 2, id = id).onSuccess {
+                    _uiState.update { state ->
+                        state.copy(items = state.items.filterNot { it.id == id }.toImmutableList())
+                    }
+                }.onFailure { error ->
+                    if (error is CancellationException) throw error
+                    _events.trySend(error.message ?: localizedString(R.string.w14_operation_failed, "操作失败"))
+                }
+            } finally {
+                _uiState.update { it.copy(operationBusy = false) }
+            }
         }
     }
-    fun clearOperationError() { _uiState.value = _uiState.value.copy(operationError = null) }
 
 }
 
@@ -177,17 +225,26 @@ fun AtMeScreen(
     onOpenSpace: (Long) -> Unit,
     viewModel: AtMeViewModel = viewModel(key = "message_AtMe_" + TokenManager.accountIdentity.collectAsStateWithLifecycle().value)
 ) {
+    val context = LocalContext.current
+    val bulletinController = com.android.purebilibili.core.ui.components.LocalAppBulletinController.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    uiState.operationError?.let { error -> MessageConfirmDialog("操作失败", error, onDismiss = viewModel::clearOperationError, onConfirm = viewModel::clearOperationError) }
+    LaunchedEffect(viewModel, context, bulletinController) {
+        viewModel.events.collect { message ->
+            bulletinController.showOrToast(
+                context = context,
+                message = message,
+            )
+        }
+    }
 
     AppScaffold(
         blurContentReady = !uiState.isLoading,
         topBar = {
             AppTopBar(
-                title = "@我",
+                title = stringResource(R.string.w14_msg_at_me),
                 navigationIcon = {
                     AppIconButton(onClick = onBack) {
-                        AppIcon(rememberAppBackIcon(), contentDescription = "返回")
+                        AppIcon(rememberAppBackIcon(), contentDescription = stringResource(R.string.w14_back))
                     }
                 }
             )
@@ -205,8 +262,14 @@ fun AtMeScreen(
                 indicatorTopInset = paddingValues.calculateTopPadding(),
                 modifier = Modifier.fillMaxSize()
             ) {
+                val listMotionPhase = rememberAsyncListMotionPhase(
+                    scopeKey = Unit,
+                    showSkeleton = uiState.isLoading,
+                    contentAvailable = uiState.items.isNotEmpty(),
+                )
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    state = rememberStatusBarLazyListState(),
+                    modifier = Modifier.fillMaxSize().responsiveContentWidth(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = paddingValues.calculateTopPadding() + 12.dp, bottom = paddingValues.calculateBottomPadding() + 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -219,7 +282,7 @@ fun AtMeScreen(
                             ) { index ->
                                 MessageFeedCardSkeleton(
                                     slotIndex = index,
-                                    modifier = Modifier.animateItem(),
+                                    modifier = asyncListItemMotion(listMotionPhase),
                                 )
                             }
                         }
@@ -227,7 +290,7 @@ fun AtMeScreen(
                         uiState.error != null -> {
                             item(key = "at_me_error") {
                                 MessageFeedError(
-                                    text = uiState.error ?: "加载失败",
+                                    text = uiState.error ?: stringResource(R.string.w14_load_failed),
                                     onRetry = viewModel::loadInitial,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -239,7 +302,7 @@ fun AtMeScreen(
                         uiState.items.isEmpty() -> {
                             item(key = "at_me_empty") {
                                 MessageFeedEmpty(
-                                    text = "暂无@我消息",
+                                    text = stringResource(R.string.w14_msg_no_at_me),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .fillParentMaxHeight(0.6f)
@@ -254,7 +317,7 @@ fun AtMeScreen(
                                 contentType = { MESSAGE_FEED_CARD_CONTENT_TYPE }
                             ) { item ->
                                 AtMeCard(
-                                    modifier = Modifier.animateItem(),
+                                    modifier = asyncListItemMotion(listMotionPhase),
                                     item = item,
                                     onClick = {
                                         item.item?.let { content ->
@@ -307,22 +370,23 @@ private fun AtMeCard(
     modifier: Modifier = Modifier
 ) {
     var confirmDelete by remember(item.id) { mutableStateOf(false) }
-    if (confirmDelete) MessageConfirmDialog("删除通知", "确定删除该通知？", onDismiss = { confirmDelete = false }) { confirmDelete = false; onRemove() }
+    if (confirmDelete) MessageConfirmDialog(stringResource(R.string.w14_msg_delete_notice_title), stringResource(R.string.w14_msg_delete_notice_confirm), onDismiss = { confirmDelete = false }) { confirmDelete = false; onRemove() }
     MessageFeedCard(
         modifier = modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = { confirmDelete = true })
+            .appCombinedClickable(onClick = onClick, onLongClick = { confirmDelete = true })
             .messageSecondaryClick { confirmDelete = true }
     ) {
         Row(modifier = Modifier.padding(14.dp)) {
-            MessageFeedAvatar(
+            MessageFeedUserAvatar(
                 avatarUrl = item.user?.avatar.orEmpty(),
-                modifier = Modifier.clickable(onClick = onUserClick)
+                mid = item.user?.mid,
+                onClick = onUserClick,
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 AppText(
-                    text = "${item.user?.nickname.orEmpty().ifBlank { "用户" }} 在${item.item?.business.orEmpty().ifBlank { "内容" }}中@了我",
+                    text = stringResource(R.string.w14_msg_at_desc_fmt, item.user?.nickname.orEmpty().ifBlank { stringResource(R.string.w14_user) }, item.item?.business.orEmpty().ifBlank { stringResource(R.string.w14_content) }),
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium
                 )
@@ -338,7 +402,7 @@ private fun AtMeCard(
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AppText(
-                        text = formatMessageFeedTime(item.atTime.toInt()),
+                        text = formatMessageFeedTime(item.atTime.toInt(), androidx.compose.ui.platform.LocalContext.current),
                         style = MaterialTheme.typography.bodySmall,
                         color = AppContentColors.secondaryText()
                     )

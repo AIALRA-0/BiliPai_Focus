@@ -1,7 +1,6 @@
 // 文件路径: data/repository/DanmakuRepository.kt
 package com.android.purebilibili.data.repository
 
-import com.android.purebilibili.core.store.normalizeDanmakuDisplayArea
 import com.android.purebilibili.core.network.NetworkModule
 import com.android.purebilibili.data.model.response.DanmakuThumbupStatsItem
 import com.android.purebilibili.data.model.response.GradeDanmakuSummary
@@ -18,6 +17,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
 import kotlin.math.abs
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 data class DanmakuCloudFilterRule(
     val id: Long,
@@ -43,74 +44,6 @@ internal fun resolveDanmakuLikeResult(code: Int, requestedLike: Boolean): Boolea
     else -> null
 }
 
-internal data class DanmakuCloudSyncSettings(
-    val enabled: Boolean,
-    val allowScroll: Boolean,
-    val allowTop: Boolean,
-    val allowBottom: Boolean,
-    val allowColorful: Boolean,
-    val allowSpecial: Boolean,
-    val opacity: Float,
-    val displayAreaRatio: Float,
-    val speed: Float,
-    val fontScale: Float
-)
-
-internal data class DanmakuCloudConfigPayload(
-    val dmSwitch: String,
-    val blockScroll: String,
-    val blockTop: String,
-    val blockBottom: String,
-    val blockColor: String,
-    val blockSpecial: String,
-    val opacity: Float,
-    val dmArea: Int,
-    val speedPlus: Float,
-    val fontSize: Float
-)
-
-private fun Boolean.toCloudFlag(): String = if (this) "true" else "false"
-
-internal fun mapDanmakuDisplayAreaRatioToCloudValue(displayAreaRatio: Float): Int {
-    if (displayAreaRatio <= 0f) return 0
-    return (normalizeDanmakuDisplayArea(displayAreaRatio) * 100f).toInt()
-}
-
-/**
- * B 站 `x/v2/dm/web/config` 的 fontsize 实测拒绝 ≤0.5（≤50% 同步失败）。
- * 本地仍可调到更小；上云时抬到 API 可接受下限，避免「无法同步设置」。
- */
-internal const val DANMAKU_CLOUD_FONT_SIZE_MIN_EXCLUSIVE = 0.5f
-internal const val DANMAKU_CLOUD_FONT_SIZE_MIN = 0.51f
-internal const val DANMAKU_CLOUD_FONT_SIZE_MAX = 1.6f
-
-internal fun mapDanmakuFontScaleToCloudFontSize(fontScale: Float): Float {
-    val clamped = fontScale.coerceIn(0.3f, DANMAKU_CLOUD_FONT_SIZE_MAX)
-    return if (clamped <= DANMAKU_CLOUD_FONT_SIZE_MIN_EXCLUSIVE) {
-        DANMAKU_CLOUD_FONT_SIZE_MIN
-    } else {
-        clamped
-    }
-}
-
-internal fun buildDanmakuCloudConfigPayload(settings: DanmakuCloudSyncSettings): DanmakuCloudConfigPayload {
-    return DanmakuCloudConfigPayload(
-        dmSwitch = settings.enabled.toCloudFlag(),
-        // B站 blockxxx 字段语义：true=不屏蔽，false=屏蔽；与本地 allow 语义一致
-        blockScroll = settings.allowScroll.toCloudFlag(),
-        blockTop = settings.allowTop.toCloudFlag(),
-        blockBottom = settings.allowBottom.toCloudFlag(),
-        blockColor = settings.allowColorful.toCloudFlag(),
-        blockSpecial = settings.allowSpecial.toCloudFlag(),
-        opacity = settings.opacity.coerceIn(0f, 1f),
-        dmArea = mapDanmakuDisplayAreaRatioToCloudValue(settings.displayAreaRatio),
-        speedPlus = settings.speed.coerceIn(0.4f, 1.6f),
-        fontSize = mapDanmakuFontScaleToCloudFontSize(settings.fontScale)
-    )
-}
-
-internal fun isDanmakuCloudSyncSuccessful(code: Int): Boolean = code == 0 || code == 23004
-
 internal fun resolveDanmakuThumbupState(
     dmid: Long,
     data: Map<String, DanmakuThumbupStatsItem>
@@ -125,26 +58,26 @@ internal fun resolveDanmakuThumbupState(
 
 internal fun mapSendDanmakuErrorMessage(code: Int, fallbackMessage: String): String {
     return when (code) {
-        -101 -> "请先登录"
+        -101 -> localizedString(R.string.w11_please_login, "请先登录")
         -102 -> "账号被封禁"
         -111 -> "鉴权失败，请重新登录"
         -400 -> "请求参数错误"
         -509 -> "请求过于频繁，请稍后再试"
-        36700 -> "系统升级中，请稍后再试"
-        36701 -> "弹幕包含被禁止的内容"
-        36702 -> "弹幕长度超出限制"
-        36703 -> "发送频率过快，请稍后再试"
-        36704 -> "当前视频暂不允许发送弹幕"
-        36705 -> "当前账号等级不足，无法发送该弹幕"
-        36706 -> "当前账号等级不足，无法发送顶端弹幕"
-        36707 -> "当前账号等级不足，无法发送底端弹幕"
-        36708 -> "当前账号暂无彩色弹幕权限"
-        36709 -> "当前账号等级不足，无法发送高级弹幕"
-        36710 -> "当前账号暂无该弹幕样式权限"
-        36711 -> "该视频禁止发送弹幕"
-        36712 -> "当前账号等级限制，弹幕长度上限更低"
-        36718 -> "当前账号不是大会员，无法发送渐变彩色弹幕"
-        else -> fallbackMessage.ifEmpty { "发送弹幕失败 ($code)" }
+        36700 -> localizedString(R.string.w17_sys_upgrading, "系统升级中，请稍后再试")
+        36701 -> localizedString(R.string.w17_dm_forbidden, "弹幕包含被禁止的内容")
+        36702 -> localizedString(R.string.w17_dm_len_limit, "弹幕长度超出限制")
+        36703 -> localizedString(R.string.w17_dm_rate_limit, "发送频率过快，请稍后再试")
+        36704 -> localizedString(R.string.w17_dm_vid_disabled, "当前视频暂不允许发送弹幕")
+        36705 -> localizedString(R.string.w17_dm_lvl_low, "当前账号等级不足，无法发送该弹幕")
+        36706 -> localizedString(R.string.w17_dm_lvl_top, "当前账号等级不足，无法发送顶端弹幕")
+        36707 -> localizedString(R.string.w17_dm_lvl_bot, "当前账号等级不足，无法发送底端弹幕")
+        36708 -> localizedString(R.string.w17_dm_no_color, "当前账号暂无彩色弹幕权限")
+        36709 -> localizedString(R.string.w17_dm_lvl_adv, "当前账号等级不足，无法发送高级弹幕")
+        36710 -> localizedString(R.string.w17_dm_no_style, "当前账号暂无该弹幕样式权限")
+        36711 -> localizedString(R.string.w17_dm_vid_forbidden, "该视频禁止发送弹幕")
+        36712 -> localizedString(R.string.w17_dm_lvl_short, "当前账号等级限制，弹幕长度上限更低")
+        36718 -> localizedString(R.string.w17_dm_need_vip_grad, "当前账号不是大会员，无法发送渐变彩色弹幕")
+        else -> fallbackMessage.ifEmpty { localizedString(R.string.w17_dm_send_fail_fmt, "发送弹幕失败 ($code)", code) }
     }
 }
 
@@ -246,13 +179,26 @@ internal fun resolveGradeDanmakuSummary(
  */
 object DanmakuRepository {
     private val api = NetworkModule.api
+    private data class DanmakuViewKey(
+        val accountScope: String,
+        val cid: Long,
+        val aid: Long,
+    )
+    private val danmakuViewCache = OnDemandRequestCache<DanmakuViewKey, DanmakuProto.DmWebViewReply?>(
+        maxEntries = 16,
+        maxAgeMs = 15_000L,
+        canCache = { it != null },
+    )
 
     /**
      * 清除弹幕缓存。
      * 读取与缓存的实现已下沉到共享 :core-data 的 [DanmakuContentRepository]，
      * 保留委托以稳定手机端调用方。
      */
-    fun clearDanmakuCache() = DanmakuContentRepository.clearCache()
+    fun clearDanmakuCache() {
+        danmakuViewCache.clearCompleted()
+        DanmakuContentRepository.clearCache()
+    }
 
     fun getDanmakuCacheStats(): DanmakuCacheStats = DanmakuContentRepository.getDanmakuCacheStats()
 
@@ -266,22 +212,41 @@ object DanmakuRepository {
      * 获取弹幕元数据 (High-Energy, Command Dms, etc.)
      */
     suspend fun getDanmakuView(cid: Long, aid: Long): com.android.purebilibili.danmaku.parser.DanmakuProto.DmWebViewReply? = withContext(Dispatchers.IO) {
+        if (cid <= 0L) return@withContext null
         try {
-             com.android.purebilibili.core.util.Logger.d("DanmakuRepo", "🎯 getDanmakuView: cid=$cid, aid=$aid")
-             val responseBody = api.getDanmakuView(oid = cid, pid = aid)
-             val bytes = responseBody.bytes()
-             if (bytes.isNotEmpty()) {
-                 val result = com.android.purebilibili.danmaku.parser.DanmakuParser.parseWebViewReply(bytes)
-                 com.android.purebilibili.core.util.Logger.d("DanmakuRepo", " Metadata parsed: count=${result.count}, special=${result.specialDms.size}, command=${result.commandDms.size}")
-                 result
-             } else {
-                 null
-             }
+            com.android.purebilibili.core.store.TokenManager.awaitRestore()
+            val key = DanmakuViewKey(
+                accountScope = videoMetadataAccountScope(),
+                cid = cid,
+                aid = aid,
+            )
+            val reply = danmakuViewCache.getOrLoad(key) {
+                try {
+                    com.android.purebilibili.core.util.Logger.d("DanmakuRepo", "🎯 getDanmakuView: cid=$cid, aid=$aid")
+                    val responseBody = api.getDanmakuView(oid = cid, pid = aid)
+                    val bytes = responseBody.bytes()
+                    if (key.accountScope != videoMetadataAccountScope()) {
+                        null
+                    } else if (bytes.isNotEmpty()) {
+                        val result = com.android.purebilibili.danmaku.parser.DanmakuParser.parseWebViewReply(bytes)
+                        com.android.purebilibili.core.util.Logger.d("DanmakuRepo", " Metadata parsed: count=${result.count}, special=${result.specialDms.size}, command=${result.commandDms.size}")
+                        result
+                    } else {
+                        null
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.e("DanmakuRepo", " getDanmakuView failed: ${e.message}")
+                    null
+                }
+            }
+            if (key.accountScope == videoMetadataAccountScope()) reply else null
         } catch (e: CancellationException) {
-             throw e
+            throw e
         } catch (e: Exception) {
-             android.util.Log.e("DanmakuRepo", " getDanmakuView failed: ${e.message}")
-             null
+            android.util.Log.e("DanmakuRepo", " getDanmakuView failed: ${e.message}")
+            null
         }
     }
 
@@ -294,11 +259,11 @@ object DanmakuRepository {
         try {
             val bytes = api.getDanmakuView(oid = cid, pid = aid).bytes()
             if (bytes.isEmpty()) {
-                return@withContext Result.failure(Exception("打分统计暂不可用"))
+                return@withContext Result.failure(Exception(localizedString(R.string.w17_dm_score_unavail, "打分统计暂不可用")))
             }
             val metadata = com.android.purebilibili.danmaku.parser.DanmakuParser.parseWebViewReply(bytes)
             val summary = resolveGradeDanmakuSummary(metadata.commandDms, gradeId)
-                ?: return@withContext Result.failure(Exception("未找到打分统计"))
+                ?: return@withContext Result.failure(Exception(localizedString(R.string.w17_dm_score_not_found, "未找到打分统计")))
             Result.success(summary)
         } catch (e: CancellationException) {
             throw e
@@ -312,8 +277,9 @@ object DanmakuRepository {
      */
     suspend fun getDanmakuSegment(
         cid: Long,
-        segmentIndex: Int
-    ): ByteArray? = DanmakuContentRepository.getDanmakuSegment(cid, segmentIndex)
+        segmentIndex: Int,
+        requireWeights: Boolean = false,
+    ): ByteArray? = DanmakuContentRepository.getDanmakuSegment(cid, segmentIndex, requireWeights)
 
     /** UP主关闭弹幕的 cid 集合（来自 DmSegMobileReply.state == 1） */
     private val serverDisabledDanmakuCids =
@@ -331,10 +297,10 @@ object DanmakuRepository {
             try {
                 val response = api.getDanmakuFilterRules()
                 if (response.code != 0) {
-                    return@withContext Result.failure(Exception(response.message.ifEmpty { "同步云端弹幕屏蔽规则失败" }))
+                    return@withContext Result.failure(Exception(response.message.ifEmpty { localizedString(R.string.w17_dm_blk_sync_fail, "同步云端弹幕屏蔽规则失败") }))
                 }
                 val data = response.data
-                    ?: return@withContext Result.failure(Exception("同步云端弹幕屏蔽规则失败"))
+                    ?: return@withContext Result.failure(Exception(localizedString(R.string.w17_dm_blk_sync_fail, "同步云端弹幕屏蔽规则失败")))
                 val rules = buildList {
                     addAll(data.rule)
                     addAll(data.rule1)
@@ -354,14 +320,14 @@ object DanmakuRepository {
             try {
                 val csrf = com.android.purebilibili.core.store.TokenManager.csrfCache
                 if (csrf.isNullOrEmpty()) {
-                    return@withContext Result.failure(Exception("请先登录"))
+                    return@withContext Result.failure(Exception(localizedString(R.string.w11_please_login, "请先登录")))
                 }
                 val response = api.addDanmakuFilterRule(type = type, filter = filter, csrf = csrf)
                 if (response.code != 0) {
-                    return@withContext Result.failure(Exception(response.message.ifEmpty { "添加云端弹幕屏蔽规则失败" }))
+                    return@withContext Result.failure(Exception(response.message.ifEmpty { localizedString(R.string.w17_dm_blk_add_fail, "添加云端弹幕屏蔽规则失败") }))
                 }
                 val data = response.data
-                    ?: return@withContext Result.failure(Exception("添加云端弹幕屏蔽规则失败"))
+                    ?: return@withContext Result.failure(Exception(localizedString(R.string.w17_dm_blk_add_fail, "添加云端弹幕屏蔽规则失败")))
                 Result.success(
                     DanmakuCloudFilterRule(id = data.id, type = data.type, filter = data.filter)
                 )
@@ -378,11 +344,11 @@ object DanmakuRepository {
             try {
                 val csrf = com.android.purebilibili.core.store.TokenManager.csrfCache
                 if (csrf.isNullOrEmpty()) {
-                    return@withContext Result.failure(Exception("请先登录"))
+                    return@withContext Result.failure(Exception(localizedString(R.string.w11_please_login, "请先登录")))
                 }
                 val response = api.deleteDanmakuFilterRule(ids = id, csrf = csrf)
                 if (response.code != 0) {
-                    Result.failure(Exception(response.message.ifEmpty { "删除云端弹幕屏蔽规则失败" }))
+                    Result.failure(Exception(response.message.ifEmpty { localizedString(R.string.w17_dm_blk_del_fail, "删除云端弹幕屏蔽规则失败") }))
                 } else {
                     Result.success(Unit)
                 }
@@ -400,9 +366,10 @@ object DanmakuRepository {
     suspend fun getDanmakuSegments(
         cid: Long,
         durationMs: Long,
-        metadataSegmentCount: Int? = null
+        metadataSegmentCount: Int? = null,
+        requireWeights: Boolean = false,
     ): List<ByteArray> =
-        DanmakuContentRepository.getDanmakuSegments(cid, durationMs, metadataSegmentCount)
+        DanmakuContentRepository.getDanmakuSegments(cid, durationMs, metadataSegmentCount, requireWeights)
 
     /** Full export is user-requested offline download, not the playback loading path. */
     suspend fun downloadSpecialDanmaku(url: String, destination: File): Long? = withContext(Dispatchers.IO) {
@@ -434,11 +401,34 @@ object DanmakuRepository {
         }
     }
 
+    private const val MAX_WEB_MASK_BYTES = 16 * 1024 * 1024
+
     suspend fun getWebMask(url: String): ByteArray? = withContext(Dispatchers.IO) {
         if (url.isBlank()) return@withContext null
         val resolvedUrl = if (url.startsWith("//")) "https:$url" else url
         try {
-            api.getDanmakuSpecialDm(resolvedUrl).bytes().takeIf { it.isNotEmpty() }
+            api.getDanmakuSpecialDm(resolvedUrl).use { body ->
+                val declaredLength = body.contentLength()
+                if (declaredLength > MAX_WEB_MASK_BYTES) {
+                    android.util.Log.w("DanmakuRepo", "Webmask too large: $declaredLength bytes")
+                    return@use null
+                }
+                val initialCapacity = declaredLength.takeIf { it in 1..MAX_WEB_MASK_BYTES }?.toInt() ?: (64 * 1024)
+                val output = java.io.ByteArrayOutputStream(initialCapacity)
+                val buffer = ByteArray(16 * 1024)
+                body.byteStream().use { input ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (output.size() + read > MAX_WEB_MASK_BYTES) {
+                            android.util.Log.w("DanmakuRepo", "Webmask exceeded size limit ($MAX_WEB_MASK_BYTES bytes)")
+                            return@use null
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                }
+                output.toByteArray().takeIf { it.isNotEmpty() }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -474,15 +464,15 @@ object DanmakuRepository {
             // 验证登录状态
             val csrf = com.android.purebilibili.core.store.TokenManager.csrfCache
             if (csrf.isNullOrEmpty()) {
-                return@withContext Result.failure(Exception("请先登录"))
+                return@withContext Result.failure(Exception(localizedString(R.string.w11_please_login, "请先登录")))
             }
             
             // 验证弹幕内容
             if (message.isBlank()) {
-                return@withContext Result.failure(Exception("弹幕内容不能为空"))
+                return@withContext Result.failure(Exception(localizedString(R.string.w17_dm_empty, "弹幕内容不能为空")))
             }
             if (message.length > 100) {
-                return@withContext Result.failure(Exception("弹幕内容过长，最多 100 字"))
+                return@withContext Result.failure(Exception(localizedString(R.string.w17_dm_too_long_100, "弹幕内容过长，最多 100 字")))
             }
             
             com.android.purebilibili.core.util.Logger.d(
@@ -522,6 +512,8 @@ object DanmakuRepository {
                 android.util.Log.e("DanmakuRepo", "❌ sendDanmaku failed: ${response.code} - ${response.message}")
                 Result.failure(Exception(errorMsg))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("DanmakuRepo", "❌ sendDanmaku exception: ${e.message}", e)
             Result.failure(e)
@@ -539,7 +531,7 @@ object DanmakuRepository {
         try {
             val csrf = com.android.purebilibili.core.store.TokenManager.csrfCache
             if (csrf.isNullOrEmpty()) {
-                return@withContext Result.failure(Exception("请先登录"))
+                return@withContext Result.failure(Exception(localizedString(R.string.w11_please_login, "请先登录")))
             }
             val payload = buildAttentionCommandDanmakuPayload(
                 aid = aid,
@@ -564,6 +556,8 @@ object DanmakuRepository {
             } else {
                 Result.failure(Exception(mapSendDanmakuErrorMessage(response.code, response.message)))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("DanmakuRepo", "❌ sendAttentionCommandDanmaku exception: ${e.message}", e)
             Result.failure(e)
@@ -591,11 +585,11 @@ object DanmakuRepository {
         try {
             val csrf = com.android.purebilibili.core.store.TokenManager.csrfCache
             if (csrf.isNullOrEmpty()) {
-                return@withContext Result.failure(Exception("请先登录"))
+                return@withContext Result.failure(Exception(localizedString(R.string.w11_please_login, "请先登录")))
             }
             val id = gradeId.toLongOrNull()
             if (id == null) {
-                return@withContext Result.failure(Exception("缺少打分 ID"))
+                return@withContext Result.failure(Exception(localizedString(R.string.w17_dm_missing_score_id, "缺少打分 ID")))
             }
             val response = api.gradeDanmaku(
                 aid = aid,
@@ -606,6 +600,7 @@ object DanmakuRepository {
                 csrf = csrf
             )
             if (response.code == 0) {
+                danmakuViewCache.invalidateWhere { it.cid == cid && it.aid == aid }
                 com.android.purebilibili.core.util.Logger.d("DanmakuRepo", "✅ Grade danmaku submitted: grade_id=$gradeId score=$gradeScore")
                 Result.success(Unit)
             } else {
@@ -636,7 +631,7 @@ object DanmakuRepository {
         try {
             val csrf = com.android.purebilibili.core.store.TokenManager.csrfCache
             if (csrf.isNullOrEmpty()) {
-                return@withContext Result.failure(Exception("请先登录"))
+                return@withContext Result.failure(Exception(localizedString(R.string.w11_please_login, "请先登录")))
             }
 
             com.android.purebilibili.core.util.Logger.d("DanmakuRepo", "📤 recallDanmaku: cid=$cid, dmid=$dmid")
@@ -648,17 +643,19 @@ object DanmakuRepository {
                 Result.success(response.message)
             } else {
                 val errorMsg = when (response.code) {
-                    -101 -> "请先登录"
+                    -101 -> localizedString(R.string.w11_please_login, "请先登录")
                     -111 -> "鉴权失败，请重新登录"
                     -400 -> "请求参数错误"
-                    36301 -> "撤回次数已用完" 
-                    36302 -> "弹幕发送超过2分钟，无法撤回"
-                    36303 -> "该弹幕无法撤回"
-                    else -> response.message.ifEmpty { "撤回失败 (${response.code})" }
+                    36301 -> localizedString(R.string.w17_dm_recall_limit, "撤回次数已用完") 
+                    36302 -> localizedString(R.string.w17_dm_recall_2min, "弹幕发送超过2分钟，无法撤回")
+                    36303 -> localizedString(R.string.w17_dm_cannot_recall, "该弹幕无法撤回")
+                    else -> response.message.ifEmpty { localizedString(R.string.w17_dm_recall_fail_fmt, "撤回失败 (${response.code})", response.code) }
                 }
                 android.util.Log.e("DanmakuRepo", "❌ recallDanmaku failed: ${response.code} - ${response.message}")
                 Result.failure(Exception(errorMsg))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("DanmakuRepo", "❌ recallDanmaku exception: ${e.message}", e)
             Result.failure(e)
@@ -674,7 +671,7 @@ object DanmakuRepository {
     ): Result<DanmakuThumbupState> = withContext(Dispatchers.IO) {
         try {
             if (dmid <= 0L) {
-                return@withContext Result.failure(IllegalArgumentException("弹幕ID无效"))
+                return@withContext Result.failure(IllegalArgumentException(localizedString(R.string.w17_dm_bad_id, "弹幕ID无效")))
             }
 
             val response = api.getDanmakuThumbupStats(
@@ -683,12 +680,12 @@ object DanmakuRepository {
             )
 
             if (response.code != 0) {
-                val message = response.message.ifEmpty { "查询弹幕投票状态失败 (${response.code})" }
+                val message = response.message.ifEmpty { localizedString(R.string.w17_dm_vote_fail_fmt, "查询弹幕投票状态失败 (${response.code})", response.code) }
                 return@withContext Result.failure(Exception(message))
             }
 
             val state = resolveDanmakuThumbupState(dmid = dmid, data = response.data)
-                ?: return@withContext Result.failure(Exception("未找到该弹幕投票信息"))
+                ?: return@withContext Result.failure(Exception(localizedString(R.string.w17_dm_vote_404, "未找到该弹幕投票信息")))
 
             Result.success(state)
         } catch (e: CancellationException) {
@@ -715,7 +712,7 @@ object DanmakuRepository {
         try {
             val csrf = com.android.purebilibili.core.store.TokenManager.csrfCache
             if (csrf.isNullOrEmpty()) {
-                return@withContext Result.failure(Exception("请先登录"))
+                return@withContext Result.failure(Exception(localizedString(R.string.w11_please_login, "请先登录")))
             }
 
             val op = if (like) 1 else 2
@@ -729,10 +726,10 @@ object DanmakuRepository {
                 Result.success(confirmedLike)
             } else {
                 val errorMsg = when (response.code) {
-                    -101 -> "请先登录"
+                    -101 -> localizedString(R.string.w11_please_login, "请先登录")
                     -111 -> "鉴权失败，请重新登录"
                     -400 -> "请求参数错误"
-                    else -> response.message.ifEmpty { "操作失败 (${response.code})" }
+                    else -> response.message.ifEmpty { localizedString(R.string.w17_op_fail_code_fmt, "操作失败 (${response.code})", response.code) }
                 }
                 android.util.Log.e("DanmakuRepo", "❌ likeDanmaku failed: ${response.code} - ${response.message}")
                 Result.failure(Exception(errorMsg))
@@ -762,7 +759,7 @@ object DanmakuRepository {
         try {
             val csrf = com.android.purebilibili.core.store.TokenManager.csrfCache
             if (csrf.isNullOrEmpty()) {
-                return@withContext Result.failure(Exception("请先登录"))
+                return@withContext Result.failure(Exception(localizedString(R.string.w11_please_login, "请先登录")))
             }
 
             com.android.purebilibili.core.util.Logger.d("DanmakuRepo", "📤 reportDanmaku: cid=$cid, dmid=$dmid, reason=$reason")
@@ -774,59 +771,18 @@ object DanmakuRepository {
                 Result.success(Unit)
             } else {
                 val errorMsg = when (response.code) {
-                    -101 -> "请先登录"
+                    -101 -> localizedString(R.string.w11_please_login, "请先登录")
                     -111 -> "鉴权失败，请重新登录"
                     -400 -> "请求参数错误"
-                    else -> response.message.ifEmpty { "举报失败 (${response.code})" }
+                    else -> response.message.ifEmpty { localizedString(R.string.w17_report_fail_fmt, "举报失败 (${response.code})", response.code) }
                 }
                 android.util.Log.e("DanmakuRepo", "❌ reportDanmaku failed: ${response.code} - ${response.message}")
                 Result.failure(Exception(errorMsg))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("DanmakuRepo", "❌ reportDanmaku exception: ${e.message}", e)
-            Result.failure(e)
-        }
-    }
-
-    /**
-     * 同步弹幕配置到账号云端（对齐 Web 原版行为）
-     */
-    internal suspend fun syncDanmakuCloudConfig(
-        settings: DanmakuCloudSyncSettings
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        try {
-            val csrf = com.android.purebilibili.core.store.TokenManager.csrfCache
-            if (csrf.isNullOrEmpty()) {
-                return@withContext Result.failure(Exception("请先登录"))
-            }
-
-            val payload = buildDanmakuCloudConfigPayload(settings)
-            val response = api.updateDanmakuWebConfig(
-                dmSwitch = payload.dmSwitch,
-                blockScroll = payload.blockScroll,
-                blockTop = payload.blockTop,
-                blockBottom = payload.blockBottom,
-                blockColor = payload.blockColor,
-                blockSpecial = payload.blockSpecial,
-                opacity = payload.opacity,
-                dmArea = payload.dmArea,
-                speedPlus = payload.speedPlus,
-                fontSize = payload.fontSize,
-                csrf = csrf
-            )
-
-            if (isDanmakuCloudSyncSuccessful(response.code)) {
-                Result.success(Unit)
-            } else {
-                val errorMsg = when (response.code) {
-                    -101 -> "请先登录"
-                    -111 -> "鉴权失败，请重新登录"
-                    -400 -> "弹幕云同步参数错误"
-                    else -> response.message.ifEmpty { "弹幕云同步失败 (${response.code})" }
-                }
-                Result.failure(Exception(errorMsg))
-            }
-        } catch (e: Exception) {
             Result.failure(e)
         }
     }
@@ -841,6 +797,28 @@ object DanmakuRepository {
     suspend fun startLiveDanmaku(
         scope: kotlinx.coroutines.CoroutineScope,
         roomId: Long
+    ): Result<com.android.purebilibili.core.network.socket.LiveDanmakuClient> {
+        val account = com.android.purebilibili.core.store.TokenManager.accountIdentity.value
+        var opening: com.android.purebilibili.core.network.socket.LiveDanmakuClient? = null
+        try {
+            val result = openLiveDanmaku(scope, roomId) { client ->
+                opening = client
+                if (account != com.android.purebilibili.core.store.TokenManager.accountIdentity.value) {
+                    throw CancellationException("Live account changed")
+                }
+            }
+            if (result.isSuccess) opening = null
+            return result
+        } finally {
+            // IO 已创建连接而调用方在接收结果前取消时，所有权仍在这里。
+            opening?.disconnect()
+        }
+    }
+
+    private suspend fun openLiveDanmaku(
+        scope: kotlinx.coroutines.CoroutineScope,
+        roomId: Long,
+        onOpening: (com.android.purebilibili.core.network.socket.LiveDanmakuClient) -> Unit,
     ): Result<com.android.purebilibili.core.network.socket.LiveDanmakuClient> = withContext(Dispatchers.IO) {
         try {
             com.android.purebilibili.core.util.Logger.d("DanmakuRepo", "📡 Getting live danmaku info for room=$roomId...")
@@ -849,17 +827,12 @@ object DanmakuRepository {
             VideoRepository.ensureBuvid3()
 
             // 2) 统一解析真实房间号（避免短号导致弹幕 token 或房间参数不一致）
-            val realRoomId = runCatching { api.getLiveRoomInit(roomId) }
-                .getOrNull()
-                ?.data
-                ?.roomId
-                ?.takeIf { it > 0L }
-                ?: roomId
+            val realRoomId = LiveRepository.resolveRealRoomId(roomId)
 
             // 3) 强制使用 WBI 签名请求 getDanmuInfo，不再回退无签名
             val initialWbiKeys = com.android.purebilibili.core.network.WbiKeyManager.getWbiKeys().getOrNull()
                 ?: com.android.purebilibili.core.network.WbiKeyManager.refreshKeys().getOrNull()
-                ?: return@withContext Result.failure(Exception("获取 WBI 密钥失败，无法连接直播弹幕"))
+                ?: return@withContext Result.failure(Exception(localizedString(R.string.w17_live_dm_no_wbi, "获取 WBI 密钥失败，无法连接直播弹幕")))
 
             fun buildSignedParams(keys: Pair<String, String>): Map<String, String> {
                 val params = mapOf(
@@ -882,14 +855,14 @@ object DanmakuRepository {
 
             val info = response.data
             if (response.code != 0 || info == null) {
-                return@withContext Result.failure(Exception("获取弹幕服务信息失败: ${response.code} (msg=${response.message})"))
+                return@withContext Result.failure(Exception(localizedString(R.string.w17_live_dm_srv_fail_fmt, "获取弹幕服务信息失败: ${response.code} (msg=${response.message})", response.code, response.message)))
             }
             
             val token = info.token
             val hosts = info.host_list
             
             if (hosts.isEmpty()) {
-                return@withContext Result.failure(Exception("无可用弹幕服务器"))
+                return@withContext Result.failure(Exception(localizedString(R.string.w17_live_dm_no_srv, "无可用弹幕服务器")))
             }
             
             // Try the secure 443 endpoint first, then the remaining secure endpoints and
@@ -916,24 +889,31 @@ object DanmakuRepository {
             )
 
             if (webSocketUrls.isNotEmpty()) {
-            val client = com.android.purebilibili.core.network.socket.LiveDanmakuClient(scope) // Removed onMessage and onPopularity as they are not defined in the original context
-            
-            // uid 与 token 必须同一账号；账号状态不完整时退回游客 uid=0，避免认证后强制断连
-            val hasSess = !com.android.purebilibili.core.store.TokenManager.sessDataCache.isNullOrEmpty()
-            val uid = if (hasSess) (com.android.purebilibili.core.store.TokenManager.midCache ?: 0L) else 0L
-            com.android.purebilibili.core.util.Logger.d("DanmakuRepo", "🔌 Connecting with UID: $uid")
-            
-            client.connect(webSocketUrls, token, realRoomId, uid)
-            // liveDanmakuClient = client // liveDanmakuClient is not defined in the original context
-            Result.success(client)
-        } else {
-            Result.failure(Exception("未找到有效的 WebSocket 地址"))
-        }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        android.util.Log.e("DanmakuRepo", "❌ Start live danmaku failed: ${e.message}", e)
-        Result.failure(e)
+                val client = com.android.purebilibili.core.network.socket.LiveDanmakuClient(
+                    scope,
+                    networkAvailable = {
+                        val context = com.android.purebilibili.core.network.NetworkModule.appContext
+                        context == null || com.android.purebilibili.core.util.NetworkUtils.isNetworkAvailable(context)
+                    },
+                )
+
+                // uid 与 token 必须同一账号；账号状态不完整时退回游客 uid=0，避免认证后强制断连
+                val hasSess = !com.android.purebilibili.core.store.TokenManager.sessDataCache.isNullOrEmpty()
+                val uid = if (hasSess) (com.android.purebilibili.core.store.TokenManager.midCache ?: 0L) else 0L
+                com.android.purebilibili.core.util.Logger.d("DanmakuRepo", "🔌 Connecting with UID: $uid")
+
+                currentCoroutineContext().ensureActive()
+                onOpening(client)
+                client.connect(webSocketUrls, token, realRoomId, uid)
+                Result.success(client)
+            } else {
+                Result.failure(Exception(localizedString(R.string.w17_live_dm_no_ws, "未找到有效的 WebSocket 地址")))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.e("DanmakuRepo", "❌ Start live danmaku failed: ${e.message}", e)
+            Result.failure(e)
         }
     }
 }

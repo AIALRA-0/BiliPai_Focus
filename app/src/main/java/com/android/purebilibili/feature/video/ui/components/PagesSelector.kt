@@ -27,7 +27,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
+import com.android.purebilibili.core.ui.components.AppLazyRow as LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.LaunchedEffect
@@ -61,6 +61,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Velocity
 import com.android.purebilibili.data.model.response.Page
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 /** Keep the part list's edge drag and remaining fling inside the list, away from its pager. */
 internal object PagePreviewNestedScrollConnection : NestedScrollConnection {
@@ -105,15 +107,15 @@ fun PagesSelector(
             verticalAlignment = Alignment.CenterVertically
         ) {
             AppText(
-                text = "视频选集",
+                text = stringResource(R.string.w10v_video_parts_title),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = AppContentColors.primaryText()
             )
             Spacer(modifier = Modifier.width(8.dp))
             AppText(
-                text = "正在播放：$currentTitle",
-                fontSize = 12.sp,
+                text = stringResource(R.string.w10v_playing_part_fmt, currentTitle),
+                style = MaterialTheme.typography.bodySmall,
                 color = AppContentColors.secondaryText(),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -121,8 +123,8 @@ fun PagesSelector(
             )
             Spacer(modifier = Modifier.width(10.dp))
             AppText(
-                text = "共${pages.size}P",
-                fontSize = 13.sp,
+                text = stringResource(R.string.w10v_parts_total_fmt, pages.size),
+                style = MaterialTheme.typography.labelMedium,
                 color = AppContentColors.accent(),
                 modifier = Modifier
                     .clip(AppShapes.container(ContainerLevel.Pill))
@@ -131,8 +133,11 @@ fun PagesSelector(
             )
         }
         Spacer(modifier = Modifier.height(6.dp))
+        val pageTitles = remember(pages) {
+            pages.map { "P${it.page} · ${it.part.ifBlank { "第${it.page}P" }}" }
+        }
         PagesHorizontalPreviewRow(
-            titles = pages.map { "P${it.page} · ${it.part.ifBlank { "第${it.page}P" }}" },
+            titles = pageTitles,
             currentIndex = currentPageIndex,
             isPlaying = isPlaying,
             onSelect = { index ->
@@ -246,7 +251,11 @@ private fun PagesHorizontalPreviewRow(
         horizontalArrangement = Arrangement.spacedBy(PagesPreviewItemSpacing),
         contentPadding = PaddingValues(horizontal = 16.dp),
     ) {
-        items(titles.size) { index ->
+        items(
+            count = titles.size,
+            key = { index -> "page_$index" },
+            contentType = { index -> index == activeIndex },
+        ) { index ->
             val title = titles[index]
             val isCurrent = index == activeIndex
             Row(
@@ -269,7 +278,7 @@ private fun PagesHorizontalPreviewRow(
                 }
                 AppText(
                     text = title,
-                    fontSize = 13.sp,
+                    style = MaterialTheme.typography.bodySmall,
                     color = playerOptionContentColor(isCurrent, if (isCurrent) selectedAccent else AppContentColors.primaryText()),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

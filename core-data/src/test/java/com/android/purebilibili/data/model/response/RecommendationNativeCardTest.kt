@@ -40,6 +40,8 @@ class RecommendationNativeCardTest {
         assertEquals(0L, card.cid)
         assertEquals("番剧", card.owner.name)
         assertTrue(card.statusLabels.containsAll(listOf("番剧", "更新至12话")))
+        assertEquals("bangumi", card.recommendationFeedback?.goto)
+        assertEquals("123", card.recommendationFeedback?.param)
         assertEquals(card, json.decodeFromString<VideoItem>(json.encodeToString(card)))
     }
 
@@ -52,6 +54,13 @@ class RecommendationNativeCardTest {
         assertEquals("123", card.dynamicId)
         assertEquals(0, card.duration)
         assertEquals(listOf("动态"), card.statusLabels)
+        assertEquals("picture", card.recommendationFeedback?.goto)
+        assertEquals("123", card.recommendationFeedback?.param)
+        assertEquals(true, card.recommendationFeedback?.supportsServerSync)
+        val missingServerId = json.decodeFromString<MobileFeedItem>(
+            """{"card_goto":"picture","uri":"https://t.bilibili.com/123"}""",
+        ).toVideoItem()
+        assertEquals(false, missingServerId.recommendationFeedback?.supportsServerSync)
         assertNotEquals("bangumi:123", card.bvid)
     }
 

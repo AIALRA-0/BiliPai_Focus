@@ -7,6 +7,8 @@ import java.util.function.LongSupplier
 interface DanmakuEngine : AutoCloseable {
     val playbackState: DanmakuPlaybackState
     val diagnostics: DanmakuEngineDiagnostics
+    /** Currently active on-screen danmaku items scanned by hit testing. */
+    val activeRenderItemCount: Int get() = 0
 
     /**
      * UP 主身份标识（owner.mid 的 crc32 hex）。命中该标识的弹幕渲染时附带 UP 徽章。
@@ -15,6 +17,12 @@ interface DanmakuEngine : AutoCloseable {
     var upOwnerUserHash: String?
 
     fun updateConfig(config: DanmakuRenderConfig)
+
+    /** Adjusts RGB brightness scale in [0.4f..1f] per item without an offscreen View layer. */
+    fun setBrightnessFactor(factor: Float) = Unit
+
+    /** Hints a preferred refresh rate (Hz) for LTPO/SurfaceFlinger pacing; `0f` uses native VSync. */
+    fun setTargetFrameRateHz(fps: Float) = Unit
 
     /**
      * Hides ordinary danmaku matching a selected ID or exact original text.
@@ -57,6 +65,9 @@ interface DanmakuEngine : AutoCloseable {
     fun clear()
 
     fun invalidate()
+
+    /** Atomically swaps rasterized bitmap payloads for active items under the render lock. */
+    fun updateBitmapItems(replacements: Map<DanmakuItem, DanmakuItem>) = Unit
 
     /** Capture a tap in renderer-local pixels; invoke only after single-tap confirmation. */
     fun captureClick(x: Float, y: Float): DanmakuClickCapture?

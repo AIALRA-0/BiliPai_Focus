@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.horizontalScroll
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.animation.core.animateFloatAsState
@@ -19,14 +19,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.LazyRow
+import com.android.purebilibili.core.ui.components.AppLazyRow as LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
+import androidx.compose.ui.platform.LocalLayoutDirection
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 import com.android.purebilibili.core.ui.components.resolveMeasuredTabVisibilityDelta
@@ -51,6 +58,9 @@ import androidx.compose.ui.semantics.collectionInfo
 import androidx.compose.ui.semantics.collectionItemInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorProducer
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.text.font.FontWeight
@@ -75,11 +85,13 @@ import top.yukonga.miuix.kmp.basic.TabRowDefaults
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.math.abs
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import com.android.purebilibili.core.ui.components.AppText
+import com.android.purebilibili.core.ui.components.MIUIX_NON_GLASS_TAB_ITEM_SPACING_DP
 import com.android.purebilibili.core.ui.components.resolveMiuixNonGlassContentTabItemWidths
 import com.android.purebilibili.core.ui.components.resolveElasticTabIndicatorBounds
 
@@ -164,6 +176,7 @@ internal fun <T> AppMiuixTabRow(
             drawTrack = drawNonGlassTrack,
             centerContent = centerContent,
             equalizeScrollableItemWidths = equalizeScrollableItemWidths,
+            contentSizedItems = contentSizedNonGlassItems,
             contentSizedMaxItemWidth = contentSizedNonGlassMaxItemWidth,
             stretchToFill = stretchToFill,
             onSelectionChange = onSelectionChange,
@@ -184,41 +197,6 @@ internal fun <T> AppMiuixTabRow(
             equalizeScrollableItemWidths = equalizeScrollableItemWidths,
             centerContent = centerContent,
             contentSizedItems = true,
-            contentSizedMaxItemWidth = contentSizedNonGlassMaxItemWidth,
-            centerSelectedTab = centerSelectedTab,
-            drawTrack = drawNonGlassTrack,
-            stretchToFill = stretchToFill,
-            onSelectionChange = onSelectionChange,
-        )
-        return
-    }
-    if (LocalAppUiStyle.current == AppUiStyle.MIUIX) {
-        if (options.size <= 2 && !scrollable) {
-            AppMiuixSegmentedControl(
-                options = options,
-                selectedValue = selectedValue,
-                enabled = enabled,
-                colors = colors,
-                height = height,
-                modifier = modifier,
-                indicatorPositionProvider = indicatorPositionProvider,
-                onSelectionChange = onSelectionChange,
-            )
-            return
-        }
-        AppMiuixNonGlassTabs(
-            options = options,
-            selectedValue = selectedValue,
-            enabled = enabled,
-            compact = !scrollable && options.size <= 2,
-            scrollable = scrollable,
-            minTabWidth = minTabWidth,
-            colors = colors,
-            height = height,
-            modifier = modifier,
-            equalizeScrollableItemWidths = equalizeScrollableItemWidths,
-            centerContent = centerContent,
-            contentSizedItems = contentSizedNonGlassItems,
             contentSizedMaxItemWidth = contentSizedNonGlassMaxItemWidth,
             centerSelectedTab = centerSelectedTab,
             drawTrack = drawNonGlassTrack,
@@ -290,7 +268,7 @@ private fun <T> AppMiuixNonGlassTabs(
     val labels = options.map { it.label }
     val nativeNavigation = com.android.purebilibili.core.ui.AppInteractionColors.nativeNavigation()
     val nativeStyle = isMiuixNonGlassEnabled()
-    val measurementLabels = options.map { if (nativeStyle) it.measurementLabel ?: it.label else it.label }
+    val measurementLabels = options.map { it.measurementLabel ?: it.label }
     val selectedIndex = resolveAppSegmentedSelectionIndex(options, selectedValue)
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
@@ -299,20 +277,23 @@ private fun <T> AppMiuixNonGlassTabs(
         fontSize = if (labelFontSize.isSpecified) labelFontSize else MiuixTheme.textStyles.body1.fontSize,
         fontWeight = FontWeight.Bold,
     )
-    val labelSizes = remember(labels, measurementLabels, style, measurer, density) {
+    val labelSizes = remember(options, style, measurer, density) {
+        val normalStyle = style.copy(fontWeight = FontWeight.Normal)
+        fun measureLabel(text: String): IntSize {
+            val label = AnnotatedString(text)
+            val normal = measurer.measure(label, normalStyle, maxLines = 1, softWrap = false).size
+            val bold = measurer.measure(label, style, maxLines = 1, softWrap = false).size
+            return IntSize(maxOf(normal.width, bold.width), maxOf(normal.height, bold.height))
+        }
         labels.mapIndexed { index, label ->
-            // Selected and unselected labels use different weights. Reserve the
-            // larger width so switching selection cannot truncate either variant.
-            val sizes = listOf(label, measurementLabels[index]).flatMap { text ->
-                listOf(FontWeight.Normal, FontWeight.Bold).map { weight ->
-                    measurer.measure(
-                        AnnotatedString(text), style.copy(fontWeight = weight),
-                        maxLines = 1, softWrap = false,
-                    ).size
-                }
+            val measurementLabel = measurementLabels[index]
+            val seed = measureLabel(measurementLabel)
+            if (options[index].fixedMeasurementLabelWidth || measurementLabel == label) {
+                return@mapIndexed seed
             }
-            // 当前文字与测量种子都参与宽高预留，切换字重或计数后不截断。
-            IntSize(sizes.maxOf { it.width }, sizes.maxOf { it.height })
+            // 当前文字和不同的测量种子都按两种字重预留空间。
+            val current = measureLabel(label)
+            IntSize(maxOf(current.width, seed.width), maxOf(current.height, seed.height))
         }
     }
     // Match the two independently rounded 12dp edges in the native item layout.
@@ -335,7 +316,7 @@ private fun <T> AppMiuixNonGlassTabs(
             measuredItemWidths = resolveMiuixNonGlassContentTabItemWidths(
                 labelSizes.map { with(density) { it.width.toDp() } },
                 maxOf(minTabWidth, AppChromeSizeTokens.MinimumTouchTarget),
-                if (nativeStyle) Dp.Infinity else contentSizedMaxItemWidth,
+                if (nativeStyle && !contentSizedItems) Dp.Infinity else contentSizedMaxItemWidth,
                 horizontalContentPadding = horizontalContentPadding,
             ),
             equalizeItemWidths = equalizeScrollableItemWidths,
@@ -346,8 +327,8 @@ private fun <T> AppMiuixNonGlassTabs(
                 inactiveContentColor = palette.unselectedContent,
             ) } ?: if (nativeStyle) AppSegmentedControlColors(
                 outerContainerColor = MiuixTheme.colorScheme.surface,
-                activeContainerColor = MiuixTheme.colorScheme.surfaceContainer,
-                activeContentColor = MiuixTheme.colorScheme.onBackground,
+                activeContainerColor = MiuixTheme.colorScheme.primaryContainer,
+                activeContentColor = MiuixTheme.colorScheme.onPrimaryContainer,
                 inactiveContentColor = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             ) else colors,
             height = maxOf(height ?: geometry.height, geometry.height),
@@ -401,6 +382,7 @@ private fun <T> AppMiuixNonGlassTabs(
     } else {
         Dp.Infinity
     }
+    val itemSquirclePath = remember { Path() }
     TabRow(
         tabs = labels,
         selectedTabIndex = selectedIndex,
@@ -411,14 +393,14 @@ private fun <T> AppMiuixNonGlassTabs(
             .squircleClip(geometry.cornerRadius)
             .drawBehind {
                 if (opaqueItems) clipRect {
+                    val cornerPx = geometry.cornerRadius.toPx()
                     listState.layoutInfo.visibleItemsInfo.forEach { item ->
                         val left = if (layoutDirection == LayoutDirection.Rtl) {
                             size.width - item.offset - item.size
                         } else item.offset.toFloat()
-                        val path = Path().apply {
-                            addSquircleRect(item.size.toFloat(), size.height, geometry.cornerRadius.toPx())
-                        }
-                        translate(left = left) { drawPath(path, itemBackground) }
+                        itemSquirclePath.rewind()
+                        itemSquirclePath.addSquircleRect(item.size.toFloat(), size.height, cornerPx)
+                        translate(left = left) { drawPath(itemSquirclePath, itemBackground) }
                     }
                 }
             }
@@ -542,7 +524,7 @@ private fun <T> AppMiuixContentSizedNonGlassTabs(
                         .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AppText(
+                    com.android.purebilibili.core.ui.components.AppBlurredNumericText(
                         text = option.label,
                         modifier = Modifier.wrapContentWidth(unbounded = true),
                         color = if (selected) {
@@ -588,14 +570,20 @@ private fun <T> AppMiuixSizedTabs(
     val nativeStyle = isMiuixNonGlassEnabled()
     val scheme = MiuixTheme.colorScheme
     val itemClip = Modifier.squircleClip(cornerRadius)
+    val itemBorder = Modifier.squircleBorder(width = 1.dp, color = scheme.outline, cornerRadius = cornerRadius)
+    // Only native Miuix tabs with continuous pager motion follow the indicator's color progress.
+    val pagerPositionProvider = if (nativeStyle) indicatorPositionProvider else null
     val density = LocalDensity.current
     val scrollState = rememberScrollState()
     val motionEnabled = com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current
-    val animatedPosition = animateFloatAsState(
+    // 非玻璃 Miuix 的离散选择直接切换背景；连续位置仍由页面 Pager 提供。
+    // 玻璃内的原生控件保留原有弹簧与按压反馈。
+    val animatedPosition = if (nativeStyle) null else animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
         animationSpec = if (!motionEnabled || indicatorPositionProvider != null) snap() else spring(),
         label = "miuixTabPosition",
     )
+    val indication = if (nativeStyle) null else androidx.compose.foundation.LocalIndication.current
     val inactiveBackground = if (nativeStyle) scheme.surface else if (shouldUseOpaqueMiuixTabBackdrop(true, LocalImmersiveTopChromeActive.current)) {
         AppSurfaceTokens.groupedListContainer()
     } else Color.Transparent
@@ -610,7 +598,7 @@ private fun <T> AppMiuixSizedTabs(
         val padding = minOf(containerHorizontalPadding, maxWidth / 2)
         val gap = when {
             fixedItemWidth != null -> 0.dp
-            nativeStyle -> 9.dp
+            nativeStyle -> MIUIX_NON_GLASS_TAB_ITEM_SPACING_DP.dp
             else -> AppSpacingTokens.Small
         }
         val readableWidths = measuredItemWidths.map { maxOf(it, fixedItemWidth ?: 0.dp) }
@@ -630,23 +618,95 @@ private fun <T> AppMiuixSizedTabs(
         }
         val contentWidth = widths.fold(padding * 2 + gap * (options.size - 1)) { total, width -> total + width }
         val viewportWidth = minOf(contentWidth, maxWidth)
-        LaunchedEffect(selectedIndex, widths, viewportWidth, scrollState.maxValue, motionEnabled, density, needsScroll, centerSelectedTab) {
-            if (needsScroll) {
+        // 仅在内容实际超出视口时启用 horizontalScroll；若未溢出（scrollState.maxValue == 0）
+        // 仍挂接 horizontalScroll，横滑会被当作边界未消费位移通过 NestedScroll 冒泡，
+        // 误触发视频详情页的自由跟手返回（缩放闪屏）。
+        val canScrollHorizontally = shouldEnableMiuixNonGlassTabHorizontalScroll(
+            needsScroll = needsScroll,
+            contentWidthDp = contentWidth.value,
+            maxWidthDp = maxWidth.value,
+        )
+        if (canScrollHorizontally) {
+            LaunchedEffect(scrollState, selectedIndex, widths, lefts, motionEnabled, density, centerSelectedTab) {
                 val left = with(density) { lefts[selectedIndex].roundToPx() }
                 val right = left + with(density) { widths[selectedIndex].roundToPx() }
-                val viewport = with(density) { viewportWidth.roundToPx() }
-                val target = when {
-                    centerSelectedTab -> left + (right - left) / 2 - viewport / 2
-                    right - left >= viewport -> left
-                    left < scrollState.value -> left
-                    right > scrollState.value + viewport -> right - viewport
-                    else -> scrollState.value
-                }.coerceIn(0, scrollState.maxValue)
-                if (motionEnabled) scrollState.animateScrollTo(target) else scrollState.scrollTo(target)
+                // 横向布局写入滚动范围和视口。只在定位协程订阅，测量不会让标签重新组合。
+                snapshotFlow { scrollState.maxValue to scrollState.viewportSize }
+                    .filter { (maxScroll, viewport) -> maxScroll != Int.MAX_VALUE && viewport > 0 }
+                    .collectLatest { (maxScroll, viewport) ->
+                        val offset = scrollState.value
+                        val target = when {
+                            centerSelectedTab -> left + (right - left) / 2 - viewport / 2
+                            right - left >= viewport -> left
+                            left < offset -> left
+                            right > offset + viewport -> right - viewport
+                            else -> offset
+                        }.coerceIn(0, maxScroll)
+                        if (target != offset) {
+                            if (motionEnabled) scrollState.animateScrollTo(target) else scrollState.scrollTo(target)
+                        }
+                    }
             }
         }
         val indicatorLefts = remember(lefts) { lefts.map { it.value } }
         val indicatorWidths = remember(widths) { widths.map { it.value } }
+        val layoutDirection = LocalLayoutDirection.current
+        val latestOptions by rememberUpdatedState(options)
+        val latestSelectedIndex by rememberUpdatedState(selectedIndex)
+        val latestOnSelectionChange by rememberUpdatedState(onSelectionChange)
+        val tabLeftsPx = remember(lefts, density) { with(density) { lefts.map { it.toPx() } } }
+        val tabWidthsPx = remember(widths, density) { with(density) { widths.map { it.toPx() } } }
+        val dragSelectModifier = if (nativeStyle && enabled && !canScrollHorizontally && options.size > 1) {
+            Modifier.pointerInput(tabLeftsPx, tabWidthsPx, layoutDirection) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val slop = viewConfiguration.touchSlop
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var dragging = false
+                    var lastDispatchedIndex = latestSelectedIndex
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            if (dragging) change.consume()
+                            break
+                        }
+                        val delta = change.positionChangeIgnoreConsumed()
+                        if (!dragging) {
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            val absX = abs(totalDx)
+                            val absY = abs(totalDy)
+                            if (absY > slop && absY > absX) {
+                                // 纵向滑动让出给外层列表/下拉手势。
+                                break
+                            }
+                            if (absX > slop && absX >= absY) {
+                                dragging = true
+                            }
+                        }
+                        if (dragging) {
+                            change.consume()
+                            val localX = if (layoutDirection == LayoutDirection.Rtl) {
+                                size.width - change.position.x
+                            } else {
+                                change.position.x
+                            }
+                            val targetIndex = resolveMiuixNonGlassDraggedTabIndex(
+                                pointerX = localX,
+                                tabLeftsPx = tabLeftsPx,
+                                tabWidthsPx = tabWidthsPx,
+                            )
+                            if (targetIndex in latestOptions.indices && targetIndex != lastDispatchedIndex) {
+                                lastDispatchedIndex = targetIndex
+                                latestOnSelectionChange(latestOptions[targetIndex].value)
+                            }
+                        }
+                    }
+                }
+            }
+        } else Modifier
         Box(
             modifier = Modifier
                 // 放得下时整组居中；溢出时视口靠起始边，保留逐项宽度与横向滚动。
@@ -657,7 +717,8 @@ private fun <T> AppMiuixSizedTabs(
                 // 连续分段轨道与玻璃内的原生控件保留原有容器轮廓。
                 .then(if (nativeStyle && !drawTrack) Modifier else itemClip)
                 .background(if (drawTrack) tabColors.backgroundColor else Color.Transparent)
-                .horizontalScroll(scrollState, enabled = needsScroll)
+                .then(if (canScrollHorizontally) Modifier.horizontalScroll(scrollState, enabled = true) else Modifier)
+                .then(dragSelectModifier)
                 .selectableGroup()
                 .semantics { collectionInfo = CollectionInfo(1, options.size) },
         ) {
@@ -678,7 +739,9 @@ private fun <T> AppMiuixSizedTabs(
                 Modifier
                     .tabIndicatorBounds {
                         resolveElasticTabIndicatorBounds(
-                            position = indicatorPositionProvider?.invoke() ?: animatedPosition.value,
+                            position = indicatorPositionProvider?.invoke()
+                                ?: animatedPosition?.value
+                                ?: selectedIndex.toFloat(),
                             tabLeftsDp = indicatorLefts,
                             tabWidthsDp = indicatorWidths,
                             contentWidthsDp = indicatorWidths,
@@ -694,29 +757,86 @@ private fun <T> AppMiuixSizedTabs(
             ) {
                 options.forEachIndexed { index, option ->
                     val selected = index == selectedIndex
+                    val selectionProgress = pagerPositionProvider?.let { position ->
+                        { (1f - abs(position() - index)).coerceIn(0f, 1f) }
+                    }
                     Box(
                         modifier = Modifier
                             .width(widths[index])
                             .height(height)
-                            .then(itemClip)
-                            .then(if (nativeStyle && !selected) Modifier.squircleBorder(width = 1.dp, color = scheme.outline, cornerRadius = cornerRadius) else Modifier)
-                            .selectable(selected, enabled = enabled, role = Role.Tab) { onSelectionChange(option.value) }
-                            .semantics { collectionItemInfo = CollectionItemInfo(0, 1, index, 1) }
-                            .padding(horizontal = 12.dp),
+                            .then(if (nativeStyle) Modifier else itemClip)
+                            .then(if (nativeStyle && selectionProgress == null && !selected) itemBorder else Modifier)
+                            .selectable(
+                                selected = selected,
+                                enabled = enabled,
+                                role = Role.Tab,
+                                interactionSource = null,
+                                indication = indication,
+                                onClick = { onSelectionChange(option.value) },
+                            )
+                            .semantics { collectionItemInfo = CollectionItemInfo(0, 1, index, 1) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        AppText(
+                        if (selectionProgress != null) {
+                            Box(
+                                Modifier
+                                    .matchParentSize()
+                                    .graphicsLayer { alpha = 1f - selectionProgress() }
+                                    .then(itemBorder),
+                            )
+                        }
+                        com.android.purebilibili.core.ui.components.AppBlurredNumericText(
                             text = option.label,
-                            color = if (selected) tabColors.selectedContentColor else tabColors.contentColor,
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            colorProducer = ColorProducer {
+                                if (selectionProgress != null) {
+                                    lerp(
+                                        tabColors.contentColor,
+                                        tabColors.selectedContentColor,
+                                        selectionProgress(),
+                                    )
+                                } else if (selected) tabColors.selectedContentColor else tabColors.contentColor
+                            },
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                             style = labelStyle,
                             maxLines = 1,
                             softWrap = false,
-                            overflow = if (nativeStyle) TextOverflow.Clip else TextOverflow.Ellipsis,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
             }
         }
     }
+}
+
+internal fun shouldEnableMiuixNonGlassTabHorizontalScroll(
+    needsScroll: Boolean,
+    contentWidthDp: Float,
+    maxWidthDp: Float,
+): Boolean = needsScroll && contentWidthDp > maxWidthDp + 0.5f
+
+internal fun resolveMiuixNonGlassDraggedTabIndex(
+    pointerX: Float,
+    tabLeftsPx: List<Float>,
+    tabWidthsPx: List<Float>,
+): Int {
+    if (tabLeftsPx.isEmpty() || tabWidthsPx.size != tabLeftsPx.size) return 0
+    if (pointerX <= tabLeftsPx.first()) return 0
+    val lastIdx = tabLeftsPx.lastIndex
+    if (pointerX >= tabLeftsPx[lastIdx] + tabWidthsPx[lastIdx]) return lastIdx
+    var closestIndex = 0
+    var closestDistance = Float.MAX_VALUE
+    for (i in tabLeftsPx.indices) {
+        val left = tabLeftsPx[i]
+        val right = left + tabWidthsPx[i]
+        if (pointerX in left..right) return i
+        val center = left + tabWidthsPx[i] * 0.5f
+        val distance = abs(pointerX - center)
+        if (distance < closestDistance) {
+            closestDistance = distance
+            closestIndex = i
+        }
+    }
+    return closestIndex
 }

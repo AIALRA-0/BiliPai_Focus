@@ -14,7 +14,7 @@ import com.android.purebilibili.core.ui.ContainerLevel
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
+import com.android.purebilibili.core.ui.components.AppLazyRow as LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import com.android.purebilibili.core.ui.components.AppLazyVerticalGrid as LazyVerticalGrid
@@ -32,11 +32,19 @@ internal fun BangumiPosterSkeletonItem(
     modifier: Modifier = Modifier,
     blockColor: (() -> Color)? = null,
 ) {
-    val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
-        respectComponentMotion = false,
-    )
-    val color = blockColor ?: rememberContentSkeletonBlockColor(rememberContentSkeletonPulseState(animated = animationGate.active))
-    Column(modifier = modifier.then(animationGate.modifier).fillMaxWidth()) {
+    val gateModifier: Modifier
+    val color: () -> Color
+    if (blockColor != null) {
+        gateModifier = Modifier
+        color = blockColor
+    } else {
+        val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
+            respectComponentMotion = false,
+        )
+        gateModifier = animationGate.modifier
+        color = rememberContentSkeletonBlockColor(rememberContentSkeletonPulseState(animated = animationGate.active))
+    }
+    Column(modifier = modifier.then(gateModifier).fillMaxWidth()) {
         ContentSkeletonBlock(
             color = color,
             shape = AppShapes.container(ContainerLevel.Chip),
@@ -67,17 +75,29 @@ internal fun BangumiPosterSkeletonRow(
     itemCount: Int = 4,
     blockColor: (() -> Color)? = null,
 ) {
-    val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
-        respectComponentMotion = false,
-    )
-    val color = blockColor ?: rememberContentSkeletonBlockColor(rememberContentSkeletonPulseState(animated = itemCount > 0 && animationGate.active))
+    val gateModifier: Modifier
+    val color: () -> Color
+    if (blockColor != null) {
+        gateModifier = Modifier
+        color = blockColor
+    } else {
+        val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
+            respectComponentMotion = false,
+        )
+        gateModifier = animationGate.modifier
+        color = rememberContentSkeletonBlockColor(rememberContentSkeletonPulseState(animated = itemCount > 0 && animationGate.active))
+    }
     LazyRow(
-        modifier = modifier.then(animationGate.modifier).fillMaxWidth(),
+        modifier = modifier.then(gateModifier).fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         userScrollEnabled = false,
     ) {
-        items(List(itemCount.coerceAtLeast(0)) { it }, key = { "bangumi_poster_row_skeleton_$it" }) {
+        items(
+            items = List(itemCount.coerceAtLeast(0)) { it },
+            key = { "bangumi_poster_row_skeleton_$it" },
+            contentType = { "bangumi_poster_row_skeleton" },
+        ) {
             BangumiPosterSkeletonItem(
                 modifier = Modifier.width(104.dp),
                 blockColor = color,
@@ -199,12 +219,16 @@ internal fun BangumiFollowManagerSkeleton(modifier: Modifier = Modifier) {
     LazyVerticalGrid(
         columns = GridCells.Adaptive(310.dp),
         modifier = modifier.then(animationGate.modifier).fillMaxSize(),
-        contentPadding = PaddingValues(start = 12.dp, top = 4.dp, end = 12.dp, bottom = 24.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         userScrollEnabled = false,
     ) {
-        items(6, key = { "bangumi_follow_manager_skeleton_$it" }) {
+        items(
+            count = 6,
+            key = { "bangumi_follow_manager_skeleton_$it" },
+            contentType = { "bangumi_follow_manager_skeleton" },
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

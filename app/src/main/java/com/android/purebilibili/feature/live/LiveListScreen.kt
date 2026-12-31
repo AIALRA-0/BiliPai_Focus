@@ -1,21 +1,37 @@
 package com.android.purebilibili.feature.live
 
+import com.android.purebilibili.core.util.toUserFriendlyMessage
+
+import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+import com.android.purebilibili.app.StatusBarScrollToTopHandler
+
+import com.android.purebilibili.navigation3.NavigationControlMotionGroup
 import androidx.compose.foundation.border
 
 import com.android.purebilibili.core.ui.AppContentColors
+import com.android.purebilibili.core.ui.AppSurfaceTokens
+import com.android.purebilibili.core.ui.LocalGlobalWallpaperBackdropVisible
+import com.android.purebilibili.core.ui.resolveGlobalWallpaperProtectiveColor
+import com.android.purebilibili.core.ui.wallpaper.sharedGlobalWallpaperBackground
+import com.android.purebilibili.core.ui.adaptive.onSecondaryClick
 
 import android.app.Application
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
+import com.android.purebilibili.core.ui.components.appCombinedClickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
+import com.android.purebilibili.core.ui.components.AppLazyRow as LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import com.android.purebilibili.core.ui.components.AppLazyVerticalGrid as LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
+import com.android.purebilibili.navigation3.BiliPaiNavKey
+import com.android.purebilibili.navigation3.rememberSystemWindowControlNeighborModifier
+import com.android.purebilibili.navigation3.rememberSystemWindowNavigationControl
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Apps
@@ -23,8 +39,6 @@ import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Widgets
-import com.android.purebilibili.core.ui.components.AppFilledIconButton
-import com.android.purebilibili.core.ui.components.AppIconButtonDefaults
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
@@ -44,6 +58,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.channels.Channel
@@ -64,7 +79,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil3.compose.AsyncImage
 import com.android.purebilibili.core.ui.ImmersiveAppScaffold
 import com.android.purebilibili.core.ui.AdaptivePullToRefreshBox
 import com.android.purebilibili.core.ui.AppShapes
@@ -74,21 +88,26 @@ import com.android.purebilibili.core.ui.LocalBottomBarContentPadding
 import com.android.purebilibili.core.ui.components.AppIconButton
 import com.android.purebilibili.core.ui.AppAlertDialog
 import com.android.purebilibili.core.ui.components.AppTextButton
+import com.android.purebilibili.core.ui.components.AppDropdownMenu
+import com.android.purebilibili.core.ui.components.AppDropdownMenuItem
+import com.android.purebilibili.core.store.LiveBlockField
 import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.theme.LocalAppUiStyle
 import com.android.purebilibili.core.ui.AppChromeSizeTokens
 import com.android.purebilibili.core.ui.components.AppSegmentOption
 import com.android.purebilibili.core.ui.components.AppThemeAdaptiveTabRow
 import com.android.purebilibili.core.ui.rememberAppTopChromePolicy
-import com.android.purebilibili.core.util.animateScrollToTop
+import com.android.purebilibili.core.ui.LocalComponentMotionEnabled
+import com.android.purebilibili.core.ui.LocalSystemReduceMotion
+import com.android.purebilibili.core.util.animateScrollWhileActive
 import com.android.purebilibili.core.util.responsiveContentWidth
 import com.android.purebilibili.data.model.response.LiveAreaParent
 import com.android.purebilibili.data.repository.LiveRepository
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+@androidx.compose.runtime.Immutable
 data class LiveRoomItem(
     val roomId: Long,
     val title: String,
@@ -98,6 +117,7 @@ data class LiveRoomItem(
     val face: String,
     val online: Int,
     val areaName: String,
+    val parentAreaName: String = "",
     val liveStatus: Int = 1,
     val uid: Long = 0,
     val viewerText: String = "",
@@ -112,6 +132,7 @@ data class LiveRoomItem(
     }
 }
 
+@androidx.compose.runtime.Immutable
 data class LiveListUiState(
     val accountIdentity: com.android.purebilibili.core.store.AccountSessionIdentity = com.android.purebilibili.core.store.AccountSessionIdentity(),
     val contentItems: List<LiveRoomItem> = emptyList(),
@@ -142,16 +163,31 @@ data class LiveListUiState(
 
 class LiveListViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(LiveListUiState(isLoading = true, accountIdentity = com.android.purebilibili.core.store.TokenManager.accountIdentity.value))
-    val uiState = _uiState.asStateFlow()
+    val uiState = _uiState.filteredLiveContent(viewModelScope)
     private val requests = LiveBrowseRequestPolicy()
     private var refreshEpoch = 0L
     private var refreshJob: kotlinx.coroutines.Job? = null
     private var pageLoadJob: kotlinx.coroutines.Job? = null
     private var topRefreshJob: kotlinx.coroutines.Job? = null
     private var accountIdentity = com.android.purebilibili.core.store.TokenManager.accountIdentity.value
+    private var recommendBackfillTarget = LIVE_RECOMMEND_MIN_VISIBLE_ITEMS
+    private var recommendAutoBackfillPages = 0
+    private var pendingLoadMoreAfterRefresh = false
 
     init {
         refresh()
+        viewModelScope.launch {
+            com.android.purebilibili.core.store.ContentFilterRules.current
+                .collect { snapshot ->
+                    if (snapshot == null) return@collect
+                    val state = _uiState.value
+                    if (state.selectedAreaIndex == LIVE_HOME_RECOMMEND_INDEX && state.contentLoadComplete) {
+                        recommendBackfillTarget = LIVE_RECOMMEND_MIN_VISIBLE_ITEMS
+                        recommendAutoBackfillPages = 0
+                        maybeAutoBackfillRecommendRooms(lastAppendAddedRawRooms = true)
+                    }
+                }
+        }
     }
 
     fun onAccountChanged() {
@@ -162,7 +198,18 @@ class LiveListViewModel(application: Application) : AndroidViewModel(application
         refreshJob?.cancel()
         pageLoadJob?.cancel()
         requests.invalidate()
-        _uiState.value = _uiState.value.copy(accountIdentity = current, initialLoadComplete = false, contentLoadComplete = false, contentItems = emptyList(), followItems = emptyList(), livingCount = null, followError = null, areaEntries = emptyList())
+        _uiState.update {
+            it.copy(
+                accountIdentity = current,
+                initialLoadComplete = false,
+                contentLoadComplete = false,
+                contentItems = emptyList(),
+                followItems = emptyList(),
+                livingCount = null,
+                followError = null,
+                areaEntries = emptyList()
+            )
+        }
         refresh()
     }
 
@@ -171,10 +218,13 @@ class LiveListViewModel(application: Application) : AndroidViewModel(application
         topRefreshJob?.cancel()
         refreshJob?.cancel()
         pageLoadJob?.cancel()
+        recommendBackfillTarget = LIVE_RECOMMEND_MIN_VISIBLE_ITEMS
+        recommendAutoBackfillPages = 0
+        pendingLoadMoreAfterRefresh = false
         val state = _uiState.value
         val epoch = ++refreshEpoch
         val identity = com.android.purebilibili.core.store.TokenManager.accountIdentity.value
-        _uiState.value = state.copy(isLoading = true, isLoadingMore = false, error = null, loadMoreError = null)
+        _uiState.update { it.copy(isLoading = true, isLoadingMore = false, error = null, loadMoreError = null) }
         refreshJob = viewModelScope.launch {
             // 目录与顶部模块独立补齐，推荐/分区结果不等待它们结束骨架。
             if (state.areaList.isEmpty()) launch {
@@ -187,48 +237,69 @@ class LiveListViewModel(application: Application) : AndroidViewModel(application
             if (state.selectedAreaIndex != LIVE_HOME_RECOMMEND_INDEX) launch {
                 LiveRepository.getLiveFeedHome(page = 1, moduleSelect = true).onSuccess { snapshot ->
                     if (epoch == refreshEpoch && identity == com.android.purebilibili.core.store.TokenManager.accountIdentity.value) {
-                        val current = _uiState.value
-                        val entries = snapshot.areaEntries.ifEmpty { current.areaEntries }
-                        // 解析失败（-1，如快照缺少该分区）视为未知，保留当前选中，
-                        // 不能用 -1 覆盖导致指示器退回推荐。
-                        val resolvedIndex = resolveRefreshedLiveHomeAreaIndex(current.selectedAreaIndex, current.selectedParentAreaId, current.selectedAreaId, entries)
-                        _uiState.value = current.copy(
-                            selectedAreaIndex = if (resolvedIndex >= 0) resolvedIndex else current.selectedAreaIndex,
-                            followItems = if (snapshot.hasFollowModule && snapshot.followError == null) snapshot.followRooms.map { it.toLiveRoomItem() } else current.followItems,
-                            livingCount = if (snapshot.hasFollowModule && snapshot.followError == null) snapshot.totalCount else current.livingCount,
-                            followError = snapshot.followError,
-                            areaEntries = entries,
-                        )
+                        if (snapshot.followError == null) markTopRefreshed()
+                        val mappedFollow = if (snapshot.hasFollowModule && snapshot.followError == null) {
+                            snapshot.followRooms.map { it.toLiveRoomItem() }
+                        } else null
+                        _uiState.update { current ->
+                            val entries = snapshot.areaEntries.ifEmpty { current.areaEntries }
+                            // 解析失败（-1，如快照缺少该分区）视为未知，保留当前选中，
+                            // 不能用 -1 覆盖导致指示器退回推荐。
+                            val resolvedIndex = resolveRefreshedLiveHomeAreaIndex(current.selectedAreaIndex, current.selectedParentAreaId, current.selectedAreaId, entries)
+                            current.copy(
+                                selectedAreaIndex = if (resolvedIndex >= 0) resolvedIndex else current.selectedAreaIndex,
+                                followItems = mappedFollow ?: current.followItems,
+                                livingCount = if (mappedFollow != null) snapshot.totalCount else current.livingCount,
+                                followError = snapshot.followError,
+                                areaEntries = entries,
+                            )
+                        }
                     }
                 }
             }
             loadPage(request, state)
             if (epoch == refreshEpoch && identity == com.android.purebilibili.core.store.TokenManager.accountIdentity.value) {
                 // 列表请求独立结束加载；顶部慢请求继续由本轮任务持有。
-                _uiState.value = _uiState.value.copy(isLoading = false, initialLoadComplete = true, contentLoadComplete = true, refreshCompletion = epoch)
+                _uiState.update { it.copy(isLoading = false, initialLoadComplete = true, contentLoadComplete = true, refreshCompletion = epoch) }
             }
         }
     }
 
+    private var lastTopRefreshMs = 0L
+    private var lastTopAccount = com.android.purebilibili.core.store.TokenManager.accountIdentity.value
+
+    private fun markTopRefreshed() {
+        lastTopAccount = com.android.purebilibili.core.store.TokenManager.accountIdentity.value
+        lastTopRefreshMs = android.os.SystemClock.elapsedRealtime()
+    }
+
     fun refreshTop() {
         if (_uiState.value.isLoading || !_uiState.value.initialLoadComplete || refreshJob?.isActive == true) return
-        topRefreshJob?.cancel()
+        if (topRefreshJob?.isActive == true) return
+        if (lastTopRefreshMs > 0 && lastTopAccount == com.android.purebilibili.core.store.TokenManager.accountIdentity.value &&
+            android.os.SystemClock.elapsedRealtime() - lastTopRefreshMs < 20_000L
+        ) return
         val identity = com.android.purebilibili.core.store.TokenManager.accountIdentity.value
         val epoch = refreshEpoch
         topRefreshJob = viewModelScope.launch {
             LiveRepository.getLiveFeedHome(page = 1, moduleSelect = true).onSuccess { snapshot ->
                 if (epoch != refreshEpoch || identity != com.android.purebilibili.core.store.TokenManager.accountIdentity.value) return@onSuccess
-                val current = _uiState.value
-                val entries = snapshot.areaEntries
-                // 同 refresh()：解析失败视为未知，保留当前选中，避免指示器退回推荐。
-                val resolvedIndex = resolveRefreshedLiveHomeAreaIndex(current.selectedAreaIndex, current.selectedParentAreaId, current.selectedAreaId, entries)
-                _uiState.value = current.copy(
-                    followItems = if (snapshot.hasFollowModule && snapshot.followError == null) snapshot.followRooms.map { it.toLiveRoomItem() } else current.followItems,
-                    livingCount = if (snapshot.hasFollowModule && snapshot.followError == null) snapshot.totalCount else current.livingCount,
-                    followError = snapshot.followError,
-                    areaEntries = entries,
-                    selectedAreaIndex = if (resolvedIndex >= 0) resolvedIndex else current.selectedAreaIndex,
-                )
+                if (snapshot.followError == null) markTopRefreshed()
+                val mappedFollow = if (snapshot.hasFollowModule && snapshot.followError == null) {
+                    snapshot.followRooms.map { it.toLiveRoomItem() }
+                } else null
+                _uiState.update { current ->
+                    val entries = snapshot.areaEntries
+                    // 同 refresh()：解析失败视为未知，保留当前选中，避免指示器退回推荐。
+                    val resolvedIndex = resolveRefreshedLiveHomeAreaIndex(current.selectedAreaIndex, current.selectedParentAreaId, current.selectedAreaId, entries)
+                    current.copy(
+                        followItems = mappedFollow ?: current.followItems,
+                        livingCount = if (mappedFollow != null) snapshot.totalCount else current.livingCount,
+                        followError = snapshot.followError,
+                        areaEntries = entries,
+                        selectedAreaIndex = if (resolvedIndex >= 0) resolvedIndex else current.selectedAreaIndex,
+                    )
+                }
             }
         }
     }
@@ -240,25 +311,78 @@ class LiveListViewModel(application: Application) : AndroidViewModel(application
         val identity = com.android.purebilibili.core.store.TokenManager.accountIdentity.value
         return LiveRepository.submitLiveFeedFeedback(roomId, reason).onSuccess {
             if (identity == com.android.purebilibili.core.store.TokenManager.accountIdentity.value) {
-                _uiState.value = _uiState.value.copy(contentItems = _uiState.value.contentItems.filterNot { it.roomId == roomId })
+                _uiState.update { current ->
+                    current.copy(contentItems = current.contentItems.filterNot { it.roomId == roomId })
+                }
             }
         }
     }
 
     fun loadMore() {
+        loadMoreInternal(isAutoBackfill = false)
+    }
+
+    private fun loadMoreInternal(isAutoBackfill: Boolean) {
         val state = _uiState.value
         if (state.isLoading || state.isLoadingMore) return
-        val request = requests.loadMore(state.hasMore) ?: return
-        _uiState.value = state.copy(isLoadingMore = true, loadMoreError = null)
+        val request = requests.loadMore(state.hasMore)
+        if (request == null) {
+            if (!isAutoBackfill && state.hasMore) {
+                pendingLoadMoreAfterRefresh = true
+            }
+            return
+        }
+        pendingLoadMoreAfterRefresh = false
+        if (!isAutoBackfill && state.selectedAreaIndex == LIVE_HOME_RECOMMEND_INDEX) {
+            val currentVisible = countVisibleLiveRecommendRooms(
+                rooms = state.contentItems,
+                rules = com.android.purebilibili.core.store.ContentFilterRules.current.value,
+            )
+            recommendBackfillTarget = maxOf(LIVE_RECOMMEND_MIN_VISIBLE_ITEMS, currentVisible + 1)
+            recommendAutoBackfillPages = 0
+        }
+        _uiState.update { it.copy(isLoadingMore = true, loadMoreError = null) }
         pageLoadJob = viewModelScope.launch { loadPage(request, state) }
+    }
+
+    private fun maybeAutoBackfillRecommendRooms(lastAppendAddedRawRooms: Boolean) {
+        val state = _uiState.value
+        if (pendingLoadMoreAfterRefresh && state.hasMore && !state.isLoading && !state.isLoadingMore &&
+            state.error == null && state.loadMoreError == null
+        ) {
+            pendingLoadMoreAfterRefresh = false
+            loadMoreInternal(isAutoBackfill = false)
+            return
+        }
+        val visibleCount = countVisibleLiveRecommendRooms(
+            rooms = state.contentItems,
+            rules = com.android.purebilibili.core.store.ContentFilterRules.current.value,
+        )
+        if (shouldAutoBackfillLiveRecommend(
+                isRecommendTab = state.selectedAreaIndex == LIVE_HOME_RECOMMEND_INDEX,
+                visibleCount = visibleCount,
+                targetVisibleCount = recommendBackfillTarget,
+                hasMore = state.hasMore,
+                isLoading = state.isLoading,
+                isLoadingMore = state.isLoadingMore,
+                hasError = state.error != null || state.loadMoreError != null,
+                autoBackfillPagesLoaded = recommendAutoBackfillPages,
+                lastAppendAddedRawRooms = lastAppendAddedRawRooms,
+            )
+        ) {
+            recommendAutoBackfillPages += 1
+            loadMoreInternal(isAutoBackfill = true)
+        }
     }
 
     private fun reloadSelection() {
         refreshEpoch += 1L
         requests.invalidate()
-        _uiState.value = _uiState.value.copy(
-            contentItems = emptyList(), contentLoadComplete = false, isLoadingMore = false, loadMoreError = null,
-        )
+        _uiState.update {
+            it.copy(
+                contentItems = emptyList(), contentLoadComplete = false, isLoadingMore = false, loadMoreError = null,
+            )
+        }
         refresh()
     }
 
@@ -276,32 +400,36 @@ class LiveListViewModel(application: Application) : AndroidViewModel(application
         // 加载中也允许改选：新的 reloadSelection 递增 refreshEpoch，旧加载结果按 epoch 丢弃。
         if (index == state.selectedAreaIndex) return
         if (index <= LIVE_HOME_RECOMMEND_INDEX) {
-            _uiState.value = state.copy(
-                selectedAreaIndex = LIVE_HOME_RECOMMEND_INDEX,
-                selectedParentAreaId = 0,
-                selectedAreaId = 0,
-                selectedSortType = null,
-                sortTags = emptyList(),
-                page = 1,
-                hasMore = true,
-                isLoading = true,
-                error = null,
-            )
+            _uiState.update {
+                it.copy(
+                    selectedAreaIndex = LIVE_HOME_RECOMMEND_INDEX,
+                    selectedParentAreaId = 0,
+                    selectedAreaId = 0,
+                    selectedSortType = null,
+                    sortTags = emptyList(),
+                    page = 1,
+                    hasMore = true,
+                    isLoading = true,
+                    error = null,
+                )
+            }
             reloadSelection()
             return
         }
         if (isLiveHomeFollowedTab(index)) {
-            _uiState.value = state.copy(
-                selectedAreaIndex = LIVE_HOME_FOLLOWED_INDEX,
-                selectedParentAreaId = 0,
-                selectedAreaId = 0,
-                selectedSortType = null,
-                sortTags = emptyList(),
-                page = 1,
-                hasMore = true,
-                isLoading = true,
-                error = null,
-            )
+            _uiState.update {
+                it.copy(
+                    selectedAreaIndex = LIVE_HOME_FOLLOWED_INDEX,
+                    selectedParentAreaId = 0,
+                    selectedAreaId = 0,
+                    selectedSortType = null,
+                    sortTags = emptyList(),
+                    page = 1,
+                    hasMore = true,
+                    isLoading = true,
+                    error = null,
+                )
+            }
             reloadSelection()
             return
         }
@@ -309,17 +437,19 @@ class LiveListViewModel(application: Application) : AndroidViewModel(application
             feedEntries = state.areaEntries,
             areaParents = state.areaList
         ).getOrNull(resolveLiveHomeAreaListIndex(index)) ?: return
-        _uiState.value = state.copy(
-            selectedAreaIndex = index,
-            selectedParentAreaId = entry.parentAreaId,
-            selectedAreaId = entry.areaId,
-            selectedSortType = null,
-            sortTags = emptyList(),
-            page = 1,
-            hasMore = true,
-            isLoading = true,
-            error = null,
-        )
+        _uiState.update {
+            it.copy(
+                selectedAreaIndex = index,
+                selectedParentAreaId = entry.parentAreaId,
+                selectedAreaId = entry.areaId,
+                selectedSortType = null,
+                sortTags = emptyList(),
+                page = 1,
+                hasMore = true,
+                isLoading = true,
+                error = null,
+            )
+        }
         reloadSelection()
     }
 
@@ -327,18 +457,20 @@ class LiveListViewModel(application: Application) : AndroidViewModel(application
         val state = _uiState.value
         // 加载中也允许改选：reloadSelection 的 refreshEpoch 会让旧结果失效。
         if (state.selectedParentAreaId <= 0) return
-        _uiState.value = state.copy(
-            selectedSortType = sortType,
-            page = 1,
-            hasMore = true,
-            isLoading = true,
-            error = null,
-        )
+        _uiState.update {
+            it.copy(
+                selectedSortType = sortType,
+                page = 1,
+                hasMore = true,
+                isLoading = true,
+                error = null,
+            )
+        }
         reloadSelection()
     }
 
     fun toggleShowFirstFrame() {
-        _uiState.value = _uiState.value.copy(showFirstFrame = !_uiState.value.showFirstFrame)
+        _uiState.update { it.copy(showFirstFrame = !it.showFirstFrame) }
     }
 
     private suspend fun loadRecommendPage(request: LiveBrowseRequestPolicy.Request) {
@@ -346,6 +478,8 @@ class LiveListViewModel(application: Application) : AndroidViewModel(application
         val append = request.append
         val startedAtMs = android.os.SystemClock.elapsedRealtime()
         var roomsPublished = false
+        val previousRawCount = _uiState.value.contentItems.size
+        var addedRawRooms = !append
         fun publishRooms(snapshot: com.android.purebilibili.data.model.response.LiveFeedHomeSnapshot, complete: Boolean) {
             if (!requests.owns(request)) return
             if (!roomsPublished || complete) {
@@ -356,39 +490,44 @@ class LiveListViewModel(application: Application) : AndroidViewModel(application
             }
             val mapped = snapshot.rooms.map { it.toLiveRoomItem() }
             val followMapped = snapshot.followRooms.map { it.toLiveRoomItem() }
-            val current = _uiState.value
-            val mergedRooms = if (append) {
-                (current.contentItems + mapped).distinctBy { it.roomId }
-            } else {
-                mapped.distinctBy { it.roomId }
-            }
-            val areaEntries = when {
-                snapshot.areaEntries.isNotEmpty() -> snapshot.areaEntries
-                !append -> current.areaEntries
-                else -> current.areaEntries
-            }.ifEmpty {
-                current.areaList.map {
-                    com.android.purebilibili.data.model.response.LiveFeedAreaEntry(
-                        title = it.name,
-                        areaId = 0,
-                        parentAreaId = it.id,
-                    )
+            _uiState.update { current ->
+                val mergedRooms = if (append) {
+                    (current.contentItems + mapped).distinctBy { it.roomId }
+                } else {
+                    mapped.distinctBy { it.roomId }
                 }
+                if (complete) {
+                    addedRawRooms = !append || mergedRooms.size > previousRawCount
+                }
+                val areaEntries = when {
+                    snapshot.areaEntries.isNotEmpty() -> snapshot.areaEntries
+                    !append -> current.areaEntries
+                    else -> current.areaEntries
+                }.ifEmpty {
+                    current.areaList.map {
+                        com.android.purebilibili.data.model.response.LiveFeedAreaEntry(
+                            title = it.name,
+                            areaId = 0,
+                            parentAreaId = it.id,
+                        )
+                    }
+                }
+                current.copy(
+                    contentItems = mergedRooms,
+                    followItems = if (!append && snapshot.hasFollowModule && snapshot.followError == null) followMapped else current.followItems,
+                    livingCount = if (!append && snapshot.hasFollowModule && snapshot.followError == null) snapshot.totalCount ?: current.livingCount else current.livingCount,
+                    followError = if (!append) snapshot.followError else current.followError,
+                    areaEntries = areaEntries,
+                    page = page,
+                    hasMore = snapshot.hasMore,
+                    // 刷新指示器随推荐内容就绪结束；关注补取结果由 complete 阶段单独落地，不拖住转圈。
+                    isLoading = false,
+                    initialLoadComplete = true,
+                    contentLoadComplete = true,
+                    isLoadingMore = false,
+                    error = if (mergedRooms.isEmpty() && !append) getApplication<Application>().getString(R.string.sm_live_none) else null,
+                )
             }
-            _uiState.value = current.copy(
-                contentItems = mergedRooms,
-                followItems = if (!append && snapshot.hasFollowModule && snapshot.followError == null) followMapped else current.followItems,
-                livingCount = if (!append && snapshot.hasFollowModule && snapshot.followError == null) snapshot.totalCount ?: current.livingCount else current.livingCount,
-                followError = if (!append) snapshot.followError else current.followError,
-                areaEntries = areaEntries,
-                page = page,
-                hasMore = snapshot.hasMore,
-                isLoading = !append && !complete,
-                initialLoadComplete = true,
-                contentLoadComplete = true,
-                isLoadingMore = false,
-                error = if (mergedRooms.isEmpty() && !append) "暂无直播" else null,
-            )
         }
         LiveRepository.getLiveFeedHome(
             page = page,
@@ -399,18 +538,23 @@ class LiveListViewModel(application: Application) : AndroidViewModel(application
             },
         ).fold(
             onSuccess = { snapshot ->
+                if (!append && snapshot.followError == null && requests.owns(request)) markTopRefreshed()
                 publishRooms(snapshot, complete = true)
-                requests.succeed(request)
+                if (requests.succeed(request)) {
+                    maybeAutoBackfillRecommendRooms(lastAppendAddedRawRooms = addedRawRooms)
+                }
             },
             onFailure = { error ->
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 if (!requests.fail(request)) return@fold
-                _uiState.value = _uiState.value.copy(
-                    isLoading = !append,
-                    isLoadingMore = false,
-                    error = if (!append) error.message ?: "加载失败" else _uiState.value.error,
-                    loadMoreError = if (append) error.message ?: "加载更多失败" else null,
-                )
+                _uiState.update { current ->
+                    current.copy(
+                        isLoading = false,
+                        isLoadingMore = false,
+                        error = if (!append) error.toUserFriendlyMessage(getApplication<Application>().getString(R.string.sm_live_load_failed)) else current.error,
+                        loadMoreError = if (append) error.toUserFriendlyMessage(getApplication<Application>().getString(R.string.sm_live_load_more_failed)) else null,
+                    )
+                }
             }
         )
     }
@@ -422,34 +566,37 @@ class LiveListViewModel(application: Application) : AndroidViewModel(application
             onSuccess = { snapshot ->
                 if (!requests.succeed(request)) return@fold
                 val mapped = snapshot.items.map { it.toLiveRoomItem() }
-                val current = _uiState.value
-                val mergedRooms = if (append) {
-                    (current.contentItems + mapped).distinctBy { it.roomId }
-                } else {
-                    mapped.distinctBy { it.roomId }
+                _uiState.update { current ->
+                    val mergedRooms = if (append) {
+                        (current.contentItems + mapped).distinctBy { it.roomId }
+                    } else {
+                        mapped.distinctBy { it.roomId }
+                    }
+                    current.copy(
+                        contentItems = mergedRooms,
+                        followItems = if (!append) mapped else current.followItems,
+                        livingCount = if (!append) snapshot.totalCount else current.livingCount,
+                        followError = if (!append) null else current.followError,
+                        page = page,
+                        hasMore = snapshot.hasMore && (!append || mapped.isEmpty() || mergedRooms.size > current.contentItems.size),
+                        isLoading = false,
+                        isLoadingMore = false,
+                        // 空关注列表是正常内容状态，仍需保留顶部分类，方便切回推荐直播。
+                        error = null,
+                    )
                 }
-                _uiState.value = current.copy(
-                    contentItems = mergedRooms,
-                    followItems = if (!append) mapped else current.followItems,
-                    livingCount = if (!append) snapshot.totalCount else current.livingCount,
-                    followError = if (!append) null else current.followError,
-                    page = page,
-                    hasMore = snapshot.hasMore && (!append || mapped.isEmpty() || mergedRooms.size > current.contentItems.size),
-                    isLoading = !append,
-                    isLoadingMore = false,
-                    // 空关注列表是正常内容状态，仍需保留顶部分类，方便切回推荐直播。
-                    error = null,
-                )
             },
             onFailure = { error ->
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 if (!requests.fail(request)) return@fold
-                _uiState.value = _uiState.value.copy(
-                    isLoading = !append,
-                    isLoadingMore = false,
-                    error = if (!append) error.message ?: "加载关注直播失败" else _uiState.value.error,
-                    loadMoreError = if (append) error.message ?: "加载更多失败" else null,
-                )
+                _uiState.update { current ->
+                    current.copy(
+                        isLoading = false,
+                        isLoadingMore = false,
+                        error = if (!append) error.toUserFriendlyMessage(getApplication<Application>().getString(R.string.sm_live_follow_load_failed)) else current.error,
+                        loadMoreError = if (append) error.toUserFriendlyMessage(getApplication<Application>().getString(R.string.sm_live_load_more_failed)) else null,
+                    )
+                }
             }
         )
     }
@@ -465,11 +612,13 @@ class LiveListViewModel(application: Application) : AndroidViewModel(application
             areaId = state.selectedAreaId
         ) ?: run {
             if (!requests.fail(request)) return
-            _uiState.value = state.copy(
-                isLoading = !append,
-                isLoadingMore = false,
-                error = "无效的直播分区"
-            )
+            _uiState.update { current ->
+                current.copy(
+                    isLoading = false,
+                    isLoadingMore = false,
+                    error = getApplication<Application>().getString(R.string.sm_live_invalid_area)
+                )
+            }
             return
         }
         LiveRepository.getLiveSecondHome(
@@ -481,31 +630,34 @@ class LiveListViewModel(application: Application) : AndroidViewModel(application
             onSuccess = { snapshot ->
                 if (!requests.succeed(request)) return@fold
                 val mapped = snapshot.rooms.map { it.toLiveRoomItem() }
-                val current = _uiState.value
-                val merged = if (append) {
-                    (current.contentItems + mapped).distinctBy { it.roomId }
-                } else {
-                    mapped.distinctBy { it.roomId }
+                _uiState.update { current ->
+                    val merged = if (append) {
+                        (current.contentItems + mapped).distinctBy { it.roomId }
+                    } else {
+                        mapped.distinctBy { it.roomId }
+                    }
+                    current.copy(
+                        contentItems = merged,
+                        sortTags = if (snapshot.sortTags.isNotEmpty()) snapshot.sortTags else current.sortTags,
+                        page = page,
+                        hasMore = snapshot.hasMore,
+                        isLoading = false,
+                        isLoadingMore = false,
+                        error = if (merged.isEmpty() && !append) getApplication<Application>().getString(R.string.sm_live_no_content) else null,
+                    )
                 }
-                _uiState.value = current.copy(
-                    contentItems = merged,
-                    sortTags = if (snapshot.sortTags.isNotEmpty()) snapshot.sortTags else current.sortTags,
-                    page = page,
-                    hasMore = snapshot.hasMore,
-                    isLoading = !append,
-                    isLoadingMore = false,
-                    error = if (merged.isEmpty() && !append) "暂无直播内容" else null,
-                )
             },
             onFailure = { error ->
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 if (!requests.fail(request)) return@fold
-                _uiState.value = _uiState.value.copy(
-                    isLoading = !append,
-                    isLoadingMore = false,
-                    error = if (!append) error.message ?: "加载失败" else _uiState.value.error,
-                    loadMoreError = if (append) error.message ?: "加载更多失败" else null,
-                )
+                _uiState.update { current ->
+                    current.copy(
+                        isLoading = false,
+                        isLoadingMore = false,
+                        error = if (!append) error.toUserFriendlyMessage(getApplication<Application>().getString(R.string.sm_live_load_failed)) else current.error,
+                        loadMoreError = if (append) error.toUserFriendlyMessage(getApplication<Application>().getString(R.string.sm_live_load_more_failed)) else null,
+                    )
+                }
             }
         )
     }
@@ -523,11 +675,12 @@ private fun com.android.purebilibili.data.model.response.LiveRoom.toLiveRoomItem
         online = viewerCount(),
         viewerText = watchedShow?.textLarge.orEmpty(),
         areaName = areaName,
+        parentAreaName = parentName,
         feedback = feedback,
     )
 
 @Composable
-fun LiveListScreen(
+internal fun LiveListScreen(
     onBack: () -> Unit,
     onLiveClick: (Long, String, String) -> Unit,
     onSearchClick: () -> Unit,
@@ -535,12 +688,14 @@ fun LiveListScreen(
     onFollowingClick: () -> Unit,
     onAreaDetailClick: (Int, Int, String) -> Unit,
     onMatchClick: () -> Unit,
+    matchTarget: BiliPaiNavKey.Web?,
     onUserClick: (Long) -> Unit = {},
     /** 底栏主入口时隐藏返回，更接近 BiliPai 主 tab 形态。 */
     showNavigationBack: Boolean = true,
     user: com.android.purebilibili.feature.home.UserState = com.android.purebilibili.feature.home.UserState(),
     onAvatarClick: () -> Unit = {},
     /** 嵌入首页时共用首页顶栏和采样层，顶部避让通过列表内容内边距提供。 */
+    modifier: Modifier = Modifier,
     embeddedInHome: Boolean = false,
     isCurrentPage: Boolean = true,
     contentTopPadding: androidx.compose.ui.unit.Dp = AppSpacingTokens.None,
@@ -560,6 +715,10 @@ fun LiveListScreen(
     val context = LocalContext.current
     val palette = rememberLiveChromePalette()
     val coroutineScope = rememberCoroutineScope()
+    var actionCard by remember { mutableStateOf<LiveRoomCardUiModel?>(null) }
+    var actionCardBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    var editingBlockField by remember { mutableStateOf<LiveBlockField?>(null) }
+    var editingBlockValue by remember { mutableStateOf("") }
     var coverToSave by remember { mutableStateOf<LiveRoomCardUiModel?>(null) }
     var feedbackCard by remember { mutableStateOf<LiveRoomCardUiModel?>(null) }
     var feedbackSource by remember { mutableStateOf<com.android.purebilibili.core.ui.components.AppGlassMenuSource?>(null) }
@@ -571,15 +730,18 @@ fun LiveListScreen(
     val metrics = visualSpec.homeMetrics
     val gridBottomPadding = LocalBottomBarContentPadding.current
     val liveGridState = rememberLazyGridState()
-    val followRowState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val followRowState = rememberLiveFollowRowState(accountIdentity, state.refreshCompletion)
     // 与动态列表共用底栏滚动增量，未激活的 Pager 页面不写入全局状态。
     val navigationSettings by remember(context) {
         com.android.purebilibili.core.store.SettingsManager.getAppNavigationSettings(context)
-    }.collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.store.AppNavigationSettings())
+    }.collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.store.SettingsManager.getInitialAppNavigationSettings())
     val chromeScrollOffset = com.android.purebilibili.feature.home.LocalHomeScrollOffset.current
     val feedScrolling = com.android.purebilibili.feature.home.LocalHomeFeedScrollInProgress.current
     val setBottomBarVisible = com.android.purebilibili.core.ui.LocalSetBottomBarVisible.current
     val scrollWorkActive = isCurrentPage && com.android.purebilibili.core.ui.rememberVisualWorkActive()
+    val latestReturnMotionAllowed by rememberUpdatedState(
+        scrollWorkActive && LocalComponentMotionEnabled.current && !LocalSystemReduceMotion.current,
+    )
     val bottomBarScrollConnection = com.android.purebilibili.core.ui.rememberBottomBarScrollHideConnection(
         chromeScrollOffset = chromeScrollOffset,
         autoHideEnabled = com.android.purebilibili.core.ui.shouldAutoHideBottomBarOnScroll(navigationSettings.bottomBarVisibilityMode),
@@ -606,19 +768,23 @@ fun LiveListScreen(
         }
     }
 
-    LaunchedEffect(state.refreshCompletion) {
-        if (state.refreshCompletion > 0L) followRowState.scrollToItem(0)
-    }
     suspend fun scrollLiveHomeToTop(refreshAtTop: Boolean = true) {
         val atTop = liveGridState.firstVisibleItemIndex == 0 &&
             liveGridState.firstVisibleItemScrollOffset < 50
-        if (!refreshAtTop) {
-            liveGridState.scrollToItem(0)
-        } else if (!atTop) {
-            liveGridState.animateScrollToTop()
-        } else {
+        if (refreshAtTop && atTop) {
             viewModel.refresh()
+        } else if (liveGridState.canScrollBackward) {
+            if (latestReturnMotionAllowed) {
+                animateScrollWhileActive(isActive = { latestReturnMotionAllowed }) {
+                    liveGridState.animateScrollToItem(0)
+                }
+            } else {
+                liveGridState.scrollToItem(0)
+            }
         }
+    }
+    StatusBarScrollToTopHandler(enabled = isCurrentPage && !embeddedInHome) {
+        coroutineScope.launch { scrollLiveHomeToTop(refreshAtTop = false) }
     }
     LaunchedEffect(scrollToTopRequestId) {
         if (scrollToTopRequestId <= 0) return@LaunchedEffect
@@ -630,14 +796,28 @@ fun LiveListScreen(
         }
     }
 
+    fun resetLiveCategoryScroll() {
+        val category = liveGridState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == LIVE_HOME_CATEGORY_KEY }
+        if (category != null && category.offset.y <= 0) {
+            liveGridState.requestScrollToItem(category.index)
+        }
+    }
+
     // 顶部避让属于可滚动内容；视口保持全高，让卡片经过顶栏下方供模糊采样。
     val liveContent: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { topInset ->
         AdaptivePullToRefreshBox(
             isRefreshing = state.isLoading,
             onRefresh = viewModel::refresh,
-            modifier = Modifier.fillMaxSize().then(if (embeddedInHome) Modifier else Modifier.nestedScroll(bottomBarScrollConnection)),
+            modifier = modifier.fillMaxSize().nestedScroll(bottomBarScrollConnection),
             indicatorTopInset = topInset,
         ) {
+            LiveGridPagination(
+                grid = liveGridState,
+                enabled = scrollWorkActive && state.hasMore && !state.isLoading && !state.isLoadingMore &&
+                    state.error == null && state.loadMoreError == null,
+                nextPage = state.page + 1,
+                onLoadMore = viewModel::loadMore,
+            )
             LiveHomeContent(
                 gridState = liveGridState,
                 followRowState = followRowState,
@@ -672,40 +852,60 @@ fun LiveListScreen(
                     // 静默丢弃会让拖动松手后的选中被吞掉，指示器弹回旧分 Tab。
                     if (index != state.selectedAreaIndex) {
                         viewModel.selectHomeArea(index)
-                        coroutineScope.launch { liveGridState.scrollToItem(0) }
+                        resetLiveCategoryScroll()
                     }
                 },
                 onToggleFirstFrame = viewModel::toggleShowFirstFrame,
                 onAreaListClick = onAreaListClick,
                 onMatchClick = onMatchClick,
+                matchTarget = matchTarget,
                 onSortTagSelected = { sort ->
                     if (!state.isLoading) {
                         viewModel.selectSortTag(sort)
-                        coroutineScope.launch { liveGridState.scrollToItem(0) }
+                        resetLiveCategoryScroll()
                     }
                 },
                 onLoadMore = viewModel::loadMore,
                 onAreaDetailClick = onAreaDetailClick,
                 onFollowingClick = onFollowingClick,
-                onLongPressCard = { coverToSave = it },
+                onLongPressCard = { card, bounds ->
+                    actionCardBounds = bounds
+                    actionCard = card
+                },
                 onFeedback = { card, source -> feedbackSource = source; feedbackCard = card },
             )
         }
     }
+    val wallpaperVisible = LocalGlobalWallpaperBackdropVisible.current
+    val wallpaperScrim = resolveGlobalWallpaperProtectiveColor(
+        baseColor = AppSurfaceTokens.chromeBackground(),
+        lightAlpha = 0.47f,
+        darkAlpha = 0.56f,
+    )
+    // 全局壁纸根层已统一负责亮度压暗；直播页不再二次叠盖全屏暗罩，避免与首页其他标签产生亮度断层。
+    val pageBackground = when {
+        wallpaperVisible && embeddedInHome -> Modifier
+        wallpaperVisible -> Modifier.sharedGlobalWallpaperBackground(Color.Transparent)
+        else -> Modifier.background(palette.backgroundBrush())
+    }
     if (embeddedInHome) {
-        // 首页负责顶栏及背景采样，嵌入页只提供内容内边距，不再缩短滚动视口。
-        Box(Modifier.fillMaxSize().background(palette.backgroundBrush())) {
+        // 首页负责顶栏，直播内容与独立入口共用同一张壁纸。
+        Box(Modifier.fillMaxSize().then(pageBackground)) {
             liveContent(contentTopPadding)
         }
     } else {
         // 独立直播页的搜索胶囊只采样列表兄弟层，不能把顶栏录入自己的玻璃背景。
-        val searchBackdrop = if (com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled) {
-            com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource()
+        val config = com.android.purebilibili.core.ui.LocalAppThemeConfig.current
+        val searchBackdrop = if (config.liquidGlassEnabled) {
+            com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource(
+                progressiveTopBlur = config.progressiveTopBlurEnabled && !config.headerBlurEnabled,
+            )
         } else null
         ImmersiveAppScaffold(
             modifier = Modifier.fillMaxSize(),
-            containerColor = palette.backgroundTop,
-            topBarSurfaceColor = palette.backgroundTop,
+            containerColor = if (wallpaperVisible) Color.Transparent else palette.backgroundTop,
+            topBarSurfaceColor = if (wallpaperVisible) wallpaperScrim.copy(alpha = 0.24f) else palette.backgroundTop,
+            wallpaperChrome = wallpaperVisible,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             blurContentReady = state.initialLoadComplete && state.contentLoadComplete,
             chromeBackdropSource = searchBackdrop,
@@ -731,7 +931,7 @@ fun LiveListScreen(
             Box(
                 Modifier.fillMaxSize()
                     .then(searchBackdrop?.modifier ?: Modifier)
-                    .background(palette.backgroundBrush())
+                    .then(pageBackground)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
             ) {
                 liveContent(padding.calculateTopPadding())
@@ -746,9 +946,60 @@ fun LiveListScreen(
             onDismiss = { feedbackCard = null },
         )
     }
+    actionCard?.let { card ->
+        LiveCardActionMenu(
+            card = card,
+            anchorBounds = actionCardBounds,
+            onDismiss = { actionCard = null },
+            onBlock = { field ->
+                actionCard = null
+                editingBlockValue = field.prefill(card)
+                editingBlockField = field
+            },
+            onSaveCover = { actionCard = null; coverToSave = card },
+        )
+    }
+    editingBlockField?.let { field ->
+        LiveBlockEditor(field, editingBlockValue, quick = true) {
+            editingBlockField = null
+            editingBlockValue = ""
+        }
+    }
     coverToSave?.let { card -> LiveCoverSaveDialog(card) { coverToSave = null } }
 
 }
+
+@Composable
+internal fun LiveCardActionMenu(
+    card: LiveRoomCardUiModel,
+    anchorBounds: androidx.compose.ui.geometry.Rect?,
+    onDismiss: () -> Unit,
+    onBlock: (LiveBlockField) -> Unit,
+    onSaveCover: () -> Unit,
+) {
+    // 玻璃菜单必须有真实卡片锚点；页面根部组合的隐藏锚点会落到右上角。
+    AppDropdownMenu(
+        expanded = true,
+        onDismissRequest = onDismiss,
+        glassSource = null,
+        glassAnchorBounds = anchorBounds,
+    ) {
+        LiveBlockField.entries
+            .filter { it.prefill(card).isNotBlank() }
+            .forEach { field ->
+                AppDropdownMenuItem(
+                    text = { AppText(stringResource(field.actionLabel)) },
+                    onClick = { onDismiss(); onBlock(field) },
+                )
+            }
+        AppDropdownMenuItem(
+            text = { AppText(stringResource(R.string.w12_live_save_cover)) },
+            onClick = { onDismiss(); onSaveCover() },
+        )
+    }
+}
+
+private const val LIVE_HOME_CATEGORY_KEY = "live_categories"
 
 @Composable
 internal fun LiveHomeContent(
@@ -784,23 +1035,25 @@ internal fun LiveHomeContent(
     onToggleFirstFrame: () -> Unit,
     onAreaListClick: () -> Unit,
     onMatchClick: () -> Unit,
+    matchTarget: BiliPaiNavKey.Web? = null,
     onSortTagSelected: (String?) -> Unit,
     onLoadMore: () -> Unit,
     onAreaDetailClick: (Int, Int, String) -> Unit,
     onFollowingClick: () -> Unit,
-    onLongPressCard: (LiveRoomCardUiModel) -> Unit = {},
+    onLongPressCard: (LiveRoomCardUiModel, androidx.compose.ui.geometry.Rect) -> Unit = { _, _ -> },
     onFeedback: (LiveRoomCardUiModel, com.android.purebilibili.core.ui.components.AppGlassMenuSource) -> Unit = { _, _ -> },
 ) {
-    val selectedParent = areaList.firstOrNull { it.id == selectedParentAreaId }
-        ?: areaList.firstOrNull {
-            areaEntries.getOrNull(resolveLiveHomeAreaListIndex(selectedAreaIndex).coerceAtLeast(0))?.parentAreaId == it.id
-        }
-
     val skeletonAnimationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
         respectComponentMotion = false,
     )
-    BoxWithConstraints(Modifier.fillMaxSize().then(skeletonAnimationGate.modifier)) {
-        val skeletonLayout = rememberLiveSkeletonLayout(maxWidth, maxHeight, metrics)
+    val skeletonVisible = showInitialSkeleton || (isLoading && contentItems.isEmpty())
+    val window = androidx.compose.ui.platform.LocalWindowInfo.current
+    Box(Modifier.fillMaxSize().then(skeletonAnimationGate.modifier)) {
+        val skeletonLayout = if (skeletonVisible) {
+            with(androidx.compose.ui.platform.LocalDensity.current) {
+                rememberLiveSkeletonLayout(window.containerSize.width.toDp(), window.containerSize.height.toDp(), metrics)
+            }
+        } else LiveSkeletonLayout(0)
         val skeletonColor = com.android.purebilibili.core.ui.skeleton.rememberContentSkeletonBlockColor(
             com.android.purebilibili.core.ui.skeleton.rememberSkeletonSweepState(
                 animated = (showInitialSkeleton || showContentSkeleton) && skeletonAnimationGate.active,
@@ -825,7 +1078,7 @@ internal fun LiveHomeContent(
                 return@LazyVerticalGrid
             }
             if (showFollowSection) {
-                item(key = "live_follow_header", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "live_follow_header", contentType = "live_follow_header", span = { GridItemSpan(maxLineSpan) }) {
                     LiveFollowHeader(
                         livingCount = livingCount,
                         onActionClick = onFollowingClick,
@@ -850,22 +1103,25 @@ internal fun LiveHomeContent(
             if (showFollowSection && followError != null) item(key = "live_follow_error", span = { GridItemSpan(maxLineSpan) }) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     AppText(followError, modifier = Modifier.weight(1f), color = rememberLiveChromePalette().secondaryText)
-                    AppTextButton(onClick = onRetry) { AppText("重试") }
+                    AppTextButton(onClick = onRetry) { AppText(stringResource(R.string.common_retry)) }
                 }
             }
-            item(key = "live_categories", span = { GridItemSpan(maxLineSpan) }) {
-                LiveAreaHomeChipRow(
-                    areaEntries = resolveLiveHomeAreaEntries(areaEntries, areaList),
-                    selectedAreaIndex = selectedAreaIndex,
-                    showFirstFrame = showFirstFrame,
-                    onAreaSelected = onAreaSelected,
-                    onToggleFirstFrame = onToggleFirstFrame,
-                    onAreaListClick = onAreaListClick,
-                    onMatchClick = onMatchClick,
-                )
-            }
-            if (selectedParentAreaId > 0 && sortTags.isNotEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+            item(key = LIVE_HOME_CATEGORY_KEY, span = { GridItemSpan(maxLineSpan) }) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(metrics.cardSpaceDp.dp),
+                ) {
+                    LiveAreaHomeChipRow(
+                        areaEntries = resolveLiveHomeAreaEntries(areaEntries, areaList),
+                        selectedAreaIndex = selectedAreaIndex,
+                        showFirstFrame = showFirstFrame,
+                        onAreaSelected = onAreaSelected,
+                        onToggleFirstFrame = onToggleFirstFrame,
+                        onAreaListClick = onAreaListClick,
+                        onMatchClick = onMatchClick,
+                        matchTarget = matchTarget,
+                    )
+                    if (selectedParentAreaId > 0 && sortTags.isNotEmpty()) {
                         LiveSortTagChipRow(
                             tags = sortTags,
                             selectedSortType = selectedSortType,
@@ -873,43 +1129,65 @@ internal fun LiveHomeContent(
                         )
                     }
                 }
+            }
             when {
                 isLoading && contentItems.isEmpty() -> {
                     liveRoomSkeletonItems(skeletonLayout.cardCount, metrics, skeletonColor)
                 }
-                error != null && contentItems.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }) {
+                error != null && contentItems.isEmpty() -> item(
+                    key = "live_error_state",
+                    contentType = "live_error_state",
+                    span = { GridItemSpan(maxLineSpan) },
+                ) {
                     LiveListErrorState(error, onRetry)
                 }
-                contentItems.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }) {
+                contentItems.isEmpty() -> item(
+                    key = "live_empty_state",
+                    contentType = "live_empty_state",
+                    span = { GridItemSpan(maxLineSpan) },
+                ) {
                     EmptyState(
                         message = if (isLiveHomeFollowedTab(selectedAreaIndex)) {
-                            "关注的主播暂时都未开播"
+                            stringResource(R.string.sm_live_follow_offline)
                         } else {
-                            "暂无直播内容"
+                            stringResource(R.string.sm_live_no_content)
                         },
                         visualSpec = visualSpec
                     )
                 }
                 else -> {
-                    items(contentItems, key = { it.roomId }) { item ->
-                        val model = item.toLiveRoomCardUiModel(showFirstFrame)
+                    items(
+                        items = contentItems,
+                        key = { it.roomId },
+                        contentType = { "live_room_card" },
+                    ) { item ->
+                        val model = remember(item, showFirstFrame) {
+                            item.toLiveRoomCardUiModel(showFirstFrame)
+                        }
                         LiveRoomCard(
                             model = model,
                             enableSharedCoverTransition = true,
                             onClick = { onLiveClick(item.roomId, item.title, item.uname) },
-                            onLongPress = { onLongPressCard(model) },
+                            onLongPress = { bounds ->
+                                onLongPressCard(model, bounds)
+                            },
                             onFeedback = { source -> onFeedback(model, source) },
                         )
                     }
                 }
             }
             if (hasMore && !isLoading && error == null) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
+                item(
+                    key = LIVE_GRID_LOAD_MORE_KEY,
+                    contentType = "live_load_more",
+                    span = { GridItemSpan(maxLineSpan) },
+                ) {
                     LiveHomeLoadMoreFooter(
                         isLoadingMore = isLoadingMore,
                         contentCount = contentItems.size,
                         hasMore = hasMore,
                         error = loadMoreError,
+                        autoLoad = false,
                         onLoadMore = onLoadMore,
                     )
                 }
@@ -928,9 +1206,15 @@ private fun LiveListHeader(
     onSearchClick: () -> Unit,
     onAreaListClick: () -> Unit,
     searchBackdrop: top.yukonga.miuix.kmp.blur.Backdrop? = null,
-) {
+) = NavigationControlMotionGroup {
     val palette = rememberLiveChromePalette()
     val compactChrome = rememberAppTopChromePolicy().compactChromeSpec
+    val searchField = if (LocalGlobalWallpaperBackdropVisible.current) {
+        resolveGlobalWallpaperProtectiveColor(palette.searchField, lightAlpha = 0.64f, darkAlpha = 0.72f)
+    } else palette.searchField
+    val searchShape = AppShapes.container(ContainerLevel.Pill)
+    val search = rememberSystemWindowNavigationControl(BiliPaiNavKey.LiveSearch, searchShape, onSearchClick)
+    val areas = rememberSystemWindowNavigationControl(BiliPaiNavKey.LiveArea, CircleShape, onAreaListClick)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -953,15 +1237,18 @@ private fun LiveListHeader(
                     Box(contentAlignment = Alignment.Center) {
                         AppIcon(
                             imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = "返回",
+                            contentDescription = stringResource(R.string.common_back),
                             tint = palette.primaryText
                         )
                     }
                 }
             } else {
                 // 头像在玻璃与原生主题中共用账号来源和尺寸，材质由顶栏容器负责。
+                val avatar = if (user.isLogin) {
+                    rememberSystemWindowNavigationControl(BiliPaiNavKey.Profile, CircleShape, onAvatarClick)
+                } else null
                 AppSurface(
-                    onClick = onAvatarClick,
+                    onClick = avatar?.onClick ?: onAvatarClick,
                     color = Color.Transparent,
                     shape = CircleShape,
                     modifier = Modifier.size(48.dp),
@@ -970,14 +1257,14 @@ private fun LiveListHeader(
                         user = user,
                         shape = CircleShape,
                         fallbackBackgroundColor = palette.surface,
-                        modifier = Modifier.padding(4.dp),
+                        modifier = Modifier.padding(4.dp).then(avatar?.modifier ?: Modifier),
                     )
                 }
             }
             // 中间槽位弹性占位，胶囊本身限制宽度；手机、窄分屏会按可用宽度收缩。
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 com.android.purebilibili.feature.home.components.BottomBarMatchedReusableLiquidDock(
-                    shape = AppShapes.container(ContainerLevel.Pill),
+                    shape = searchShape,
                     modifier = Modifier.widthIn(max = 220.dp).fillMaxWidth(),
                     backdrop = searchBackdrop,
                     reuseEnabled = true,
@@ -985,13 +1272,14 @@ private fun LiveListHeader(
                     useNeutralLiquidContainer = true,
                     shellLensIntensity = com.android.purebilibili.feature.home.components
                         .resolveFloatingDockGeometryScale(compactChrome.primaryHeightDp.toFloat()),
+                    captureShellForContent = false,
                 ) { liquidChromeActive ->
                     // 玻璃外壳拥有材质；关闭时保留原生 Surface 的颜色、形状与点击行为。
                     AppSurface(
-                        onClick = onSearchClick,
-                        color = if (liquidChromeActive) Color.Transparent else palette.searchField,
-                        shape = AppShapes.container(ContainerLevel.Pill),
-                        modifier = Modifier.fillMaxWidth().height(compactChrome.primaryHeightDp.dp),
+                        onClick = search.onClick,
+                        color = if (liquidChromeActive) Color.Transparent else searchField,
+                        shape = searchShape,
+                        modifier = Modifier.fillMaxWidth().height(compactChrome.primaryHeightDp.dp).then(search.modifier),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = compactChrome.inputHorizontalPaddingDp.dp),
@@ -1004,7 +1292,7 @@ private fun LiveListHeader(
                             )
                             Spacer(Modifier.width(AppSpacingTokens.Medium))
                             AppText(
-                                text = "搜索直播间 / 主播",
+                                text = stringResource(R.string.sm_live_search_hint),
                                 color = palette.secondaryText,
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 1,
@@ -1017,18 +1305,20 @@ private fun LiveListHeader(
             }
             // 关注直播入口收敛到页内「已关注」分类与关注主播行，头部不再重复；
             // 分区入口使用诚实的分区图标，不再用关注主播头像伪装。
+            val allAreasDesc = stringResource(R.string.sm_live_all_areas)
             AppSurface(
-                onClick = onAreaListClick,
+                onClick = areas.onClick,
                 color = Color.Transparent,
                 shape = CircleShape,
                 modifier = Modifier
                     .size(AppSpacingTokens.TripleExtraLarge)
-                    .semantics { contentDescription = "全部直播分区" }
+                    .then(areas.modifier)
+                    .semantics { contentDescription = allAreasDesc }
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     AppIcon(
                         imageVector = Icons.Outlined.Apps,
-                        contentDescription = "全部直播分区",
+                        contentDescription = null,
                         tint = palette.primaryText
                     )
                 }
@@ -1042,32 +1332,37 @@ private fun LiveFollowHeader(
     livingCount: Int?,
     onActionClick: () -> Unit,
     modifier: Modifier = Modifier,
-) {
+) = NavigationControlMotionGroup {
     val palette = rememberLiveChromePalette()
+    val following = rememberSystemWindowNavigationControl(
+        BiliPaiNavKey.LiveFollowing, AppShapes.container(ContainerLevel.Card), onActionClick,
+    )
+    val myFollowLabel = stringResource(R.string.sm_live_my_follow)
+    val streamingSuffixLabel = stringResource(R.string.sm_live_streaming_count_suffix)
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically
     ) {
         AppText(
             text = androidx.compose.ui.text.buildAnnotatedString {
-                append("我的关注  ")
+                append(myFollowLabel)
                 pushStyle(androidx.compose.ui.text.SpanStyle(color = palette.accentStrong))
                 append(livingCount?.toString() ?: "—")
                 pop()
                 pushStyle(androidx.compose.ui.text.SpanStyle(color = palette.secondaryText))
-                append(" 人正在直播")
+                append(streamingSuffixLabel)
                 pop()
             },
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).then(rememberSystemWindowControlNeighborModifier()),
             color = palette.primaryText,
             style = MaterialTheme.typography.bodyMedium,
         )
         Row(
-            modifier = Modifier.clickable(onClick = onActionClick),
+            modifier = following.modifier.clickable(onClick = following.onClick).heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             AppText(
-                text = "查看更多",
+                text = stringResource(R.string.sm_live_see_more),
                 color = palette.secondaryText,
                 style = MaterialTheme.typography.labelLarge,
             )
@@ -1091,16 +1386,23 @@ private fun LiveFollowAvatarRow(
     onUserClick: (Long) -> Unit,
     onFollowingClick: () -> Unit,
     showMore: Boolean,
-) {
+) = NavigationControlMotionGroup {
     val palette = rememberLiveChromePalette()
     LazyRow(state = listState) {
-        items(items, key = { it.roomId }) { item ->
+        items(items, key = { it.roomId }, contentType = { "followed_live_anchor" }) { item ->
+            val room = rememberSystemWindowNavigationControl(
+                BiliPaiNavKey.Live(roomId = item.roomId.toString(), title = item.title, uname = item.uname),
+                AppShapes.container(ContainerLevel.Card),
+            ) {
+                onLiveClick(item.roomId, item.title, item.uname)
+            }
             Column(
                 modifier = Modifier
                     .width(metrics.followItemExtentDp.dp)
-                    .liveSecondaryClick { if (item.uid > 0) onUserClick(item.uid) }
-                    .combinedClickable(
-                        onClick = { onLiveClick(item.roomId, item.title, item.uname) },
+                    .then(room.modifier)
+                    .onSecondaryClick { if (item.uid > 0) onUserClick(item.uid) }
+                    .appCombinedClickable(
+                        onClick = room.onClick,
                         onLongClick = { if (item.uid > 0) onUserClick(item.uid) },
                     ),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -1112,7 +1414,7 @@ private fun LiveFollowAvatarRow(
                             .then(if (item.liveStatus == 1) Modifier.border(1.5.dp, palette.accentStrong, CircleShape) else Modifier)
                             .padding(2.dp)
                     ) {
-                        AsyncImage(
+                        PageAwareAsyncImage(
                             model = item.face.ifBlank { item.cover },
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
@@ -1135,7 +1437,7 @@ private fun LiveFollowAvatarRow(
                             com.android.purebilibili.core.ui.components.PlaybackBarsIndicator(
                                 isPlaying = true,
                                 color = Color.White,
-                                contentDescription = "正在直播",
+                                contentDescription = stringResource(R.string.sm_live_is_live_desc),
                                 modifier = Modifier.size(12.dp),
                             )
                         }
@@ -1145,7 +1447,7 @@ private fun LiveFollowAvatarRow(
                 AppText(
                     text = item.uname,
                     color = palette.primaryText,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                    style = MaterialTheme.typography.labelMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
@@ -1154,8 +1456,10 @@ private fun LiveFollowAvatarRow(
         }
         if (showMore) {
             item(key = "more_following") {
-                AppIconButton(onClick = onFollowingClick, modifier = Modifier.size(48.dp)) {
-                    AppText(">", modifier = Modifier.semantics { contentDescription = "更多关注直播" })
+                val moreFollowDesc = stringResource(R.string.sm_live_more_follow_desc)
+                val following = rememberSystemWindowNavigationControl(BiliPaiNavKey.LiveFollowing, CircleShape, onFollowingClick)
+                AppIconButton(onClick = following.onClick, modifier = Modifier.size(48.dp).then(following.modifier)) {
+                    AppText(">", modifier = Modifier.semantics { contentDescription = moreFollowDesc })
                 }
             }
         }
@@ -1171,10 +1475,12 @@ private fun LiveAreaHomeChipRow(
     onToggleFirstFrame: () -> Unit,
     onAreaListClick: () -> Unit,
     onMatchClick: () -> Unit,
-) {
-    val categoryOptions = remember(areaEntries) {
+    matchTarget: BiliPaiNavKey.Web?,
+) = NavigationControlMotionGroup {
+    val recommendLabel = stringResource(R.string.sm_live_tab_recommend)
+    val categoryOptions = remember(areaEntries, recommendLabel) {
         buildList {
-            add(AppSegmentOption(LIVE_HOME_RECOMMEND_INDEX, "推荐"))
+            add(AppSegmentOption(LIVE_HOME_RECOMMEND_INDEX, recommendLabel))
             areaEntries.forEachIndexed { index, entry ->
                 add(
                     AppSegmentOption(
@@ -1186,10 +1492,8 @@ private fun LiveAreaHomeChipRow(
         }
     }
     val selectedCategory = selectedAreaIndex
-    val quickActionColors = AppIconButtonDefaults.colors(
-        containerColor = com.android.purebilibili.core.ui.AppSurfaceTokens.secondaryContainer(),
-        contentColor = com.android.purebilibili.core.ui.AppSurfaceTokens.onSecondaryContainer(),
-    )
+    val allAreas = rememberSystemWindowNavigationControl(BiliPaiNavKey.LiveArea, CircleShape, onAreaListClick)
+    val matches = rememberSystemWindowNavigationControl(matchTarget, CircleShape, onMatchClick)
     val liquidGlassEnabled = com.android.purebilibili.core.ui.LocalAppThemeConfig.current.liquidGlassEnabled
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1209,7 +1513,9 @@ private fun LiveAreaHomeChipRow(
                 // 标签集合异步更新时仍平滑调整槽宽，关闭玻璃后沿用原生标签布局。
                 liquidGlassAdaptIndicatorToLabel = true,
                 liquidGlassAnimateLabelWidthChanges = true,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
             )
         } else {
             LazyRow(
@@ -1226,10 +1532,9 @@ private fun LiveAreaHomeChipRow(
                 }
             }
         }
-        AppFilledIconButton(
+        AppIconButton(
             onClick = onToggleFirstFrame,
-            modifier = Modifier.size(26.dp),
-            colors = quickActionColors,
+            modifier = Modifier.size(48.dp).then(rememberSystemWindowControlNeighborModifier()),
         ) {
             AppIcon(
                 imageVector = if (showFirstFrame) {
@@ -1237,31 +1542,27 @@ private fun LiveAreaHomeChipRow(
                 } else {
                     Icons.Filled.Image
                 },
-                contentDescription = if (showFirstFrame) "显示封面" else "显示首帧",
+                contentDescription = stringResource(if (showFirstFrame) R.string.sm_live_show_cover else R.string.sm_live_show_first_frame),
                 modifier = Modifier.size(18.dp),
             )
         }
-        Spacer(Modifier.width(8.dp))
-        AppFilledIconButton(
-            onClick = onMatchClick,
-            modifier = Modifier.size(26.dp),
-            colors = quickActionColors,
+        AppIconButton(
+            onClick = matches.onClick,
+            modifier = Modifier.size(48.dp).then(matches.modifier),
         ) {
             AppIcon(
                 imageVector = Icons.Filled.Gamepad,
-                contentDescription = "游戏赛事",
+                contentDescription = stringResource(R.string.sm_live_game_events),
                 modifier = Modifier.size(16.dp),
             )
         }
-        Spacer(Modifier.width(8.dp))
-        AppFilledIconButton(
-            onClick = onAreaListClick,
-            modifier = Modifier.size(26.dp),
-            colors = quickActionColors,
+        AppIconButton(
+            onClick = allAreas.onClick,
+            modifier = Modifier.size(48.dp).then(allAreas.modifier),
         ) {
             AppIcon(
                 imageVector = Icons.Filled.Widgets,
-                contentDescription = "全部标签",
+                contentDescription = stringResource(R.string.sm_live_all_tags),
                 modifier = Modifier.size(16.dp),
             )
         }
@@ -1294,6 +1595,7 @@ internal fun LiveSortTagChipRow(
             liquidGlassAnimateLabelWidthChanges = true,
             role = com.android.purebilibili.core.ui.components.AppTabRowRole.FILTER,
             centerContent = false,
+            compactMiuixWhenTwoOptions = false,
             options = options,
             selectedValue = selectedValue,
             onSelectionChange = { onSortTagSelected(it.takeIf(String::isNotBlank)) },
@@ -1338,57 +1640,16 @@ internal fun LiveHomeLoadMoreFooter(
     ) {
         if (error != null) {
             AppOutlinedButton(onClick = onLoadMore) {
-                AppText("$error · 重试")
+                AppText(stringResource(R.string.sm_live_error_retry, error))
             }
         } else {
             // 空闲时保留单行占位，加载状态切换不改变列表底部高度。
             AppText(
-                text = if (isLoadingMore) "加载更多…" else " ",
+                text = if (isLoadingMore) stringResource(R.string.sm_live_loading_more) else " ",
                 style = MaterialTheme.typography.bodySmall,
                 color = AppContentColors.secondaryText(),
             )
         }
-    }
-}
-
-@Composable
-private fun LiveAreaChildChipRow(
-    items: List<com.android.purebilibili.data.model.response.LiveAreaChild>,
-    parentAreaId: Int,
-    onAreaDetailClick: (Int, Int, String) -> Unit
-) {
-    LazyRow {
-        items(items, key = { it.id }) { child ->
-            LiveHomeSelectableChip(
-                label = child.name,
-                selected = false,
-                compact = true,
-                onClick = {
-                    onAreaDetailClick(
-                        parentAreaId,
-                        child.id.toIntOrNull() ?: 0,
-                        child.name
-                    )
-                },
-            )
-        }
-    }
-}
-
-@Composable
-private fun LiveListLoadingState() {
-    val palette = rememberLiveChromePalette()
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(AppSpacingTokens.ExtraLarge),
-        contentAlignment = Alignment.Center
-    ) {
-        AppText(
-            text = "直播内容加载中…",
-            color = palette.secondaryText,
-            style = MaterialTheme.typography.bodyMedium,
-        )
     }
 }
 
@@ -1410,7 +1671,7 @@ private fun LiveListErrorState(
         )
         Spacer(Modifier.height(AppSpacingTokens.Medium))
         AppOutlinedButton(onClick = onRetry) {
-            AppText("重试")
+            AppText(stringResource(R.string.common_retry))
         }
     }
 }

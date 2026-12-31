@@ -11,6 +11,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import com.android.purebilibili.data.model.response.FavFolder
 import com.android.purebilibili.feature.video.policy.resolveFavoriteFolderMediaId
 import com.android.purebilibili.feature.video.usecase.VideoInteractionUseCase
@@ -20,6 +21,7 @@ import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.data.model.response.ViewInfo
 import com.android.purebilibili.data.repository.ActionRepository
 import com.android.purebilibili.data.repository.VideoRepository
+import com.android.purebilibili.data.repository.resolveVideoInfoLookupInput
 import com.android.purebilibili.feature.video.ui.components.CoinDialog
 import com.android.purebilibili.feature.video.ui.components.TripleSuccessAnimation
 import com.android.purebilibili.feature.video.ui.components.PlayerNativeMenuTheme
@@ -49,12 +51,15 @@ internal fun interface PortraitEngagementLoader {
     suspend fun load(subject: VideoSubjectSnapshot, knownInfo: ViewInfo?, seed: VideoEngagementSeed, metadataKnown: Boolean): Result<PortraitEngagementSnapshot>
 }
 
-/** BVID 绑定当前视频；未知 AID 由详情补齐，已知 AID 冲突仍拒绝。 */
+/** 按详情请求的 BV / AV 身份校验；保留页面标识供会话和事件路由使用。 */
 internal fun resolvePortraitEngagementSubject(
     requested: VideoSubjectSnapshot,
     info: ViewInfo,
 ): VideoSubjectSnapshot? {
-    if (info.bvid != requested.bvid || info.aid <= 0L ||
+    val lookup = resolveVideoInfoLookupInput(requested.bvid, requested.aid) ?: return null
+    val matchesLookup = if (lookup.bvid.isNotEmpty()) info.bvid == lookup.bvid
+        else info.aid == lookup.aid
+    if (!matchesLookup || info.aid <= 0L ||
         (requested.aid > 0L && info.aid != requested.aid)
     ) return null
     return requested.copy(
@@ -75,11 +80,12 @@ private val DefaultPortraitEngagementLoader = PortraitEngagementLoader { request
     infoResult.fold(onSuccess = { info ->
         val resolvedSubject = info?.let { resolvePortraitEngagementSubject(requested, it) }
         if (info != null && resolvedSubject == null) {
-            Result.failure(IllegalStateException("视频互动信息与当前视频不匹配"))
+            Result.failure(IllegalStateException(com.android.purebilibili.core.network.NetworkModule.appContext?.getString(com.android.purebilibili.R.string.w10v_eng_mismatch) ?: "视频互动信息与当前视频不匹配"))
         } else {
             val subject = resolvedSubject ?: requested
             val metadataSeed = seed.copy(
                 likeCount = if (knownInfo != null || info == null) seed.likeCount else info.stat.like,
+                totalCoinCount = if (knownInfo != null || info == null) seed.totalCoinCount else info.stat.coin,
                 favoriteCount = if (knownInfo != null || info == null) seed.favoriteCount else info.stat.favorite,
                 isRepost = info?.isRepost ?: seed.isRepost,
             )
@@ -90,7 +96,7 @@ private val DefaultPortraitEngagementLoader = PortraitEngagementLoader { request
                     isFollowing = false, followStatusKnown = true, isFavorited = false,
                     relationshipStatusKnown = true, coinCount = 0,
                 ), info))
-                else -> queryVideoEngagementRelationship(subject.aid, subject.bvid).map { flags ->
+                else -> queryVideoEngagementRelationship(subject.aid, info?.bvid ?: subject.bvid).map { flags ->
                     PortraitEngagementSnapshot(subject, metadataSeed.copy(
                         isLiked = if (seed.likeStatusKnown) seed.isLiked else flags.like, likeStatusKnown = true,
                         isFollowing = if (seed.followStatusKnown) seed.isFollowing else flags.attention, followStatusKnown = true,
@@ -190,7 +196,7 @@ internal class PortraitVideoEngagementSession(
                         loader.load(model.uiState.value.subject ?: subject, knownInfo, seed, metadataKnown)
                     }
                 } catch (timeout: TimeoutCancellationException) {
-                    Result.failure(IllegalStateException("加载互动状态超时，请重试", timeout))
+                    Result.failure(IllegalStateException(com.android.purebilibili.core.network.NetworkModule.appContext?.getString(com.android.purebilibili.R.string.w10v_eng_timeout) ?: "加载互动状态超时，请重试", timeout))
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
@@ -219,7 +225,7 @@ internal class PortraitVideoEngagementSession(
                     }
                     request = null
                 }
-                if (!closed) loaded.onFailure { model.emitMessage(it.message ?: "加载互动状态失败") }
+                if (!closed) loaded.onFailure { model.emitMessage(it.message ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(com.android.purebilibili.R.string.w10v_eng_load_failed) ?: "加载互动状态失败") }
                 loaded
             }.also { request = it; it.start() }
         }
@@ -230,14 +236,15 @@ internal class PortraitVideoEngagementSession(
     private fun submit(action: PortraitEngagementAction, operation: () -> Unit) {
         scope.launch {
             if (!closed && (knownFor(action) || ensureLoaded())) {
-                if (model.uiState.value.isLoggedIn) operation() else model.emitMessage("请先登录")
+                if (model.uiState.value.isLoggedIn) operation() else model.emitMessage(com.android.purebilibili.core.network.NetworkModule.appContext?.getString(com.android.purebilibili.R.string.w10v_please_login) ?: "请先登录")
             }
         }
     }
     fun toggleLike() = submit(PortraitEngagementAction.LIKE) { model.toggleLike() }
     fun toggleFollow() = submit(PortraitEngagementAction.FOLLOW) { model.toggleFollow() }
     fun toggleDislike() = submit(PortraitEngagementAction.DISLIKE) { model.toggleDislike() }
-    fun toggleFavorite() = submit(PortraitEngagementAction.FAVORITE) { model.toggleFavorite() }
+    fun quickSaveFavorite(onSaved: (VideoSubjectSnapshot, Any) -> Unit) =
+        submit(PortraitEngagementAction.FAVORITE) { model.quickSaveFavorite(onSaved) }
     fun openCoinDialog() = submit(PortraitEngagementAction.COIN) { model.openCoinDialog() }
     fun confirmCoins(count: Int, alsoLike: Boolean) {
         if (!model.uiState.value.coinDialogVisible) return
@@ -246,7 +253,7 @@ internal class PortraitVideoEngagementSession(
     }
     fun tripleAction() = submit(PortraitEngagementAction.TRIPLE) { model.doTripleAction() }
     fun openFavoriteFolders() = submit(PortraitEngagementAction.FAVORITE) {
-        folderState.value = folderState.value.copy(visible = true, loading = true)
+        folderState.update { it.copy(visible = true, loading = true) }
         scope.launch { loadFavoriteFolders() }
     }
     private suspend fun loadFavoriteFolders(keepSelection: Boolean = false) {
@@ -255,48 +262,71 @@ internal class PortraitVideoEngagementSession(
         result.onSuccess { folders ->
             val selected = folders.filter { it.fav_state == 1 }
                 .map(::resolveFavoriteFolderMediaId).filter { it > 0L }.toSet()
-            val current = folderState.value
-            folderState.value = current.copy(
-                folders = folders, original = selected,
-                selected = if (keepSelection) current.selected.intersect(folders.map(::resolveFavoriteFolderMediaId).toSet()) else selected,
-            )
+            val validFolderIds = folders.map(::resolveFavoriteFolderMediaId).toSet()
+            folderState.update { current ->
+                current.copy(
+                    folders = folders, original = selected,
+                    selected = if (keepSelection) current.selected.intersect(validFolderIds) else selected,
+                )
+            }
             model.applyFavoriteFolderResult(subject.aid, selected.isNotEmpty())
-        }.onFailure { model.emitMessage(it.message ?: "加载收藏夹失败") }
-        folderState.value = folderState.value.copy(loading = false)
+        }.onFailure {
+            if (it is CancellationException) throw it
+            model.emitMessage(it.message ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(com.android.purebilibili.R.string.w10v_fav_folders_load_failed) ?: "加载收藏夹失败")
+        }
+        folderState.update { it.copy(loading = false) }
     }
     fun toggleFolder(folder: FavFolder) {
         val id = resolveFavoriteFolderMediaId(folder)
-        if (id <= 0L || folderState.value.saving) return
-        val current = folderState.value
-        folderState.value = current.copy(selected = if (id in current.selected) current.selected - id else current.selected + id)
+        if (id <= 0L) return
+        folderState.update { current ->
+            if (current.saving) current
+            else current.copy(selected = if (id in current.selected) current.selected - id else current.selected + id)
+        }
     }
     fun dismissFavoriteFolders() {
-        if (!folderState.value.saving) folderState.value = folderState.value.copy(visible = false)
+        folderState.update { current -> if (current.saving) current else current.copy(visible = false) }
     }
     fun hideDialogs() {
         model.setCoinDialogVisible(false)
         model.cancelTripleCelebration(model.uiState.value.tripleCelebrationId)
-        folderState.value = folderState.value.copy(visible = false)
+        folderState.update { it.copy(visible = false) }
     }
     fun saveFavoriteFolders() {
-        val current = folderState.value
-        if (current.saving || current.loading) return
-        val mutation = resolveFavoriteFolderMutation(current.original, current.selected)
-        if (mutation.addFolderIds.isEmpty() && mutation.removeFolderIds.isEmpty()) {
-            dismissFavoriteFolders()
-            return
+        var snapshot: PortraitFavoriteFolders? = null
+        var shouldDismiss = false
+        folderState.update { current ->
+            if (current.saving || current.loading) current
+            else {
+                val mutation = resolveFavoriteFolderMutation(current.original, current.selected)
+                if (mutation.addFolderIds.isEmpty() && mutation.removeFolderIds.isEmpty()) {
+                    shouldDismiss = true
+                    current.copy(visible = false)
+                } else {
+                    snapshot = current
+                    current.copy(saving = true)
+                }
+            }
         }
-        folderState.value = current.copy(saving = true)
+        if (shouldDismiss) return
+        val current = snapshot ?: return
+        val mutation = resolveFavoriteFolderMutation(current.original, current.selected)
         scope.launch {
-            val result = folderActions.updateFavoriteFolders(subject.aid, mutation.addFolderIds, mutation.removeFolderIds)
-            currentCoroutineContext().ensureActive()
-            result.onSuccess {
-                folderState.value = folderState.value.copy(visible = false, original = current.selected)
-                model.applyFavoriteFolderResult(subject.aid, current.selected.isNotEmpty())
-                model.notifyFavoriteFoldersChanged()
-                model.emitMessage(if (current.selected.isEmpty()) "已取消收藏" else "收藏设置已保存")
-            }.onFailure { model.emitMessage(it.message ?: "收藏失败") }
-            folderState.value = folderState.value.copy(saving = false)
+            try {
+                val result = folderActions.updateFavoriteFolders(subject.aid, mutation.addFolderIds, mutation.removeFolderIds)
+                currentCoroutineContext().ensureActive()
+                result.onSuccess {
+                    folderState.update { it.copy(visible = false, original = current.selected) }
+                    model.applyFavoriteFolderResult(subject.aid, current.selected.isNotEmpty())
+                    model.notifyFavoriteFoldersChanged()
+                    model.emitMessage(com.android.purebilibili.core.network.NetworkModule.appContext?.getString(if (current.selected.isEmpty()) com.android.purebilibili.R.string.w10v_unfavorited else com.android.purebilibili.R.string.w10v_fav_saved) ?: if (current.selected.isEmpty()) "已取消收藏" else "收藏设置已保存")
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    model.emitMessage(it.message ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(com.android.purebilibili.R.string.w10v_fav_failed) ?: "收藏失败")
+                }
+            } finally {
+                folderState.update { it.copy(saving = false) }
+            }
         }
     }
     fun createFavoriteFolder(title: String, intro: String, isPrivate: Boolean) {
@@ -304,7 +334,10 @@ internal class PortraitVideoEngagementSession(
             val result = ActionRepository.createFavFolder(title, intro, isPrivate)
             currentCoroutineContext().ensureActive()
             result.onSuccess { loadFavoriteFolders(keepSelection = true) }
-                .onFailure { model.emitMessage(it.message ?: "创建收藏夹失败") }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    model.emitMessage(it.message ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(com.android.purebilibili.R.string.w10v_create_folder_failed) ?: "创建收藏夹失败")
+                }
         }
     }
     fun close() { closed = true; job.cancel() }
@@ -491,7 +524,7 @@ internal fun PortraitVideoEngagementUi(
         if (state.tripleCelebrationVisible) Box(Modifier.fillMaxSize()) {
             key(state.tripleCelebrationId) {
                 TripleSuccessAnimation(
-                    visible = true, isCompact = true, size = 180.dp,
+                    visible = true,
                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 80.dp),
                     onAnimationEnd = { session.model.completeTripleCelebration(state.tripleCelebrationId) },
                 )

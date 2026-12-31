@@ -10,7 +10,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.source.ConcatenatingMediaSource
@@ -18,18 +17,22 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.android.purebilibili.core.network.NetworkModule
-import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.util.Logger
 import com.android.purebilibili.data.model.response.SponsorSegment
 import com.android.purebilibili.data.repository.DanmakuRepository
-import com.android.purebilibili.data.repository.SponsorBlockRepository
+import com.android.purebilibili.feature.plugin.LocalSponsorStore
+import com.android.purebilibili.feature.plugin.SponsorBlockPlaybackSession
+import com.android.purebilibili.plugin.sdk.SkipAction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.io.File
 import java.security.MessageDigest
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 /**
  * 播放器基类 ViewModel
@@ -49,6 +52,7 @@ abstract class BasePlayerViewModel : ViewModel() {
      * 绑定播放器实例
      */
     open fun attachPlayer(player: ExoPlayer) {
+        if (exoPlayer !== player) restoreSponsorMutedVolume()
         this.exoPlayer = player
         PlayerVolumeController.applyPreferredVolume(player)
     }
@@ -75,112 +79,95 @@ abstract class BasePlayerViewModel : ViewModel() {
     
     // ========== 空降助手 (SponsorBlock) ==========
     
-    private val _sponsorSegments = MutableStateFlow<List<SponsorSegment>>(emptyList())
-    val sponsorSegments: StateFlow<List<SponsorSegment>> = _sponsorSegments.asStateFlow()
-    
     private val _currentSponsorSegment = MutableStateFlow<SponsorSegment?>(null)
     val currentSponsorSegment: StateFlow<SponsorSegment?> = _currentSponsorSegment.asStateFlow()
-    
+
     private val _showSkipButton = MutableStateFlow(false)
     val showSkipButton: StateFlow<Boolean> = _showSkipButton.asStateFlow()
-    
-    private val skippedSegmentIds = mutableSetOf<String>()
-    
-    /**
-     * 加载空降片段
-     */
-    protected fun loadSponsorSegments(bvid: String) {
-        viewModelScope.launch {
-            try {
-                val segments = SponsorBlockRepository.getSegments(bvid)
-                _sponsorSegments.value = segments
-                skippedSegmentIds.clear()
-                Logger.d(TAG, " SponsorBlock: loaded ${segments.size} segments for $bvid")
-            } catch (e: Exception) {
-                Logger.w(TAG, " SponsorBlock: load failed: ${e.message}")
+
+    private data class SponsorMute(val player: ExoPlayer, val originalVolume: Float, val untilMs: Long)
+
+    private var sponsorSession: SponsorBlockPlaybackSession? = null
+    private var sponsorMute: SponsorMute? = null
+
+    protected suspend fun runSponsorPlayback(bvid: String, cid: Long) {
+        resetSponsorState()
+        if (bvid.isBlank() || cid <= 0L) return
+        val session = SponsorBlockPlaybackSession()
+        sponsorSession = session
+        val loadedRevision = LocalSponsorStore.revision.value
+        try {
+            session.onVideoLoad(bvid, cid)
+            LocalSponsorStore.revision.collectLatest { revision ->
+                if (revision != loadedRevision && sponsorSession === session) session.refreshLocalSegments()
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Logger.w(TAG, "SponsorBlock: load failed for $bvid/$cid: ${error.message}")
+        } finally {
+            if (sponsorSession === session) resetSponsorState()
         }
     }
-    
-    /**
-     * 检查当前播放位置是否在空降片段内，并执行跳过逻辑
-     * 
-     * @param context 需要 Context 来读取设置
-     * @return 是否执行了自动跳过
-     */
-    suspend fun checkAndSkipSponsor(context: Context): Boolean {
-        val player = exoPlayer ?: return false
-        val segments = _sponsorSegments.value
-        if (segments.isEmpty()) return false
-        
-        val currentPos = player.currentPosition
-        val segment = SponsorBlockRepository.findSegmentAtPosition(segments, currentPos)
-        
-        if (segment != null && segment.UUID !in skippedSegmentIds) {
-            _currentSponsorSegment.value = segment
-            
-            val autoSkip = SettingsManager.getSponsorBlockAutoSkip(context).first()
-            
-            if (autoSkip) {
-                player.seekTo(segment.endTimeMs)
-                skippedSegmentIds.add(segment.UUID)
-                _currentSponsorSegment.value = null
-                _showSkipButton.value = false
-                onSponsorSkipped(segment)
-                return true
-            } else {
-                _showSkipButton.value = true
+
+    suspend fun checkAndSkipSponsor() {
+        val player = exoPlayer?.takeIf { it.isPlaying } ?: return
+        val session = sponsorSession ?: return
+        val currentPosition = player.currentPosition
+        val mute = sponsorMute
+        if (mute != null && currentPosition >= mute.untilMs) restoreSponsorMutedVolume()
+
+        val action = session.onPositionUpdate(currentPosition)
+        if (sponsorSession !== session || exoPlayer !== player || !player.isPlaying) return
+        val segment = if (action is SkipAction.ShowButton) session.getActiveSegment() else null
+        _currentSponsorSegment.value = segment
+        _showSkipButton.value = segment != null
+
+        when (action) {
+            is SkipAction.SkipTo -> {
+                player.seekTo(action.positionMs)
+                if (action.showToast) onSponsorPlaybackFeedback(action.reason)
             }
-        } else if (segment == null) {
-            _currentSponsorSegment.value = null
-            _showSkipButton.value = false
+            is SkipAction.Mute -> {
+                val originalVolume = sponsorMute?.originalVolume ?: player.volume
+                sponsorMute = SponsorMute(player, originalVolume, action.untilMs)
+                player.volume = 0f
+                if (action.showToast) onSponsorPlaybackFeedback(action.reason)
+            }
+            else -> Unit
         }
-        
-        return false
     }
-    
-    /**
-     * 手动跳过当前空降片段
-     */
+
     fun skipCurrentSponsorSegment() {
         val segment = _currentSponsorSegment.value ?: return
         val player = exoPlayer ?: return
-        
+        dismissSponsorSkipButton()
         player.seekTo(segment.endTimeMs)
-        skippedSegmentIds.add(segment.UUID)
-        _currentSponsorSegment.value = null
-        _showSkipButton.value = false
-        
-        onSponsorSkipped(segment)
+        onSponsorPlaybackFeedback(localizedString(R.string.w17_sb_skipped_cat_fmt, "已跳过: ${segment.categoryName}", segment.categoryName))
     }
-    
-    /**
-     * 忽略当前空降片段（不跳过）
-     */
+
     fun dismissSponsorSkipButton() {
-        val segment = _currentSponsorSegment.value ?: return
-        skippedSegmentIds.add(segment.UUID)
+        _currentSponsorSegment.value?.let { sponsorSession?.markAsSkipped(it.UUID) }
         _currentSponsorSegment.value = null
         _showSkipButton.value = false
     }
-    
-    /**
-     * 重置空降片段状态（切换视频时调用）
-     */
+
+    internal fun restoreSponsorMutedVolume() {
+        val mute = sponsorMute ?: return
+        sponsorMute = null
+        mute.player.volume = PlayerVolumeController.resolveRestoredVolume(mute.originalVolume)
+    }
+
     protected fun resetSponsorState() {
-        _sponsorSegments.value = emptyList()
+        sponsorSession?.onVideoEnd()
+        sponsorSession = null
         _currentSponsorSegment.value = null
         _showSkipButton.value = false
-        skippedSegmentIds.clear()
+        restoreSponsorMutedVolume()
     }
-    
-    /**
-     * 空降片段被跳过后的回调（子类可覆盖以显示 toast 等）
-     */
-    protected open fun onSponsorSkipped(segment: SponsorSegment) {
-        // 子类可覆盖
-    }
-    
+
+    protected open fun onSponsorPlaybackFeedback(message: String) = Unit
+
     // ========== DASH 视频播放 ==========
     
     /**
@@ -198,7 +185,8 @@ abstract class BasePlayerViewModel : ViewModel() {
         seekToMs: Long = 0L,
         resetPlayer: Boolean = true,
         referer: String = "https://www.bilibili.com",
-        dashManifest: String? = null
+        dashManifest: String? = null,
+        playWhenReady: Boolean = true
     ) {
         val player = exoPlayer
         if (player == null) {
@@ -226,12 +214,12 @@ abstract class BasePlayerViewModel : ViewModel() {
         
         //  [修复] 使用 resetPosition=false 减少切换时的闪烁
         player.setMediaSource(finalSource, /* resetPosition = */ resetPlayer)
+        player.playWhenReady = playWhenReady
         player.prepare()
         if (seekToMs > 0) {
             player.seekTo(seekToMs)
         }
-        player.playWhenReady = true
-        Logger.d(TAG, "✅ playDashVideo: Player prepared and started, playWhenReady=true")
+        Logger.d(TAG, "✅ playDashVideo: Player prepared, playWhenReady=$playWhenReady")
     }
 
     /**
@@ -246,35 +234,25 @@ abstract class BasePlayerViewModel : ViewModel() {
     ): MediaSource? {
         if (manifest.isNullOrBlank()) return null
         val context = NetworkModule.appContext ?: return null
-        val manifestUri = writeDashManifest(context, manifest) ?: return null
+        val manifestFactory = com.android.purebilibili.feature.video.playback.dash
+            .createInMemoryDashManifestDataSourceFactory(manifest)
         val headers = mapOf(
             "Referer" to referer,
             "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
         )
-        val upstreamFactory = OkHttpDataSource.Factory(NetworkModule.playbackOkHttpClient)
-            .setDefaultRequestProperties(headers)
+        val upstreamFactory = PlaybackHttpDataSourceFactory.create(
+            headers = headers,
+        )
         val cachedFactory = PlaybackMediaCache.buildCachedDataSourceFactory(context, upstreamFactory)
         val dataSourceFactory: DataSource.Factory = DefaultDataSource.Factory(context, cachedFactory)
         val mediaItem = MediaItem.Builder()
-            .setUri(manifestUri)
+            .setUri(com.android.purebilibili.feature.video.playback.dash.IN_MEMORY_DASH_MANIFEST_URI)
             .setMimeType(MimeTypes.APPLICATION_MPD)
             .build()
-        return DashMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem)
-    }
-
-    private fun writeDashManifest(context: Context, manifest: String): Uri? {
-        return runCatching {
-            val digest = MessageDigest.getInstance("SHA-256")
-                .digest(manifest.toByteArray())
-                .take(12)
-                .joinToString(separator = "") { byte -> "%02x".format(byte) }
-            val directory = File(context.cacheDir, "bangumi_dash_manifests").apply { mkdirs() }
-            val file = File(directory, "dash_$digest.mpd")
-            if (!file.exists()) file.writeText(manifest)
-            Uri.fromFile(file)
-        }.onFailure { error ->
-            Logger.w(TAG, "⚠️ 无法写入课程 DASH manifest: ${error.message}")
-        }.getOrNull()
+        return DashMediaSource.Factory(
+            androidx.media3.exoplayer.dash.DefaultDashChunkSource.Factory(dataSourceFactory),
+            manifestFactory,
+        ).createMediaSource(mediaItem)
     }
 
     /**
@@ -285,7 +263,8 @@ abstract class BasePlayerViewModel : ViewModel() {
         segmentUrls: List<String>,
         seekToMs: Long = 0L,
         resetPlayer: Boolean = true,
-        referer: String = "https://www.bilibili.com"
+        referer: String = "https://www.bilibili.com",
+        playWhenReady: Boolean = true
     ) {
         val player = exoPlayer ?: return
         val cleanUrls = segmentUrls.filter { it.isNotBlank() }
@@ -297,7 +276,8 @@ abstract class BasePlayerViewModel : ViewModel() {
                 audioUrl = null,
                 seekToMs = seekToMs,
                 resetPlayer = resetPlayer,
-                referer = referer
+                referer = referer,
+                playWhenReady = playWhenReady
             )
             return
         }
@@ -311,11 +291,11 @@ abstract class BasePlayerViewModel : ViewModel() {
         }
 
         player.setMediaSource(concatenated, resetPlayer)
+        player.playWhenReady = playWhenReady
         player.prepare()
         if (seekToMs > 0) {
             player.seekTo(seekToMs)
         }
-        player.playWhenReady = true
         Logger.d(TAG, "✅ playSegmentedVideo: segmentCount=${cleanUrls.size}, seekTo=${seekToMs}ms")
     }
 
@@ -325,8 +305,9 @@ abstract class BasePlayerViewModel : ViewModel() {
             "Referer" to referer,
             "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
         )
-        val upstreamFactory = OkHttpDataSource.Factory(NetworkModule.playbackOkHttpClient)
-            .setDefaultRequestProperties(headers)
+        val upstreamFactory = PlaybackHttpDataSourceFactory.create(
+            headers = headers,
+        )
         val dataSourceFactory: DataSource.Factory = NetworkModule.appContext?.let { context ->
             PlaybackMediaCache.buildCachedDataSourceFactory(context, upstreamFactory)
         } ?: upstreamFactory
@@ -387,6 +368,7 @@ abstract class BasePlayerViewModel : ViewModel() {
     // ========== 生命周期 ==========
     
     override fun onCleared() {
+        resetSponsorState()
         super.onCleared()
         exoPlayer = null
     }

@@ -2,25 +2,17 @@ package com.android.purebilibili.feature.video.ui.overlay
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
-import androidx.compose.runtime.getValue
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.currentStateAsState
-import com.android.purebilibili.core.ui.LocalVisualWorkAllowed
 import androidx.compose.runtime.key
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.media3.common.Player
+import com.android.purebilibili.core.player.rememberVisiblePlaybackWorkActive
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.isActive
 
 /** 进度属于前台功能反馈，不依赖窗口焦点；保留页和后台仍停止采样。 */
 @Composable
-internal fun rememberPlayerProgressSamplingActive(): Boolean {
-    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    return LocalVisualWorkAllowed.current && lifecycle.isAtLeast(Lifecycle.State.RESUMED)
-}
+internal fun rememberPlayerProgressSamplingActive(): Boolean = rememberVisiblePlaybackWorkActive()
 
 internal fun resolvePlayerProgressSnapshot(
     currentPositionMs: Long,
@@ -37,11 +29,11 @@ internal fun resolvePlayerProgressSnapshot(
     )
 }
 
-/** 播放时定时采样；暂停后只等待 seek、缓冲、结束等播放器事件。 */
+/** 有采样间隔时随播放定时取样，其他时间等待播放器事件。 */
 internal suspend fun observeVideoPlayerProgress(
     player: Player,
     videoDuration: Long,
-    pollingIntervalMs: Long,
+    pollingIntervalMs: Long?,
     pollWhilePaused: Boolean = false,
     onProgress: (PlayerProgress) -> Unit,
 ) {
@@ -62,7 +54,7 @@ internal suspend fun observeVideoPlayerProgress(
                     playbackState = player.playbackState,
                 )
             )
-            if (player.isPlaying || pollWhilePaused) {
+            if (pollingIntervalMs != null && (player.isPlaying || pollWhilePaused)) {
                 withTimeoutOrNull(pollingIntervalMs) { events.receive() }
             } else {
                 events.receive()
@@ -87,14 +79,39 @@ internal fun rememberVideoPlayerOverlayProgress(
     highFrequencyProgressActive: Boolean,
     onProgress: (PlayerProgress) -> Unit = {},
 ): State<PlayerProgress> {
+    val snapshot = androidx.compose.runtime.remember(player, bvid, cid) {
+        androidx.compose.runtime.mutableStateOf(PlayerProgress())
+    }
+    VideoPlayerProgressEffect(
+        player, bvid, cid, videoDuration, controlsVisible, samplingActive,
+        hasPendingSeekResume, highFrequencyProgressActive,
+    ) {
+        snapshot.value = it
+        onProgress(it)
+    }
+    return snapshot
+}
+
+@Composable
+internal fun VideoPlayerProgressEffect(
+    player: Player,
+    bvid: String,
+    cid: Long,
+    videoDuration: Long,
+    controlsVisible: Boolean,
+    samplingActive: Boolean,
+    hasPendingSeekResume: Boolean,
+    highFrequencyProgressActive: Boolean,
+    onProgress: (PlayerProgress) -> Unit,
+) {
     val currentOnProgress = rememberUpdatedState(onProgress)
-    return key(player, bvid, cid) {
-        produceState(
-            initialValue = PlayerProgress(),
+    key(player, bvid, cid) {
+        androidx.compose.runtime.LaunchedEffect(
             player, bvid, cid, videoDuration, controlsVisible, samplingActive,
             hasPendingSeekResume, highFrequencyProgressActive,
         ) {
-            if (!samplingActive) return@produceState
+            if (!samplingActive) return@LaunchedEffect
+            var lastEmitted: PlayerProgress? = null
             observeVideoPlayerProgress(
                 player = player,
                 videoDuration = videoDuration,
@@ -106,8 +123,10 @@ internal fun rememberVideoPlayerOverlayProgress(
                     highFrequencyProgressActive = highFrequencyProgressActive,
                 ),
             ) { progress ->
-                value = progress
-                currentOnProgress.value(progress)
+                if (progress != lastEmitted) {
+                    lastEmitted = progress
+                    currentOnProgress.value(progress)
+                }
             }
         }
     }

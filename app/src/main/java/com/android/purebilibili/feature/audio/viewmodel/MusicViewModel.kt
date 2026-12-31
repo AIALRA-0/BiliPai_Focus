@@ -33,7 +33,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
+@androidx.compose.runtime.Immutable
 internal data class MusicUiState(
     val isLoading: Boolean = false,
     val songInfo: SongInfoData? = null,
@@ -58,6 +61,9 @@ internal class MusicViewModel : ViewModel() {
 
     private val _uiState = MutableStateFlow(MusicUiState())
     val uiState: StateFlow<MusicUiState> = _uiState.asStateFlow()
+    // 高频播放进度与顶层 MusicUiState 解耦，避免 4Hz 进度轮询驱动外层页面整树重组。
+    private val _positionMs = MutableStateFlow(0L)
+    val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
 
     private var miniPlayerManager: MiniPlayerManager? = null
     private var lyricsRepository: LyricsRepository? = null
@@ -76,6 +82,7 @@ internal class MusicViewModel : ViewModel() {
     private var lastLyricsCacheKey: String? = null
     private var lastLyricsQuery: LyricQuery? = null
     private var lastBilibiliLyrics: String? = null
+    private var lastLocalLyrics: LyricDocument? = null
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -89,12 +96,14 @@ internal class MusicViewModel : ViewModel() {
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             val player = observedPlayer
+            val nextPosition = player?.currentPosition?.coerceAtLeast(0L)
+            if (nextPosition != null) {
+                _positionMs.value = nextPosition
+            }
             _uiState.update {
                 it.copy(
                     isBuffering = playbackState == Player.STATE_BUFFERING,
                     durationMs = player?.duration?.coerceAtLeast(0L) ?: it.durationMs,
-                    currentPositionMs = player?.currentPosition?.coerceAtLeast(0L)
-                        ?: it.currentPositionMs
                 )
             }
         }
@@ -129,7 +138,7 @@ internal class MusicViewModel : ViewModel() {
             val songInfo = infoResponse.data
             if (infoResponse.code != 0 || songInfo == null) {
                 _uiState.update {
-                    it.copy(isLoading = false, error = "加载歌曲信息失败: ${infoResponse.msg}")
+                    it.copy(isLoading = false, error = localizedString(R.string.w13_aud_song_info_failed_fmt, "加载歌曲信息失败: ${infoResponse.msg}", infoResponse.msg))
                 }
                 return@launch
             }
@@ -137,7 +146,7 @@ internal class MusicViewModel : ViewModel() {
             val streamUrl = streamResponse.data?.cdns?.firstOrNull()
             if (streamResponse.code != 0 || streamUrl.isNullOrBlank()) {
                 _uiState.update {
-                    it.copy(isLoading = false, error = "加载音频流失败: ${streamResponse.msg}")
+                    it.copy(isLoading = false, error = localizedString(R.string.w13_aud_stream_failed_fmt, "加载音频流失败: ${streamResponse.msg}", streamResponse.msg))
                 }
                 return@launch
             }
@@ -185,12 +194,19 @@ internal class MusicViewModel : ViewModel() {
 
     fun updateProgress() {
         val player = observedPlayer ?: return
-        _uiState.update {
-            it.copy(
-                isPlaying = player.isPlaying,
-                currentPositionMs = player.currentPosition.coerceAtLeast(0L),
-                durationMs = player.duration.coerceAtLeast(0L)
-            )
+        val nextPosition = player.currentPosition.coerceAtLeast(0L)
+        _positionMs.value = nextPosition
+        val isPlaying = player.isPlaying
+        val durationMs = player.duration.coerceAtLeast(0L)
+        _uiState.update { current ->
+            if (current.isPlaying == isPlaying && current.durationMs == durationMs) {
+                current
+            } else {
+                current.copy(
+                    isPlaying = isPlaying,
+                    durationMs = durationMs,
+                )
+            }
         }
     }
 
@@ -230,7 +246,63 @@ internal class MusicViewModel : ViewModel() {
             loadLyrics(
                 cacheKey = cacheKey,
                 query = query,
-                bilibiliLyrics = null
+                bilibiliLyrics = null,
+                localLyrics = null,
+            )
+        }
+    }
+
+    /**
+     * 本地音频歌词加载：优先读取同名 `.lrc` 与音频内嵌歌词，找不到时回退到曲名/歌手在线匹配，
+     * 绝不上传本地音频文件。
+     */
+    fun loadLyricsForLocalAudio(
+        context: Context,
+        trackId: String,
+        audioUri: String,
+        lyricsUri: String?,
+        filePath: String?,
+        title: String,
+        artist: String,
+        durationMs: Long,
+    ) {
+        val cacheKey = MusicPlaybackSource.VideoAudio(trackId, 0L, title).stableId
+        val query = LyricQuery(
+            title = title,
+            artist = artist,
+            durationMs = durationMs,
+            originalTitle = title,
+            artistIsUploader = false,
+        )
+        if (lastLyricsCacheKey == cacheKey && _uiState.value.lyricsDocument?.manuallySelected == true) {
+            lastLyricsQuery = query
+            return
+        }
+        lyricsJob?.cancel()
+        lyricsOffsetSaveJob?.cancel()
+        lyricsJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    lyricsDocument = null,
+                    lyricsOwnerKey = cacheKey,
+                    lyricsError = null,
+                    lyricCandidates = emptyList(),
+                    isLyricsSearching = true,
+                )
+            }
+            val localDoc = com.android.purebilibili.feature.audio.local.LocalAudioTagReader
+                .readLyricsForLocalTrack(
+                    context = context,
+                    audioUri = audioUri,
+                    lyricsUri = lyricsUri,
+                    filePath = filePath,
+                )
+            currentCoroutineContext().ensureActive()
+            loadLyrics(
+                cacheKey = cacheKey,
+                query = query,
+                bilibiliLyrics = null,
+                localLyrics = localDoc,
             )
         }
     }
@@ -244,7 +316,7 @@ internal class MusicViewModel : ViewModel() {
             _uiState.update {
                 it.copy(lyricsDocument = null, lyricCandidates = emptyList(), isLyricsSearching = true)
             }
-            loadLyrics(cacheKey, query, lastBilibiliLyrics, forceRefresh = true)
+            loadLyrics(cacheKey, query, lastBilibiliLyrics, forceRefresh = true, localLyrics = lastLocalLyrics)
         }
     }
 
@@ -286,7 +358,7 @@ internal class MusicViewModel : ViewModel() {
                 }
                 LyricsLoadResult.NotFound -> _uiState.update { it.copy(isLyricsSearching = false) }
                 LyricsLoadResult.Failed -> _uiState.update {
-                    it.copy(isLyricsSearching = false, lyricsError = "歌词加载失败，请检查网络后重试")
+                    it.copy(isLyricsSearching = false, lyricsError = localizedString(R.string.w13_aud_lyrics_failed, "歌词加载失败，请检查网络后重试"))
                 }
             }
         }
@@ -296,7 +368,8 @@ internal class MusicViewModel : ViewModel() {
         cacheKey: String,
         query: LyricQuery,
         bilibiliLyrics: String?,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        localLyrics: LyricDocument? = null,
     ) {
         val repository = lyricsRepository ?: return
         currentCoroutineContext().ensureActive()
@@ -304,7 +377,8 @@ internal class MusicViewModel : ViewModel() {
         lastLyricsCacheKey = cacheKey
         lastLyricsQuery = query
         lastBilibiliLyrics = bilibiliLyrics
-        val result = repository.load(cacheKey, query, bilibiliLyrics, forceRefresh)
+        lastLocalLyrics = localLyrics
+        val result = repository.load(cacheKey, query, bilibiliLyrics, forceRefresh, localLyrics = localLyrics)
         currentCoroutineContext().ensureActive()
         if (lastLyricsCacheKey != cacheKey) return
         when (result) {
@@ -323,7 +397,7 @@ internal class MusicViewModel : ViewModel() {
                 it.copy(isLyricsSearching = false, lyricsError = null)
             }
             LyricsLoadResult.Failed -> _uiState.update {
-                it.copy(isLyricsSearching = false, lyricsError = "歌词加载失败，请检查网络后重试")
+                it.copy(isLyricsSearching = false, lyricsError = localizedString(R.string.w13_aud_lyrics_failed, "歌词加载失败，请检查网络后重试"))
             }
         }
     }

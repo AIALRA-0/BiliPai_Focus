@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import com.android.purebilibili.core.ui.components.appVerticalScroll as verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.TimeInput
 import androidx.compose.material3.rememberTimePickerState
@@ -34,6 +34,10 @@ import com.android.purebilibili.core.ui.components.AppTextButton
 import com.android.purebilibili.core.ui.components.AppTextField
 import com.android.purebilibili.feature.settings.screen.ThemeTimeWheelPicker
 import java.util.Calendar
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
+import androidx.compose.ui.platform.LocalContext
+import com.android.purebilibili.core.ui.AppDialogAction
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -43,6 +47,7 @@ internal fun DynamicDateTimeDialog(
     onDismiss: () -> Unit,
     onConfirm: (Long) -> Unit,
 ) {
+    val context = LocalContext.current
     val initial = remember(initialMillis) { Calendar.getInstance().apply { timeInMillis = initialMillis } }
     var year by remember { mutableStateOf(initial.get(Calendar.YEAR).toString()) }
     var month by remember { mutableStateOf((initial.get(Calendar.MONTH) + 1).toString()) }
@@ -61,25 +66,25 @@ internal fun DynamicDateTimeDialog(
                 modifier = Modifier.fillMaxWidth().imePadding().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(AppSpacingTokens.Small),
             ) {
-                AppText("日期")
+                AppText(stringResource(R.string.w11_date))
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val stacked = maxWidth < 300.dp || LocalDensity.current.fontScale >= 1.3f
                     val numberKeyboard = KeyboardOptions(keyboardType = KeyboardType.Number)
                     if (stacked) {
                         Column(verticalArrangement = Arrangement.spacedBy(AppSpacingTokens.Small)) {
-                            AppTextField(value = year, onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) { year = it; error = null } }, modifier = Modifier.fillMaxWidth(), label = "年", keyboardOptions = numberKeyboard)
-                            AppTextField(value = month, onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) { month = it; error = null } }, modifier = Modifier.fillMaxWidth(), label = "月", keyboardOptions = numberKeyboard)
-                            AppTextField(value = day, onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) { day = it; error = null } }, modifier = Modifier.fillMaxWidth(), label = "日", keyboardOptions = numberKeyboard)
+                            AppTextField(value = year, onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) { year = it; error = null } }, modifier = Modifier.fillMaxWidth(), label = stringResource(R.string.w11_year), keyboardOptions = numberKeyboard)
+                            AppTextField(value = month, onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) { month = it; error = null } }, modifier = Modifier.fillMaxWidth(), label = stringResource(R.string.w11_month), keyboardOptions = numberKeyboard)
+                            AppTextField(value = day, onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) { day = it; error = null } }, modifier = Modifier.fillMaxWidth(), label = stringResource(R.string.w11_day), keyboardOptions = numberKeyboard)
                         }
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(AppSpacingTokens.Small)) {
-                            AppTextField(value = year, onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) { year = it; error = null } }, modifier = Modifier.weight(1.2f), label = "年", keyboardOptions = numberKeyboard)
-                            AppTextField(value = month, onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) { month = it; error = null } }, modifier = Modifier.weight(1f), label = "月", keyboardOptions = numberKeyboard)
-                            AppTextField(value = day, onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) { day = it; error = null } }, modifier = Modifier.weight(1f), label = "日", keyboardOptions = numberKeyboard)
+                            AppTextField(value = year, onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) { year = it; error = null } }, modifier = Modifier.weight(1.2f), label = stringResource(R.string.w11_year), keyboardOptions = numberKeyboard)
+                            AppTextField(value = month, onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) { month = it; error = null } }, modifier = Modifier.weight(1f), label = stringResource(R.string.w11_month), keyboardOptions = numberKeyboard)
+                            AppTextField(value = day, onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) { day = it; error = null } }, modifier = Modifier.weight(1f), label = stringResource(R.string.w11_day), keyboardOptions = numberKeyboard)
                         }
                     }
                 }
-                AppText("时间")
+                AppText(stringResource(R.string.w11_time))
                 if (useWheel) {
                     ThemeTimeWheelPicker(
                         hour = time.hour, minute = time.minute,
@@ -93,7 +98,7 @@ internal fun DynamicDateTimeDialog(
             }
         },
         confirmButton = {
-            AppTextButton(enabled = !hourScrolling && !minuteScrolling, onClick = {
+            AppDialogAction(enabled = !hourScrolling && !minuteScrolling, onClick = {
                 val y = year.toIntOrNull()
                 val m = month.toIntOrNull()
                 val d = day.toIntOrNull()
@@ -104,9 +109,9 @@ internal fun DynamicDateTimeDialog(
                         set(y, m - 1, d, time.hour, time.minute, 0)
                     }.timeInMillis
                 }.getOrNull() else null
-                if (selected == null) error = "请输入有效日期" else onConfirm(selected)
-            }) { AppText("确定") }
+                if (selected == null) error = context.getString(R.string.w11_enter_valid_date) else onConfirm(selected)
+            }) { AppText(stringResource(R.string.w11_confirm)) }
         },
-        dismissButton = { AppTextButton(onClick = onDismiss) { AppText("取消") } },
+        dismissButton = { AppDialogAction(onClick = onDismiss) { AppText(stringResource(R.string.w11_cancel)) } },
     )
 }

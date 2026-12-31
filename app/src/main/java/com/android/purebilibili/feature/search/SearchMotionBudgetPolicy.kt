@@ -55,24 +55,17 @@ internal fun resolveEffectiveSearchCardTransitionEnabled(
 }
 
 internal fun shouldBootstrapSearchLandingData(
-    startupSettled: Boolean,
     showResults: Boolean,
     query: String
-): Boolean {
-    return startupSettled && !showResults && query.isBlank()
-}
+): Boolean = !showResults && query.isBlank()
 
-/**
- * Search is a navigation destination rather than an IME-first overlay. Do not focus the empty
- * landing automatically: an automatic IME consumes the first system Back event, making a newly
- * opened search page appear to require two Back actions to leave.
- */
+/** 空白搜索入口只自动进入编辑一次；结果页与已消费的入口不重新唤起输入法。 */
 internal fun shouldAutoFocusSearchField(
-    @Suppress("UNUSED_PARAMETER") startupSettled: Boolean,
-    @Suppress("UNUSED_PARAMETER") query: String,
-    @Suppress("UNUSED_PARAMETER") showResults: Boolean = false,
-    @Suppress("UNUSED_PARAMETER") autoFocusConsumed: Boolean = false
-): Boolean = false
+    startupSettled: Boolean,
+    query: String,
+    showResults: Boolean = false,
+    autoFocusConsumed: Boolean = false
+): Boolean = startupSettled && query.isBlank() && !showResults && !autoFocusConsumed
 
 enum class SearchBackAction {
     RETURN_TO_LANDING,
@@ -94,29 +87,13 @@ internal fun resolveSearchBackAction(
     SearchBackAction.LEAVE_SEARCH
 }
 
-internal fun shouldClearSearchFocusWhenShowingResults(
-    showResults: Boolean,
-    previousShowResults: Boolean
-): Boolean = showResults && !previousShowResults
-
 /** Editing the draft, including clearing it, never changes the active search surface. */
 internal fun SearchUiState.withEditedSearchQuery(newQuery: String): SearchUiState = copy(
     query = newQuery,
-    suggestions = if (newQuery.isBlank()) emptyList() else suggestions,
+    suggestions = if (newQuery.trim() == query.trim()) suggestions else emptyList(),
 )
 
-/**
- * Keep the IME when a focused field goes from a non-empty query to empty.
- * Unfocused clears, already-empty text, and non-empty edits return false so submit and
- * Back still dismiss the keyboard through the existing path.
- */
-internal fun shouldRetainSearchImeWhenQueryCleared(
-    fieldFocused: Boolean,
-    previousQuery: String,
-    newQuery: String,
-): Boolean = fieldFocused && previousQuery.isNotEmpty() && newQuery.isEmpty()
-
-/** Ignore landing keyword clicks for this long after a focused clear (adjustResize). */
+/** Ignore landing keyword clicks for this long after clearing the field (adjustResize). */
 internal const val SEARCH_LANDING_KEYWORD_CLICK_GUARD_MS = 300L
 
 /**

@@ -1,6 +1,5 @@
 package com.android.purebilibili.navigation3
 
-import com.android.purebilibili.core.ui.transition.VideoCardTransitionSettleState
 import com.android.purebilibili.feature.settings.resolveSettingsNavPopTransition
 import com.android.purebilibili.navigation.AppSystemBackAction
 import com.android.purebilibili.navigation.shouldInterceptSystemBackForAppAction
@@ -99,14 +98,14 @@ internal fun resolveBiliPaiBackGestureDecision(
         toKey = previousKey,
         activeMainHostRoute = activeMainHostRoute,
     )
-    val isAppAction = systemBackAction == AppSystemBackAction.RETURN_TO_HOME_TAB
+    val isAppAction = shouldInterceptSystemBackForAppAction(systemBackAction)
     return BiliPaiBackGestureDecision(
         routeTransition = if (isAppAction) {
             BiliPaiNavRouteTransition.FALLBACK
         } else {
             routeTransition
         },
-        interceptSystemBack = shouldInterceptSystemBackForAppAction(systemBackAction)
+        interceptSystemBack = isAppAction
     )
 }
 
@@ -141,13 +140,10 @@ internal fun shouldActivateVideoDetailPlaybackSession(
 }
 
 internal fun shouldRecoverVideoPlayerAfterBackCancellation(
-    settleState: VideoCardTransitionSettleState?,
     currentKey: BiliPaiNavKey?,
     targetKey: BiliPaiNavKey?
 ): Boolean {
-    return settleState == VideoCardTransitionSettleState.CancelRestore &&
-        currentKey is BiliPaiNavKey.VideoDetail &&
-        targetKey is BiliPaiNavKey.VideoDetail
+    return currentKey is BiliPaiNavKey.VideoDetail && targetKey is BiliPaiNavKey.VideoDetail
 }
 
 /**
@@ -222,6 +218,24 @@ internal fun isRelatedVideoDetailEntry(
         videoKey.sourceRoute?.substringBefore("?") == sourceRoute &&
         sourceMetadata.sourceKey == "$sourceRoute:${videoKey.bvid}"
 }
+
+/** 仅当前详情的推荐卡有可用封面和来源时，让目标页在容器展开期间准备播放器。 */
+internal fun canOpenRelatedVideoWithPreview(
+    target: BiliPaiNavKey.VideoDetail,
+    parent: BiliPaiNavKey?,
+    sourceKey: String?,
+): Boolean = parent is BiliPaiNavKey.VideoDetail && target.bvid != parent.bvid &&
+    isRelatedVideoDetailReturn(target, parent) && sourceKey == "video/${parent.bvid}:${target.bvid}" &&
+    target.coverUrl.isNotBlank() && !target.startAudio && !target.fullscreen &&
+    !target.directPortraitEntry && !target.autoPortrait
+
+/** 保留直接父页已合成的纹理，播放权和独立 Surface 的可见性仍由原策略管理。 */
+internal fun retainRelatedParentTexture(
+    parent: BiliPaiNavKey,
+    child: BiliPaiNavKey,
+    top: BiliPaiNavKey?,
+): Boolean = (top == child || top == parent) &&
+    isRelatedVideoDetailReturn(child as? BiliPaiNavKey.VideoDetail, parent)
 
 internal fun isRelatedVideoDetailReturn(
     fromKey: BiliPaiNavKey.VideoDetail?,

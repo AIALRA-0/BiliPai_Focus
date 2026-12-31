@@ -1,5 +1,7 @@
 package com.android.purebilibili.feature.comment
 
+import com.android.purebilibili.feature.video.viewmodel.filteredSubReplies
+
 import android.net.Uri
 import androidx.paging.LoadState
 import androidx.paging.PagingConfig
@@ -10,9 +12,13 @@ import androidx.lifecycle.viewModelScope
 import com.android.purebilibili.core.store.TokenManager
 import com.android.purebilibili.data.model.CommentFraudStatus
 import com.android.purebilibili.data.repository.CommentFraudRepository
+import com.android.purebilibili.data.model.response.ReplyControl
 import com.android.purebilibili.data.model.response.ReplyItem
 import com.android.purebilibili.data.repository.CommentRepository
 import com.android.purebilibili.feature.video.viewmodel.CommentComposerDraft
+import com.android.purebilibili.feature.video.viewmodel.CommentMention
+import com.android.purebilibili.feature.video.viewmodel.mentionIdsFor
+import com.android.purebilibili.feature.video.viewmodel.resolveCommentReplyMessage
 import com.android.purebilibili.feature.video.viewmodel.CommentComposerDraftState
 import com.android.purebilibili.feature.video.viewmodel.commentComposerDraftKey
 import com.android.purebilibili.feature.video.viewmodel.hasUnavailableFloor
@@ -26,6 +32,8 @@ import com.android.purebilibili.feature.video.viewmodel.resolveSubReplyRemoteTot
 import com.android.purebilibili.feature.video.viewmodel.resolveSentSubReply
 import com.android.purebilibili.feature.video.viewmodel.withSentSubReply
 import com.android.purebilibili.feature.video.viewmodel.shouldApplySentSubReplyResult
+import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toPersistentSet
 import kotlinx.coroutines.Job
@@ -36,20 +44,24 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.android.purebilibili.R
 
 data class CommentDetailFraudResult(
     val rpid: Long,
+    val oid: Long,
+    val type: Int,
+    val message: String,
     val status: CommentFraudStatus
 )
 
 class CommentDetailViewModel : ViewModel() {
     private val _subReplyState = MutableStateFlow(SubReplyUiState())
-    val subReplyState = _subReplyState.asStateFlow()
+    val subReplyState = _subReplyState.filteredSubReplies(viewModelScope)
 
-    private val _likedComments = MutableStateFlow<Set<Long>>(emptySet())
+    private val _likedComments = MutableStateFlow<ImmutableSet<Long>>(persistentSetOf())
     val likedComments = _likedComments.asStateFlow()
 
-    private val _hatedComments = MutableStateFlow<Set<Long>>(emptySet())
+    private val _hatedComments = MutableStateFlow<ImmutableSet<Long>>(persistentSetOf())
     val hatedComments = _hatedComments.asStateFlow()
 
     private val _showCommentInput = MutableStateFlow(false)
@@ -70,7 +82,9 @@ class CommentDetailViewModel : ViewModel() {
 
     fun checkCommentFraud(reply: ReplyItem) {
         val oid = currentOid
-        if (currentType != 1 || oid <= 0L || reply.rpid <= 0L) return
+        val type = currentType
+        val identity = accountIdentity.value
+        if (oid <= 0L || reply.rpid <= 0L) return
         fraudCheckJob?.cancel()
         _fraudResult.value = null
         fraudCheckJob = viewModelScope.launch {
@@ -78,20 +92,20 @@ class CommentDetailViewModel : ViewModel() {
                 aid = oid,
                 rpid = reply.rpid,
                 rootId = reply.root,
-                hasPictures = !reply.content.pictures.isNullOrEmpty(),
-                sentAtSeconds = reply.ctime,
-                waitMs = 0L
+                type = type,
             ).onSuccess { status ->
+                if (accountIdentity.value != identity || currentOid != oid || currentType != type) return@onSuccess
                 CommentFraudRepository.saveRecord(
                     rpid = reply.rpid,
                     oid = oid,
-                    type = 1,
+                    type = type,
                     root = reply.root,
+                    uid = reply.mid,
                     message = reply.content.message,
                     status = status,
                     initialStatus = null
                 )
-                _fraudResult.value = CommentDetailFraudResult(reply.rpid, status)
+                _fraudResult.value = CommentDetailFraudResult(reply.rpid, oid, type, reply.content.message, status)
             }
         }
     }
@@ -143,10 +157,10 @@ class CommentDetailViewModel : ViewModel() {
         _composerDrafts.update { it.reset() }
         hideReplyInput()
         _isSending.value = false
-        _likedComments.value = emptySet()
-        _hatedComments.value = emptySet()
+        _likedComments.value = persistentSetOf()
+        _hatedComments.value = persistentSetOf()
         // Successful sends and deletions remain in the subject store across UI sessions.
-        _subReplyState.value = SubReplyUiState(totalCount = _subReplyState.value.totalCount)
+        _subReplyState.update { SubReplyUiState(totalCount = it.totalCount) }
     }
 
     fun loadInitial(
@@ -157,7 +171,7 @@ class CommentDetailViewModel : ViewModel() {
     ) {
         if (oid <= 0L || (rootId <= 0L && targetReplyId <= 0L)) {
             close()
-            _subReplyState.value = SubReplyUiState(visible = true, error = "评论定位参数无效", isEnd = true)
+            _subReplyState.value = SubReplyUiState(visible = true, error = com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_invalid_params) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_invalid_params) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_invalid_params) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_invalid_params) ?: "评论定位参数无效", isEnd = true)
             return
         }
         if (currentAccount == accountIdentity.value &&
@@ -185,22 +199,24 @@ class CommentDetailViewModel : ViewModel() {
         val store = SentCommentReplyStores.forSubject(oid, type)
         sentReplyStore = store
         if (targetReplyId <= 0L && store.isRootRemoved(rootId)) {
-            _subReplyState.value = SubReplyUiState(visible = true, error = "评论已删除", isEnd = true)
+            _subReplyState.value = SubReplyUiState(visible = true, error = com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_deleted) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_deleted) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_deleted) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_deleted) ?: "评论已删除", isEnd = true)
             return
         }
 
         val localItems = store.repliesFor(rootId).toImmutableList()
         val localRoot = store.rootFor(rootId)
-        _subReplyState.value = SubReplyUiState(
-            visible = true,
-            rootReply = localRoot,
-            items = localItems,
-            baseItems = localItems,
-            totalCount = maxOf(_subReplyState.value.totalCount, localRoot?.count ?: 0, localRoot?.rcount ?: 0, localItems.size),
-            isLoading = true,
-            error = null,
-            targetReplyId = targetReplyId
-        )
+        _subReplyState.update { prev ->
+            SubReplyUiState(
+                visible = true,
+                rootReply = localRoot,
+                items = localItems,
+                baseItems = localItems,
+                totalCount = maxOf(prev.totalCount, localRoot?.count ?: 0, localRoot?.rcount ?: 0, localItems.size),
+                isLoading = true,
+                error = null,
+                targetReplyId = targetReplyId
+            )
+        }
 
         startSubReplyPaging()
     }
@@ -221,11 +237,13 @@ class CommentDetailViewModel : ViewModel() {
         val anchor = state.conversationAnchor.takeUnless { state.hasUnavailableFloor }
         dialogPagingSession = null
         dialogLoadJob?.cancel()
-        _subReplyState.value = state.copy(
-            isLoading = true, isRefreshing = true, error = null,
-            conversationAnchor = anchor,
-            targetReplyId = if (state.hasUnavailableFloor) state.targetReplyId else 0L,
-        )
+        _subReplyState.update { current ->
+            current.copy(
+                isLoading = true, isRefreshing = true, error = null,
+                conversationAnchor = anchor,
+                targetReplyId = if (current.hasUnavailableFloor) current.targetReplyId else 0L,
+            )
+        }
         if (anchor != null) {
             loadConversationReplies(anchor, page = 1)
         } else {
@@ -247,7 +265,7 @@ class CommentDetailViewModel : ViewModel() {
         if (state.rootReply == null) return
         if (pagingSession == null) {
             // Returning from a conversation dropped the session; reload from the first page.
-            _subReplyState.value = state.copy(isLoading = true, error = null)
+            _subReplyState.update { it.copy(isLoading = true, error = null) }
             startSubReplyPaging()
             return
         }
@@ -273,16 +291,16 @@ class CommentDetailViewModel : ViewModel() {
             sourceFactory = {
                 var resolvedRoot = seedRoot
                 subReplyPagingSource { request ->
-                    val data = CommentRepository.getMobileSortedSubCommentsForSubject(
+                    val data = CommentRepository.getMobileSortedSubCommentsForSubject(applyDisplayFilter = false,
                         oid = oid, type = type, rootId = threadRootId, mode = sortMode.apiMode,
                         paginationOffset = request.offset,
                         targetReplyId = store.remoteTargetReplyId(rootId, target).takeIf { request.page == 1 } ?: 0L
                     ).getOrThrow()
                     currentCoroutineContext().ensureActive()
                     if (data.resolvedRootId > 0) threadRootId = data.resolvedRootId
-                    check(data.root?.let { it.rpid == threadRootId } != false) { "回复楼层不匹配，请重试" }
+                    check(data.root?.let { it.rpid == threadRootId } != false) { com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_subreply_mismatch) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_subreply_mismatch) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_subreply_mismatch) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_subreply_mismatch) ?: "回复楼层不匹配，请重试" }
                     resolvedRoot = resolveRoutedCommentRootReply(emptyList(), data, threadRootId) ?: resolvedRoot
-                    check(resolvedRoot != null || data.isTargetOnly) { "评论可能已被删除或不可见" }
+                    check(resolvedRoot != null || data.isTargetOnly) { com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_deleted_or_hidden) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_deleted_or_hidden) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_deleted_or_hidden) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_deleted_or_hidden) ?: "评论可能已被删除或不可见" }
                     data
                 }
             },
@@ -293,14 +311,16 @@ class CommentDetailViewModel : ViewModel() {
                 ) {
                     val failure = (states.refresh as? LoadState.Error)?.error ?: (states.append as? LoadState.Error)?.error
                     val ready = states.refresh is LoadState.NotLoading && pages.size > appliedPages
+                    if (ready) {
+                        currentRootId = threadRootId
+                        currentTargetReplyId = pages.first().data.resolvedTargetReplyId.takeIf { it > 0L }
+                            ?: target.takeIf { it != threadRootId } ?: 0L
+                    }
                     var recoveredConversationTarget: ReplyItem? = null
                     _subReplyState.update { current ->
                         var next = current
                         if (ready) {
                             val last = pages.last()
-                            currentRootId = threadRootId
-                            currentTargetReplyId = pages.first().data.resolvedTargetReplyId.takeIf { it > 0L }
-                                ?: target.takeIf { it != threadRootId } ?: 0L
                             val remoteRoot = resolveRoutedCommentRootReply(emptyList(), last.data, threadRootId)
                                 ?: current.rootReply?.takeIf { it.rpid == threadRootId } ?: seedRoot?.takeIf { it.rpid == threadRootId }
                             val root = remoteRoot?.let { store.merge(listOf(it)).firstOrNull { reply -> reply.rpid == threadRootId } }
@@ -319,6 +339,7 @@ class CommentDetailViewModel : ViewModel() {
                                 )
                                 next = current.copy(
                                     visible = true, rootReply = root,
+                                    upMid = last.data.upper?.mid?.takeIf { it > 0L } ?: current.upMid,
                                     targetReplyId = pages.first().data.resolvedTargetReplyId.takeIf { it > 0L } ?: target.takeIf { it != threadRootId } ?: 0L,
                                     items = items.toImmutableList(), baseItems = items.toImmutableList(),
                                     totalCount = total, page = last.request.page, basePage = last.request.page,
@@ -326,9 +347,9 @@ class CommentDetailViewModel : ViewModel() {
                                     retryRequest = null
                                 )
                                 // An unreadable floor falls back to the recovered target's conversation.
-                                if (root == null) {
-                                    recoveredConversationTarget = items.firstOrNull { it.rpid == next.targetReplyId }
-                                }
+                                recoveredConversationTarget = if (root == null) {
+                                    items.firstOrNull { it.rpid == next.targetReplyId }
+                                } else null
                             }
                         }
                         next.copy(
@@ -336,7 +357,7 @@ class CommentDetailViewModel : ViewModel() {
                             isRefreshing = current.isRefreshing && states.refresh is LoadState.Loading,
                             isEnd = states.append.endOfPaginationReached,
                             baseIsEnd = states.append.endOfPaginationReached,
-                            error = failure?.let { it.message ?: "回复加载失败" },
+                            error = failure?.let { it.message ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_replies_load_failed) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_replies_load_failed) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_replies_load_failed) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_replies_load_failed) ?: "回复加载失败" },
                         )
                     }
                     // An unreadable floor opens the recovered target's conversation instead of a bare target.
@@ -350,42 +371,45 @@ class CommentDetailViewModel : ViewModel() {
     }
 
     fun openConversation(reply: ReplyItem) {
-        val current = _subReplyState.value
-        if (!current.visible || reply.root <= 0L || reply.dialog <= 0L ||
-            reply.parent == reply.root || reply.root != current.threadRootId
+        val snapshot = _subReplyState.value
+        if (!snapshot.visible || reply.root <= 0L || reply.dialog <= 0L ||
+            reply.parent == reply.root || reply.root != snapshot.threadRootId
         ) return
-        val baseItems = if (current.conversationAnchor == null) current.items else current.baseItems
         val dialogId = reply.dialog
         val parentId = reply.parent
         val anchorId = reply.rpid
-        val localItems = baseItems.filter { candidate ->
-            candidate.rpid == anchorId ||
-                (dialogId > 0 && (
-                    candidate.dialog == dialogId ||
-                        candidate.rpid == dialogId ||
-                        candidate.parent == dialogId
-                    )) ||
-                (parentId > 0 && (
-                    candidate.rpid == parentId ||
-                        candidate.parent == parentId
-                    ))
-        }.ifEmpty { listOf(reply) }.distinctBy { it.rpid }
         dialogPagingSession = null
-        _subReplyState.value = current.copy(
-            items = localItems.toImmutableList(),
-            baseItems = baseItems.toImmutableList(),
-            basePage = current.page,
-            baseIsEnd = current.isEnd,
-            baseGrpcNextOffset = current.grpcNextOffset,
-            conversationAnchor = reply,
-            page = 1,
-            isEnd = false,
-            isLoading = true,
-            isRefreshing = false,
-            retryRequest = null,
-            error = null,
-            grpcNextOffset = null,
-        )
+        _subReplyState.update { current ->
+            if (!current.visible || reply.root != current.threadRootId) return@update current
+            val baseItems = if (current.conversationAnchor == null) current.items else current.baseItems
+            val localItems = baseItems.filter { candidate ->
+                candidate.rpid == anchorId ||
+                    (dialogId > 0 && (
+                        candidate.dialog == dialogId ||
+                            candidate.rpid == dialogId ||
+                            candidate.parent == dialogId
+                        )) ||
+                    (parentId > 0 && (
+                        candidate.rpid == parentId ||
+                            candidate.parent == parentId
+                        ))
+            }.ifEmpty { listOf(reply) }.distinctBy { it.rpid }
+            current.copy(
+                items = localItems.toImmutableList(),
+                baseItems = baseItems.toImmutableList(),
+                basePage = current.page,
+                baseIsEnd = current.isEnd,
+                baseGrpcNextOffset = current.grpcNextOffset,
+                conversationAnchor = reply,
+                page = 1,
+                isEnd = false,
+                isLoading = true,
+                isRefreshing = false,
+                retryRequest = null,
+                error = null,
+                grpcNextOffset = null,
+            )
+        }
         loadConversationReplies(reply, page = 1)
     }
 
@@ -398,17 +422,20 @@ class CommentDetailViewModel : ViewModel() {
             close()
             return
         }
-        _subReplyState.value = current.copy(
-            items = current.baseItems,
-            page = current.basePage,
-            isEnd = current.baseIsEnd,
-            grpcNextOffset = current.baseGrpcNextOffset,
-            conversationAnchor = null,
-            isLoading = false,
-            isRefreshing = false,
-            retryRequest = null,
-            error = null,
-        )
+        _subReplyState.update { state ->
+            if (state.conversationAnchor == null) state
+            else state.copy(
+                items = state.baseItems,
+                page = state.basePage,
+                isEnd = state.baseIsEnd,
+                grpcNextOffset = state.baseGrpcNextOffset,
+                conversationAnchor = null,
+                isLoading = false,
+                isRefreshing = false,
+                retryRequest = null,
+                error = null,
+            )
+        }
     }
 
     private fun loadConversationReplies(anchorReply: ReplyItem, page: Int) {
@@ -428,7 +455,7 @@ class CommentDetailViewModel : ViewModel() {
         session = CommentPagingSession(
             initial = CommentPageRequest(page = page, offset = null), mainList = false,
             load = { request ->
-                CommentRepository.getDialogCommentsForSubject(
+                CommentRepository.getDialogCommentsForSubject(applyDisplayFilter = false,
                     oid = oid, type = type, rootId = rootId, dialogId = dialogId,
                     page = request.page, paginationOffset = request.offset
                 ).getOrThrow()
@@ -437,24 +464,27 @@ class CommentDetailViewModel : ViewModel() {
                 if (dialogPagingSession === session && threadSession == sessionId &&
                     accountIdentity.value == account && _subReplyState.value.conversationAnchor?.let { it.rpid } == anchorReply.rpid
                 ) {
-                    val current = _subReplyState.value
                     val newItems = data.replies.orEmpty()
                     val nextOffset = data.grpcNextOffset.takeIf { it.isNotBlank() }
                     remoteItems = if (request.page == 1) newItems else remoteItems + newItems
-                    // DialogList can omit the known target from its first page.
-                    val knownTarget = if (current.rootReply == null) anchorReply else null
-                    val updatedItems = mergeSentSubReplies(remoteItems, listOfNotNull(knownTarget))
-                        .filterNot { sentReplyStore?.isReplyRemoved(it.rpid) == true }
-                    _subReplyState.value = current.copy(
-                        items = updatedItems.ifEmpty { current.items }.toImmutableList(),
-                        isLoading = false,
-                        isRefreshing = false,
-                        page = request.page,
-                        isEnd = data.cursor.isEnd,
-                        error = null,
-                        retryRequest = null,
-                        grpcNextOffset = nextOffset,
-                    )
+                    val snapshotRemote = remoteItems
+                    _subReplyState.update { current ->
+                        if (current.conversationAnchor?.rpid != anchorReply.rpid) return@update current
+                        // DialogList can omit the known target from its first page.
+                        val knownTarget = if (current.rootReply == null) anchorReply else null
+                        val updatedItems = mergeSentSubReplies(snapshotRemote, listOfNotNull(knownTarget))
+                            .filterNot { sentReplyStore?.isReplyRemoved(it.rpid) == true }
+                        current.copy(
+                            items = updatedItems.ifEmpty { current.items }.toImmutableList(),
+                            isLoading = false,
+                            isRefreshing = false,
+                            page = request.page,
+                            isEnd = data.cursor.isEnd,
+                            error = null,
+                            retryRequest = null,
+                            grpcNextOffset = nextOffset,
+                        )
+                    }
                 }
             },
             onState = { loading, end, failure ->
@@ -466,7 +496,7 @@ class CommentDetailViewModel : ViewModel() {
                             isLoading = loading,
                             isRefreshing = it.isRefreshing && loading,
                             isEnd = end,
-                            error = failure?.let { error -> error.message ?: "对话加载失败" },
+                            error = failure?.let { error -> error.message ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_conversation_load_failed) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_conversation_load_failed) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_conversation_load_failed) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_conversation_load_failed) ?: "对话加载失败" },
                         )
                     }
                 }
@@ -492,10 +522,12 @@ class CommentDetailViewModel : ViewModel() {
         replyRpid: Long?,
         text: String,
         imageUris: List<Uri>,
-        syncToDynamic: Boolean
+        syncToDynamic: Boolean,
+        mentions: List<CommentMention> = emptyList(),
     ) {
+        val immutableUris = imageUris.toImmutableList()
         _composerDrafts.update {
-            it.update(sessionId, replyRpid, CommentComposerDraft(text, imageUris, syncToDynamic))
+            it.update(sessionId, replyRpid, CommentComposerDraft(text, immutableUris, syncToDynamic, mentions))
         }
     }
 
@@ -510,7 +542,9 @@ class CommentDetailViewModel : ViewModel() {
         val rootId = currentRootId
         if (rootId <= 0L) return
         val replying = _replyingTo.value ?: rootReply ?: return
-        val parentId = if (replying.rpid == rootId) 0L else replying.rpid
+        // B 站 /x/v2/reply/add 要求楼中楼回复同时携带非零 root 与 parent；
+        // 回复主评论本身时 parent 必须等于 rootId（传 0 会被服务端当作主评论区一级评论）。
+        val parentId = replying.rpid.takeIf { it > 0L } ?: rootId
         val oid = currentOid
         val type = currentType
         val sendSession = threadSession
@@ -524,7 +558,9 @@ class CommentDetailViewModel : ViewModel() {
         viewModelScope.launch {
             // Bind the result to the thread that opened this composer, not the current destination.
             CommentRepository.addCommentForSubject(
-                oid = oid, type = type, message = message, root = rootId,
+                atNameToMid = sentDraft.mentionIdsFor(message),
+                oid = oid, type = type, root = rootId,
+                message = resolveCommentReplyMessage(message, replying.member.uname, replying.root),
                 parent = parentId, syncToDynamic = syncToDynamic
             ).onSuccess { newReply ->
                 if (currentOid == oid && currentType == type && currentRootId == rootId &&
@@ -568,17 +604,28 @@ class CommentDetailViewModel : ViewModel() {
         }
     }
 
-    fun likeComment(rpid: Long) {
+    fun likeComment(rpid: Long, onConfirmed: (Boolean) -> Unit = {}) {
         val isCurrentlyLiked = _likedComments.value.contains(rpid)
         val oid = currentOid
         val type = currentType
-        _likedComments.update { if (isCurrentlyLiked) it - rpid else it + rpid }
+        val session = threadSession
+        val account = accountIdentity.value
+        _likedComments.update {
+            if (isCurrentlyLiked) it.toPersistentSet().remove(rpid) else it.toPersistentSet().add(rpid)
+        }
         if (!isCurrentlyLiked) {
-            _hatedComments.update { it - rpid }
+            _hatedComments.update { it.toPersistentSet().remove(rpid) }
         }
         viewModelScope.launch {
-            CommentRepository.likeCommentForSubject(oid, type, rpid, !isCurrentlyLiked).onFailure {
-                _likedComments.update { if (isCurrentlyLiked) it + rpid else it - rpid }
+            val result = CommentRepository.likeCommentForSubject(oid, type, rpid, !isCurrentlyLiked)
+            (result.exceptionOrNull() as? kotlinx.coroutines.CancellationException)?.let { throw it }
+            if (threadSession != session || accountIdentity.value != account) return@launch
+            result.onSuccess {
+                onConfirmed(!isCurrentlyLiked)
+            }.onFailure {
+                _likedComments.update {
+                    if (isCurrentlyLiked) it.toPersistentSet().add(rpid) else it.toPersistentSet().remove(rpid)
+                }
             }
         }
     }
@@ -587,13 +634,18 @@ class CommentDetailViewModel : ViewModel() {
         val isCurrentlyHated = _hatedComments.value.contains(rpid)
         val oid = currentOid
         val type = currentType
-        _hatedComments.update { if (isCurrentlyHated) it - rpid else it + rpid }
+        _hatedComments.update {
+            if (isCurrentlyHated) it.toPersistentSet().remove(rpid) else it.toPersistentSet().add(rpid)
+        }
         if (!isCurrentlyHated) {
-            _likedComments.update { it - rpid }
+            _likedComments.update { it.toPersistentSet().remove(rpid) }
         }
         viewModelScope.launch {
-            CommentRepository.hateCommentForSubject(oid, type, rpid, !isCurrentlyHated).onFailure {
-                _hatedComments.update { if (isCurrentlyHated) it + rpid else it - rpid }
+            CommentRepository.hateCommentForSubject(oid, type, rpid, !isCurrentlyHated).onFailure { error ->
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                _hatedComments.update {
+                    if (isCurrentlyHated) it.toPersistentSet().add(rpid) else it.toPersistentSet().remove(rpid)
+                }
             }
         }
     }
@@ -615,23 +667,94 @@ class CommentDetailViewModel : ViewModel() {
                 ) {
                     if (rpid == currentRootId) store.removeRoot(rpid) else store.removeReply(currentRootId, rpid)
                     close()
-                    _subReplyState.value = SubReplyUiState(visible = true, error = "评论已删除", isEnd = true)
+                    _subReplyState.value = SubReplyUiState(visible = true, error = com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_deleted) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_deleted) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_deleted) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_deleted) ?: "评论已删除", isEnd = true)
                     return@onSuccess
                 }
                 if (store.isReplyRemoved(rpid)) return@onSuccess
                 store.removeReply(currentRootId, rpid)
-                val currentItems = _subReplyState.value.items
-                _subReplyState.value = _subReplyState.value.copy(
-                    items = currentItems.filterNot { it.rpid == rpid }.toImmutableList(),
-                    baseItems = _subReplyState.value.baseItems.filterNot { it.rpid == rpid }.toImmutableList(),
-                    conversationAnchor = _subReplyState.value.conversationAnchor?.takeUnless { it.rpid == rpid },
-                    totalCount = (_subReplyState.value.totalCount - 1).coerceAtLeast(0)
-                )
+                _subReplyState.update { current ->
+                    current.copy(
+                        items = current.items.filterNot { it.rpid == rpid }.toImmutableList(),
+                        baseItems = current.baseItems.filterNot { it.rpid == rpid }.toImmutableList(),
+                        conversationAnchor = current.conversationAnchor?.takeUnless { it.rpid == rpid },
+                        totalCount = (current.totalCount - 1).coerceAtLeast(0)
+                    )
+                }
             }
         }
     }
 
     fun startDissolve(rpid: Long) {
         _subReplyState.update { it.copy(dissolvingIds = (it.dissolvingIds + rpid).toPersistentSet()) }
+    }
+
+    fun reportComment(
+        rpid: Long,
+        reason: Int,
+        onResult: (Boolean, String) -> Unit = { _, _ -> },
+    ) {
+        val oid = currentOid
+        val type = currentType
+        if (oid <= 0L || rpid <= 0L) {
+            onResult(false, com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_missing_params) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_missing_params) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_missing_params) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_missing_params) ?: "无法确定评论参数")
+            return
+        }
+        viewModelScope.launch {
+            CommentRepository.reportCommentForSubject(
+                oid = oid,
+                type = type,
+                rpid = rpid,
+                reason = reason,
+            ).fold(
+                onSuccess = { onResult(true, com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_report_success) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_report_success) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_report_success) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_report_success) ?: "举报成功") },
+                onFailure = {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    onResult(false, it.message ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_report_failed) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_report_failed) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_report_failed) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_report_failed) ?: "举报失败")
+                },
+            )
+        }
+    }
+
+    fun toggleTopComment(
+        reply: ReplyItem,
+        onResult: (Boolean, String) -> Unit = { _, _ -> },
+    ) {
+        val oid = currentOid
+        val type = currentType
+        if (oid <= 0L || reply.rpid <= 0L) {
+            onResult(false, com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_missing_params) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_missing_params) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_missing_params) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_comment_missing_params) ?: "无法确定评论参数")
+            return
+        }
+        val isCurrentlyTop = reply.replyControl?.isUpTop == true
+        val session = threadSession
+        val account = currentAccount
+        viewModelScope.launch {
+            CommentRepository.setCommentTopForSubject(
+                oid = oid,
+                type = type,
+                rpid = reply.rpid,
+                isCurrentlyTop = isCurrentlyTop,
+            ).fold(
+                onSuccess = {
+                    if (session == threadSession && currentOid == oid && currentType == type &&
+                        accountIdentity.value == account
+                    ) {
+                        _subReplyState.update { state ->
+                            if (state.rootReply?.rpid == reply.rpid) {
+                                val updatedControl = (state.rootReply.replyControl ?: ReplyControl()).copy(
+                                    isUpTop = !isCurrentlyTop
+                                )
+                                state.copy(rootReply = state.rootReply.copy(replyControl = updatedControl))
+                            } else state
+                        }
+                    }
+                    onResult(true, com.android.purebilibili.core.network.NetworkModule.appContext?.getString(if (isCurrentlyTop) R.string.w10v_pin_removed else R.string.w10v_pinned) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(if (isCurrentlyTop) R.string.w10v_pin_removed else R.string.w10v_pinned) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(if (isCurrentlyTop) R.string.w10v_pin_removed else R.string.w10v_pinned) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(if (isCurrentlyTop) R.string.w10v_pin_removed else R.string.w10v_pinned) ?: if (isCurrentlyTop) "已取消置顶" else "已置顶")
+                },
+                onFailure = {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    onResult(false, it.message ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_pin_failed) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_pin_failed) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_pin_failed) ?: com.android.purebilibili.core.network.NetworkModule.appContext?.getString(R.string.w10v_pin_failed) ?: "置顶操作失败")
+                },
+            )
+        }
     }
 }

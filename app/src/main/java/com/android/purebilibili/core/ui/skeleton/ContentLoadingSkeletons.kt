@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.android.purebilibili.feature.home.components.cards.HORIZONTAL_VIDEO_CARD_VERTICAL_PADDING_DP
 import com.android.purebilibili.core.ui.AppShapes
 import com.android.purebilibili.core.ui.ContainerLevel
 
@@ -61,12 +62,13 @@ fun ContentSkeletonBlock(
     color: Color,
     modifier: Modifier = Modifier,
     shape: Shape = AppShapes.container(ContainerLevel.Tag),
+    sweep: (() -> Color)? = null,
 ) {
-    Box(
-        modifier = modifier
-            .clip(shape)
-            .background(color),
-    )
+    if (sweep == null) {
+        Box(modifier = modifier.clip(shape).background(color))
+    } else {
+        Box(modifier = modifier.skeletonBackground(sweep, shape))
+    }
 }
 
 @Composable
@@ -167,6 +169,8 @@ fun ContentVideoGridSkeletonFixedColumns(
     rows: Int = 4,
     contentPadding: PaddingValues = PaddingValues(12.dp),
     spacing: Dp = 8.dp,
+    infoHorizontalPadding: Dp = 0.dp,
+    horizontalCards: Boolean = false,
 ) {
     val safeColumns = columns.coerceAtLeast(1)
     val skeletonKeys = List(safeColumns * rows.coerceAtLeast(1)) { it }
@@ -190,7 +194,9 @@ fun ContentVideoGridSkeletonFixedColumns(
         ) {
             ContentVideoGridItemSkeleton(
                 coverAspectRatio = coverAspectRatio,
+                infoHorizontalPadding = infoHorizontalPadding,
                 blockColorProvider = blockColor,
+                horizontal = horizontalCards && safeColumns == 1,
             )
         }
     }
@@ -198,12 +204,22 @@ fun ContentVideoGridSkeletonFixedColumns(
 
 @Composable
 fun ContentVideoGridItemSkeleton(
-    coverAspectRatio: Float = 4f / 3f,
+    coverAspectRatio: Float = com.android.purebilibili.core.ui.nonGridVideoCardCoverAspectRatio(),
     blockColor: Color = Color.Unspecified,
     modifier: Modifier = Modifier,
+    infoHorizontalPadding: Dp = 0.dp,
     blockColorProvider: (() -> Color)? = null,
+    horizontal: Boolean = false,
 ) {
     val colorProvider = blockColorProvider ?: { blockColor }
+    if (horizontal) {
+        HorizontalContentVideoSkeleton(
+            colorProvider = colorProvider,
+            coverAspectRatio = coverAspectRatio,
+            modifier = modifier,
+        )
+        return
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -217,20 +233,91 @@ fun ContentVideoGridItemSkeleton(
                 .aspectRatio(coverAspectRatio),
         )
         Spacer(modifier = Modifier.height(8.dp))
-        ContentSkeletonBlock(
-            color = colorProvider,
-            modifier = Modifier
-                .fillMaxWidth(0.9f)
-                .height(16.dp),
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        ContentSkeletonBlock(
-            color = colorProvider,
-            modifier = Modifier
-                .fillMaxWidth(0.5f)
-                .height(12.dp),
-        )
+        Column(modifier = Modifier.padding(horizontal = infoHorizontalPadding)) {
+            ContentSkeletonBlock(
+                color = colorProvider,
+                modifier = Modifier
+                    .fillMaxWidth(0.9f)
+                    .height(16.dp),
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            ContentSkeletonBlock(
+                color = colorProvider,
+                modifier = Modifier
+                    .fillMaxWidth(0.5f)
+                    .height(12.dp),
+            )
+        }
     }
+}
+
+/** 单列左封面占位，几何与真实横卡同一套，避免加载完封面从通栏跳到左侧。 */
+@Composable
+private fun HorizontalContentVideoSkeleton(
+    colorProvider: () -> Color,
+    coverAspectRatio: Float = com.android.purebilibili.core.ui.nonGridVideoCardCoverAspectRatio(),
+    modifier: Modifier = Modifier,
+) {
+    val typography = com.android.purebilibili.feature.home.components.cards.horizontalVideoCardTypography()
+    com.android.purebilibili.feature.home.components.cards.HorizontalVideoCardFrame(
+        plainHorizontal = true,
+        fillInfoHeight = true,
+        coverAspectRatio = coverAspectRatio,
+        modifier = modifier.padding(vertical = HORIZONTAL_VIDEO_CARD_VERTICAL_PADDING_DP.dp),
+        trailingContent = { Spacer(Modifier.size(29.dp)) },
+        coverContent = {
+            ContentSkeletonBlock(
+                color = colorProvider,
+                shape = androidx.compose.ui.graphics.RectangleShape,
+                modifier = Modifier.fillMaxSize(),
+            )
+        },
+        infoContent = {
+            val title = androidx.compose.ui.res.stringResource(com.android.purebilibili.R.string.w11_skeleton_title)
+            ContentSkeletonText(
+                text = "$title\n$title",
+                style = typography.title,
+                colorProvider = colorProvider,
+                modifier = Modifier.fillMaxWidth(),
+                maxLines = 2,
+                minLines = 2,
+            )
+        },
+        supportingContent = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (com.android.purebilibili.core.ui.LocalUpBadgeVisibility.current.showAvatars) {
+                        ContentSkeletonBlock(
+                            color = colorProvider,
+                            shape = CircleShape,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    ContentSkeletonText(
+                        text = androidx.compose.ui.res.stringResource(com.android.purebilibili.R.string.w11_skeleton_up),
+                        style = typography.author,
+                        colorProvider = colorProvider,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ContentSkeletonText(
+                        text = androidx.compose.ui.res.stringResource(com.android.purebilibili.R.string.w11_skeleton_views),
+                        style = typography.statistic,
+                        colorProvider = colorProvider,
+                    )
+                    ContentSkeletonText(
+                        text = "▤ 0000",
+                        style = typography.statistic,
+                        colorProvider = colorProvider,
+                    )
+                }
+            }
+        },
+    )
 }
 
 /** 横向媒体行：左封面 + 右侧标题/副标题，适配直播/专栏/番剧/话题列表。 */
@@ -244,17 +331,24 @@ fun MediaListRowSkeleton(
     blockColor: Color? = null,
     blockColorProvider: (() -> Color)? = null,
 ) {
-    val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
-        respectComponentMotion = false,
-    )
-    val color = blockColorProvider ?: if (blockColor != null) {
-        { blockColor }
+    val gateModifier: Modifier
+    val color: () -> Color
+    if (blockColorProvider != null) {
+        gateModifier = Modifier
+        color = blockColorProvider
+    } else if (blockColor != null) {
+        gateModifier = Modifier
+        color = { blockColor }
     } else {
-        rememberContentSkeletonBlockColor(rememberContentSkeletonPulseState(animated = animationGate.active))
+        val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
+            respectComponentMotion = false,
+        )
+        gateModifier = animationGate.modifier
+        color = rememberContentSkeletonBlockColor(rememberContentSkeletonPulseState(animated = animationGate.active))
     }
     Row(
         modifier = modifier
-            .then(animationGate.modifier)
+            .then(gateModifier)
             .fillMaxWidth()
             .padding(contentPadding),
         verticalAlignment = Alignment.CenterVertically,
@@ -300,17 +394,24 @@ fun UserListRowSkeleton(
     blockColor: Color? = null,
     blockColorProvider: (() -> Color)? = null,
 ) {
-    val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
-        respectComponentMotion = false,
-    )
-    val color = blockColorProvider ?: if (blockColor != null) {
-        { blockColor }
+    val gateModifier: Modifier
+    val color: () -> Color
+    if (blockColorProvider != null) {
+        gateModifier = Modifier
+        color = blockColorProvider
+    } else if (blockColor != null) {
+        gateModifier = Modifier
+        color = { blockColor }
     } else {
-        rememberContentSkeletonBlockColor(rememberContentSkeletonPulseState(animated = animationGate.active))
+        val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
+            respectComponentMotion = false,
+        )
+        gateModifier = animationGate.modifier
+        color = rememberContentSkeletonBlockColor(rememberContentSkeletonPulseState(animated = animationGate.active))
     }
     Row(
         modifier = modifier
-            .then(animationGate.modifier)
+            .then(gateModifier)
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -381,6 +482,7 @@ fun CommentListItemSkeleton(
     modifier: Modifier = Modifier,
     blockColor: Color? = null,
     slotIndex: Int = 0,
+    blockColorProvider: (() -> Color)? = null,
 ) {
     val color = blockColor ?: rememberCommentSkeletonBlockColor()
     val bodyLineCount = resolveCommentSkeletonBodyLineCount(slotIndex)
@@ -397,6 +499,7 @@ fun CommentListItemSkeleton(
         Row(verticalAlignment = Alignment.Top) {
             ContentSkeletonBlock(
                 color = color,
+                sweep = blockColorProvider,
                 shape = CircleShape,
                 modifier = Modifier.size(COMMENT_SKELETON_AVATAR_SIZE_DP.dp),
             )
@@ -404,6 +507,7 @@ fun CommentListItemSkeleton(
             Column(modifier = Modifier.weight(1f)) {
                 ContentSkeletonBlock(
                     color = color,
+                    sweep = blockColorProvider,
                     modifier = Modifier
                         .fillMaxWidth(0.34f)
                         .height(COMMENT_SKELETON_NAME_HEIGHT_DP.dp),
@@ -411,6 +515,7 @@ fun CommentListItemSkeleton(
                 Spacer(modifier = Modifier.height(COMMENT_SKELETON_NAME_GAP_DP.dp))
                 ContentSkeletonBlock(
                     color = color,
+                    sweep = blockColorProvider,
                     modifier = Modifier
                         .fillMaxWidth(0.46f)
                         .height(COMMENT_SKELETON_META_HEIGHT_DP.dp),
@@ -421,6 +526,7 @@ fun CommentListItemSkeleton(
         repeat(bodyLineCount) { line ->
             ContentSkeletonBlock(
                 color = color,
+                sweep = blockColorProvider,
                 modifier = Modifier
                     .fillMaxWidth(if (line == bodyLineCount - 1) 0.72f else 0.96f)
                     .height(COMMENT_SKELETON_BODY_HEIGHT_DP.dp),
@@ -436,6 +542,7 @@ fun CommentListItemSkeleton(
         ) {
             ContentSkeletonBlock(
                 color = color,
+                sweep = blockColorProvider,
                 modifier = Modifier
                     .fillMaxWidth(0.42f)
                     .height(COMMENT_SKELETON_ACTION_BAR_HEIGHT_DP.dp),
@@ -493,7 +600,7 @@ fun ContentMediaListSkeleton(
     contentPadding: PaddingValues = PaddingValues(vertical = 8.dp),
     useUserRow: Boolean = false,
     mediaRowCoverWidth: Dp = 128.dp,
-    mediaRowCoverAspectRatio: Float = 16f / 10f,
+    mediaRowCoverAspectRatio: Float = com.android.purebilibili.core.ui.nonGridVideoCardCoverAspectRatio(),
     mediaRowContentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
     mediaRowContentGap: Dp = 12.dp,
 ) {
@@ -534,23 +641,19 @@ fun ArticleDetailSkeleton(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(20.dp),
 ) {
-    val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
-        respectComponentMotion = false, // 扫光使用独立的骨架动效开关。
-    )
-    val pulse = rememberContentSkeletonPulseState(animated = animationGate.active)
-    val blockColor = rememberContentSkeletonBlockColor(pulse)
+    val blockColor = rememberStaticSkeletonBlockColor()
     LazyColumn(
-        modifier = modifier.fillMaxSize().then(animationGate.modifier),
+        modifier = modifier.fillMaxSize(),
         contentPadding = contentPadding,
         userScrollEnabled = false,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item {
+        item(key = "article_detail_skeleton_title", contentType = "article_detail_skeleton_title") {
             ContentSkeletonBlock(blockColor, Modifier.fillMaxWidth(0.92f).height(28.dp))
             Spacer(Modifier.height(10.dp))
             ContentSkeletonBlock(blockColor, Modifier.fillMaxWidth(0.68f).height(28.dp))
         }
-        item {
+        item(key = "article_detail_skeleton_author", contentType = "article_detail_skeleton_author") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ContentSkeletonBlock(blockColor, Modifier.size(42.dp), CircleShape)
                 Spacer(Modifier.width(12.dp))
@@ -561,7 +664,11 @@ fun ArticleDetailSkeleton(
                 }
             }
         }
-        lazyListItems(List(7) { it }) { index ->
+        lazyListItems(
+            items = List(7) { it },
+            key = { "article_detail_skeleton_line_$it" },
+            contentType = { "article_detail_skeleton_line" },
+        ) { index ->
             ContentSkeletonBlock(
                 blockColor,
                 Modifier
@@ -578,18 +685,14 @@ fun PosterDetailSkeleton(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(16.dp),
 ) {
-    val animationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
-        respectComponentMotion = false, // 扫光使用独立的骨架动效开关。
-    )
-    val pulse = rememberContentSkeletonPulseState(animated = animationGate.active)
-    val blockColor = rememberContentSkeletonBlockColor(pulse)
+    val blockColor = rememberStaticSkeletonBlockColor()
     LazyColumn(
-        modifier = modifier.fillMaxSize().then(animationGate.modifier),
+        modifier = modifier.fillMaxSize(),
         contentPadding = contentPadding,
         userScrollEnabled = false,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        item {
+        item(key = "poster_detail_skeleton_header", contentType = "poster_detail_skeleton_header") {
             Row {
                 ContentSkeletonBlock(
                     blockColor,
@@ -605,9 +708,17 @@ fun PosterDetailSkeleton(
                 }
             }
         }
-        item { ContentSkeletonBlock(blockColor, Modifier.fillMaxWidth().height(44.dp)) }
-        item { ContentSkeletonBlock(blockColor, Modifier.fillMaxWidth(0.34f).height(20.dp)) }
-        lazyListItems(List(4) { it }) { index ->
+        item(key = "poster_detail_skeleton_action", contentType = "poster_detail_skeleton_action") {
+            ContentSkeletonBlock(blockColor, Modifier.fillMaxWidth().height(44.dp))
+        }
+        item(key = "poster_detail_skeleton_section", contentType = "poster_detail_skeleton_section") {
+            ContentSkeletonBlock(blockColor, Modifier.fillMaxWidth(0.34f).height(20.dp))
+        }
+        lazyListItems(
+            items = List(4) { it },
+            key = { "poster_detail_skeleton_line_$it" },
+            contentType = { "poster_detail_skeleton_line" },
+        ) { index ->
             ContentSkeletonBlock(
                 blockColor,
                 Modifier.fillMaxWidth(if (index == 3) 0.66f else 1f).height(15.dp),
@@ -639,7 +750,11 @@ fun ContentCategoryGridSkeleton(
         horizontalArrangement = Arrangement.spacedBy(spacing),
         verticalArrangement = Arrangement.spacedBy(spacing),
     ) {
-        lazyGridItems(List(safeColumns * rows.coerceAtLeast(1)) { it }) {
+        lazyGridItems(
+            items = List(safeColumns * rows.coerceAtLeast(1)) { it },
+            key = { "content_category_grid_skeleton_$it" },
+            contentType = { "content_category_grid_skeleton" },
+        ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 ContentSkeletonBlock(
                     blockColor,
@@ -670,14 +785,18 @@ fun TrendingListSkeleton(
         contentPadding = contentPadding,
         userScrollEnabled = false,
     ) {
-        item {
+        item(key = "trending_list_skeleton_banner", contentType = "trending_list_skeleton_banner") {
             ContentSkeletonBlock(
                 blockColor,
                 Modifier.fillMaxWidth().height(240.dp),
                 AppShapes.container(ContainerLevel.Card),
             )
         }
-        lazyListItems(List(itemCount.coerceAtLeast(0)) { it }) { index ->
+        lazyListItems(
+            items = List(itemCount.coerceAtLeast(0)) { it },
+            key = { "trending_list_skeleton_row_$it" },
+            contentType = { "trending_list_skeleton_row" },
+        ) { index ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

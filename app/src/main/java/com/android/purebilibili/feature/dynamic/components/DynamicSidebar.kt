@@ -1,6 +1,8 @@
 // 文件路径: feature/dynamic/components/DynamicSidebar.kt
 package com.android.purebilibili.feature.dynamic.components
 
+import com.android.purebilibili.core.util.backgroundImagePreload
+
 import com.android.purebilibili.core.ui.components.appActionWithFeedback
 
 import com.android.purebilibili.core.ui.AppContentColors
@@ -15,7 +17,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import com.android.purebilibili.core.ui.components.appActionClickable
-import androidx.compose.foundation.combinedClickable
+import com.android.purebilibili.core.ui.components.appCombinedClickable
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.layout.*
 import com.android.purebilibili.core.ui.components.AppLazyColumn as LazyColumn
@@ -41,7 +43,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import com.android.purebilibili.core.ui.components.LocalPageImageLoadingAllowed
 import androidx.compose.runtime.getValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -79,6 +80,8 @@ import com.android.purebilibili.core.ui.blur.BlurStyles
 import com.android.purebilibili.core.ui.blur.currentUnifiedBlurIntensity
 import com.android.purebilibili.feature.dynamic.isDynamicUpPanelItemSelected
 import com.android.purebilibili.feature.dynamic.isDynamicUpPanelShortcut
+import com.android.purebilibili.feature.dynamic.resolveDynamicUpPanelMenu
+import com.android.purebilibili.feature.dynamic.rememberDynamicWallpaperColor
 import com.android.purebilibili.feature.dynamic.resolveDynamicSidebarWidth
 import com.android.purebilibili.core.ui.blur.rememberRecoverableHazeState
 import com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource
@@ -88,7 +91,6 @@ import com.android.purebilibili.feature.home.components.shouldUseBiliPaiProgress
 import com.android.purebilibili.core.ui.blur.unifiedBlur
 import com.android.purebilibili.feature.dynamic.resolveDynamicSidebarDividerTopOffset
 import com.android.purebilibili.feature.dynamic.resolveDynamicSidebarReturnHeaderHeightDp
-import com.android.purebilibili.feature.dynamic.shouldShowDynamicUserLiveBadge
 import com.android.purebilibili.feature.dynamic.SidebarUser
 import com.android.purebilibili.core.util.HapticType
 import com.android.purebilibili.core.util.rememberHapticFeedback
@@ -99,7 +101,8 @@ import androidx.compose.runtime.derivedStateOf
 import com.android.purebilibili.feature.dynamic.prefetchDynamicSidebarNeighborAvatars
 import com.android.purebilibili.feature.dynamic.resolveDynamicSidebarFlingDampingFactor
 import com.android.purebilibili.feature.dynamic.resolveDynamicSidebarUserAvatarUrl
-import com.android.purebilibili.feature.dynamic.shouldAnimateSidebarItemCascade
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 internal fun performDynamicSidebarUserAvatarClick(
     haptic: (HapticType) -> Unit,
@@ -172,7 +175,10 @@ fun DynamicSidebar(
     selfUid: Long = 0L,
     isExpanded: Boolean,
     userListState: androidx.compose.foundation.lazy.LazyListState,
+    showLiveUsers: Boolean?,
+    onToggleLiveUsers: () -> Unit,
     onUserClick: (Long?) -> Unit,
+    onLiveClick: (Long, String, String) -> Unit,
     showHiddenUsers: Boolean,
     hiddenCount: Int,
     uplistUpdateMids: Set<Long> = emptySet(),
@@ -205,8 +211,8 @@ fun DynamicSidebar(
     val sidebarBackdropSource = if (
         themeConfig.liquidGlassEnabled ||
         shouldUseBiliPaiProgressiveTopBlur(progressiveRequested, hasBackdrop = true)
-    ) rememberChromeBackdropSource() else null
-    val sidebarBackdrop = sidebarBackdropSource?.takeIf { it.isReady }?.backdrop
+    ) rememberChromeBackdropSource(progressiveTopBlur = progressiveRequested) else null
+    val sidebarBackdrop = sidebarBackdropSource?.takeIf { it.canDrawTopChrome }?.backdrop
     val headerBlurActive = themeConfig.headerBlurEnabled && !glassWallpaperSidebar &&
         recoverableBlurEnabled(sidebarHazeState)
     val wallpaperSource = LocalGlobalWallpaperBackdropSource.current
@@ -233,25 +239,14 @@ fun DynamicSidebar(
     val restUsers = remember(users, selfUid) {
         users.filter { !it.isLive && !isDynamicUpPanelShortcut(it.uid, selfUid) }
     }
-    var showLiveUsers by remember { mutableStateOf(true) }
     val visibleUsers = remember(liveUsers, shortcutUsers, restUsers, showLiveUsers) {
         buildList {
-            if (showLiveUsers) addAll(liveUsers)
+            if (showLiveUsers == true) addAll(liveUsers)
             addAll(shortcutUsers)
             addAll(restUsers)
         }
     }
 
-    var initialEntranceActive by remember { mutableStateOf(true) }
-    LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(400)
-        initialEntranceActive = false
-    }
-    val hasScrolled by remember {
-        derivedStateOf {
-            userListState.firstVisibleItemIndex > 0 || userListState.firstVisibleItemScrollOffset > 0
-        }
-    }
     val flingBehavior = rememberDynamicSidebarFlingBehavior()
 
     val context = LocalContext.current
@@ -272,33 +267,30 @@ fun DynamicSidebar(
                 }
             },
         ) { url ->
-            imageLoader.execute(buildDynamicUserAvatarRequest(context, url, avatarDecodeSizePx))
+            com.android.purebilibili.core.util.AppImageLoadPriority.prefetch {
+                imageLoader.execute(
+                    buildDynamicUserAvatarRequest(context, url, avatarDecodeSizePx).newBuilder()
+                        .backgroundImagePreload()
+                        .build(),
+                )
+            }
         }
     }
 
-    // 侧边栏容器 - Glassmorphism 升级版
+    // 将底色和静态壁纸一并交给录制层，避免容器和列表重复叠色。
+    val sidebarBackground = if (glassWallpaperSidebar) {
+        val tint = rememberDynamicWallpaperColor(sidebar = true) ?: sidebarContainerColor
+        val base = if (wallpaperSource != null) {
+            Modifier.sharedGlobalWallpaperBackground(AppSurfaceTokens.surface())
+        } else Modifier
+        base.background(tint)
+    } else Modifier.background(sidebarContainerColor)
     Box(
         modifier = modifier
             .width(animatedWidth.dp)
             .fillMaxHeight()
-            .clip(androidx.compose.ui.graphics.RectangleShape) // [修复] 直角
-            // Glass GLOBAL mode replays the same full-window wallpaper as the feed. Keep
-            // the native sidebar's protective fill and header blur when glass is disabled.
-            .then(
-                if (glassWallpaperSidebar) {
-                    Modifier
-                        .then(
-                            if (wallpaperSource != null) {
-                                Modifier.sharedGlobalWallpaperBackground(AppSurfaceTokens.surface())
-                            } else {
-                                // Animated wallpapers stay in the full-window root player.
-                                // Reveal it directly rather than painting a separate panel.
-                                Modifier
-                            }
-                        )
-                        .background(AppSurfaceTokens.surface().copy(alpha = 0.12f))
-                } else Modifier.background(sidebarContainerColor)
-            )
+            .clip(androidx.compose.ui.graphics.RectangleShape)
+            .then(if (sidebarBackdropSource == null) sidebarBackground else Modifier)
     ) {
         // 内容层 - 使用 Box 重新组织布局以支持模糊
         Box(modifier = Modifier.fillMaxSize()) {
@@ -314,17 +306,7 @@ fun DynamicSidebar(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(sidebarBackdropSource?.modifier ?: Modifier)
-                    .then(
-                        if (sidebarBackdropSource != null) {
-                            // 将壁纸一起录入背景；玻璃关闭时仍使用原生侧栏底色。
-                            if (glassWallpaperSidebar && wallpaperSource != null) {
-                                Modifier.sharedGlobalWallpaperBackground(AppSurfaceTokens.surface())
-                                    .background(AppSurfaceTokens.surface().copy(alpha = 0.12f))
-                            } else Modifier.background(
-                                if (glassWallpaperSidebar) Color.Transparent else sidebarContainerColor
-                            )
-                        } else Modifier
-                    )
+                    .then(if (sidebarBackdropSource != null) sidebarBackground else Modifier)
                     .then(
                         if (glassWallpaperSidebar ||
                             !com.android.purebilibili.core.ui.blur.LocalChromeBackdropRecordingAllowed.current
@@ -337,10 +319,11 @@ fun DynamicSidebar(
                         SidebarUserItem(
                             user = allUser,
                             selfUid = selfUid,
+                            selectedUserId = selectedUserId,
                             isSelected = selectedUserId == null,
                             showLabel = isExpanded,
-                            allowManageMenu = false,
                             onClick = { onUserClick(allUser.uid) },
+                            onLiveClick = onLiveClick,
                             onTogglePin = { onTogglePin(allUser.uid) },
                             onToggleHidden = { onToggleHidden(allUser.uid) }
                         )
@@ -369,7 +352,7 @@ fun DynamicSidebar(
                             ) {
                                 AppIcon(
                                     imageVector = if (showHiddenUsers) rememberAppVisibilityOnIcon() else rememberAppVisibilityOffIcon(),
-                                    contentDescription = if (showHiddenUsers) "隐藏已隐藏用户" else "显示隐藏用户",
+                                    contentDescription = stringResource(if (showHiddenUsers) R.string.w11_hide_hidden_users else R.string.w11_show_hidden_users),
                                     tint = if (showHiddenUsers) AppContentColors.accent() else AppContentColors.secondaryText(),
                                     modifier = Modifier.size(AppSpacingTokens.Large + AppSpacingTokens.ExtraSmall)
                                 )
@@ -378,10 +361,10 @@ fun DynamicSidebar(
                     }
                 }
 
-                if (liveUsers.isNotEmpty()) {
+                if (liveUsers.isNotEmpty() && showLiveUsers != null) {
                     item(key = "live_fold") {
                         AppTextButton(
-                            onClick = { showLiveUsers = !showLiveUsers },
+                            onClick = onToggleLiveUsers,
                             modifier = Modifier.fillMaxWidth(),
                             contentPadding = PaddingValues(
                                 horizontal = AppSpacingTokens.None,
@@ -408,36 +391,25 @@ fun DynamicSidebar(
                                 )
                                 AppIcon(
                                     imageVector = if (showLiveUsers) rememberAppChevronUpIcon() else rememberAppChevronDownIcon(),
-                                    contentDescription = if (showLiveUsers) "收起直播" else "展开直播",
+                                    contentDescription = stringResource(if (showLiveUsers) R.string.w11_collapse_live else R.string.w11_expand_live),
                                     modifier = Modifier.size(AppSpacingTokens.Medium)
                                 )
                             }
                         }
                     }
                 }
-                itemsIndexed(visibleUsers, key = { _, u -> "sidebar_${u.uid}" }) { index, user ->
-                    val shouldAnimate = shouldAnimateSidebarItemCascade(
-                        index = index,
-                        hasScrolled = hasScrolled,
-                        initialEntranceActive = initialEntranceActive
-                    )
-                    CascadeSidebarItem(
-                        index = index,
-                        enabled = shouldAnimate,
-                        content = {
-                            val isShortcut = isDynamicUpPanelShortcut(user.uid, selfUid)
-                            SidebarUserItem(
-                                user = user,
-                                selfUid = selfUid,
-                                isSelected = isDynamicUpPanelItemSelected(selectedUserId, user.uid),
-                                showLabel = isExpanded,
-                                showUnreadBadge = user.uid in uplistUpdateMids,
-                                allowManageMenu = !isShortcut,
-                                onClick = appActionWithFeedback { onUserClick(user.uid) },
-                                onTogglePin = { onTogglePin(user.uid) },
-                                onToggleHidden = { onToggleHidden(user.uid) }
-                            )
-                        }
+                itemsIndexed(visibleUsers, key = { _, u -> "sidebar_${u.uid}" }, contentType = { _, _ -> "sidebar_user" }) { _, user ->
+                    SidebarUserItem(
+                        user = user,
+                        selfUid = selfUid,
+                        selectedUserId = selectedUserId,
+                        isSelected = isDynamicUpPanelItemSelected(selectedUserId, user.uid),
+                        showLabel = isExpanded,
+                        showUnreadBadge = user.uid in uplistUpdateMids,
+                        onClick = appActionWithFeedback { onUserClick(user.uid) },
+                        onLiveClick = onLiveClick,
+                        onTogglePin = { onTogglePin(user.uid) },
+                        onToggleHidden = { onToggleHidden(user.uid) }
                     )
                 }
             }
@@ -483,7 +455,7 @@ fun DynamicSidebar(
                         AppIconButton(onClick = onBackClick) {
                             AppIcon(
                                 imageVector = rememberAppBackIcon(),
-                                contentDescription = "返回",
+                                contentDescription = stringResource(R.string.w11_back),
                                 tint = AppContentColors.primaryText(),
                                 modifier = Modifier.size(AppSpacingTokens.ExtraLarge)
                             )
@@ -502,52 +474,6 @@ fun DynamicSidebar(
                 .width(AppSpacingTokens.Micro / 4)
                 .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
         )
-    }
-}
-
-/**
- *  [新增] 瀑布入场动画包装器
- * 仅在首次入场且未滑动时对前几个项目使用递增延迟，形成瀑布展开效果
- */
-@Composable
-private fun CascadeSidebarItem(
-    index: Int,
-    enabled: Boolean = true,
-    content: @Composable () -> Unit
-) {
-    if (!enabled) {
-        content()
-        return
-    }
-
-    var visible by remember { mutableStateOf(false) }
-    val delay = 30 * index  // 每个项目延迟 30ms
-
-    LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(delay.toLong())
-        visible = true
-    }
-
-    val offsetY by animateFloatAsState(
-        targetValue = if (visible) 0f else 20f,
-        animationSpec = AppMotionTokens.emphasizedSpec(),
-        label = "cascadeOffsetY"
-    )
-
-    val alpha by animateFloatAsState(
-        targetValue = if (visible) 1f else 0f,
-        animationSpec = AppMotionTokens.standardSpec(),
-        label = "cascadeAlpha"
-    )
-
-    Box(
-        modifier = Modifier
-            .graphicsLayer {
-                translationY = offsetY
-                this.alpha = alpha
-            }
-    ) {
-        content()
     }
 }
 
@@ -608,8 +534,9 @@ internal fun DynamicSelfAvatar(face: String, isSelected: Boolean) {
     val faceUrl = remember(face) { resolveDynamicSidebarUserAvatarUrl(face) }
     var avatarLoaded by remember(faceUrl) { mutableStateOf(false) }
     val request = rememberDynamicUserAvatarRequest(face)
+    val meCd = stringResource(R.string.w11_me)
     Box(
-        modifier = Modifier.fillMaxSize().semantics { contentDescription = "我" },
+        modifier = Modifier.fillMaxSize().semantics { contentDescription = meCd },
         contentAlignment = Alignment.Center
     ) {
         // 本地图标仅作加载/失败占位，资料刷新后以真实头像替换。
@@ -643,22 +570,34 @@ fun SidebarUserItem(
     selfUid: Long,
     isSelected: Boolean,
     showLabel: Boolean,
+    selectedUserId: Long? = null,
     showUnreadBadge: Boolean = false,
-    allowManageMenu: Boolean = true,
     onClick: () -> Unit,
+    onLiveClick: (Long, String, String) -> Unit,
     onTogglePin: () -> Unit,
     onToggleHidden: () -> Unit
 ) {
     var showMenu by remember { mutableStateOf(false) }
     val glassMenuAvailable = com.android.purebilibili.core.ui.components.appGlassMenuAvailable()
-    val displayName = if (user.isHidden) "${user.name}(隐)" else user.name
+    val displayName = if (user.isHidden) stringResource(R.string.w11_user_hidden_suffix_fmt, user.name) else user.name
     val isAllShortcut = isDynamicUpPanelAllShortcut(user.uid)
+    val menu = resolveDynamicUpPanelMenu(user.uid, selfUid)
     val navigationColors = com.android.purebilibili.core.ui.AppInteractionColors.nativeNavigation()
     val accentColor = navigationColors?.selectedContent
         ?: AppContentColors.selectionAccent(LocalAppThemeConfig.current.liquidGlassEnabled)
     val haptic = rememberHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.NAVIGATION)
+    val targetAlpha = com.android.purebilibili.feature.dynamic.resolveDynamicUpPanelItemAlpha(
+        selectedUserId = selectedUserId,
+        itemUid = user.uid,
+        isLive = user.isLive,
+        isHidden = user.isHidden,
+    )
+    val animatedAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = targetAlpha,
+        label = "sidebarUserFocusAlpha",
+    )
 
-    com.android.purebilibili.core.ui.components.AppGlassMenuAnchor(onOpen = { showMenu = true }, enabled = allowManageMenu) {
+    DynamicUserMenuAnchor(user, enabled = menu.canHide, onOpen = { showMenu = true }) { avatarModifier, menuSource ->
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
@@ -666,19 +605,41 @@ fun SidebarUserItem(
                 .padding(vertical = AppSpacingTokens.ExtraSmall, horizontal = AppSpacingTokens.ExtraSmall)
                 // 玻璃与原生侧栏共用局部选中提示；整项裁切仅约束按压反馈。
                 .clip(RoundedCornerShape(12.dp))
-                .combinedClickable(
+                .appCombinedClickable(
                     onClick = appActionWithFeedback {
                         performDynamicSidebarUserAvatarClick(
                             haptic = haptic,
                             onClick = onClick
                         )
                     },
-                    onLongClick = if (glassMenuAvailable) null else ({ if (allowManageMenu) showMenu = true })
+                    onLongClick = if (glassMenuAvailable || !menu.canHide) null else ({ showMenu = true })
                 )
                 .padding(vertical = AppSpacingTokens.Small) // 内部间距
-                .alpha(if (user.isHidden) 0.5f else 1f)
+                .graphicsLayer { alpha = animatedAlpha }
         ) {
-            Box {
+            DynamicUserAvatarWithLiveBadge(
+                user = user,
+                onLiveClick = onLiveClick,
+                avatarModifier = avatarModifier,
+                name = if (showLabel) {
+                    {
+                        AppText(
+                            text = displayName,
+                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            color = when {
+                                isSelected -> accentColor
+                                LocalGlobalWallpaperBackdropVisible.current -> AppContentColors.primaryText()
+                                else -> AppContentColors.secondaryText()
+                            },
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = AppSpacingTokens.Micro)
+                        )
+                    }
+                } else null,
+            ) {
                 // 头像
                 Box(
                     modifier = Modifier
@@ -689,7 +650,8 @@ fun SidebarUserItem(
                                     navigationColors?.selectedContainer ?: accentColor.copy(alpha = 0.12f),
                                     CircleShape
                                 )
-                                isSelected -> Modifier.border(AppSpacingTokens.Micro / 2, accentColor, CircleShape)
+                                isSelected -> Modifier.border(2.dp, accentColor, CircleShape)
+                                user.isLive -> Modifier.border(1.5.dp, AppContentColors.accent(), CircleShape)
                                 else -> Modifier.border(AppSpacingTokens.Micro / 2, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f), CircleShape)
                             }
                         )
@@ -717,49 +679,31 @@ fun SidebarUserItem(
                     }
                 }
                 if (showUnreadBadge) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .size(AppSpacingTokens.Small)
-                            .clip(CircleShape)
-                            .background(AppContentColors.accent())
+                    DynamicUpUpdateRedDot(
+                        modifier = Modifier.align(Alignment.TopEnd)
                     )
                 }
-            }
-
-            if (shouldShowDynamicUserLiveBadge(user.isLive)) {
-                DynamicUserLiveBadge(modifier = Modifier.padding(top = AppSpacingTokens.Micro))
-            }
-
-            if (showLabel) {
-                Spacer(modifier = Modifier.height(AppSpacingTokens.ExtraSmall))
-                AppText(
-                    text = displayName,
-                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (isSelected) accentColor else AppContentColors.primaryText(),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = AppSpacingTokens.Micro)
-                )
             }
         }
 
         AppDropdownMenu(
             expanded = showMenu,
             onDismissRequest = { showMenu = false },
+            glassSource = menuSource,
             modifier = if (com.android.purebilibili.core.ui.components.appGlassMenuAvailable()) Modifier
                 else Modifier.background(MaterialTheme.colorScheme.surfaceContainer) // 自适应菜单背景
         ) {
+            if (menu.canPin) {
+                AppDropdownMenuItem(
+                    text = { AppText(stringResource(if (user.isPinned) R.string.w11_unpin else R.string.w11_pin), color = AppContentColors.primaryText()) },
+                    onClick = {
+                        showMenu = false
+                        onTogglePin()
+                    }
+                )
+            }
             AppDropdownMenuItem(
-                text = { AppText(if (user.isPinned) "取消置顶" else "置顶", color = AppContentColors.primaryText()) },
-                onClick = {
-                    showMenu = false
-                    onTogglePin()
-                }
-            )
-            AppDropdownMenuItem(
-                text = { AppText(if (user.isHidden) "取消隐藏" else "隐藏", color = AppContentColors.primaryText()) },
+                text = { AppText(stringResource(if (user.isHidden) R.string.w11_unhide else R.string.w11_hide), color = AppContentColors.primaryText()) },
                 onClick = {
                     showMenu = false
                     onToggleHidden()
@@ -767,4 +711,19 @@ fun SidebarUserItem(
             )
         }
     }
+}
+
+private val DynamicUpUpdateDotColor = Color(0xFFFF3B30)
+
+@Composable
+internal fun DynamicUpUpdateRedDot(
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .size(10.dp)
+            .clip(CircleShape)
+            .background(DynamicUpUpdateDotColor)
+            .border(1.5.dp, AppSurfaceTokens.surface(), CircleShape)
+    )
 }

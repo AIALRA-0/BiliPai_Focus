@@ -1,26 +1,27 @@
 package com.android.purebilibili.feature.video.ui.components
 
-import androidx.compose.foundation.horizontalScroll
+import com.android.purebilibili.core.ui.components.appHorizontalScroll as horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Reply
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Report
-import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import com.android.purebilibili.core.ui.ClientDanmakuActionIcon
+import com.android.purebilibili.core.ui.ClientDanmakuGlyph
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -38,6 +39,8 @@ import com.android.purebilibili.core.ui.components.AppText
 import com.android.purebilibili.core.ui.components.AppIconButton
 import com.android.purebilibili.feature.video.danmaku.DanmakuTapAnchor
 import kotlin.math.roundToInt
+import androidx.compose.ui.res.stringResource
+import com.android.purebilibili.R
 
 /** Bounds include only the frozen item's player, never the details area below it. */
 internal fun resolveDanmakuToolbarPosition(
@@ -54,6 +57,15 @@ internal fun resolveDanmakuToolbarPosition(
     val y = if (below <= maxY) below else anchor.top.roundToInt() - content.height - gap
     return IntOffset((anchor.tapX.roundToInt() - content.width / 2).coerceIn(minX, maxX), y.coerceIn(minY, maxY))
 }
+
+// Keep the player window focused so selecting an item does not suspend playback, and use the
+// same edge-to-edge host coordinate space as DanmakuTapAnchor (getLocationInWindow) so system
+// bars / display cutouts do not offset the popup twice.
+internal val DanmakuToolbarPopupProperties = PopupProperties(
+    focusable = false,
+    dismissOnClickOutside = true,
+    clippingEnabled = false,
+)
 
 @Composable
 internal fun DanmakuActionToolbar(
@@ -75,6 +87,8 @@ internal fun DanmakuActionToolbar(
     if (!rememberPlayerPopupHostActive(onDismiss)) return
     val density = LocalDensity.current
     val gap = with(density) { 6.dp.roundToPx() }
+    val windowSize = LocalWindowInfo.current.containerSize
+    val bubbleShape = remember(anchor, windowSize, gap) { DanmakuToolbarBubbleShape(anchor, windowSize, gap) }
     val maxWidth = with(density) { (anchor.viewportRight - anchor.viewportLeft).toDp() - 12.dp }.coerceAtLeast(40.dp)
     val position = remember(anchor, gap) {
         object : PopupPositionProvider {
@@ -83,26 +97,49 @@ internal fun DanmakuActionToolbar(
         }
     }
     com.android.purebilibili.core.ui.LocalNavigationBackHandler(enabled = true, onBackCompleted = onDismiss)
+    val motionEnabled = com.android.purebilibili.core.ui.LocalComponentMotionEnabled.current
+    val popupReveal = remember(anchor, motionEnabled) {
+        androidx.compose.animation.core.Animatable(if (motionEnabled) 0f else 1f)
+    }
+    androidx.compose.runtime.LaunchedEffect(popupReveal, motionEnabled) {
+        if (motionEnabled) {
+            popupReveal.animateTo(
+                targetValue = 1f,
+                animationSpec = androidx.compose.animation.core.spring(
+                    dampingRatio = 0.74f,
+                    stiffness = 560f,
+                ),
+            )
+        }
+    }
     Popup(
         popupPositionProvider = position,
         onDismissRequest = onDismiss,
-        // Keep the player window focused so selecting an item does not suspend playback.
-        properties = PopupProperties(focusable = false, dismissOnClickOutside = true),
+        properties = DanmakuToolbarPopupProperties,
     ) {
         // The shared popup surface selects glass explicitly and retains MD3/Miuix rendering otherwise.
         AppPopupSurface(
             type = AppPopupSurfaceType.DIALOG,
-            shape = RoundedCornerShape(12.dp),
+            shape = bubbleShape,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 3.dp,
-            modifier = modifier.widthIn(max = maxWidth),
+            modifier = modifier
+                .widthIn(max = maxWidth)
+                .graphicsLayer {
+                    val progress = popupReveal.value
+                    val scale = 0.86f + 0.14f * progress
+                    alpha = progress.coerceIn(0f, 1f)
+                    scaleX = scale
+                    scaleY = scale
+                    translationY = (1f - progress) * 8.dp.toPx()
+                },
         ) {
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 2.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 2.dp, vertical = 6.dp)) {
                 val countLabel = if (voteCount > 999) "999+" else voteCount.toString()
                 Box(Modifier.size(40.dp)) {
                     ToolbarAction(
-                        icon = Icons.Filled.ThumbUp,
-                        description = "${if (hasLiked) "取消点赞" else "点赞"}，$countLabel 赞",
+                        icon = { tint -> ClientDanmakuActionIcon(if (hasLiked) ClientDanmakuGlyph.LIKED else ClientDanmakuGlyph.LIKE, tint) },
+                        description = stringResource(R.string.w9v_danmaku_like_count_desc_fmt, stringResource(if (hasLiked) R.string.w9v_unlike else R.string.w9v_like), countLabel),
                         enabled = canVote && !voteLoading,
                         selected = hasLiked,
                         onClick = onLike,
@@ -115,14 +152,14 @@ internal fun DanmakuActionToolbar(
                         modifier = Modifier.align(Alignment.TopEnd).padding(top = 1.dp),
                     )
                 }
-                ToolbarAction(Icons.Filled.ContentCopy, "复制弹幕", onClick = onCopy)
+                ToolbarAction({ tint -> ClientDanmakuActionIcon(ClientDanmakuGlyph.COPY, tint) }, stringResource(R.string.w9v_danmaku_copy), onClick = onCopy)
                 ToolbarAction(
-                    if (canRecall) Icons.AutoMirrored.Filled.Reply else Icons.Filled.Report,
-                    if (canRecall) "撤回弹幕" else "举报弹幕",
+                    { tint -> ClientDanmakuActionIcon(if (canRecall) ClientDanmakuGlyph.RECALL else ClientDanmakuGlyph.REPORT, tint) },
+                    stringResource(if (canRecall) R.string.w9v_danmaku_recall else R.string.w9v_danmaku_report),
                     onClick = onReportOrRecall,
                 )
-                if (hasTimestamp) ToolbarAction(Icons.Filled.PlayArrow, "跳转到弹幕时间", onClick = onTimestamp)
-                ToolbarAction(Icons.Filled.MoreHoriz, "更多弹幕操作", onClick = onMore)
+                if (hasTimestamp) ToolbarAction({ tint -> AppIcon(Icons.Filled.PlayArrow, null, Modifier.size(20.dp), tint = tint) }, stringResource(R.string.w9v_danmaku_jump_to_time), onClick = onTimestamp)
+                ToolbarAction({ tint -> AppIcon(Icons.Filled.MoreHoriz, null, Modifier.size(20.dp), tint = tint) }, stringResource(R.string.w9v_danmaku_more_actions), onClick = onMore)
             }
         }
     }
@@ -130,15 +167,14 @@ internal fun DanmakuActionToolbar(
 
 @Composable
 private fun ToolbarAction(
-    icon: ImageVector,
+    icon: @Composable (Color) -> Unit,
     description: String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     selected: Boolean = false,
     onClick: () -> Unit,
 ) {
-    AppIconButton(onClick = onClick, enabled = enabled, modifier = modifier.size(40.dp)) {
-        AppIcon(icon, description, Modifier.size(20.dp), tint =
-            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+    AppIconButton(onClick = onClick, enabled = enabled, modifier = modifier.size(40.dp).semantics { contentDescription = description }) {
+        icon(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
     }
 }

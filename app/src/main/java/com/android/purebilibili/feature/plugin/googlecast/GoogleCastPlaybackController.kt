@@ -10,8 +10,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import com.android.purebilibili.R
+import com.android.purebilibili.core.util.localizedString
 
 internal object GoogleCastPlaybackController {
 
@@ -25,7 +28,7 @@ internal object GoogleCastPlaybackController {
     private var session: CastSession? = null
     private var pollJob: Job? = null
     private var missingMediaAttempts = 0
-    private val scope = CoroutineScope(Dispatchers.Main)
+    private val scope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate)
 
     internal fun shouldKeepPollingForMediaStatus(
         remoteClientExists: Boolean,
@@ -72,21 +75,29 @@ internal object GoogleCastPlaybackController {
                         return@launch
                     }
                     missingMediaAttempts++
-                    _playbackState.value = _playbackState.value.copy(
-                        isActive = true,
-                        isBuffering = true
-                    )
+                    _playbackState.update {
+                        it.copy(
+                            isActive = true,
+                            isBuffering = true
+                        )
+                    }
                     continue
                 }
                 missingMediaAttempts = 0
-                _playbackState.value = _playbackState.value.copy(
-                    isActive = true,
-                    isPlaying = client.isPlaying,
-                    isBuffering = client.isBuffering,
-                    currentPositionMs = client.approximateStreamPosition.coerceAtLeast(0L),
-                    durationMs = client.streamDuration.coerceAtLeast(0L),
-                    bufferedPositionMs = client.approximateStreamPosition.coerceAtLeast(0L)
-                )
+                val isPlaying = client.isPlaying
+                val isBuffering = client.isBuffering
+                val positionMs = client.approximateStreamPosition.coerceAtLeast(0L)
+                val durationMs = client.streamDuration.coerceAtLeast(0L)
+                _playbackState.update {
+                    it.copy(
+                        isActive = true,
+                        isPlaying = isPlaying,
+                        isBuffering = isBuffering,
+                        currentPositionMs = positionMs,
+                        durationMs = durationMs,
+                        bufferedPositionMs = positionMs
+                    )
+                }
             }
         }
     }
@@ -101,19 +112,19 @@ internal object GoogleCastPlaybackController {
 
     suspend fun play(): Result<Unit> = runCatching {
         val client = session?.remoteMediaClient
-            ?: error("无活动投屏会话")
+            ?: error(localizedString(R.string.w15_cast_no_active, "无活动投屏会话"))
         client.play()
     }
 
     suspend fun pause(): Result<Unit> = runCatching {
         val client = session?.remoteMediaClient
-            ?: error("无活动投屏会话")
+            ?: error(localizedString(R.string.w15_cast_no_active, "无活动投屏会话"))
         client.pause()
     }
 
     suspend fun seek(positionMs: Long): Result<Unit> = runCatching {
         val client = session?.remoteMediaClient
-            ?: error("无活动投屏会话")
+            ?: error(localizedString(R.string.w15_cast_no_active, "无活动投屏会话"))
         val options = com.google.android.gms.cast.MediaSeekOptions.Builder()
             .setPosition(positionMs)
             .build()

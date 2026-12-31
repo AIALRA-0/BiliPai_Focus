@@ -4,6 +4,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import com.android.purebilibili.data.core.R
+import com.android.purebilibili.core.util.coreDataLocalizedString
 
 object FormatUtils {
     private const val COVER_IMAGE_LOW_WIDTH = 240
@@ -71,12 +73,18 @@ object FormatUtils {
     fun buildSizedImageUrl(
         url: String?,
         width: Int,
-        height: Int,
-        format: String = "webp"
+        height: Int? = null,
+        format: String = "webp",
+        crop: Boolean = false
     ): String {
         val normalized = normalizeImageUrl(url)
-        if (normalized.isEmpty() || width <= 0 || height <= 0) return normalized
-        return "$normalized@${width}w_${height}h.$format"
+        if (width <= 0 || (height != null && height <= 0) ||
+            !BiliImageQualityPolicy.supportsCdnTransforms(normalized) ||
+            '@' in normalized.substringAfterLast('/')
+        ) return normalized
+        val heightSuffix = height?.let { "_${it}h" }.orEmpty()
+        val cropSuffix = if (crop && height != null) "_1c" else ""
+        return "$normalized@${width}w$heightSuffix$cropSuffix.$format"
     }
 
     fun normalizeImageUrl(url: String?): String {
@@ -90,18 +98,18 @@ object FormatUtils {
             url
         }
 
-        return withProtocol.substringBefore("@")
+        return BiliImageQualityPolicy.resolveOriginalUrl(withProtocol)
     }
 
     /**
      * 格式化观看进度
      */
     fun formatProgress(progress: Int, duration: Int): String {
-        if (duration <= 0) return "已看"
-        if (progress == -1) return "已看" // finish
-        if (progress == 0) return "未观看"
+        if (duration <= 0) return coreDataLocalizedString(R.string.cd_fmt_watched, "已看")
+        if (progress == -1) return coreDataLocalizedString(R.string.cd_fmt_watched, "已看") // finish
+        if (progress == 0) return coreDataLocalizedString(R.string.cd_fmt_unwatched, "未观看")
         val percent = (progress.toFloat() / duration.toFloat() * 100).toInt()
-        return if (percent >= 99) "已看完" else "已看$percent%"
+        return if (percent >= 99) "已看完" else coreDataLocalizedString(R.string.cd_fmt_watched_pct_fmt, "已看$percent%", percent)
     }
     
     /**
@@ -121,13 +129,13 @@ object FormatUtils {
         val elapsedMinutes = java.time.temporal.ChronoUnit.MINUTES
             .between(published, now)
             .coerceAtLeast(0L)
-        if (elapsedMinutes < 1L) return "刚刚"
-        if (elapsedMinutes < 60L) return "${elapsedMinutes}分钟前"
+        if (elapsedMinutes < 1L) return coreDataLocalizedString(R.string.cd_fmt_just_now, "刚刚")
+        if (elapsedMinutes < 60L) return coreDataLocalizedString(R.string.cd_fmt_min_ago_fmt, "${elapsedMinutes}分钟前", elapsedMinutes)
 
         val elapsedHours = java.time.temporal.ChronoUnit.HOURS
             .between(published, now)
             .coerceAtLeast(0L)
-        if (elapsedHours < 24L) return "${elapsedHours}小时前"
+        if (elapsedHours < 24L) return coreDataLocalizedString(R.string.cd_fmt_hr_ago_fmt, "${elapsedHours}小时前", elapsedHours)
 
         val elapsedDays = java.time.temporal.ChronoUnit.DAYS
             .between(published.toLocalDate(), now.toLocalDate())
@@ -136,9 +144,9 @@ object FormatUtils {
             val time = java.time.format.DateTimeFormatter
                 .ofPattern("HH:mm", locale)
                 .format(published)
-            return "昨天 $time"
+            return coreDataLocalizedString(R.string.cd_fmt_yesterday_fmt, "昨天 $time", time)
         }
-        if (elapsedDays < 4L) return "${elapsedDays}天前"
+        if (elapsedDays < 4L) return coreDataLocalizedString(R.string.cd_fmt_day_ago_fmt, "${elapsedDays}天前", elapsedDays)
 
         val pattern = if (published.year == now.year) "MM-dd" else "yyyy-MM-dd"
         return java.time.format.DateTimeFormatter
@@ -180,8 +188,8 @@ object FormatUtils {
         val now = java.time.Instant.ofEpochMilli(System.currentTimeMillis()).atZone(zoneId)
         val clock = java.time.format.DateTimeFormatter.ofPattern("HH:mm", locale).format(viewed)
         return when (viewed.toLocalDate()) {
-            now.toLocalDate() -> "今天 $clock"
-            now.toLocalDate().minusDays(1) -> "昨天 $clock"
+            now.toLocalDate() -> coreDataLocalizedString(R.string.cd_fmt_today_fmt, "今天 $clock", clock)
+            now.toLocalDate().minusDays(1) -> coreDataLocalizedString(R.string.cd_fmt_yesterday_fmt, "昨天 $clock", clock)
             else -> {
                 val pattern = if (viewed.year == now.year) "MM-dd HH:mm" else "yyyy-MM-dd HH:mm"
                 java.time.format.DateTimeFormatter.ofPattern(pattern, locale).format(viewed)

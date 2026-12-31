@@ -1,28 +1,13 @@
 package com.android.purebilibili.feature.download
 
 import androidx.media3.common.Player
+import com.android.purebilibili.core.store.FullscreenMode
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class OfflineVideoPlaybackPolicyTest {
-
-    @Test
-    fun horizontalVideo_startsFullscreenByDefault() {
-        assertTrue(
-            resolveOfflineVideoStartFullscreen(
-                isAudioOnly = false,
-                isVerticalVideo = false
-            )
-        )
-    }
-
-    @Test
-    fun audioOnlyAndVerticalVideo_doNotStartFullscreen() {
-        assertFalse(resolveOfflineVideoStartFullscreen(isAudioOnly = true, isVerticalVideo = false))
-        assertFalse(resolveOfflineVideoStartFullscreen(isAudioOnly = false, isVerticalVideo = true))
-    }
 
     @Test
     fun landscapeNaturalCover_entersAndExitsOfflineFullscreenWithoutRotation() {
@@ -61,9 +46,30 @@ class OfflineVideoPlaybackPolicyTest {
     }
 
     @Test
-    fun tabletOrUnfoldedInner_entersAndExitsOfflineFullscreenWithoutRotation() {
+    fun offlinePhoneFullscreenHonorsOrientationPreference() {
+        val cases = listOf(
+            Triple(FullscreenMode.AUTO, true, OfflineRequestedOrientationMode.Portrait),
+            Triple(FullscreenMode.NONE, false, OfflineRequestedOrientationMode.KeepCurrent),
+            Triple(FullscreenMode.VERTICAL, false, OfflineRequestedOrientationMode.Portrait),
+            Triple(FullscreenMode.HORIZONTAL, true, OfflineRequestedOrientationMode.SensorLandscape),
+        )
+        for ((mode, verticalVideo, orientation) in cases) {
+            assertEquals(
+                orientation,
+                resolveOfflineRequestedOrientationMode(
+                    isFullscreen = true,
+                    usesInWindowFullscreen = false,
+                    fullscreenMode = mode,
+                    isVerticalVideo = verticalVideo,
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun tabletOrUnfoldedInner_requestsLandscapeEnterAndUnspecifiedExitOutsideMultiWindow() {
         assertEquals(
-            OfflineRequestedOrientationMode.Unspecified,
+            OfflineRequestedOrientationMode.SensorLandscape,
             resolveOfflineRequestedOrientationMode(
                 isFullscreen = true,
                 usesInWindowFullscreen = false,
@@ -76,6 +82,15 @@ class OfflineVideoPlaybackPolicyTest {
                 isFullscreen = false,
                 usesInWindowFullscreen = false,
                 isPhonePlayerOrientation = false,
+            )
+        )
+        assertEquals(
+            OfflineRequestedOrientationMode.Unspecified,
+            resolveOfflineRequestedOrientationMode(
+                isFullscreen = true,
+                usesInWindowFullscreen = false,
+                isPhonePlayerOrientation = false,
+                isInMultiWindowMode = true,
             )
         )
     }
@@ -113,6 +128,9 @@ class OfflineVideoPlaybackPolicyTest {
 
     @Test
     fun offlineDanmakuLayerFollowsUserToggle() {
+        assertFalse(shouldShowOfflineDanmakuLayer(2, false, true, inPip = true, hideInPip = true))
+        assertTrue(shouldShowOfflineDanmakuLayer(2, false, true, inPip = true, hideInPip = false))
+        assertTrue(shouldShowOfflineDanmakuLayer(2, false, true, inPip = false, hideInPip = true))
         assertTrue(
             shouldShowOfflineDanmakuLayer(
                 localSegmentCount = 2,
@@ -127,13 +145,5 @@ class OfflineVideoPlaybackPolicyTest {
                 danmakuEnabled = false
             )
         )
-    }
-
-    @Test
-    fun resolveOfflineSeekPositionFromTouchClampsIntoDuration() {
-        assertEquals(0L, resolveOfflineSeekPositionFromTouch(-20f, 200f, 120_000L))
-        assertEquals(60_000L, resolveOfflineSeekPositionFromTouch(100f, 200f, 120_000L))
-        assertEquals(120_000L, resolveOfflineSeekPositionFromTouch(260f, 200f, 120_000L))
-        assertEquals(0L, resolveOfflineSeekPositionFromTouch(100f, 0f, 120_000L))
     }
 }

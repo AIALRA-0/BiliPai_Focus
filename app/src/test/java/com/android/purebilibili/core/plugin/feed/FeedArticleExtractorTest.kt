@@ -65,6 +65,23 @@ class FeedArticleExtractorTest {
     }
 
     @Test
+    fun `reading blocks preserve links with greater-than signs in quoted attributes`() {
+        val html = """
+            <article class="entry-content">
+                <p>这段正文介绍比较运算符，并用下方的链接给出进一步说明。</p>
+                <p><a title="x > y" href="/comparison?left=x&amp;right=y">比较示例</a></p>
+            </article>
+        """.trimIndent()
+        val article = assertNotNull(extractReadableArticle(html, "https://example.com/post"))
+
+        for (blocks in listOf(article.readingBlocks(), parseFeedHtml(html, article.url))) {
+            val link = blocks.filterIsInstance<FeedBlock.Paragraph>()
+                .flatMap { it.inlines }.filterIsInstance<FeedInline.Link>().single()
+            assertEquals(FeedInline.Link("比较示例", "https://example.com/comparison?left=x&right=y"), link)
+        }
+    }
+
+    @Test
     fun `hidden text and executable content are not retained`() {
         val html = """
             <article><p>可以正常阅读的文章正文，长度足以被识别成一篇简短的文章。</p>
@@ -84,8 +101,56 @@ class FeedArticleExtractorTest {
     }
 
     @Test
+    fun `client rendered SPA survey shells are detected with their page title`() {
+        val spaHtml = """
+            <!doctype html>
+            <html lang="zh-CN">
+              <head>
+                <title>极客湾 PC 端 AI 使用体验调查</title>
+                <script type="module" src="https://static.socpk.com/assets/index.js"></script>
+              </head>
+              <body>
+                <aside style="opacity:0">hidden notice</aside>
+                <div id="app"></div>
+              </body>
+            </html>
+        """.trimIndent()
+        assertNull(extractReadableArticle(spaHtml, "https://sv.socpk.com/s/ai-os-experience-2026"))
+        assertEquals("极客湾 PC 端 AI 使用体验调查", detectClientRenderedSpaTitle(spaHtml))
+    }
+
+    @Test
     fun `unreasonably large pages are rejected before extraction`() {
         assertNull(extractArticleBody("x".repeat(2 * 1024 * 1024 + 1)))
         assertNull(extractArticleBody("<body>" + "<span>x</span>".repeat(20_001) + "</body>"))
+    }
+
+    @Test
+    fun `json-ld articleBody supplies readable content when DOM body is script-rendered`() {
+        val html = """
+            <html>
+              <head>
+                <title>Fallback Site</title>
+                <script type="application/ld+json">
+                  {
+                    "@context": "https://schema.org",
+                    "@graph": [
+                      {
+                        "@type": "NewsArticle",
+                        "headline": "结构化正文标题",
+                        "author": {"@type": "Person", "name": "作者甲"},
+                        "articleBody": "第一段正文内容足够长，来自页面内嵌的 JSON-LD 结构化数据。\n\n第二段继续补充完整细节，让阅读器无需执行脚本即可提取正文。"
+                      }
+                    ]
+                  }
+                </script>
+              </head>
+              <body><div id="app"></div></body>
+            </html>
+        """.trimIndent()
+        val article = assertNotNull(extractReadableArticle(html, "https://example.com/news/1"))
+        assertEquals("结构化正文标题", article.title)
+        assertEquals("作者甲", article.author)
+        assertTrue(feedPlainText(article.html).contains("第二段继续补充完整细节"))
     }
 }

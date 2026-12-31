@@ -2,27 +2,58 @@ package com.android.purebilibili.feature.dynamic.components
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
+
+@Stable
+private class NonSnapshotImagePreviewRectState(
+    initial: Rect? = null,
+) : MutableState<Rect?> {
+    private var explicitRect: Rect? = initial
+    private var coordinates: LayoutCoordinates? = null
+
+    fun updateCoordinates(coords: LayoutCoordinates) {
+        coordinates = coords
+        explicitRect = null
+    }
+
+    override var value: Rect?
+        get() = explicitRect ?: coordinates?.takeIf { it.isAttached }?.boundsInWindow()
+        set(newValue) {
+            explicitRect = newValue
+            if (newValue != null) coordinates = null
+        }
+
+    override fun component1(): Rect? = value
+    override fun component2(): (Rect?) -> Unit = { value = it }
+}
 
 /**
  * 记录缩略图在窗口中的坐标，供 [ImagePreviewDialog] 做「落位/回位」morph。
  *
- * 与 DrawGrid 内联的 `onGloballyPositioned + boundsInWindow` 捕获是同一模式，
- * 这里收敛成助手，供没有网格回调的入口（头像、封面、订阅文章图等）复用。
+ * 使用非快照状态持有 [LayoutCoordinates]，点击或隐藏判定时再惰性计算 `boundsInWindow()`，
+ * 避免列表滚动时 `onGloballyPositioned` 每帧遍历坐标树或回写快照状态。
  */
 @Composable
 fun rememberImagePreviewSourceRect(): MutableState<Rect?> {
-    return remember { mutableStateOf(null) }
+    return remember { NonSnapshotImagePreviewRectState() }
 }
 
 fun Modifier.imagePreviewSourceBounds(target: MutableState<Rect?>): Modifier =
-    onGloballyPositioned { coordinates ->
-        target.value = coordinates.boundsInWindow()
+    if (target is NonSnapshotImagePreviewRectState) {
+        onPlaced { coordinates ->
+            target.updateCoordinates(coordinates)
+        }
+    } else {
+        onGloballyPositioned { coordinates ->
+            target.value = coordinates.boundsInWindow()
+        }
     }
 
 fun Modifier.imagePreviewGallerySourceBounds(

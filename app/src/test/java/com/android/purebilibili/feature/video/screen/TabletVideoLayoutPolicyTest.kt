@@ -1,6 +1,9 @@
 package com.android.purebilibili.feature.video.screen
 
+import com.android.purebilibili.feature.video.ui.overlay.shouldDockTabletopDetailControls
+
 import java.io.File
+import com.android.purebilibili.core.util.AppFoldPosture
 import com.android.purebilibili.core.store.TabletSecondaryDefaultTab
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -13,21 +16,21 @@ class TabletVideoLayoutPolicyTest {
     fun focusRelatedVisibilityRemovesTheTabAndRestoresTheEnabledLayout() {
         val enabledTabs = resolveTabletSecondaryTabs(
             fixedTab = null,
-            relatedTabFirst = true,
-            includeRelatedTab = true,
-            includeIntroTab = true,
-            includeCollectionTab = false,
-            includeOwnerUploadsTab = false,
-            ownerMid = 0L,
+            relatedFirst = true,
+            includeRelated = true,
+            hasIntro = true,
+            hasCollection = false,
+            hasOwnerUploads = false,
+            hasQueue = false,
         )
         val disabledTabs = resolveTabletSecondaryTabs(
             fixedTab = null,
-            relatedTabFirst = true,
-            includeRelatedTab = false,
-            includeIntroTab = true,
-            includeCollectionTab = false,
-            includeOwnerUploadsTab = false,
-            ownerMid = 0L,
+            relatedFirst = true,
+            includeRelated = false,
+            hasIntro = true,
+            hasCollection = false,
+            hasOwnerUploads = false,
+            hasQueue = false,
         )
 
         // Tab construction is independent of the related response list, so an enabled empty
@@ -47,19 +50,19 @@ class TabletVideoLayoutPolicyTest {
         val source = File(
             "src/main/java/com/android/purebilibili/feature/video/screen/TabletVideoLayout.kt"
         ).readText().replace(Regex("\\s+"), " ")
-        val tertiaryBlock = source
-            .substringAfter("tertiaryContent = if (useThreePaneLayout && focusRelatedVideosVisible)")
-            .substringBefore("else null")
-        val saveableKey = source
-            .substringAfter("var selectedTab by rememberSaveable(")
-            .substringBefore(") {")
+        assertTrue(source.contains("rememberSaveable(success.info.bvid, fixedTab, relatedTabFirst, tabs)"))
+        assertTrue(source.contains("key(success.info.bvid, fixedTab, relatedTabFirst, tabs)"))
+        assertTrue(source.contains("if (includeRelatedTab) {"))
+        assertTrue(source.contains("if (showRelatedVideos && relatedVideos.isNotEmpty())"))
+    }
 
-        assertTrue(source.contains("includeRelatedTab = focusRelatedVideosVisible"))
-        assertTrue(source.contains("showRelatedVideos = focusRelatedVideosVisible"))
-        assertTrue(tertiaryBlock.contains("fixedTab = TabletSecondaryTab.RELATED"))
-        assertTrue(saveableKey.contains("focusRelatedVideosVisible"))
-        assertTrue(source.contains("if (showRelatedTab) {"))
-        assertTrue(source.contains("text = \"先看看相关推荐\""))
+    @Test
+    fun tabletopControlsLeaveRoomForTheDetailTabsAndComments() {
+        assertTrue(shouldDockTabletopDetailControls(AppFoldPosture.Tabletop, 360, false))
+        assertFalse(shouldDockTabletopDetailControls(AppFoldPosture.Tabletop, 200, false))
+        assertFalse(shouldDockTabletopDetailControls(AppFoldPosture.Tabletop, 360, true))
+        assertFalse(shouldDockTabletopDetailControls(AppFoldPosture.Book, 600, false))
+        assertFalse(shouldDockTabletopDetailControls(AppFoldPosture.Flat, 600, false))
     }
 
     @Test
@@ -85,8 +88,6 @@ class TabletVideoLayoutPolicyTest {
                 preferRelated = false,
             ),
         )
-        assertEquals(1, resolveTabletCinemaDefaultTab(TabletSecondaryDefaultTab.RELATED))
-        assertEquals(0, resolveTabletCinemaDefaultTab(TabletSecondaryDefaultTab.COMMENTS))
         assertEquals(
             1,
             resolveTabletCommentTabIndex(
@@ -95,6 +96,8 @@ class TabletVideoLayoutPolicyTest {
         )
         assertEquals(TabletSecondaryDefaultTab.RELATED, TabletSecondaryDefaultTab.fromValue(99))
         assertTrue(shouldShowTabletSecondaryDanmakuActions())
+        assertTrue(shouldShowTabletSecondaryDanmakuActions(enabled = true))
+        assertFalse(shouldShowTabletSecondaryDanmakuActions(enabled = false))
     }
 
     @Test
@@ -132,7 +135,7 @@ class TabletVideoLayoutPolicyTest {
         assertTrue(source.contains("onPaneModeChange(TabletSecondaryPaneMode.EXPANDED)"))
         assertTrue(source.contains("padding(horizontal = 16.dp, vertical = 12.dp)"))
         assertTrue(source.contains("NativeDanmakuToggleButton("))
-        assertTrue(source.contains("shouldShowTabletSecondaryDanmakuActions()"))
+        assertTrue(source.contains("shouldShowTabletSecondaryDanmakuActions(showDanmakuActions)"))
         assertTrue(source.contains("trailingContent = ownerTrailingContent"))
     }
 
@@ -161,5 +164,73 @@ class TabletVideoLayoutPolicyTest {
         assertEquals(0.66f, policy.primaryRatio)
         assertEquals(1240, policy.playerMaxWidthDp)
         assertEquals(1160, policy.infoMaxWidthDp)
+    }
+
+    @Test
+    fun compactLandscapePhone_balancesSplitRatioAndCapsPlayerHeight() {
+        val policy = resolveTabletVideoLayoutPolicy(widthDp = 844, heightDp = 390)
+        assertEquals(0.56f, policy.primaryRatio)
+        assertFalse(policy.useTabletopLayout)
+
+        val (_, playerHeightDp) = resolveTabletTheaterPlayerSizeDp(
+            availableWidthDp = 844f * policy.primaryRatio,
+            screenHeightDp = 390,
+            isTheaterMode = false,
+            useTabletopLayout = false,
+            policyMaxWidthDp = policy.playerMaxWidthDp,
+        )
+        assertTrue(playerHeightDp <= 390f * 0.68f + 0.5f)
+    }
+
+    @Test
+    fun secondaryCommentTabHonorsCommentCountSettingAndSeparatesMeasurementWidth() {
+        val tabs = listOf(TabletSecondaryTab.RELATED, TabletSecondaryTab.COMMENTS, TabletSecondaryTab.QUEUE)
+        val shown = resolveTabletSecondaryTabLabels(
+            tabs = tabs,
+            externalQueueTitle = "播放列表",
+            showCommentCount = true,
+            formattedCommentCount = "128",
+            commentCountPattern = "评论 8888",
+            resolveBaseLabel = { it.label },
+            formatCommentLabelWithCount = { "评论 $it" },
+        )
+        assertEquals(listOf("相关推荐", "评论 128", "播放列表"), shown.displayLabels)
+        assertEquals(listOf("相关推荐", "评论 8888", "播放列表"), shown.measurementLabels)
+
+        val unknownCount = resolveTabletSecondaryTabLabels(
+            tabs = tabs,
+            externalQueueTitle = "播放列表",
+            showCommentCount = true,
+            formattedCommentCount = null,
+            commentCountPattern = "评论 8888",
+            resolveBaseLabel = { it.label },
+            formatCommentLabelWithCount = { "评论 $it" },
+        )
+        assertEquals(listOf("相关推荐", "评论", "播放列表"), unknownCount.displayLabels)
+        assertEquals(listOf("相关推荐", "评论 8888", "播放列表"), unknownCount.measurementLabels)
+
+        val zeroCount = resolveTabletSecondaryTabLabels(
+            tabs = tabs,
+            externalQueueTitle = "播放列表",
+            showCommentCount = true,
+            formattedCommentCount = "0",
+            commentCountPattern = "评论 8888",
+            resolveBaseLabel = { it.label },
+            formatCommentLabelWithCount = { "评论 $it" },
+        )
+        assertEquals(listOf("相关推荐", "评论 0", "播放列表"), zeroCount.displayLabels)
+        assertEquals(listOf("相关推荐", "评论 8888", "播放列表"), zeroCount.measurementLabels)
+
+        val hidden = resolveTabletSecondaryTabLabels(
+            tabs = tabs,
+            externalQueueTitle = "播放列表",
+            showCommentCount = false,
+            formattedCommentCount = "128",
+            commentCountPattern = "评论 8888",
+            resolveBaseLabel = { it.label },
+            formatCommentLabelWithCount = { "评论 $it" },
+        )
+        assertEquals(listOf("相关推荐", "评论", "播放列表"), hidden.displayLabels)
+        assertEquals(listOf("相关推荐", "评论", "播放列表"), hidden.measurementLabels)
     }
 }

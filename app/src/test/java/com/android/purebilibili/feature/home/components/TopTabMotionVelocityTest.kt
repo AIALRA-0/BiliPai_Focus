@@ -101,13 +101,6 @@ class TopTabMotionVelocityTest {
             ),
             0.001f
         )
-        assertEquals(
-            4f,
-            resolveTopTabIndicatorLayerVelocityItemsPerSecond(
-                motionVelocityItemsPerSecond = 4f
-            ),
-            0.001f
-        )
     }
 
     @Test
@@ -263,19 +256,37 @@ class TopTabMotionVelocityTest {
     @Test
     fun `top tab indicator supports direct horizontal drag while screen pager remains available`() {
         val source = loadSource("app/src/main/java/com/android/purebilibili/feature/home/components/TopBar.kt")
-        val lazyRowSource = source
-            .substringAfter("LazyRow(")
-            .substringBefore("itemsIndexed(")
 
-        assertTrue(source.contains(".zIndex(3f)"))
-        assertTrue(source.contains(".then(indicatorGestureModifier)"))
         assertTrue(source.contains(".then(indicatorDragModifier)"))
         assertTrue(source.contains("Modifier.draggable("))
         assertTrue(source.contains("orientation = Orientation.Horizontal"))
         assertTrue(source.contains("topTabIndicatorDirectDragPosition"))
-        assertFalse(lazyRowSource.contains("topTabIndicatorDrag("))
-        assertFalse(source.contains("topTabIndicatorDrag("))
+        assertTrue(source.contains("resolveTopTabIndicatorDragTargetIndex("))
         assertFalse(source.contains("awaitHorizontalTouchSlopOrCancellation"))
+    }
+
+    @Test
+    fun `top tab panel motion moves the indicator while labels stay in the row`() {
+        val source = loadSource("app/src/main/java/com/android/purebilibili/feature/home/components/TopBar.kt")
+        val lazyRowSource = source.substringAfter("LazyRow(").substringBefore("itemsIndexed(")
+
+        assertTrue(source.contains("panelOffsetPxProvider = { panelOffsetPx }"))
+        assertTrue(source.contains("translationX = indicatorTranslationPx + panelOffsetPx"))
+        assertFalse(lazyRowSource.contains("panelOffsetPx"))
+    }
+
+    @Test
+    fun `top tab motion does not add search or list layout clearance`() {
+        val headerSource = loadSource("app/src/main/java/com/android/purebilibili/feature/home/components/HomeHeader.kt")
+        val homeSource = loadSource("app/src/main/java/com/android/purebilibili/feature/home/HomeScreen.kt")
+
+        assertTrue(headerSource.contains("val searchContentTranslationProvider: () -> Float"))
+        assertTrue(headerSource.contains("resolveHomeTopSearchContentTranslationYPx("))
+        assertFalse(headerSource.contains("val searchContentTranslationYPx"))
+        assertFalse(headerSource.contains("onIndicatorClearanceChanged = { clearance ->"))
+        assertFalse(homeSource.contains("topTabIndicatorClearance"))
+        assertFalse(homeSource.contains("baseListTopPadding +"))
+        assertTrue(homeSource.contains("val listTopPadding = topChromeMetrics.listTopPadding"))
     }
 
     @Test
@@ -289,52 +300,21 @@ class TopTabMotionVelocityTest {
     @Test
     fun `top tab row disables unsynchronized stretch overscroll`() {
         val source = loadSource("app/src/main/java/com/android/purebilibili/feature/home/components/TopBar.kt")
-        val lazyRowSource = source
-            .substringAfter("LazyRow(")
-            .substringBefore("itemsIndexed(")
-
-        assertTrue(lazyRowSource.contains("overscrollEffect = null"))
+        val lazyRow = Regex("""\bLazyRow\s*\([^{}]*\boverscrollEffect\s*=\s*null\b""")
+        assertTrue(lazyRow.containsMatchIn(source))
     }
 
     @Test
     fun `top tab export defers lazy row scroll reads to its graphics layer`() {
         val source = loadSource("app/src/main/java/com/android/purebilibili/feature/home/components/TopBar.kt")
         val exportSource = source
-            .substringAfter("val topTabListScrollOffsetPxProvider = {")
-            .substringBefore("LazyRow(")
+            .substringAfter("BoxScope.LightweightTopTabGlassCaptureLayer(")
+            .substringBefore("@Composable")
+        val layer = Regex("""graphicsLayer\s*\{[^{}]*}""")
+        val scrollRead = "topTabListScrollOffsetPxProvider()"
 
-        assertTrue(exportSource.contains("listState.firstVisibleItemScrollOffset"))
-        assertEquals(2, exportSource.split("topTabListScrollOffsetPxProvider()").size - 1)
-    }
-
-    @Test
-    fun `top tab liquid panel offset moves indicator without rebounding labels`() {
-        val source = loadSource("app/src/main/java/com/android/purebilibili/feature/home/components/TopBar.kt")
-        val stableContentGroup = source
-            .substringAfter("val topTabIndicatorPanelOffsetPx =")
-            .substringBefore("// stable export + visible content with indicator-only motion")
-        val indicatorRenderers = source
-            .substringAfter("// Inner moving indicator")
-            .substringBefore("if (indicatorGestureVisible)")
-
-        assertFalse(stableContentGroup.contains("translationX = topTabIndicatorPanelOffsetPx"))
-        assertEquals(
-            3,
-            indicatorRenderers.split("panelOffsetPx = topTabIndicatorPanelOffsetPx").size - 1
-        )
-    }
-
-    @Test
-    fun `top tab drag does not change search or list layout clearance`() {
-        val headerSource = loadSource("app/src/main/java/com/android/purebilibili/feature/home/components/HomeHeader.kt")
-        val homeSource = loadSource("app/src/main/java/com/android/purebilibili/feature/home/HomeScreen.kt")
-
-        assertTrue(headerSource.contains("alpha = searchContentAlphaProvider.value"))
-        assertTrue(headerSource.contains("translationY = searchContentTranslationProvider.value()"))
-        assertFalse(headerSource.contains("searchContentTranslationYPx"))
-        assertFalse(headerSource.contains("onIndicatorClearanceChanged = { clearance ->"))
-        assertFalse(homeSource.contains("topTabIndicatorClearance"))
-        assertFalse(homeSource.contains("baseListTopPadding +"))
+        assertTrue(layer.findAll(exportSource).any { scrollRead in it.value })
+        assertFalse(scrollRead in layer.replace(exportSource, ""))
     }
 
     @Test

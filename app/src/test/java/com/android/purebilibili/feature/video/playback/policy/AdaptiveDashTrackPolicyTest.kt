@@ -14,6 +14,26 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class AdaptiveDashTrackPolicyTest {
+    @Test
+    fun `auto mode uses the same fallback codec while retaining its adaptive bitrates`() {
+        val avc = DashVideo(id = 80, codecs = "avc1", bandwidth = 8_000_000, baseUrl = "https://example.com/avc.m4s")
+        val lowAv1 = avc.copy(codecs = "av01", bandwidth = 1_000_000, baseUrl = "https://example.com/av1-low.m4s")
+        val highAv1 = lowAv1.copy(bandwidth = 2_000_000, baseUrl = "https://example.com/av1-high.m4s")
+        val result = buildAdaptiveDashTrackSet(
+            dash = Dash(video = listOf(avc, highAv1, lowAv1)),
+            mode = PlaybackQualityMode.AUTO,
+            autoQualityCap = 80,
+            preferredAudioQuality = -1,
+            preferredVideoCodec = "hev1",
+            secondaryVideoCodec = "vp09",
+            isHevcSupported = true,
+            isAv1Supported = true,
+            isDolbyAudioSupported = false,
+        )
+
+        assertEquals(listOf(highAv1, lowAv1), result.videoTracks)
+    }
+
 
     private val dash = Dash(
         video = listOf(
@@ -197,5 +217,38 @@ class AdaptiveDashTrackPolicyTest {
         }
         assertEquals(100010, resolveSpeedCompatibleAudioQualityPreference(100010, 2f, requestedAudioKind = AudioStreamKind.STANDARD))
         assertEquals(-1, resolveSpeedCompatibleAudioQualityPreference(30255, 2f))
+    }
+
+    @Test
+    fun `dolby vision dvh1 and dvhe tracks are preserved in adaptive dash when supported`() {
+        val dvDvh1 = DashVideo(id = 126, baseUrl = "https://example.com/dv-dvh1.m4s", codecs = "dvh1.05.06", bandwidth = 12_000_000)
+        val dvDvhe = DashVideo(id = 126, baseUrl = "https://example.com/dv-dvhe.m4s", codecs = "dvhe.05.06", bandwidth = 10_000_000)
+        val dvDash = dash.copy(video = listOf(dvDvh1, dvDvhe) + dash.video)
+
+        val lockedResult = buildAdaptiveDashTrackSet(
+            dash = dvDash,
+            mode = PlaybackQualityMode.LOCKED(126),
+            autoQualityCap = 126,
+            preferredAudioQuality = -1,
+            preferredVideoCodec = "hev1",
+            secondaryVideoCodec = "avc1",
+            isHevcSupported = true,
+            isAv1Supported = true,
+            isDolbyVisionSupported = true,
+        )
+        assertEquals(listOf(126), lockedResult.videoTracks.map { it.id })
+
+        val unsupportedResult = buildAdaptiveDashTrackSet(
+            dash = dvDash,
+            mode = PlaybackQualityMode.AUTO,
+            autoQualityCap = 126,
+            preferredAudioQuality = -1,
+            preferredVideoCodec = "hev1",
+            secondaryVideoCodec = "avc1",
+            isHevcSupported = true,
+            isAv1Supported = false,
+            isDolbyVisionSupported = false,
+        )
+        assertEquals(listOf(80, 64, 32), unsupportedResult.videoTracks.map { it.id })
     }
 }

@@ -147,12 +147,13 @@ fun buildSubtitleTrackKey(
     languageCode: String?,
     subtitleUrl: String
 ): String {
-    return listOf(
-        subtitleId.coerceAtLeast(0L).toString(),
-        subtitleIdStr.trim(),
-        languageCode?.trim().orEmpty(),
-        normalizeBilibiliSubtitleUrl(subtitleUrl)
-    ).joinToString("|")
+    val id = subtitleIdStr.trim().ifBlank { subtitleId.takeIf { it > 0L }?.toString() ?: "no-id" }
+    val language = languageCode?.trim().orEmpty().ifBlank { "unknown" }
+    val uri = runCatching { java.net.URI(normalizeBilibiliSubtitleUrl(subtitleUrl)) }.getOrNull()
+    val host = uri?.host?.lowercase().orEmpty()
+    val path = uri?.path?.lowercase().orEmpty()
+    val location = if (host.isNotBlank() && path.isNotBlank()) host + path else path
+    return listOf(id, language, location).filter { it.isNotBlank() }.joinToString("|")
 }
 
 fun mapPlayerInfoSubtitleTracks(subtitles: List<SubtitleItem>): List<SubtitleTrackMeta> {
@@ -446,8 +447,10 @@ fun resolveSubtitleDisplayModeByAutoPreference(
     return when (preference) {
         SubtitleAutoPreference.OFF -> SubtitleDisplayMode.OFF
         SubtitleAutoPreference.ON -> defaultMode
-        SubtitleAutoPreference.WITHOUT_AI -> {
-            if (defaultModeLikelyAi) SubtitleDisplayMode.OFF else defaultMode
+        SubtitleAutoPreference.WITHOUT_AI -> when {
+            hasPrimaryTrack && !primaryTrackLikelyAi -> SubtitleDisplayMode.PRIMARY_ONLY
+            hasSecondaryTrack && !secondaryTrackLikelyAi -> SubtitleDisplayMode.SECONDARY_ONLY
+            else -> SubtitleDisplayMode.OFF
         }
         SubtitleAutoPreference.AUTO -> {
             if (!defaultModeLikelyAi || isMuted) defaultMode else SubtitleDisplayMode.OFF
