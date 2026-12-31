@@ -74,6 +74,28 @@ Focus 的稳定更新渠道只分发本项目签名的安装包
 
 搜索首页的热搜、发现和历史区块也使用现有设置，不再放在“Focus 专属”页面中
 
+以下截图来自 0.16.1.focus.1 开发版的 Android 14 平板和 Android 16 手机模拟器，展示的是测试时选择的设置
+
+<div align="center">
+<img src="docs/images/focus-0.16.1/tablet-focus.png" width="800" alt="平板设置首页左侧顶部是「Focus 专属」，右侧可以调整关注分组过滤和历史清空入口">
+<p>图 1 平板设置首页左侧顶部是「Focus 专属」，右侧可以调整关注分组过滤和历史清空入口</p>
+</div>
+
+<div align="center">
+<img src="docs/images/focus-0.16.1/tablet-tabs.png" width="800" alt="在「导航布局」中打开「顶部标签」，这台平板已将热门排在关注前面，订阅在启用插件后才会出现在首页">
+<p>图 2 在「导航布局」中打开「顶部标签」，这台平板已将热门排在关注前面，订阅在启用插件后才会出现在首页</p>
+</div>
+
+<div align="center">
+<img src="docs/images/focus-0.16.1/phone-focus.png" width="285" alt="手机深色模式下的「Focus 专属」，关闭过滤后仍能保留已有分组">
+<p>图 3 手机深色模式下的「Focus 专属」，关闭过滤后仍能保留已有分组</p>
+</div>
+
+<div align="center">
+<img src="docs/images/focus-0.16.1/phone-navigation.png" width="285" alt="在手机的导航设置中点「顶部标签」可以选择首页栏目，再按自己的习惯排序">
+<p>图 4 在手机的导航设置中点「顶部标签」可以选择首页栏目，再按自己的习惯排序</p>
+</div>
+
 ## 5 它从上游继承了哪些能力
 
 - 视频播放支持 DASH、MP4、弹幕、手势、倍速、播放进度记忆、后台播放、画中画和多种清晰度；实际可用清晰度由账号、视频和设备决定

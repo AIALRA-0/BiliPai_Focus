@@ -39,6 +39,28 @@ Playback settings now control related videos. An explicit choice there takes pri
 
 Navigation settings control home-tab visibility and order. When an older Focus install upgrades, the app migrates the tabs that were actually visible and preserves their order. A fresh install shows Following by default; the Subscriptions tab appears when the subscriptions plugin is enabled. Search landing sections use the existing settings and are no longer listed as Focus-specific controls.
 
+These screenshots show the 0.16.1.focus.1 development build on an Android 14 tablet and an Android 16 phone emulator. They show the settings used during testing.
+
+<div align="center">
+<img src="docs/images/focus-0.16.1/tablet-focus.png" width="800" alt="On a tablet, choose Focus 专属 at the top left to manage follow filtering and the clear-history action">
+<p>Figure 1 On a tablet, choose Focus 专属 at the top left to manage follow filtering and the clear-history action</p>
+</div>
+
+<div align="center">
+<img src="docs/images/focus-0.16.1/tablet-tabs.png" width="800" alt="Open Top tabs under Navigation. This tablet puts Popular before Following. Subscriptions appears on Home once the plugin is enabled">
+<p>Figure 2 Open Top tabs under Navigation. This tablet puts Popular before Following. Subscriptions appears on Home once the plugin is enabled</p>
+</div>
+
+<div align="center">
+<img src="docs/images/focus-0.16.1/phone-focus.png" width="285" alt="The Focus controls in dark mode on a phone. Turning off filtering keeps existing groups intact">
+<p>Figure 3 The Focus controls in dark mode on a phone. Turning off filtering keeps existing groups intact</p>
+</div>
+
+<div align="center">
+<img src="docs/images/focus-0.16.1/phone-navigation.png" width="285" alt="Tap Top tabs on a phone to choose which tabs appear on Home and set their order">
+<p>Figure 4 Tap Top tabs on a phone to choose which tabs appear on Home and set their order</p>
+</div>
+
 ## 5 Which upstream features does it retain
 
 - Video playback supports DASH, MP4, danmaku, gestures, speed controls, saved playback position, background play, picture-in-picture, and multiple quality tiers. Available quality depends on the account, video, and device.

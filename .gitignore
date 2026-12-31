@@ -122,8 +122,10 @@ docs/performance/*
 !docs/TV_ADAPTATION.md
 !docs/images/
 !docs/images/screenshot*.png
-!docs/images/focus-0.2.3-alpha.2/
-!docs/images/focus-0.2.3-alpha.2/*.png
+docs/images/focus/
+docs/images/focus-0.2.3-alpha.2/
+!docs/images/focus-0.16.1/
+!docs/images/focus-0.16.1/*.png
 !docs/audits/
 !docs/audits/2026-09-24-focus-alpha2-iteration.md
 !docs/wiki/
