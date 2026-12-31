@@ -1387,7 +1387,7 @@ Source: Aicu (not real-time, may be incomplete)</string>
     <string name="w15_ob_step_color">Mode &amp; Color</string>
     <string name="w15_ob_step_glass">Liquid Glass</string>
     <string name="w15_ob_step_home">Home &amp; Bottom Bar</string>
-    <string name="w15_ob_step_style_desc">Choose your preferred language (changeable anytime in Settings)</string>
+    <string name="w15_ob_step_style_desc">Choose a visual style. You can change it later in Settings.</string>
     <string name="w15_ob_step_color_desc">Preview light/dark appearance and accent colors</string>
     <string name="w15_ob_step_glass_desc">Add translucent optical refraction to floating bars and controls</string>
     <string name="w15_ob_step_home_desc">Pick your daily feed layout and bottom bar style</string>

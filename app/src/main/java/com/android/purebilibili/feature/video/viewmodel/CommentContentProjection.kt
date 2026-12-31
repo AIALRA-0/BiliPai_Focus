@@ -10,7 +10,9 @@ import com.android.purebilibili.data.repository.AiReplyDetector
 import com.android.purebilibili.data.repository.ReplyContentFilter
 import com.android.purebilibili.data.repository.RepeatedReplyDetector
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 
 internal class ReplyListProjection(private val foldDetectedReplies: Boolean = false) {
@@ -71,17 +73,23 @@ internal class ReplyListProjection(private val foldDetectedReplies: Boolean = fa
     }
 }
 
-internal fun StateFlow<CommentUiState>.filteredComments(scope: CoroutineScope): StateFlow<CommentUiState> {
+internal fun StateFlow<CommentUiState>.filteredComments(
+    scope: CoroutineScope,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+): StateFlow<CommentUiState> {
     val replies = ReplyListProjection(foldDetectedReplies = true)
-    return contentFiltered(scope, ContentFilterRules.commentSnapshots) { state, rules ->
+    return contentFiltered(scope, ContentFilterRules.commentSnapshots, dispatcher) { state, rules ->
         val content = replies.project(ReplyListProjection.Content(state.replies), rules, state.upMid, state.currentMid)
         state.copy(replies = content.items.toImmutableList())
     }
 }
 
-internal fun StateFlow<SubReplyUiState>.filteredSubReplies(scope: CoroutineScope): StateFlow<SubReplyUiState> {
+internal fun StateFlow<SubReplyUiState>.filteredSubReplies(
+    scope: CoroutineScope,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+): StateFlow<SubReplyUiState> {
     val replies = ReplyListProjection(foldDetectedReplies = true)
-    return contentFiltered(scope, ContentFilterRules.commentSnapshots) { state, rules ->
+    return contentFiltered(scope, ContentFilterRules.commentSnapshots, dispatcher) { state, rules ->
         val content = replies.project(
             ReplyListProjection.Content(state.items, state.baseItems, state.rootReply, state.conversationAnchor),
             rules,

@@ -21,6 +21,7 @@ import io.mockk.mockkObject
 import io.mockk.unmockkAll
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import com.android.purebilibili.core.store.installCommentFilterTestRules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -62,6 +63,7 @@ class MainCommentReplyVisibilityTest {
     @BeforeEach
     fun setUp() {
         Dispatchers.setMain(dispatcher)
+        installCommentFilterTestRules()
         sharedVideoCommentCache.clear()
         SentCommentReplyStores.clear()
         mockkObject(CommentRepository, CommentFraudRepository, PureApplication.Companion, TokenManager)
@@ -82,7 +84,7 @@ class MainCommentReplyVisibilityTest {
         } returns Unit
         mockkStatic(Toast::class)
         every { Toast.makeText(any(), any<CharSequence>(), any()) } returns mockk(relaxed = true)
-        model = VideoCommentViewModel()
+        model = VideoCommentViewModel(dispatcher)
         store.put("comments", model)
         model.init(1001L)
         dispatcher.scheduler.runCurrent()
@@ -203,8 +205,9 @@ class MainCommentReplyVisibilityTest {
     }
 
     @Test
-    fun `external reply is visible ahead of a full collapsed preview`() {
+    fun `external reply is visible ahead of a full collapsed preview`() = runTest(dispatcher) {
         model.onExternalCommentSent(1001L, sent)
+        runCurrent()
 
         val updated = model.commentState.value.replies.single()
         assertEquals(listOf(50L, 20L, 21L, 22L, 23L, 24L), updated.replies.orEmpty().map { it.rpid })
@@ -244,6 +247,7 @@ class MainCommentReplyVisibilityTest {
             CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any(), false)
         } returns Result.success(ReplyData(root = root, replies = root.replies, cursor = ReplyCursor(isEnd = true)))
         model.onExternalCommentSent(1001L, sent)
+        runCurrent()
 
         repeat(2) {
             model.openSubReply(model.commentState.value.replies.single())
@@ -261,6 +265,7 @@ class MainCommentReplyVisibilityTest {
         } returns Result.success(ReplyData(root = root, replies = root.replies, cursor = ReplyCursor(isEnd = true)))
         coEvery { CommentRepository.deleteCommentForSubject(any(), any(), any()) } returns Result.success(Unit)
         model.onExternalCommentSent(1001L, sent)
+        runCurrent()
         model.openSubReply(model.commentState.value.replies.single())
         runCurrent()
 
@@ -278,12 +283,20 @@ class MainCommentReplyVisibilityTest {
 
     @Test
     fun `opening a sent reply keeps it visible even when thread reads fail before propagation`() = runTest(dispatcher) {
+        val threadResponse = CompletableDeferred<Result<ReplyData>>()
         coEvery {
             CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any(), false)
-        } returns Result.failure(IllegalStateException("offline"))
+        } coAnswers { threadResponse.await() }
         model.onExternalCommentSent(1001L, sent)
+        runCurrent()
         model.openSubReply(model.commentState.value.replies.single(), targetReplyId = sent.rpid)
+        runCurrent()
         assertEquals(listOf(50L), model.subReplyState.value.items.map { it.rpid })
+        assertNull(model.subReplyState.value.error)
+        coVerify(exactly = 1) {
+            CommentRepository.getMobileSortedSubCommentsForSubject(1001L, 1, root.rpid, any(), any(), 0L, any(), false)
+        }
+        threadResponse.complete(Result.failure(IllegalStateException("offline")))
         runCurrent()
         assertEquals(listOf(50L), model.subReplyState.value.items.map { it.rpid })
         assertEquals("offline", model.subReplyState.value.error)
@@ -311,6 +324,7 @@ class MainCommentReplyVisibilityTest {
         coEvery { CommentRepository.getDialogCommentsForSubject(any(), any(), any(), any(), any(), any(), false) } returns
             Result.success(ReplyData(replies = listOf(anchor), cursor = ReplyCursor(isEnd = true)))
         model.onExternalCommentSent(1001L, sent)
+        runCurrent()
         model.openSubReply(model.commentState.value.replies.single())
         runCurrent()
         model.setSubReplySortMode(SubReplySortMode.HOT)
@@ -339,6 +353,7 @@ class MainCommentReplyVisibilityTest {
             ))
         }
         model.onExternalCommentSent(1001L, sent)
+        runCurrent()
         model.openSubReply(model.commentState.value.replies.single())
         runCurrent()
         assertEquals(listOf(20L, 21L, 50L), model.subReplyState.value.items.map { it.rpid })
@@ -354,6 +369,7 @@ class MainCommentReplyVisibilityTest {
         } returns Result.success(ReplyData(root = root, replies = root.replies, cursor = ReplyCursor(isEnd = true)))
         model.onExternalCommentSent(1001L, sent)
         model.onExternalCommentSent(1001L, sent.copy(rpid = 60L))
+        runCurrent()
         assertEquals(listOf(60L, 50L), model.commentState.value.replies.single().replies.orEmpty().take(2).map { it.rpid })
         model.openSubReply(model.commentState.value.replies.single())
         runCurrent()
@@ -424,6 +440,7 @@ class MainCommentReplyVisibilityTest {
         model.openSubReply(root)
         runCurrent()
         model.openSubReplyFromRoute(90L, 91L)
+        runCurrent()
         assertTrue(model.subReplyState.value.visible)
         assertNull(model.subReplyState.value.rootReply)
         assertTrue(model.subReplyState.value.items.isEmpty())

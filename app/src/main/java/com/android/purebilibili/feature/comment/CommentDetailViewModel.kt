@@ -39,6 +39,8 @@ import kotlinx.collections.immutable.toPersistentSet
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
@@ -54,9 +56,11 @@ data class CommentDetailFraudResult(
     val status: CommentFraudStatus
 )
 
-class CommentDetailViewModel : ViewModel() {
+class CommentDetailViewModel(
+    private val projectionDispatcher: CoroutineDispatcher = Dispatchers.Default,
+) : ViewModel() {
     private val _subReplyState = MutableStateFlow(SubReplyUiState())
-    val subReplyState = _subReplyState.filteredSubReplies(viewModelScope)
+    val subReplyState = _subReplyState.filteredSubReplies(viewModelScope, projectionDispatcher)
 
     private val _likedComments = MutableStateFlow<ImmutableSet<Long>>(persistentSetOf())
     val likedComments = _likedComments.asStateFlow()

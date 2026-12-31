@@ -26,6 +26,7 @@ class PlaybackPreferencesSettingsTest {
         assertEquals(DEFAULT_AUDIO_QUALITY_FOLLOW_LAST, settings.defaultAudioQuality)
         assertEquals(SettingsManager.DataSaverMode.OFF, settings.dataSaverMode)
         assertEquals(SettingsManager.MusicPlayerUiStyle.ALBUM, settings.musicPlayerUiStyle)
+        assertEquals(SettingsManager.MusicLyricsUiStyle.ARC, settings.musicLyricsUiStyle)
     }
 
     @Test
@@ -81,7 +82,7 @@ class PlaybackPreferencesSettingsTest {
         ))
         assertEquals(SettingsManager.MiniPlayerMode.OFF, settings.miniPlayerMode)
         assertEquals(SettingsManager.MusicPlayerUiStyle.ALBUM, settings.musicPlayerUiStyle)
-        assertEquals(SettingsManager.MusicLyricsUiStyle.ARC, settings.musicLyricsUiStyle)
+        assertEquals(SettingsManager.MusicLyricsUiStyle.CLASSIC, settings.musicLyricsUiStyle)
     }
 
     @Test

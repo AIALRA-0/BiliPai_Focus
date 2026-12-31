@@ -259,6 +259,16 @@ internal fun playPlayerFromUserAction(player: Player) {
     playPlayerForUserIntent(player, trackUserAction = true)
 }
 
+internal fun restartEndedPlaybackFromUserAction(player: Player, commitSeek: ((Long) -> Unit)?) {
+    if (commitSeek == null) {
+        playPlayerFromUserAction(player)
+        return
+    }
+    // 播放页提交跳转时会同步弹幕并恢复播放。播放器可能仍报告已结束，不能再次请求跳转。
+    PlaybackUserActionTracker.recordAction(player, PlaybackUserActionType.PLAY)
+    commitSeek(0L)
+}
+
 internal fun pausePlayerFromUserAction(player: Player) {
     Logger.d("VideoInputTrace") {
         "pause_callback state=${player.playbackState} playing=${player.isPlaying} playWhenReady=${player.playWhenReady}"
@@ -390,7 +400,6 @@ internal fun togglePlayerPlaybackFromUserAction(player: Player) {
             "VideoPlaybackUseCase",
             "USER_DBG togglePlayerPlaybackFromUserAction restart from beginning"
         )
-        player.seekTo(0L)
         playPlayerFromUserAction(player)
         return
     }

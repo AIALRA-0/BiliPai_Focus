@@ -7,6 +7,32 @@ import io.mockk.verify
 import kotlin.test.Test
 
 class VideoPlaybackUserResumePolicyTest {
+    @Test
+    fun overlayDelegatesEndedReplayToTheSeekSessionExactlyOnce() {
+        val player = mockk<Player>(relaxed = true)
+        every { player.playbackState } returns Player.STATE_ENDED
+        every { player.mediaItemCount } returns 1
+
+        restartEndedPlaybackFromUserAction(player) { position ->
+            seekPlayerFromUserAction(player, position)
+        }
+
+        verify(exactly = 1) { player.seekTo(0L) }
+        verify(exactly = 1) { player.play() }
+    }
+
+    @Test
+    fun overlayWithoutASeekSessionStillRestartsEndedPlaybackOnce() {
+        val player = mockk<Player>(relaxed = true)
+        every { player.playbackState } returns Player.STATE_ENDED
+        every { player.mediaItemCount } returns 1
+
+        restartEndedPlaybackFromUserAction(player, null)
+
+        verify(exactly = 1) { player.seekTo(0L) }
+        verify(exactly = 1) { player.play() }
+    }
+
 
     @Test
     fun `playPlayerFromUserAction resumes paused ready playback without compatibility seek`() {

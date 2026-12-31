@@ -14,6 +14,7 @@ import io.mockk.every
 import io.mockk.mockkObject
 import io.mockk.unmockkAll
 import kotlinx.coroutines.CompletableDeferred
+import com.android.purebilibili.core.store.installCommentFilterTestRules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -49,6 +50,7 @@ class CommentDetailReplyVisibilityTest {
     @BeforeEach
     fun setUp() {
         Dispatchers.setMain(dispatcher)
+        installCommentFilterTestRules()
         mockkObject(CommentRepository, TokenManager)
         every { TokenManager.accountIdentity } returns accounts
         SentCommentReplyStores.clear()
@@ -64,7 +66,7 @@ class CommentDetailReplyVisibilityTest {
             CommentRepository.addCommentForSubject(any(), any(), any(), any(), any(), any(), any())
         } returns Result.success(sent)
         coEvery { CommentRepository.deleteCommentForSubject(any(), any(), any()) } returns Result.success(Unit)
-        model = CommentDetailViewModel()
+        model = CommentDetailViewModel(dispatcher)
         store.put("detail", model)
         model.loadInitial(1001L, root.rpid)
         dispatcher.scheduler.runCurrent()
@@ -139,15 +141,19 @@ class CommentDetailReplyVisibilityTest {
         val bgmRoot = root.copy(replyType = 47)
         val local = sent.copy(root = 10L, parent = 10L, oid = 1001L, replyType = 47)
         SentCommentReplyStores.forSubject(1001L, 47).record(local, listOf(bgmRoot))
+        val response = CompletableDeferred<Unit>()
         coEvery {
             CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any(), false)
         } coAnswers {
+            response.await()
             if (arg<Long>(5) != 0L) Result.failure(IllegalStateException("Target not propagated"))
             else Result.success(page(listOf(first, second), root = bgmRoot))
         }
         model.loadInitial(1001L, 10L, type = 47, targetReplyId = 50L)
+        runCurrent()
         assertEquals(10L, model.subReplyState.value.rootReply?.rpid)
         assertEquals(listOf(50L), ids())
+        response.complete(Unit)
         runCurrent()
         assertNull(model.subReplyState.value.error)
         assertEquals(listOf(20L, 30L, 50L), ids())
@@ -338,6 +344,7 @@ class CommentDetailReplyVisibilityTest {
         model.sendReply("pending")
         runCurrent()
         model.close()
+        runCurrent()
         assertFalse(model.subReplyState.value.visible)
         model.loadInitial(1001L, 10L)
         runCurrent()
@@ -527,7 +534,7 @@ class CommentDetailReplyVisibilityTest {
         assertEquals(listOf(51L, 50L), subjectStore.merge(listOf(bgmRoot)).single().replies.orEmpty().map { it.rpid })
 
         repeat(2) { index ->
-            val detail = CommentDetailViewModel()
+            val detail = CommentDetailViewModel(dispatcher)
             store.put("bgm-detail-$index", detail)
             detail.loadInitial(9001L, 10L, type = 47)
             runCurrent()
@@ -551,7 +558,7 @@ class CommentDetailReplyVisibilityTest {
         assertTrue(shared.merge(listOf(root)).single().replies.orEmpty().isEmpty())
 
         remotePage = { _, _, _, _, _, _ -> page(listOf(first, sent.copy(root = 10L), second)) }
-        val freshDetail = CommentDetailViewModel()
+        val freshDetail = CommentDetailViewModel(dispatcher)
         store.put("fresh-after-delete", freshDetail)
         freshDetail.loadInitial(1001L, 10L)
         runCurrent()

@@ -9,7 +9,9 @@ import com.android.purebilibili.data.model.response.DynamicItem
 import com.android.purebilibili.data.repository.isDynamicFromBlockedUser
 import com.android.purebilibili.data.repository.recordFilteredDynamic
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 
 internal fun shouldKeepDynamicBySharedRules(
@@ -34,10 +36,13 @@ internal fun shouldKeepDynamicBySharedRules(
     return true
 }
 
-internal fun StateFlow<DynamicUiState>.filteredDynamicContent(scope: CoroutineScope): StateFlow<DynamicUiState> {
+internal fun StateFlow<DynamicUiState>.filteredDynamicContent(
+    scope: CoroutineScope,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+): StateFlow<DynamicUiState> {
     val timelines = mutableMapOf<String, ContentListProjection<DynamicItem>>()
     val userItems = ContentListProjection<DynamicItem>()
-    return contentFiltered(scope) { state, rules ->
+    return contentFiltered(scope, dispatcher = dispatcher) { state, rules ->
         val types = state.timelinePages.keys + state.timelineRequestType
         val updated = types.fold(state) { result, type ->
             val cache = timelines.getOrPut(type) { ContentListProjection() }

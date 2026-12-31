@@ -151,10 +151,13 @@ class PlayerParityEmulatorTest {
                 var targetPage = 0
                 var currentLanguage = ""
                 scenario.onActivity { targetPage = (it.selectedPage + 1) % 3; currentLanguage = it.audioLanguage }
-                rule.onNodeWithTag("player_episode_action").performClick()
+                openEpisodeSelection()
                 rule.onNodeWithText("Local episode ${targetPage + 1}", substring = true).performScrollTo().performClick()
                 awaitPlayer { it.player.currentMediaItem?.mediaId == "$targetPage:$currentLanguage" && it.player.playbackState == Player.STATE_READY }
-                scenario.onActivity { assertEquals(targetPage, it.selectedPage) }
+                scenario.onActivity {
+                    assertEquals(targetPage, it.selectedPage)
+                    assertEquals("Selecting an episode changed fullscreen mode", fullscreen, it.fullscreen)
+                }
 
                 val language = if (currentLanguage.isEmpty()) "en" else ""
                 rule.onNodeWithTag("player_translation_action").performClick()
@@ -247,7 +250,12 @@ class PlayerParityEmulatorTest {
                     scenario.onActivity { it.glass = glass }
                     fun openSettings() {
                         rule.onNode(hasContentDescription("更多", substring = true)).performClick()
-                        if (!landscape) rule.onNodeWithText("播放器设置").performScrollTo().performClick()
+                        rule.onNodeWithText(if (landscape) "播放设置" else "播放器设置")
+                            .performScrollTo().performClick()
+                    }
+                    fun openMainSettings() {
+                        openSettings()
+                        if (landscape) rule.onNodeWithText("返回").performClick()
                     }
                     openSettings()
                     rule.onNodeWithText("画面变换").performScrollTo().performClick()
@@ -256,6 +264,7 @@ class PlayerParityEmulatorTest {
                     rule.onNodeWithText("首选编码格式").performScrollTo().performClick()
                     rule.onNodeWithText("AVC", substring = true).assertIsDisplayed()
                     rule.onNodeWithText("返回").performClick()
+                    if (landscape) rule.onNodeWithText("返回").performClick()
                     rule.onNodeWithText("定时关闭").performScrollTo().performClick()
                     rule.onNodeWithText("返回").assertIsDisplayed().performClick()
                     rule.onNodeWithText("字幕设置").performScrollTo().performClick()
@@ -264,11 +273,11 @@ class PlayerParityEmulatorTest {
                         android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK,
                     ))
                     rule.waitUntil(5_000) { rule.onAllNodesWithText("字幕样式").fetchSemanticsNodes().isEmpty() }
-                    openSettings()
+                    openMainSettings()
                     rule.onNodeWithText("播放地址").performScrollTo().performClick()
                     rule.onNodeWithText("编辑播放地址").assertIsDisplayed()
                     rule.onNodeWithText("取消").performClick()
-                    openSettings()
+                    openMainSettings()
                     rule.onNodeWithText("播放信息").performScrollTo().performClick()
                     rule.onNodeWithText("播放信息").assertIsDisplayed()
                     rule.onNodeWithText("确定").performClick()
@@ -281,22 +290,43 @@ class PlayerParityEmulatorTest {
     fun inlineEpisodeSelectionChangesMediaIdentityWithoutEnteringFullscreen() {
         scenario.onActivity { it.rotateToLandscape(false); it.fullscreen = false }
         awaitPlayer { it.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT }
-        rule.onNodeWithTag("player_episode_action").performClick()
+        openEpisodeSelection()
         rule.onNodeWithText("Local episode 3", substring = true).performScrollTo().performClick()
         awaitPlayer { it.player.currentMediaItem?.mediaId == "2:" && it.player.playbackState == Player.STATE_READY }
         scenario.onActivity { assertFalse(it.fullscreen) }
     }
 
     private fun assertReferenceGate(fullscreen: Boolean) {
-        var extended = fullscreen
-        scenario.onActivity { extended = fullscreen || it.resources.configuration.screenWidthDp >= 500 }
-        for (tag in listOf("player_ratio_action", "player_quality_action")) {
-            if (extended) rule.onNodeWithTag(tag).assertExists() else rule.onNodeWithTag(tag).assertDoesNotExist()
+        val viewport = rule.onNodeWithTag("parity_player_viewport").fetchSemanticsNode().boundsInRoot
+        val viewportIsLandscape = viewport.width > viewport.height
+        var screenWidthDp = 0
+        var configurationIsPortrait = false
+        scenario.onActivity {
+            screenWidthDp = it.resources.configuration.screenWidthDp
+            configurationIsPortrait = it.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
         }
+        val simplifiedPortrait = if (fullscreen) !viewportIsLandscape else configurationIsPortrait
+        val showExtendedOptions = fullscreen || screenWidthDp >= 500
+        val ratioExpected = !simplifiedPortrait && showExtendedOptions
+        if (ratioExpected) rule.onNodeWithTag("player_ratio_action").assertExists()
+        else rule.onNodeWithTag("player_ratio_action").assertDoesNotExist()
+
+        // The local parity activity supplies no custom fullscreen menu configuration, so its
+        // quality action remains in the control row (inline quality is always present).
+        rule.onNodeWithTag("player_quality_action").assertExists()
         rule.onAllNodesWithTag("player_play_pause").assertCountEquals(1)
         rule.onNodeWithTag("player_more_actions").assertDoesNotExist()
         rule.onNodeWithTag("player_danmaku_toggle").assertDoesNotExist()
         rule.onNodeWithTag("player_enhancement_action").assertDoesNotExist()
+    }
+
+    private fun openEpisodeSelection() {
+        if (rule.onAllNodesWithTag("player_episode_action").fetchSemanticsNodes().isNotEmpty()) {
+            rule.onNodeWithTag("player_episode_action").performClick()
+        } else {
+            rule.onNode(hasContentDescription("更多", substring = true)).performClick()
+            rule.onNodeWithText("选集").performScrollTo().performClick()
+        }
     }
 
     private fun visibleControlBounds(): Map<String, Rect> {

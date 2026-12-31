@@ -41,7 +41,16 @@ internal val HAPTIC_TEXTURE_TITLE: String
     get() = localizedString(R.string.animation_title_haptic_texture, "触感质感")
 
 internal val additionalSettingsDirectory: List<PlaybackSettingItem>
-    get() = listOf(
+    get() = buildList {
+        addAll(generalAndAppearanceItems())
+        addAll(animationItems())
+        addAll(navigationAndNotificationItems())
+        addAll(feedPrivacyAndSupportItems())
+        addAll(playbackItems())
+        addAll(additionalDisplayItems())
+    }
+
+private fun generalAndAppearanceItems(): List<PlaybackSettingItem> = listOf(
     PlaybackSettingItem(
         settingId = SETTINGS_ASSISTANT_SETTING_ID,
         title = "BiliPai AI",
@@ -217,6 +226,9 @@ internal val additionalSettingsDirectory: List<PlaybackSettingItem>
         aliases = listOf("睡眠提醒", "深夜提醒", "早睡提醒", "作息时间", "休息提醒", "sleep reminder", "bedtime"),
         target = SettingsSearchTarget.HOME_FEED,
     ),
+)
+
+private fun animationItems(): List<PlaybackSettingItem> = listOf(
     PlaybackSettingItem("animation.global_drag_feedback_enabled", localizedString(R.string.animation_title_drag_feedback, "全局拖拽反馈"), SettingsRootCategory.ANIMATION_HAPTICS, "animation_page", { context -> com.android.purebilibili.core.store.SettingsManager.getGlobalDragFeedbackEnabled(context).map { if (it) localizedString(R.string.vp_ov_enable, "开启") else localizedString(R.string.w15_off, "关闭") } }, target = SettingsSearchTarget.ANIMATION, aliases = listOf("拖拽", "拖动形变", "弹性拖拽")),
     PlaybackSettingItem("animation.external_drag_share_enabled", localizedString(R.string.w16a_dir_ext_drag_share, "跨应用全局拖拽分享"), SettingsRootCategory.ANIMATION_HAPTICS, "animation_page", { context -> com.android.purebilibili.core.store.SettingsManager.getExternalDragShareEnabled(context).map { if (it) localizedString(R.string.vp_ov_enable, "开启") else localizedString(R.string.w15_off, "关闭") } }, target = SettingsSearchTarget.ANIMATION, aliases = listOf("拖拽分享", "中转站", "原子岛", "任意门", "分屏拖拽")),
     PlaybackSettingItem("animation.ui_entrance_animation_enabled", localizedString(R.string.animation_title_ui_entrance, "打开页面时淡入"), SettingsRootCategory.ANIMATION_HAPTICS, "animation_page", { context -> com.android.purebilibili.core.store.SettingsManager.getUiEntranceAnimationEnabled(context).map { if (it) localizedString(R.string.vp_ov_enable, "开启") else localizedString(R.string.w15_off, "关闭") } }, target = SettingsSearchTarget.ANIMATION),
@@ -309,6 +321,9 @@ internal val additionalSettingsDirectory: List<PlaybackSettingItem>
     PlaybackSettingItem("animation.progressive_top_fade_enabled", localizedString(R.string.animation_title_progressive_fade, "顶栏纯色渐变"), SettingsRootCategory.ANIMATION_HAPTICS, "animation_glass", null, target = SettingsSearchTarget.ANIMATION, readState = { state -> if (state.progressiveTopFadeEnabled) localizedString(R.string.vp_ov_enable, "开启") else localizedString(R.string.w15_off, "关闭") }),
     PlaybackSettingItem("animation.bottom_bar_blur_enabled", localizedString(R.string.animation_title_bottom_blur, "底栏磨砂"), SettingsRootCategory.ANIMATION_HAPTICS, "animation_glass", null, target = SettingsSearchTarget.ANIMATION, readState = { state -> if (state.bottomBarBlurEnabled) localizedString(R.string.vp_ov_enable, "开启") else localizedString(R.string.w15_off, "关闭") }),
     PlaybackSettingItem("animation.blur_intensity", localizedString(R.string.w16a_dir_blur_intensity, "模糊强度"), SettingsRootCategory.ANIMATION_HAPTICS, "animation_glass", null, aliases = listOf("磨砂强度"), target = SettingsSearchTarget.ANIMATION),
+)
+
+private fun navigationAndNotificationItems(): List<PlaybackSettingItem> = listOf(
     PlaybackSettingItem("navigation.is_bottom_bar_floating", localizedString(R.string.w16a_dir_floating_bar, "悬浮底栏"), SettingsRootCategory.NAVIGATION_INTERACTION, "navigation_behavior", { context -> com.android.purebilibili.core.store.SettingsManager.getBottomBarFloating(context).map { if (it) localizedString(R.string.vp_ov_enable, "开启") else localizedString(R.string.w15_off, "关闭") } }, target = SettingsSearchTarget.BOTTOM_BAR),
     PlaybackSettingItem("navigation.phone_dock_placement", localizedString(R.string.navigation_dock_placement_title, "导航栏位置"), SettingsRootCategory.NAVIGATION_INTERACTION, "navigation_behavior", { context -> com.android.purebilibili.core.store.SettingsManager.getAppNavigationSettings(context).map { it.phoneDockPlacement.label } }, aliases = listOf("手机导航栏位置", "竖直 Dock", "左侧竖栏", "右侧竖栏", "单手", "左手", "右手"), target = SettingsSearchTarget.BOTTOM_BAR),
     PlaybackSettingItem("navigation.startup_bottom_tab_id", localizedString(R.string.nav_startup_tab_title, "冷启动默认页"), SettingsRootCategory.NAVIGATION_INTERACTION, "navigation_behavior", { context -> com.android.purebilibili.core.store.SettingsManager.getAppNavigationSettings(context).map { settings -> val id = settings.startupBottomTabId; if (id.isBlank()) localizedString(R.string.nav_startup_tab_follow_first, "跟随底栏首位") else com.android.purebilibili.feature.home.components.BottomNavItem.entries.find { it.name == id }?.label ?: localizedString(R.string.nav_startup_tab_follow_first, "跟随底栏首位") } }, aliases = listOf("启动页", "默认启动页", "冷启动页面"), target = SettingsSearchTarget.BOTTOM_BAR),
@@ -467,6 +482,9 @@ internal val additionalSettingsDirectory: List<PlaybackSettingItem>
         aliases = listOf("测试实时活动", "预览胶囊", "测试灵动岛"),
         target = SettingsSearchTarget.MESSAGE_NOTIFICATION,
     ),
+)
+
+private fun feedPrivacyAndSupportItems(): List<PlaybackSettingItem> = listOf(
     PlaybackSettingItem("appearance.effective_liquid_glass_enabled", localizedString(R.string.w15_ob_step_glass, "液态玻璃"), SettingsRootCategory.ANIMATION_HAPTICS, "animation_glass", { context -> com.android.purebilibili.core.store.SettingsManager.getAndroidNativeLiquidGlassEnabled(context).map { if (it) localizedString(R.string.vp_ov_enable, "开启") else localizedString(R.string.w15_off, "关闭") } }, aliases = listOf("玻璃", "毛玻璃", "安卓原生玻璃", "原生玻璃", "液态玻璃效果", "玻璃效果", "底栏玻璃", "顶部玻璃", "首页玻璃"), target = SettingsSearchTarget.ANIMATION),
     PlaybackSettingItem("appearance.liquid_controls_use_theme_color", localizedString(R.string.appearance_liquid_controls_theme_title, "液态控件跟随主题色"), SettingsRootCategory.ANIMATION_HAPTICS, "animation_glass", { context -> com.android.purebilibili.core.store.SettingsManager.getLiquidControlsUseThemeColor(context).map { if (it) localizedString(R.string.settings_search_topic_theme_color, "主题色") else localizedString(R.string.w16a_dir_default_palette, "默认配色") } }, target = SettingsSearchTarget.ANIMATION),
     PlaybackSettingItem("appearance.switch_thumb_mode", localizedString(R.string.w16a_dir_switch_thumb, "开关滑块颜色"), SettingsRootCategory.ANIMATION_HAPTICS, "animation_glass", { context -> com.android.purebilibili.core.store.SettingsManager.getLiquidSwitchThumbMode(context).map { mode -> context.getString(when (mode) { com.android.purebilibili.core.ui.LiquidSwitchThumbMode.THEME -> com.android.purebilibili.designsystem.R.string.ds_thumb_mode_theme; com.android.purebilibili.core.ui.LiquidSwitchThumbMode.DARK -> com.android.purebilibili.designsystem.R.string.ds_thumb_mode_dark; com.android.purebilibili.core.ui.LiquidSwitchThumbMode.LIGHT -> com.android.purebilibili.designsystem.R.string.ds_thumb_mode_light }) } }, target = SettingsSearchTarget.ANIMATION),
@@ -680,6 +698,9 @@ internal val additionalSettingsDirectory: List<PlaybackSettingItem>
         openCategory = true,
     ),
     PlaybackSettingItem("help.easter_egg_enabled", localizedString(R.string.w16a_dir_easter_eggs, "趣味彩蛋"), SettingsRootCategory.SYSTEM_ABOUT, "help_options", { context -> com.android.purebilibili.core.store.SettingsManager.getEasterEggEnabled(context).map { if (it) localizedString(R.string.vp_ov_enable, "开启") else localizedString(R.string.w15_off, "关闭") } }, target = SettingsSearchTarget.ABOUT_SUPPORT, openCategory = true),
+)
+
+private fun playbackItems(): List<PlaybackSettingItem> = listOf(
     PlaybackSettingItem("playback.video_codec_preference", localizedString(R.string.pb_title_video_codec_preference, "优先使用"), SettingsRootCategory.VIDEO_DECODER, SettingsSearchFocusIds.PLAYBACK_DECODER, { context -> com.android.purebilibili.core.store.SettingsManager .getVideoCodec(context).map { when (it) { "avc1" -> "AVC"; "hev1" -> "HEVC"; "av01" -> "AV1"; else -> it } } }, target = SettingsSearchTarget.PLAYBACK),
     PlaybackSettingItem("playback.video_second_codec_preference", localizedString(R.string.pb_title_video_second_codec_preference, "无法播放时改用"), SettingsRootCategory.VIDEO_DECODER, SettingsSearchFocusIds.PLAYBACK_DECODER, { context -> com.android.purebilibili.core.store.SettingsManager .getVideoSecondCodec(context).map { when (it) { "avc1" -> "AVC"; "hev1" -> "HEVC"; "av01" -> "AV1"; else -> it } } }, target = SettingsSearchTarget.PLAYBACK),
     PlaybackSettingItem("playback.mini_player_mode", localizedString(R.string.pb_title_mini_player_mode, "离开播放页后的方式"), SettingsRootCategory.PLAYBACK_QUALITY, SettingsSearchFocusIds.PLAYBACK_MINI_PLAYER, { context -> com.android.purebilibili.core.store.SettingsManager .getMiniPlayerMode(context).map { it.label } }, target = SettingsSearchTarget.PLAYBACK),
@@ -734,6 +755,9 @@ internal val additionalSettingsDirectory: List<PlaybackSettingItem>
         aliases = listOf("主题转场", "切换动画", "径向揭示", "柔和淡入", "无转场"),
         target = SettingsSearchTarget.APPEARANCE,
     ),
+)
+
+private fun additionalDisplayItems(): List<PlaybackSettingItem> = listOf(
     PlaybackSettingItem("appearance.app_icon_style", localizedString(R.string.appearance_icon_style_title, "图标样式"), SettingsRootCategory.APPEARANCE_THEME, "appearance_display_mode", null, target = SettingsSearchTarget.APPEARANCE, readState = { state -> resolveAppIconStyleOptions().first { it.value == state.appIconStyle }.label }),
     PlaybackSettingItem(
         SETTINGS_ICON_GLYPHS_SETTING_ID,

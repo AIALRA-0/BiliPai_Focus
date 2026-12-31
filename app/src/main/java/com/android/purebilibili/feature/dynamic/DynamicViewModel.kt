@@ -91,6 +91,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -169,7 +170,10 @@ internal fun hasLoadedAllDynamicFollowings(
  *  动态页面 ViewModel
  * 支持：动态列表、侧边栏关注用户、在线状态
  */
-class DynamicViewModel(application: Application) : AndroidViewModel(application) {
+class DynamicViewModel @JvmOverloads constructor(
+    application: Application,
+    private val projectionDispatcher: CoroutineDispatcher = Dispatchers.Default,
+) : AndroidViewModel(application) {
 
     private val appContext = getApplication<Application>()
     internal val sidebarLiveUsersVisible: StateFlow<Boolean?> =
@@ -231,7 +235,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
     private var followStateObserverStarted: Boolean = false
 
     private val _uiState = MutableStateFlow(createDynamicStartupUiState())
-    val uiState: StateFlow<DynamicUiState> = _uiState.filteredDynamicContent(viewModelScope)
+    val uiState: StateFlow<DynamicUiState> = _uiState.filteredDynamicContent(viewModelScope, projectionDispatcher)
 
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
@@ -1784,7 +1788,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
     // 评论区单一状态源：所有字段一次发射，避免「评论已到但 loading 还没关」这类中间帧。
     private val _commentUiState = MutableStateFlow(DynamicCommentUiState())
     private val commentRepliesProjection = ReplyListProjection(foldDetectedReplies = true)
-    internal val commentUiState: StateFlow<DynamicCommentUiState> = _commentUiState.contentFiltered(viewModelScope) { state, rules ->
+    internal val commentUiState: StateFlow<DynamicCommentUiState> = _commentUiState.contentFiltered(viewModelScope, dispatcher = projectionDispatcher) { state, rules ->
         val upMid = _selectedDynamic.value?.takeIf { it.id_str == state.dynamicId }
             ?.modules?.module_author?.mid ?: 0L
         val content = commentRepliesProjection.project(
@@ -1871,7 +1875,7 @@ class DynamicViewModel(application: Application) : AndroidViewModel(application)
     private var subReplyLoadRequestId = 0L
     private var activeSubReplyRootId = 0L
     private val _subReplyState = MutableStateFlow(SubReplyUiState())
-    val subReplyState: StateFlow<SubReplyUiState> = _subReplyState.filteredSubReplies(viewModelScope)
+    val subReplyState: StateFlow<SubReplyUiState> = _subReplyState.filteredSubReplies(viewModelScope, projectionDispatcher)
 
     private val _commentReplyTarget = MutableStateFlow<DynamicCommentComposerTarget?>(null)
     internal val commentReplyTarget: StateFlow<DynamicCommentComposerTarget?> = _commentReplyTarget.asStateFlow()

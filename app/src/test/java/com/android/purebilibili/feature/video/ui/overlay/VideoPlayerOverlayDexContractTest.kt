@@ -11,7 +11,7 @@ class VideoPlayerOverlayDexContractTest {
     }
 
     @Test
-    fun backdropSlot_capturesOnlyStateAndActions() {
+    fun backdropSlot_capturesOnlyStateActionsAndTopBarSlot() {
         val projectRoot = listOf(File("."), File(".."))
             .first { File(it, "app/src/main").exists() }
         val source = File(
@@ -20,10 +20,13 @@ class VideoPlayerOverlayDexContractTest {
         ).readText()
         val entry = source.substringAfter("fun VideoPlayerOverlay(")
             .substringBefore("private fun VideoPlayerOverlayContent(")
-        assertTrue(entry.contains("enabled = true,"))
+        assertTrue(entry.contains("enabled = com.android.purebilibili.core.ui.blur.LocalChromeBackdropRecordingAllowed.current,"))
         val slot = entry.substringAfter("modifier = Modifier.fillMaxSize(),")
             .substringBefore("@Composable")
-        assertEquals("{\n        VideoPlayerOverlayContent(state, actions)\n    }\n}", slot.trim().removePrefix(") "))
+        assertEquals(
+            ") { VideoPlayerOverlayContent(state, actions, topBarExtraActions) } } }",
+            slot.trim().replace(Regex("\\s+"), " "),
+        )
         val content = source.substringAfter("private fun VideoPlayerOverlayContent(")
         assertTrue(
             !content.contains("PlayerControlsBackdropHost("),

@@ -30,6 +30,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import kotlinx.coroutines.CompletableDeferred
+import com.android.purebilibili.core.store.installCommentFilterTestRules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -67,6 +68,7 @@ class DynamicCommentSendViewModelTest {
     @BeforeTest
     fun setUp() {
         Dispatchers.setMain(dispatcher)
+        installCommentFilterTestRules()
         mockkObject(SettingsManager, TokenManager, CommentRepository, NetworkModule, AppDatabase.Companion, Logger, DynamicSettingsStore)
         every { TokenManager.accountIdentity } returns identities
         every { TokenManager.csrfCache } returns "csrf"
@@ -103,6 +105,7 @@ class DynamicCommentSendViewModelTest {
     fun tearDown() {
         SentCommentReplyStores.clear()
         unmockkObject(SettingsManager, TokenManager, CommentRepository, NetworkModule, AppDatabase.Companion, Logger, DynamicSettingsStore)
+        unmockkObject(com.android.purebilibili.core.store.ContentFilterRules)
         Dispatchers.resetMain()
     }
 
@@ -183,12 +186,10 @@ class DynamicCommentSendViewModelTest {
 
     @Test
     fun `opening a newly sent dynamic reply does not require its unpropagated server target`() = runTest(dispatcher) {
+        val threadResponse = CompletableDeferred<Result<ReplyData>>()
         coEvery {
             CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any(), false)
-        } coAnswers {
-            if (arg<Long>(5) == 40L) Result.failure(IllegalStateException("Target not propagated"))
-            else Result.success(threadPage(listOf(ReplyItem(rpid = 20L, root = 10L)), ""))
-        }
+        } coAnswers { threadResponse.await() }
         withViewModel { owner ->
             owner.openCommentSheet(subject)
             runCurrent()
@@ -196,9 +197,14 @@ class DynamicCommentSendViewModelTest {
             owner.postComment(subject.id_str, "new reply") { _, _ -> }
             runCurrent()
             owner.openSubReply(owner.commentUiState.value.comments.single(), 40L)
-            assertEquals(listOf(40L), owner.subReplyState.value.items.map { it.rpid })
             runCurrent()
+            assertEquals(listOf(40L), owner.subReplyState.value.items.map { it.rpid })
             assertNull(owner.subReplyState.value.error)
+            coVerify {
+                CommentRepository.getMobileSortedSubCommentsForSubject(3000L, 11, 10L, any(), any(), 0L, any(), false)
+            }
+            threadResponse.complete(Result.success(threadPage(listOf(ReplyItem(rpid = 20L, root = 10L)), "")))
+            runCurrent()
             assertEquals(listOf(20L, 40L), owner.subReplyState.value.items.map { it.rpid })
         }
     }
@@ -405,11 +411,11 @@ class DynamicCommentSendViewModelTest {
             owner.openSubReply(root)
             runCurrent()
             owner.openSubReplyFromRoute(90L, 91L)
+            runCurrent()
             assertTrue(owner.subReplyState.value.visible)
             assertNull(owner.subReplyState.value.rootReply)
             assertTrue(owner.subReplyState.value.items.isEmpty())
-            runCurrent()
-            assertEquals("target unavailable", owner.subReplyState.value.error)
+            assertEquals("回复加载失败", owner.subReplyState.value.error)
             fail = false
             owner.loadMoreSubReplies()
             runCurrent()
@@ -556,11 +562,11 @@ class DynamicCommentSendViewModelTest {
             owner.openSubReplyFromRoute(10L, 40L)
             runCurrent()
             assertEquals(listOf(40L), owner.subReplyState.value.items.map { it.rpid })
-            assertEquals("offline", owner.subReplyState.value.error)
+            assertEquals("回复加载失败", owner.subReplyState.value.error)
             owner.setSubReplySortMode(SubReplySortMode.HOT)
             runCurrent()
             assertEquals(listOf(40L), owner.subReplyState.value.items.map { it.rpid })
-            assertEquals("offline", owner.subReplyState.value.error)
+            assertEquals("回复加载失败", owner.subReplyState.value.error)
         }
     }
 
@@ -609,9 +615,9 @@ class DynamicCommentSendViewModelTest {
         withViewModel { owner ->
             owner.openCommentSheet(subject, rootReplyId = 90L, targetReplyId = 91L)
             runCurrent()
-            assertEquals("main offline", owner.commentUiState.value.refreshError)
+            assertEquals("评论加载失败，请重试", owner.commentUiState.value.refreshError)
             assertTrue(owner.subReplyState.value.visible)
-            assertEquals("target unavailable", owner.subReplyState.value.error)
+            assertEquals("回复加载失败", owner.subReplyState.value.error)
             failThread = false
             owner.loadMoreSubReplies()
             runCurrent()
@@ -668,7 +674,7 @@ class DynamicCommentSendViewModelTest {
 
             main.complete(Result.failure(IllegalStateException("main offline")))
             runCurrent()
-            assertEquals("main offline", owner.commentUiState.value.refreshError)
+            assertEquals("评论加载失败，请重试", owner.commentUiState.value.refreshError)
             assertEquals(90L, owner.commentUiState.value.pinnedReply?.rpid)
             assertFalse(owner.subReplyState.value.visible)
         }
@@ -823,6 +829,7 @@ class DynamicCommentSendViewModelTest {
             assertNull(owner.commentUiState.value.pinnedReplyError)
 
             owner.closeCommentSheet()
+            runCurrent()
             assertEquals(emptyList(), resolveDynamicDetailDisplayComments(owner.commentUiState.value))
         }
     }
@@ -872,21 +879,27 @@ class DynamicCommentSendViewModelTest {
 
     @Test
     fun `off page pinned roots support optimistic actions rollback and deletion without changing the main list`() = runTest(dispatcher) {
+        val likeResponse = CompletableDeferred<Result<Unit>>()
+        val hateResponse = CompletableDeferred<Result<Unit>>()
         coEvery {
             CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any(), false)
         } returns Result.success(ReplyData(root = ReplyItem(rpid = 90L, like = 4)))
-        coEvery { CommentRepository.likeCommentForSubject(any(), any(), any(), any()) } returns Result.failure(IllegalStateException("offline"))
-        coEvery { CommentRepository.hateCommentForSubject(any(), any(), any(), any()) } returns Result.failure(IllegalStateException("offline"))
+        coEvery { CommentRepository.likeCommentForSubject(any(), any(), any(), any()) } coAnswers { likeResponse.await() }
+        coEvery { CommentRepository.hateCommentForSubject(any(), any(), any(), any()) } coAnswers { hateResponse.await() }
         coEvery { CommentRepository.deleteCommentForSubject(any(), any(), any()) } returns Result.success(Unit)
         withViewModel { owner ->
             owner.openCommentSheet(subject, rootReplyId = 90L, pinRootReply = true)
             runCurrent()
             owner.likeComment(90L)
+            runCurrent()
             assertEquals(5, owner.commentUiState.value.pinnedReply?.like)
+            likeResponse.complete(Result.failure(IllegalStateException("offline")))
             runCurrent()
             assertEquals(4, owner.commentUiState.value.pinnedReply?.like)
             owner.hateComment(90L)
+            runCurrent()
             assertTrue(owner.commentUiState.value.pinnedReply?.let(::isDynamicCommentHated) == true)
+            hateResponse.complete(Result.failure(IllegalStateException("offline")))
             runCurrent()
             assertFalse(owner.commentUiState.value.pinnedReply?.let(::isDynamicCommentHated) == true)
 
@@ -913,13 +926,13 @@ class DynamicCommentSendViewModelTest {
             runCurrent()
 
             owner.likeComment(child.rpid)
-            assertThreadReaction(owner, child.rpid, action = 0, like = 8)
             runCurrent()
+            assertThreadReaction(owner, child.rpid, action = 0, like = 8)
             coVerify(exactly = 1) { CommentRepository.likeCommentForSubject(3000L, 11, child.rpid, false) }
 
             owner.likeComment(child.rpid)
-            assertThreadReaction(owner, child.rpid, action = 1, like = 9)
             runCurrent()
+            assertThreadReaction(owner, child.rpid, action = 1, like = 9)
             coVerify(exactly = 1) { CommentRepository.likeCommentForSubject(3000L, 11, child.rpid, true) }
             assertEquals(0, owner.commentUiState.value.comments.single().like)
         }
@@ -927,11 +940,12 @@ class DynamicCommentSendViewModelTest {
 
     @Test
     fun `failed thread likes restore dislike and zero count exactly in all visible copies`() = runTest(dispatcher) {
-        coEvery { CommentRepository.likeCommentForSubject(any(), any(), any(), any()) } returns Result.failure(IllegalStateException("offline"))
         for (child in listOf(
             ReplyItem(rpid = 20L, root = 10L, action = 2, like = 3),
             ReplyItem(rpid = 20L, root = 10L, action = 1, like = 0),
         )) {
+            val response = CompletableDeferred<Result<Unit>>()
+            coEvery { CommentRepository.likeCommentForSubject(any(), any(), any(), any()) } coAnswers { response.await() }
             coEvery {
                 CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any(), false)
             } returns Result.success(threadPage(listOf(child), ""))
@@ -942,7 +956,9 @@ class DynamicCommentSendViewModelTest {
                 runCurrent()
                 var result: Boolean? = null
                 owner.likeComment(child.rpid) { success, _ -> result = success }
+                runCurrent()
                 assertEquals(if (child.action == 1) 0 else 1, owner.subReplyState.value.items.single().action)
+                response.complete(Result.failure(IllegalStateException("offline")))
                 runCurrent()
 
                 assertEquals(false, result)
@@ -1110,7 +1126,7 @@ class DynamicCommentSendViewModelTest {
             assertNull(owner.subReplyState.value.rootReply)
             assertEquals(91L, owner.subReplyState.value.targetReplyId)
             assertEquals(listOf(91L, 40L), owner.subReplyState.value.items.map { it.rpid })
-            assertEquals("offline", owner.subReplyState.value.error)
+            assertEquals("回复加载失败", owner.subReplyState.value.error)
         }
     }
 
@@ -1139,7 +1155,7 @@ class DynamicCommentSendViewModelTest {
         val application = mockk<Application>(relaxed = true)
         every { application.applicationContext } returns application
         every { application.getSharedPreferences(any(), any()) } returns preferences
-        val owner = DynamicViewModel(application)
+        val owner = DynamicViewModel(application, dispatcher)
         try {
             runCurrent()
             block(owner)

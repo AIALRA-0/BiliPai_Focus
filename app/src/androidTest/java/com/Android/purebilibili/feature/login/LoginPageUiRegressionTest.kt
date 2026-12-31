@@ -10,9 +10,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.android.purebilibili.feature.login.LoginMethod
@@ -53,9 +55,11 @@ class LoginPageUiRegressionTest {
 
         composeTestRule.onNodeWithText("密码登录").performClick()
         composeTestRule.onNodeWithText("验证并登录").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("短信登录").performClick()
+        composeTestRule.onNodeWithTag("login_scroll_content").performScrollToIndex(1)
+        composeTestRule.onNodeWithText("短信登录").performScrollTo().performClick()
         composeTestRule.onNodeWithText("获取验证码").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("Cookie 导入").performClick()
+        composeTestRule.onNodeWithTag("login_scroll_content").performScrollToIndex(1)
+        composeTestRule.onNodeWithText("Cookie 导入").performScrollTo().performClick()
         composeTestRule.onNodeWithText("验证并导入").performScrollTo().assertIsDisplayed()
     }
 }

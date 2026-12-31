@@ -1387,7 +1387,7 @@ https://meta.appinn.net/t/topic/85526</string>
     <string name="w15_ob_step_color">深浅与配色</string>
     <string name="w15_ob_step_glass">液态玻璃</string>
     <string name="w15_ob_step_home">首页与底栏</string>
-    <string name="w15_ob_step_style_desc">选择你喜欢的界面语言，之后可随时在设置中更改</string>
+    <string name="w15_ob_step_style_desc">选择你喜欢的界面风格，之后可随时在设置中更改</string>
     <string name="w15_ob_step_color_desc">实时预览深浅模式与主题强调色，打造顺眼的视觉基调</string>
     <string name="w15_ob_step_glass_desc">为悬浮底栏与控件赋予通透光学折射质感</string>
     <string name="w15_ob_step_home_desc">挑选每天高频使用的视频排版与底部导航形态</string>

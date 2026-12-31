@@ -1,5 +1,6 @@
 package com.android.purebilibili.feature.settings
 
+import com.android.purebilibili.navigation3.BiliPaiNavKey
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -12,7 +13,7 @@ class SettingsSearchPolicyTest {
             .first { it.target == SettingsSearchTarget.FOCUS_SETTINGS }
 
         assertEquals(
-            com.android.purebilibili.navigation3.BiliPaiNavKey.FocusSettings,
+            BiliPaiNavKey.FocusSettings,
             resolveSettingsSearchNavigation(result),
         )
     }
@@ -30,7 +31,7 @@ class SettingsSearchPolicyTest {
     }
 
     @Test
-    fun dynamicCommentPreviewTitleAndAliasesOpenHomeCategory() {
+    fun dynamicCommentPreviewTitleAndAliasesOpenDynamicSection() {
         listOf("显示动态评论提示", "动态评论摘要", "动态评论预览", "相关评论").forEach { query ->
             val result = resolveSettingsSearchResults(query)
                 .first { it.settingId == "home.dynamic_comment_preview_visible" }
@@ -39,7 +40,7 @@ class SettingsSearchPolicyTest {
             assertEquals(SettingsRootCategory.HOME_RECOMMENDATION, result.page)
             assertEquals("home_options", result.focusId)
             assertEquals(
-                com.android.purebilibili.navigation3.BiliPaiNavKey.SettingsCategory(SettingsRootCategory.HOME_RECOMMENDATION),
+                BiliPaiNavKey.SettingsSection(SettingsDetail.Dynamic),
                 resolveSettingsSearchNavigation(result),
             )
         }
@@ -61,10 +62,10 @@ class SettingsSearchPolicyTest {
 
     @Test
     fun personalizationSwitchRemainsSearchable() {
-        assertEquals(
-            SettingsSearchTarget.PRIVACY_PERMISSION,
-            resolveSettingsSearchResults("个性化搜索推荐").firstOrNull()?.target
-        )
+        val result = resolveSettingsSearchResults("个性化搜索推荐").first()
+        assertEquals("privacy.search_suggestions_enabled", result.settingId)
+        assertEquals(SettingsSearchTarget.BOTTOM_BAR, result.target)
+        assertEquals(BiliPaiNavKey.SettingsSection(SettingsDetail.Search), resolveSettingsSearchNavigation(result))
     }
 
     @Test
@@ -248,23 +249,24 @@ class SettingsSearchPolicyTest {
 
     @Test
     fun queryByPinyin_hitsChineseAlias() {
-        val results = resolveSettingsSearchResults("waiguan")
-
-        assertTrue(results.any { it.target == SettingsSearchTarget.APPEARANCE })
+        val result = resolveSettingsSearchResults("waiguan").first { it.target == SettingsSearchTarget.INTERFACE_THEME }
+        assertEquals(BiliPaiNavKey.AppearanceSettings, resolveSettingsSearchNavigation(result))
     }
 
     @Test
-    fun queryByRemovedBackPreview_noLongerHitsSettingsEntry() {
-        val results = resolveSettingsSearchResults("预测性返回")
-
-        assertTrue(results.none { it.target == SettingsSearchTarget.ANIMATION })
+    fun queryByBackPreview_opensPredictiveBackControls() {
+        val result = resolveSettingsSearchResults("预测性返回").first()
+        assertEquals("animation.predictive_back_enabled", result.settingId)
+        assertEquals(SettingsSearchTarget.ANIMATION, result.target)
+        assertEquals(BiliPaiNavKey.SettingsSection(SettingsDetail.Return), resolveSettingsSearchNavigation(result))
     }
 
     @Test
-    fun queryByRemovedBackPreviewAlias_noLongerHitsSettingsEntry() {
-        val results = resolveSettingsSearchResults("预测性返回预览")
-
-        assertTrue(results.none { it.target == SettingsSearchTarget.ANIMATION })
+    fun queryByBackPreviewAlias_opensPredictiveBackControls() {
+        val result = resolveSettingsSearchResults("预测性返回预览").first()
+        assertEquals("animation.predictive_back_enabled", result.settingId)
+        assertEquals(SettingsSearchTarget.ANIMATION, result.target)
+        assertEquals(BiliPaiNavKey.SettingsSection(SettingsDetail.Return), resolveSettingsSearchNavigation(result))
     }
 
     @Test
@@ -385,27 +387,21 @@ class SettingsSearchPolicyTest {
     }
 
     @Test
-    fun queryByCommentFraudDetection_hitsPlaybackFullscreenEntry() {
-        val results = resolveSettingsSearchResults("发评反诈")
-
-        assertTrue(
-            results.any {
-                it.target == SettingsSearchTarget.PLAYBACK &&
-                    it.focusId == SettingsSearchFocusIds.PLAYBACK_FULLSCREEN
-            }
-        )
+    fun queryByCommentFraudDetection_opensCommentSettings() {
+        val result = resolveSettingsSearchResults("发评反诈").first()
+        assertEquals("playback.comment_fraud_detection_enabled", result.settingId)
+        assertEquals(SettingsSearchTarget.PLAYBACK, result.target)
+        assertEquals(SettingsSearchFocusIds.PLAYBACK_COMMENTS, result.focusId)
+        assertEquals(BiliPaiNavKey.SettingsSection(SettingsDetail.Comments), resolveSettingsSearchNavigation(result))
     }
 
     @Test
-    fun queryByCommentDecorations_hitsPlaybackFullscreenEntry() {
-        val results = resolveSettingsSearchResults("个性装扮")
-
-        assertTrue(
-            results.any {
-                it.target == SettingsSearchTarget.PLAYBACK &&
-                    it.focusId == SettingsSearchFocusIds.PLAYBACK_FULLSCREEN
-            }
-        )
+    fun queryByCommentDecorations_opensCommentSettings() {
+        val result = resolveSettingsSearchResults("个性装扮").first()
+        assertEquals("playback.comment_member_decorations_enabled", result.settingId)
+        assertEquals(SettingsSearchTarget.PLAYBACK, result.target)
+        assertEquals(SettingsSearchFocusIds.PLAYBACK_COMMENTS, result.focusId)
+        assertEquals(BiliPaiNavKey.SettingsSection(SettingsDetail.Comments), resolveSettingsSearchNavigation(result))
     }
 
     @Test
@@ -498,12 +494,13 @@ class SettingsSearchPolicyTest {
     @Test
     fun allRestoredCommentSettingsHaveConcreteSearchDestinations() {
         val restored = settingsItemDirectory.filter { it.page == SettingsRootCategory.COMMENTS_CONTENT }
-        assertEquals(17, restored.size)
+        assertEquals(29, restored.map { it.settingId }.distinct().size)
+        assertEquals(29, restored.size)
         restored.forEach { item ->
             val result = resolveSettingsSearchResults(item.title)
                 .first { it.settingId == item.settingId }
             assertEquals(SettingsSearchFocusIds.PLAYBACK_COMMENTS, result.focusId)
-            assertEquals(com.android.purebilibili.navigation3.BiliPaiNavKey.PlaybackSettings,
+            assertEquals(BiliPaiNavKey.SettingsSection(SettingsDetail.Comments),
                 resolveSettingsSearchNavigation(result))
             assertTrue(result.path.contains("播放设置 / 互动与评论"))
         }
@@ -594,31 +591,31 @@ class SettingsSearchPolicyTest {
     fun sceneSearchEntriesWithoutDetailFocusNavigateToOwningCategory() {
         val backup = resolveSettingsSearchResults("下载与备份").first { it.target == SettingsSearchTarget.DATA_BACKUP }
         assertEquals(
-            com.android.purebilibili.navigation3.BiliPaiNavKey.SettingsCategory(SettingsRootCategory.STORAGE_BACKUP),
+            BiliPaiNavKey.SettingsCategory(SettingsRootCategory.STORAGE_BACKUP),
             resolveSettingsSearchNavigation(backup),
         )
 
         val privacy = resolveSettingsSearchResults("隐私与权限").first { it.target == SettingsSearchTarget.PRIVACY_PERMISSION }
         assertEquals(
-            com.android.purebilibili.navigation3.BiliPaiNavKey.SettingsCategory(SettingsRootCategory.PRIVACY_PERMISSION),
+            BiliPaiNavKey.SettingsCategory(SettingsRootCategory.PRIVACY_PERMISSION),
             resolveSettingsSearchNavigation(privacy),
         )
 
         val diagnostics = resolveSettingsSearchResults("诊断与日志").first { it.settingId == "legacy.011" }
         assertEquals(
-            com.android.purebilibili.navigation3.BiliPaiNavKey.SettingsCategory(SettingsRootCategory.SYSTEM_ABOUT),
+            BiliPaiNavKey.SettingsCategory(SettingsRootCategory.SYSTEM_ABOUT),
             resolveSettingsSearchNavigation(diagnostics),
         )
 
         val blockedList = resolveSettingsSearchResults("黑名单管理").first { it.target == SettingsSearchTarget.BLOCKED_LIST }
         assertEquals(
-            com.android.purebilibili.navigation3.BiliPaiNavKey.BlockedListSettings,
+            BiliPaiNavKey.BlockedListSettings,
             resolveSettingsSearchNavigation(blockedList),
         )
 
         val commentCheckHistory = resolveSettingsSearchResults("评论检查记录").first { it.settingId == "privacy.comment_fraud_history" }
         assertEquals(
-            com.android.purebilibili.navigation3.BiliPaiNavKey.CommentFraudHistorySettings,
+            BiliPaiNavKey.CommentFraudHistorySettings,
             resolveSettingsSearchNavigation(commentCheckHistory),
         )
     }

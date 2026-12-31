@@ -2017,7 +2017,7 @@ internal fun HomeScreen(
                                              AppText(text = categoryError)
                                              Spacer(modifier = Modifier.height(16.dp))
                                              AppButton(onClick = onProfileClick) {
-                                                 AppText(text = "去登录")
+                                                 AppText(text = stringResource(com.android.purebilibili.R.string.w8h_go_login))
                                              }
                                          }
                                      } else {

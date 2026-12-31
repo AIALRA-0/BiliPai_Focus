@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
@@ -245,11 +246,13 @@ data class FullCommentSearchUiState(
     val isComplete: Boolean = false,
 )
 
-class VideoCommentViewModel : ViewModel() {
+class VideoCommentViewModel(
+    private val projectionDispatcher: CoroutineDispatcher = Dispatchers.Default,
+) : ViewModel() {
     // 竖屏全屏面板可卸载重建，位置跟随评论 ViewModel 存活，不与详情/横屏共用滚动对象。
     internal val fullscreenCommentScrollMemory = CommentScrollMemory()
     private val _commentState = MutableStateFlow(CommentUiState())
-    val commentState = _commentState.filteredComments(viewModelScope)
+    val commentState = _commentState.filteredComments(viewModelScope, projectionDispatcher)
 
     private val pendingReactions = mutableSetOf<Pair<Long, Long>>()
     private val pendingDeletes = mutableSetOf<Pair<Long, Long>>()
@@ -274,7 +277,7 @@ class VideoCommentViewModel : ViewModel() {
     private var subReplySession = 0L
     private var activeSubReplyRootId = 0L
     private val _subReplyState = MutableStateFlow(SubReplyUiState())
-    val subReplyState = _subReplyState.filteredSubReplies(viewModelScope)
+    val subReplyState = _subReplyState.filteredSubReplies(viewModelScope, projectionDispatcher)
 
     // [新增] 评论反诈检测事件流（one-shot event）
     private val _fraudEvent = MutableSharedFlow<CommentDetailFraudResult>(extraBufferCapacity = 1)
@@ -294,7 +297,7 @@ class VideoCommentViewModel : ViewModel() {
     val fullSearchState = _fullSearchState.asStateFlow()
     private val _fullSearchReplies = MutableStateFlow<List<ReplyItem>>(emptyList())
     private val fullSearchRepliesProjection = ReplyListProjection()
-    val fullSearchReplies = _fullSearchReplies.contentFiltered(viewModelScope) { replies, rules ->
+    val fullSearchReplies = _fullSearchReplies.contentFiltered(viewModelScope, dispatcher = projectionDispatcher) { replies, rules ->
         fullSearchRepliesProjection.project(replies, rules, _commentState.value.upMid)
     }
     private var fullSearchJob: Job? = null
@@ -576,7 +579,7 @@ class VideoCommentViewModel : ViewModel() {
                 ).getOrThrow()
                 withContext(Dispatchers.Main.immediate) {
                     val previous = allReplies
-                    preparedPage = withContext(Dispatchers.Default) {
+                    preparedPage = withContext(projectionDispatcher) {
                         prepareVideoCommentPage(data, request.page, previous)
                     }
                 }
@@ -902,7 +905,8 @@ class VideoCommentViewModel : ViewModel() {
                 isRefreshing = true,
                 error = null,
                 conversationAnchor = anchor,
-                targetReplyId = if (current.rootReply == null) current.targetReplyId else 0L,
+                // 已经找回部分回复时，刷新要保留定位目标。首次定位尚未返回时，用户刷新会改为加载第一页。
+                targetReplyId = if (current.rootReply == null && !current.isLoading) current.targetReplyId else 0L,
             )
         }
         if (anchor != null) {
@@ -915,7 +919,7 @@ class VideoCommentViewModel : ViewModel() {
     fun loadMoreSubReplies() {
         val state = _subReplyState.value
         if (!state.visible || state.isLoading ||
-            (state.rootReply == null && state.conversationAnchor == null) ||
+            (state.rootReply == null && state.conversationAnchor == null && state.error == null) ||
             (state.isEnd && state.error == null)) return
         if (state.conversationAnchor != null && dialogPagingSession != null) {
             dialogPagingSession?.loadMore()

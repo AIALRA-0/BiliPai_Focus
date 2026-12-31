@@ -16,6 +16,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkAll
 import kotlinx.coroutines.CompletableDeferred
+import com.android.purebilibili.core.store.installCommentFilterTestRules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -53,6 +54,7 @@ class VideoCommentThreadRecoveryTest {
     @BeforeEach
     fun setUp() {
         Dispatchers.setMain(dispatcher)
+        installCommentFilterTestRules()
         sharedVideoCommentCache.clear()
         SentCommentReplyStores.clear()
         mockkObject(CommentRepository, TokenManager, PureApplication.Companion)
@@ -72,7 +74,7 @@ class VideoCommentThreadRecoveryTest {
         } returns Result.success(ReplyData(cursor = ReplyCursor(isEnd = true)))
         coEvery { CommentRepository.checkCommentStatus(any(), any(), any(), any(), any()) } returns
             Result.failure(IllegalStateException("Detection disabled in this fixture"))
-        model = VideoCommentViewModel()
+        model = VideoCommentViewModel(dispatcher)
         store.put("comments", model)
         model.init(1001L)
         dispatcher.scheduler.runCurrent()
@@ -271,6 +273,7 @@ class VideoCommentThreadRecoveryTest {
         assertEquals(listOf(dialogReply, target), model.subReplyState.value.items)
         assertEquals("dialog append offline", model.subReplyState.value.error)
         model.closeSubReplyConversation()
+        runCurrent()
         assertNull(model.subReplyState.value.conversationAnchor)
         assertFalse(model.subReplyState.value.visible)
         assertEquals(listOf(dialogReply, target), model.subReplyState.value.items)
@@ -294,6 +297,7 @@ class VideoCommentThreadRecoveryTest {
         assertEquals(listOf(parent, target), model.subReplyState.value.items)
         assertNull(model.subReplyState.value.error)
         model.closeSubReplyConversation()
+        runCurrent()
         assertFalse(model.subReplyState.value.visible)
         assertNull(model.subReplyState.value.error)
     }
@@ -376,6 +380,7 @@ class VideoCommentThreadRecoveryTest {
         assertTrue(complete.isEnd)
         assertNull(complete.error)
         model.closeSubReplyConversation()
+        runCurrent()
         val returned = model.subReplyState.value
         assertFalse(returned.visible)
         assertNull(returned.conversationAnchor)
@@ -419,6 +424,7 @@ class VideoCommentThreadRecoveryTest {
         runCurrent()
         assertEquals(listOf(parent, target), model.subReplyState.value.items)
         model.closeSubReplyConversation()
+        runCurrent()
         assertTrue(model.subReplyState.value.visible)
         assertNull(model.subReplyState.value.conversationAnchor)
         assertEquals(all, model.subReplyState.value.items)

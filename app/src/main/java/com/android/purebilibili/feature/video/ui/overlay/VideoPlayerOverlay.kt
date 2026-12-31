@@ -182,7 +182,7 @@ import com.android.purebilibili.core.ui.rememberAppShareIcon
 import com.android.purebilibili.core.util.HapticType
 import com.android.purebilibili.core.util.rememberHapticFeedback
 import com.android.purebilibili.feature.video.usecase.applyPlaybackButtonUserAction
-import com.android.purebilibili.feature.video.usecase.playPlayerFromUserAction
+import com.android.purebilibili.feature.video.usecase.restartEndedPlaybackFromUserAction
 import com.android.purebilibili.feature.video.usecase.seekPlayerFromUserAction
 import com.android.purebilibili.feature.cast.DeviceListDialog
 import com.android.purebilibili.plugin.sdk.CastPluginApi
@@ -1352,8 +1352,7 @@ private fun VideoPlayerOverlayContent(
             return
         }
         if (player.playbackState == Player.STATE_ENDED) {
-            onSeekTo?.invoke(0L) ?: player.seekTo(0L)
-            playPlayerFromUserAction(player)
+            restartEndedPlaybackFromUserAction(player, onSeekTo)
             isPlaying = true
         } else {
             applyPlaybackButtonUserAction(player = player)
@@ -1536,142 +1535,48 @@ private fun VideoPlayerOverlayContent(
             mutableIntStateOf(subtitleChromeHeightSeed)
         }
         var topChromeHeightPx by remember { mutableIntStateOf(0) }
-        PiliExternalSubtitleOverlay(
-            subtitleTools, isFullscreen,
-            controlsVisible = isVisible && !isScreenLocked && !danmakuComposerVisible,
-            bottomControlsHeightPx = subtitleChromeHeightPx,
-            persistentBottomOverlayHeightProvider = { persistentChapterBarHeightPx },
-            isPortrait = isFullscreen && state.isVerticalVideo,
-        )
-        if (showPlayerInformation) {
-            val infoDialogDebugInfo = state.debugInfoFlow?.collectAsStateWithLifecycle()?.value ?: state.debugInfo
-            PiliPlaybackInformationDialog(
-                player = player,
-                debugInfo = infoDialogDebugInfo,
-                videoUrl = currentVideoUrl,
-                audioUrl = currentAudioUrl,
-                onDismiss = { showPlayerInformation = false },
-            )
-        }
         val tabletopUpperHeight = com.android.purebilibili.core.util.LocalTabletopVideoHostHeightDp.current
         val tabletopLowerTop = com.android.purebilibili.core.util.LocalTabletopLowerControlTopDp.current
             ?: tabletopUpperHeight
         val tabletopDeckActive = isFullscreen && !simplifiedPortraitChrome && tabletopUpperHeight != null
         val showUpperPlayerChrome = chromeReady && isVisible && !isScreenLocked && !danmakuComposerVisible
         val showLowerPlayerChrome = chromeReady && (isVisible || tabletopDeckActive) && !isScreenLocked && !danmakuComposerVisible
-        // --- 1. 顶部渐变遮罩 ---
-        AnimatedVisibility(
-            visible = isVisible,
-            enter = fadeIn(OverlayChromeFadeSpec),
-            exit = fadeOut(OverlayChromeFadeSpec),
-            //  [修复] align 必须在 AnimatedVisibility 的 modifier 上，而不是内部 Box 上
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .landscapeEndDrawerPadding(endDrawerReservedWidthProvider)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(overlayVisualPolicy.topScrimHeightDp.dp)
-                    .background(
-                        if (!isFullscreen) {
-                            Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0f to Color.Transparent,
-                                    0.2f to Color.Black.copy(alpha = 0.52f),
-                                    1f to Color.Transparent,
-                                )
-                            )
-                        } else {
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Black.copy(alpha = 0.75f),
-                                    Color.Black.copy(alpha = 0.1f),
-                                    Color.Transparent
-                                )
-                            )
-                        }
-                    )
-            )
-        }
-
-        // --- 2. 底部渐变遮罩 ---
-        AnimatedVisibility(
-            visible = isVisible && !tabletopDeckActive && detailControls == null,
-            enter = fadeIn(OverlayChromeFadeSpec),
-            exit = fadeOut(OverlayChromeFadeSpec),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .landscapeEndDrawerPadding(endDrawerReservedWidthProvider)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(if (portraitFullscreenChrome) 360.dp else overlayVisualPolicy.bottomScrimHeightDp.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.1f),
-                                Color.Black.copy(alpha = 0.9f)
-                            )
-                        )
-                )
-            )
-        }
-
-        // 控件隐藏时保留底部细进度条，便于持续感知当前播放进度
-        if (detailControls == null && !danmakuComposerVisible &&
-            shouldShowPersistentBottomProgressBar(
-                controlsVisible = isVisible || showLowerPlayerChrome,
-                isFullscreen = isFullscreen,
-                behavior = bottomProgressBehavior
-            )
-        ) {
-            OverlayPersistentProgressBar(
-                progressProvider = displayedProgressProvider,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .landscapeEndDrawerPadding(endDrawerReservedWidthProvider)
-            )
-        }
-
         val softwareOverloadBannerVisibleState = remember(bvid, cid) { mutableStateOf(false) }
-        val persistentChapterAlignTop = resolveOverlayPersistentChapterBarAlignTop(
+        OverlayPlayerPreludeHost(
+            state = state,
+            subtitleTools = subtitleTools,
+            player = player,
             isFullscreen = isFullscreen,
+            isVisible = isVisible,
+            isScreenLocked = isScreenLocked,
+            danmakuComposerVisible = danmakuComposerVisible,
+            subtitleChromeHeightPx = subtitleChromeHeightPx,
+            persistentBottomOverlayHeightProvider = { persistentChapterBarHeightPx },
+            showPlayerInformation = showPlayerInformation,
+            onDismissPlayerInformation = { showPlayerInformation = false },
+            currentVideoUrl = currentVideoUrl,
+            currentAudioUrl = currentAudioUrl,
+            tabletopDeckActive = tabletopDeckActive,
+            hasDetailControls = detailControls != null,
+            overlayVisualPolicy = overlayVisualPolicy,
+            portraitFullscreenChrome = portraitFullscreenChrome,
+            endDrawerReservedWidthProvider = endDrawerReservedWidthProvider,
+            showLowerPlayerChrome = showLowerPlayerChrome,
+            bottomProgressBehavior = bottomProgressBehavior,
+            displayedProgressProvider = displayedProgressProvider,
+            chapterDisplayMode = chapterDisplayMode,
             viewportIsLandscape = viewportIsLandscape,
+            showViewPointMarkers = showViewPointMarkers,
+            viewPoints = viewPoints,
+            isChapterListVisible = showChapterList,
+            softwareOverloadBannerVisible = softwareOverloadBannerVisibleState.value,
             chapterBarPosition = chapterBarPosition,
+            onChapterClick = { showChapterList = true },
+            onPersistentChapterBarHeightChanged = { height ->
+                persistentChapterBarHeightPx = height
+                actions.onPersistentChapterBarHeightChanged(height)
+            },
         )
-        // 两条材质路径共用显示策略；按选项置顶或置底（默认底部），置顶时与顶部组件严格互斥。
-        if (shouldShowOverlayPersistentChapterBar(
-                isPersistentMode = chapterDisplayMode == ChapterDisplayMode.PERSISTENT,
-                isFullscreen = isFullscreen,
-                viewportIsLandscape = viewportIsLandscape,
-                controlsVisible = isVisible || showLowerPlayerChrome,
-                isScreenLocked = isScreenLocked,
-                danmakuComposerVisible = danmakuComposerVisible,
-                showViewPointMarkers = showViewPointMarkers,
-                hasViewPoints = viewPoints.isNotEmpty(),
-                hasTopOverlayOccupied = softwareOverloadBannerVisibleState.value || showChapterList,
-                chapterBarPosition = chapterBarPosition,
-            )
-        ) {
-            com.android.purebilibili.feature.video.ui.overlay.OverlayPersistentChapterBar(
-                progressProvider = displayedProgressProvider,
-                viewPoints = viewPoints,
-                onChapterClick = { showChapterList = true },
-                enabled = !isScreenLocked,
-                alignTop = persistentChapterAlignTop,
-                onHeightChanged = { height ->
-                    persistentChapterBarHeightPx = height
-                    actions.onPersistentChapterBarHeightChanged(height)
-                },
-                modifier = Modifier
-                    .align(if (persistentChapterAlignTop) Alignment.TopCenter else Alignment.BottomCenter)
-                    .landscapeEndDrawerPadding(endDrawerReservedWidthProvider),
-                barModifier = Modifier.fillMaxWidth(),
-            )
-        }
 
         // --- 3. 控制栏内容 (锁定时隐藏；Tabletop 下半屏操控台常驻、上半屏标题栏随 isVisible 自动隐藏) ---
         AnimatedVisibility(
@@ -2236,6 +2141,161 @@ private fun VideoPlayerOverlayContent(
         )
 
 
+    }
+}
+
+@Composable
+@androidx.annotation.Keep
+private fun BoxScope.OverlayPlayerPreludeHost(
+    state: VideoPlayerOverlayState,
+    subtitleTools: com.android.purebilibili.feature.video.subtitle.PiliSubtitleTools,
+    player: Player,
+    isFullscreen: Boolean,
+    isVisible: Boolean,
+    isScreenLocked: Boolean,
+    danmakuComposerVisible: Boolean,
+    subtitleChromeHeightPx: Int,
+    persistentBottomOverlayHeightProvider: () -> Int,
+    showPlayerInformation: Boolean,
+    onDismissPlayerInformation: () -> Unit,
+    currentVideoUrl: String,
+    currentAudioUrl: String,
+    tabletopDeckActive: Boolean,
+    hasDetailControls: Boolean,
+    overlayVisualPolicy: VideoPlayerOverlayVisualPolicy,
+    portraitFullscreenChrome: Boolean,
+    endDrawerReservedWidthProvider: () -> Dp,
+    showLowerPlayerChrome: Boolean,
+    bottomProgressBehavior: BottomProgressBehavior,
+    displayedProgressProvider: () -> PlayerProgress,
+    chapterDisplayMode: com.android.purebilibili.core.store.ChapterDisplayMode,
+    viewportIsLandscape: Boolean,
+    showViewPointMarkers: Boolean,
+    viewPoints: List<ViewPoint>,
+    isChapterListVisible: Boolean,
+    softwareOverloadBannerVisible: Boolean,
+    chapterBarPosition: com.android.purebilibili.core.store.ChapterBarPosition,
+    onChapterClick: () -> Unit,
+    onPersistentChapterBarHeightChanged: (Int) -> Unit,
+) {
+    PiliExternalSubtitleOverlay(
+        subtitleTools,
+        isFullscreen,
+        controlsVisible = isVisible && !isScreenLocked && !danmakuComposerVisible,
+        bottomControlsHeightPx = subtitleChromeHeightPx,
+        persistentBottomOverlayHeightProvider = persistentBottomOverlayHeightProvider,
+        isPortrait = isFullscreen && state.isVerticalVideo,
+    )
+    if (showPlayerInformation) {
+        val infoDialogDebugInfo = state.debugInfoFlow?.collectAsStateWithLifecycle()?.value ?: state.debugInfo
+        PiliPlaybackInformationDialog(
+            player = player,
+            debugInfo = infoDialogDebugInfo,
+            videoUrl = currentVideoUrl,
+            audioUrl = currentAudioUrl,
+            onDismiss = onDismissPlayerInformation,
+        )
+    }
+    AnimatedVisibility(
+        visible = isVisible,
+        enter = fadeIn(OverlayChromeFadeSpec),
+        exit = fadeOut(OverlayChromeFadeSpec),
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .landscapeEndDrawerPadding(endDrawerReservedWidthProvider),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(overlayVisualPolicy.topScrimHeightDp.dp)
+                .background(
+                    if (!isFullscreen) {
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0f to Color.Transparent,
+                                0.2f to Color.Black.copy(alpha = 0.52f),
+                                1f to Color.Transparent,
+                            ),
+                        )
+                    } else {
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.75f),
+                                Color.Black.copy(alpha = 0.1f),
+                                Color.Transparent,
+                            ),
+                        )
+                    },
+                ),
+        )
+    }
+    AnimatedVisibility(
+        visible = isVisible && !tabletopDeckActive && !hasDetailControls,
+        enter = fadeIn(OverlayChromeFadeSpec),
+        exit = fadeOut(OverlayChromeFadeSpec),
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .landscapeEndDrawerPadding(endDrawerReservedWidthProvider),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (portraitFullscreenChrome) 360.dp else overlayVisualPolicy.bottomScrimHeightDp.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color.Black.copy(alpha = 0.1f),
+                            Color.Black.copy(alpha = 0.9f),
+                        ),
+                    ),
+                ),
+        )
+    }
+    if (!hasDetailControls && !danmakuComposerVisible &&
+        shouldShowPersistentBottomProgressBar(
+            controlsVisible = isVisible || showLowerPlayerChrome,
+            isFullscreen = isFullscreen,
+            behavior = bottomProgressBehavior,
+        )
+    ) {
+        OverlayPersistentProgressBar(
+            progressProvider = displayedProgressProvider,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .landscapeEndDrawerPadding(endDrawerReservedWidthProvider),
+        )
+    }
+    val persistentChapterAlignTop = resolveOverlayPersistentChapterBarAlignTop(
+        isFullscreen = isFullscreen,
+        viewportIsLandscape = viewportIsLandscape,
+        chapterBarPosition = chapterBarPosition,
+    )
+    if (shouldShowOverlayPersistentChapterBar(
+            isPersistentMode = chapterDisplayMode == com.android.purebilibili.core.store.ChapterDisplayMode.PERSISTENT,
+            isFullscreen = isFullscreen,
+            viewportIsLandscape = viewportIsLandscape,
+            controlsVisible = isVisible || showLowerPlayerChrome,
+            isScreenLocked = isScreenLocked,
+            danmakuComposerVisible = danmakuComposerVisible,
+            showViewPointMarkers = showViewPointMarkers,
+            hasViewPoints = viewPoints.isNotEmpty(),
+            hasTopOverlayOccupied = softwareOverloadBannerVisible || isChapterListVisible,
+            chapterBarPosition = chapterBarPosition,
+        )
+    ) {
+        OverlayPersistentChapterBar(
+            progressProvider = displayedProgressProvider,
+            viewPoints = viewPoints,
+            onChapterClick = onChapterClick,
+            enabled = !isScreenLocked,
+            alignTop = persistentChapterAlignTop,
+            onHeightChanged = onPersistentChapterBarHeightChanged,
+            modifier = Modifier
+                .align(if (persistentChapterAlignTop) Alignment.TopCenter else Alignment.BottomCenter)
+                .landscapeEndDrawerPadding(endDrawerReservedWidthProvider),
+            barModifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
