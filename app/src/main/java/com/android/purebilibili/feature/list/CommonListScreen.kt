@@ -471,6 +471,11 @@ fun CommonListScreen(
         ?: remember { mutableStateOf<FavoriteInfo?>(null) }
     val favoriteDetailSortOrder by seasonSeriesDetailViewModel?.favoriteDetailSortOrder?.collectAsStateWithLifecycle()
         ?: remember { mutableStateOf(FavoriteDetailSortOrder.NEWEST_FIRST) }
+    val sortTransitionScopeKey = remember(favoriteCollectionSharedElementRoute) {
+        favoriteCollectionSharedElementRoute?.let { it.type to it.id } ?: Unit
+    }
+    var commonListSortRevision by remember(sortTransitionScopeKey) { mutableIntStateOf(0) }
+    var commonListSortDirection by remember(sortTransitionScopeKey) { mutableIntStateOf(1) }
     val isFavoriteDetailManaging by seasonSeriesDetailViewModel?.isManagingState?.collectAsStateWithLifecycle()
         ?: remember { mutableStateOf(false) }
     val isFavoriteDetailLoadingMore by seasonSeriesDetailViewModel?.isLoadingMoreState?.collectAsStateWithLifecycle()
@@ -1431,10 +1436,18 @@ fun CommonListScreen(
                             }
                             val pageGridState = historyPagerGridStates.getValue(pageIndex)
 
-                            val recapHeader: (@Composable () -> Unit)? = if (
-                                pageFilter == HistoryContentFilter.ALL &&
+                            val shouldCheckHistoryHeader = pageFilter == HistoryContentFilter.ALL &&
                                 !isSearchDestination && searchQuery.isBlank() && !isHistoryBatchMode
-                            ) {
+                            val historyMemoryPickState = rememberHistoryMemoryPickState(
+                                historyViewModel = historyViewModel,
+                                itemsCount = state.items.size,
+                                isCurrentPage = isCurrentPage,
+                                enabled = shouldCheckHistoryHeader && historyMemoryCardEnabled == true,
+                            )
+                            val showRecapHeader = shouldCheckHistoryHeader && (
+                                personalRecapEnabled == true || historyMemoryPickState.activePick != null
+                            )
+                            val recapHeader: (@Composable () -> Unit)? = if (showRecapHeader) {
                                 {
                                     HistoryRecapAndMemoryHeader(
                                         historyViewModel = historyViewModel,
@@ -1442,7 +1455,8 @@ fun CommonListScreen(
                                         isLoading = state.isLoading,
                                         isCurrentPage = isCurrentPage,
                                         personalRecapEnabled = personalRecapEnabled == true,
-                                        historyMemoryCardEnabled = historyMemoryCardEnabled == true,
+                                        activeMemory = historyMemoryPickState.activePick,
+                                        onDismissMemory = historyMemoryPickState.onDismiss,
                                         personalRecapExpanded = personalRecapExpanded,
                                         onPersonalRecapExpandedChange = { personalRecapExpanded = it },
                                         onOpenPersonalRecap = onOpenPersonalRecap,
@@ -1647,6 +1661,9 @@ fun CommonListScreen(
                             pinchBounds = pinchColumnBounds,
                             onPinchColumnsChange = onPinchColumnsChange,
                             onPinchColumnsEnd = onPinchColumnsEnd,
+                            sortTransitionKey = if (seasonSeriesDetailViewModel != null) commonListSortRevision else null,
+                            sortTransitionScopeKey = sortTransitionScopeKey,
+                            sortTransitionDirection = commonListSortDirection,
                         )
                     }
                 }
@@ -1952,6 +1969,8 @@ fun CommonListScreen(
                                     AppIconButton(
                                         enabled = !isFavoriteDetailBusy,
                                         onClick = {
+                                            commonListSortDirection = 0
+                                            commonListSortRevision += 1
                                             seasonSeriesDetailViewModel.loadData()
                                             coroutineScope.launch {
                                                 primaryGridState.scrollToItem(0)
@@ -1970,6 +1989,10 @@ fun CommonListScreen(
                                     val archiveOrder by collectionDetail.archiveOrder.collectAsStateWithLifecycle()
                                     fun applyCollectionOrder(order: com.android.purebilibili.core.store.CollectionArchiveOrder) {
                                         if (!collectionDetail.changeCollectionArchiveOrder(order)) return
+                                        commonListSortDirection = com.android.purebilibili.core.ui.components.resolveListSortDirection(
+                                            descending = order == com.android.purebilibili.core.store.CollectionArchiveOrder.DESCENDING,
+                                        )
+                                        commonListSortRevision += 1
                                         val route = favoriteCollectionSharedElementRoute
                                         coroutineScope.launch {
                                             if (route != null) {
@@ -2077,6 +2100,14 @@ fun CommonListScreen(
                                                                 // Returning to this page must preserve its restored position.
                                                                 // Only an accepted user sort change starts a new list at the top.
                                                                 if (seasonSeriesDetailViewModel.changeFavoriteDetailSortOrder(order)) {
+                                                                    commonListSortDirection = when (order) {
+                                                                        FavoriteDetailSortOrder.OLDEST_FIRST -> -1
+                                                                        FavoriteDetailSortOrder.RANDOM -> 0
+                                                                        FavoriteDetailSortOrder.NEWEST_FIRST,
+                                                                        FavoriteDetailSortOrder.MOST_PLAYED,
+                                                                        FavoriteDetailSortOrder.LATEST_PUBLISHED -> 1
+                                                                    }
+                                                                    commonListSortRevision += 1
                                                                     coroutineScope.launch {
                                                                         SettingsManager.setFavoriteDetailSortOrder(context, order.name)
                                                                         primaryGridState.scrollToItem(0)
@@ -2341,7 +2372,6 @@ fun CommonListScreen(
                                 }
                             }
                         }
-                        Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
                     }
 
                     if (
@@ -3538,6 +3568,9 @@ internal fun CommonListContent(
     gridState: androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState? = null,
     containerWidthDp: Int? = null,
     headerContent: (@Composable () -> Unit)? = null,
+    sortTransitionKey: Any? = null,
+    sortTransitionScopeKey: Any? = Unit,
+    sortTransitionDirection: Int = 1,
 ) {
     val context = LocalContext.current
     val isHistoryPersonalList = resolveHistoryItem != null
@@ -3684,7 +3717,7 @@ internal fun CommonListContent(
             val gridContentPadding = PaddingValues(
                 start = gridOuterPaddingDp.dp,
                 end = gridOuterPaddingDp.dp,
-                top = scrollableHeaderInset + gridOuterPaddingDp.dp,
+                top = scrollableHeaderInset + if (isPersonalList) AppSpacingTokens.Small else gridOuterPaddingDp.dp,
                 bottom = padding.calculateBottomPadding() + gridOuterPaddingDp.dp,
             )
 
@@ -3741,6 +3774,16 @@ internal fun CommonListContent(
                 showSkeleton = showInitialSkeleton,
                 contentAvailable = filteredItems.isNotEmpty(),
             )
+            val sortBlurTransitionModifier = if (sortTransitionKey != null) {
+                com.android.purebilibili.core.ui.components.rememberListSortBlurTransitionModifier(
+                    sortKey = sortTransitionKey,
+                    scopeKey = sortTransitionScopeKey,
+                    direction = sortTransitionDirection,
+                    loading = isLoading,
+                )
+            } else {
+                Modifier
+            }
             LazyVerticalStaggeredGrid(
                 columns = StaggeredGridCells.Fixed(columns),
                 state = resolvedGridState,
@@ -3748,6 +3791,7 @@ internal fun CommonListContent(
                 horizontalArrangement = Arrangement.spacedBy(gridItemSpacingDp.dp),
                 verticalItemSpacing = gridItemSpacingDp.dp,
                 modifier = viewportModifier
+                    .then(sortBlurTransitionModifier)
                     .homeFeedPinchZoom(
                         enabled = pinchEnabled,
                         currentColumns = columns,
@@ -3919,6 +3963,7 @@ internal fun CommonListContent(
                                         item = video,
                                         modifier = if (alignRows) Modifier.fillMaxHeight() else Modifier,
                                         stacked = columns > 1,
+                                        matchRowHeight = alignRows,
                                         compactStatsOnCover = compactStatsOnCover,
                                         transitionEnabled = cardTransitionEnabled,
                                         batchMode = favoriteBatchMode,
@@ -4124,7 +4169,7 @@ internal fun CommonListContent(
                                 itemKeys = renderKeys,
                                 columns = columns,
                                 horizontalArrangement = Arrangement.spacedBy(gridItemSpacingDp.dp),
-                                equalizeHeights = isHistoryPersonalList,
+                                equalizeHeights = isPersonalList,
                                 modifier = asyncStaggeredItemMotion(
                                     listMotionPhase,
                                     enabled = cardAnimationEnabled,
@@ -4348,7 +4393,7 @@ private fun FavoriteSubscribedFolderList(
         contentPadding = PaddingValues(
             start = spacing,
             end = spacing,
-            top = padding.calculateTopPadding() + spacing,
+            top = padding.calculateTopPadding() + AppSpacingTokens.Small,
             bottom = padding.calculateBottomPadding() + spacing + AppSpacingTokens.ExtraLarge
         ),
         verticalArrangement = Arrangement.spacedBy(spacing)
@@ -4644,31 +4689,28 @@ private fun FavoriteCollectionRow(
     }
 }
 
+private class HistoryMemoryPickUiState(
+    val activePick: HistoryMemoryPick?,
+    val onDismiss: () -> Unit,
+)
+
 @Composable
-private fun HistoryRecapAndMemoryHeader(
+private fun rememberHistoryMemoryPickState(
     historyViewModel: HistoryViewModel,
-    items: List<VideoItem>,
-    isLoading: Boolean,
+    itemsCount: Int,
     isCurrentPage: Boolean,
-    personalRecapEnabled: Boolean,
-    historyMemoryCardEnabled: Boolean,
-    personalRecapExpanded: Boolean,
-    onPersonalRecapExpandedChange: (Boolean) -> Unit,
-    onOpenPersonalRecap: (() -> Unit)?,
-    onUpClick: ((Long) -> Unit)?,
-    onRecapUpsClick: ((PersonalRecapWindow, PersonalVideoRecapStats) -> Unit)?,
-    onPlayMemory: (HistoryMemoryPick) -> Unit,
-) {
-    var historyMemoryPick by remember(historyViewModel, items.size) {
+    enabled: Boolean,
+): HistoryMemoryPickUiState {
+    var historyMemoryPick by remember(historyViewModel, itemsCount) {
         mutableStateOf<HistoryMemoryPick?>(null)
     }
     var memoryDismissed by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(historyViewModel, isCurrentPage, items.isNotEmpty(), historyMemoryCardEnabled) {
-        if (!historyMemoryCardEnabled) {
+    LaunchedEffect(historyViewModel, isCurrentPage, itemsCount > 0, enabled, memoryDismissed) {
+        if (!enabled || memoryDismissed) {
             historyMemoryPick = null
             return@LaunchedEffect
         }
-        if (!isCurrentPage || memoryDismissed || items.isEmpty()) return@LaunchedEffect
+        if (!isCurrentPage || itemsCount <= 0) return@LaunchedEffect
         try {
             val recent = fetchPersonalVideoRecapHistory(
                 windowStartMs = 0L,
@@ -4681,6 +4723,28 @@ private fun HistoryRecapAndMemoryHeader(
             // 拾遗加载失败静默降级，不影响历史列表浏览。
         }
     }
+    return HistoryMemoryPickUiState(
+        activePick = if (enabled && !memoryDismissed) historyMemoryPick else null,
+        onDismiss = { memoryDismissed = true },
+    )
+}
+
+@Composable
+private fun HistoryRecapAndMemoryHeader(
+    historyViewModel: HistoryViewModel,
+    items: List<VideoItem>,
+    isLoading: Boolean,
+    isCurrentPage: Boolean,
+    personalRecapEnabled: Boolean,
+    activeMemory: HistoryMemoryPick?,
+    onDismissMemory: () -> Unit,
+    personalRecapExpanded: Boolean,
+    onPersonalRecapExpandedChange: (Boolean) -> Unit,
+    onOpenPersonalRecap: (() -> Unit)?,
+    onUpClick: ((Long) -> Unit)?,
+    onRecapUpsClick: ((PersonalRecapWindow, PersonalVideoRecapStats) -> Unit)?,
+    onPlayMemory: (HistoryMemoryPick) -> Unit,
+) {
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -4704,12 +4768,11 @@ private fun HistoryRecapAndMemoryHeader(
                 )
             }
         }
-        val activeMemory = historyMemoryPick
-        if (historyMemoryCardEnabled && activeMemory != null && !memoryDismissed) {
+        if (activeMemory != null) {
             HistoryMemoryCard(
                 pick = activeMemory,
                 onPlay = onPlayMemory,
-                onDismiss = { memoryDismissed = true },
+                onDismiss = onDismissMemory,
             )
         }
     }
@@ -5241,7 +5304,7 @@ private fun CommonListHistoryFilters(
                     horizontal = historyFilterChrome.horizontalPaddingDp.dp,
                 )
                 // 仅下移历史页玻璃筛选 Dock，保留 MD3、Miuix 原生间距。
-                .padding(top = if (historyFilterChrome.useLiquidDock) 6.dp else 0.dp),
+                .padding(top = if (historyFilterChrome.useLiquidDock) AppSpacingTokens.ExtraSmall else 0.dp),
             miuixBackdrop = visibleHeaderBackdrop,
             indicatorPositionProvider = {
                 historyPagerState.tabIndicatorPosition
@@ -5252,7 +5315,7 @@ private fun CommonListHistoryFilters(
             pagerTargetPositionProvider = { historyPagerState.tabSelectedPage.toFloat() },
         )
     }
-    Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
+    Spacer(modifier = Modifier.height(AppSpacingTokens.ExtraSmall))
 }
 
 @androidx.compose.runtime.Stable

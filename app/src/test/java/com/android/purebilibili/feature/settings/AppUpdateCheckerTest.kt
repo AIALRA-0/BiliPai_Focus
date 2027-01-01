@@ -164,12 +164,12 @@ class AppUpdateCheckerTest {
     }
 
     @Test
-    fun stable0161FocusReleaseUpgradesPublishedAndCandidateBuildsExactlyOnce() {
+    fun stable0163FocusReleaseUpgradesPublishedAndCandidateBuildsExactlyOnce() {
         val release = AppReleaseBuildMetadata(
             appId = "com.android.purebilibili.focus",
-            versionName = "0.16.1.focus.1",
-            versionCode = 394,
-            releaseTag = "v0.16.1.focus.1",
+            versionName = "0.16.3.focus.1",
+            versionCode = 395,
+            releaseTag = "v0.16.3.focus.1",
         )
         for ((version, code) in listOf(
             "9.1.1-focus.5" to 388,
@@ -177,11 +177,12 @@ class AppUpdateCheckerTest {
             "0.7.9-beta.7.focus.1" to 390,
             "0.7.9-beta.9.focus.3" to 393,
             "0.16.1.focus.1" to 394,
-            "0.16.1.focus.2" to 395,
+            "0.16.3.focus.1" to 395,
+            "0.16.3.focus.2" to 396,
         )) {
             assertEquals(
                 "Installed $version ($code)",
-                code < 394,
+                code < 395,
                 AppUpdateChecker.shouldOfferUpdate(
                     currentVersion = version,
                     currentVersionCode = code,

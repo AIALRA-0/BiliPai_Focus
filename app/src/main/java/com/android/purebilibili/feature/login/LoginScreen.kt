@@ -5,7 +5,6 @@ import androidx.compose.ui.res.stringResource
 import com.android.purebilibili.R
 import com.android.purebilibili.core.ui.AppContentColors
 
-import com.android.purebilibili.core.ui.components.appSearchElasticPress
 import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -291,6 +291,7 @@ internal fun LoginPage(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
                     .imePadding(),
                 contentAlignment = Alignment.TopCenter
             ) {
@@ -1490,7 +1491,7 @@ private fun PhoneRegionPickerSheet(
                 labelText = searchRegionLabel,
                 label = { AppText(searchRegionLabel) },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth().appSearchElasticPress(),
+                modifier = Modifier.fillMaxWidth(),
             )
             LazyColumn(
                 modifier = Modifier

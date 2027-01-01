@@ -89,6 +89,24 @@ private fun generalAndAppearanceItems(): List<PlaybackSettingItem> = listOf(
     PlaybackSettingItem(ContentDisplaySetting.PREVIEW_QUALITY, ContentDisplaySetting.title(ContentDisplaySetting.PREVIEW_QUALITY), SettingsRootCategory.APPEARANCE_THEME, "content_image_display", { context -> com.android.purebilibili.core.store.ContentDisplayPreferences.images(context).map { ContentDisplaySetting.qualityLabel(it.previewQuality, true) } }, aliases = listOf("查看大图质量", "图片清晰度"), target = SettingsSearchTarget.APPEARANCE),
     PlaybackSettingItem(ContentDisplaySetting.DARK_DIM, ContentDisplaySetting.title(ContentDisplaySetting.DARK_DIM), SettingsRootCategory.APPEARANCE_THEME, "content_image_display", { context -> com.android.purebilibili.core.store.ContentDisplayPreferences.images(context).map { ContentDisplaySetting.dimLabel(it.darkDimPercent) } }, aliases = listOf("图片变暗", "深色图片", "夜间图片", "图片亮度"), target = SettingsSearchTarget.APPEARANCE),
     PlaybackSettingItem(ContentDisplaySetting.SCROLL_FEEDBACK, ContentDisplaySetting.title(ContentDisplaySetting.SCROLL_FEEDBACK), SettingsRootCategory.ANIMATION_HAPTICS, "animation_page", { context -> com.android.purebilibili.core.store.ContentDisplayPreferences.spring(context).map { it.label } }, aliases = listOf("回弹", "弹簧", "滑动手感", "稳重", "灵动"), target = SettingsSearchTarget.ANIMATION),
+    PlaybackSettingItem(
+        "animation.pager_swipe_sensitivity",
+        localizedString(R.string.animation_title_pager_swipe_sensitivity, "左右滑动切页"),
+        SettingsRootCategory.ANIMATION_HAPTICS,
+        "animation_page",
+        { context ->
+            com.android.purebilibili.core.store.SettingsManager.getPagerSwipeSensitivity(context).map {
+                when (it) {
+                    com.android.purebilibili.core.ui.common.PagerSwipeSensitivity.HIGH -> localizedString(R.string.animation_pager_swipe_high, "灵敏")
+                    com.android.purebilibili.core.ui.common.PagerSwipeSensitivity.STANDARD -> localizedString(R.string.animation_pager_swipe_standard, "标准")
+                    com.android.purebilibili.core.ui.common.PagerSwipeSensitivity.LOW -> localizedString(R.string.animation_pager_swipe_low, "稳重（防误触）")
+                    com.android.purebilibili.core.ui.common.PagerSwipeSensitivity.DISABLED -> localizedString(R.string.animation_pager_swipe_disabled, "关闭（仅点按标签切换）")
+                }
+            }
+        },
+        aliases = listOf("左右滑动", "滑动切页", "标签切换", "翻页灵敏度", "简介评论", "关闭滑动切页"),
+        target = SettingsSearchTarget.ANIMATION,
+    ),
     PlaybackSettingItem(ContentDisplaySetting.KEEP_RECOMMEND, ContentDisplaySetting.title(ContentDisplaySetting.KEEP_RECOMMEND), SettingsRootCategory.HOME_RECOMMENDATION, "home_list", { context -> com.android.purebilibili.core.store.ContentDisplayPreferences.keepRecommend(context).map { if (it) localizedString(R.string.vp_ov_enable, "开启") else localizedString(R.string.w15_off, "关闭") } }, aliases = listOf("推荐保留", "推荐增量刷新", "刷新保留内容"), target = SettingsSearchTarget.HOME_FEED),
     PlaybackSettingItem(
         ContentDisplaySetting.HOME_BACKGROUND_AUTO_REFRESH,
@@ -204,6 +222,20 @@ private fun generalAndAppearanceItems(): List<PlaybackSettingItem> = listOf(
         target = SettingsSearchTarget.HOME_FEED,
     ),
     PlaybackSettingItem("appearance.show_profile_edit_button", localizedString(R.string.w16a_dir_edit_profile_btn, "编辑资料按钮"), SettingsRootCategory.HOME_RECOMMENDATION, "home_browsing", { context -> com.android.purebilibili.core.store.SettingsManager.getShowProfileEditButton(context).map { if (it) localizedString(R.string.vp_ov_enable, "开启") else localizedString(R.string.w15_off, "关闭") } }, target = SettingsSearchTarget.HOME_FEED),
+    PlaybackSettingItem("appearance.profile_layout_customize", localizedString(R.string.profile_layout_customize_title, "自定义我的页面"), SettingsRootCategory.HOME_RECOMMENDATION, "home_browsing", { _ -> kotlinx.coroutines.flow.flowOf("") }, aliases = listOf("我的页面", "个人主页模块", "隐藏模块", "自定义我的", "我的排序"), target = SettingsSearchTarget.HOME_FEED),
+    PlaybackSettingItem(
+        ContentDisplaySetting.PROFILE_SPACE_PULL_EXPAND_FULL_IMAGE,
+        localizedString(R.string.profile_pull_expand_mode_title, "个人页下拉头像展开"),
+        SettingsRootCategory.HOME_RECOMMENDATION,
+        "home_browsing",
+        { context ->
+            com.android.purebilibili.core.store.ContentDisplayPreferences
+                .profileSpacePullExpandMode(context)
+                .map { it.label }
+        },
+        aliases = listOf("下拉头像", "放大头像", "头像大图", "一二级", "展开全图", "个人页下拉", "pull avatar"),
+        target = SettingsSearchTarget.HOME_FEED,
+    ),
     PlaybackSettingItem(
         "appearance.sleep_reminder",
         localizedString(R.string.w8h_sleep_reminder_dialog_title, "夜间睡眠提醒"),
@@ -346,6 +378,7 @@ private fun navigationAndNotificationItems(): List<PlaybackSettingItem> = listOf
     PlaybackSettingItem("navigation.keep_home_top_search", localizedString(R.string.w16a_dir_keep_top_search, "保留首页顶部搜索条"), SettingsRootCategory.NAVIGATION_INTERACTION, "navigation_behavior", { context -> com.android.purebilibili.core.store.SettingsManager.getKeepHomeTopSearchWithBottomSearch(context).map { if (it) localizedString(R.string.vp_ov_enable, "开启") else localizedString(R.string.w15_off, "关闭") } }, target = SettingsSearchTarget.BOTTOM_BAR),
     PlaybackSettingItem("navigation.home_avatar_drawer", localizedString(R.string.w16a_dir_avatar_drawer, "首页头像侧边抽屉"), SettingsRootCategory.NAVIGATION_INTERACTION, "navigation_top_tabs", { context -> com.android.purebilibili.core.store.SettingsManager.getHomeAvatarDrawerEnabled(context).map { if (it) localizedString(R.string.vp_ov_enable, "开启") else localizedString(R.string.w15_off, "关闭") } }, aliases = listOf("首页头像", "个人主页", "首页侧边栏"), target = SettingsSearchTarget.BOTTOM_BAR),
     PlaybackSettingItem("navigation.home_top_tab_swipe_drawer", localizedString(R.string.w16a_dir_swipe_drawer, "首标签右滑展开侧边栏"), SettingsRootCategory.NAVIGATION_INTERACTION, "navigation_top_tabs", { context -> com.android.purebilibili.core.store.SettingsManager.getHomeTopTabSwipeDrawerEnabled(context).map { if (it) localizedString(R.string.vp_ov_enable, "开启") else localizedString(R.string.w15_off, "关闭") } }, aliases = listOf("右滑侧边栏", "首页侧边栏", "侧边栏手势"), target = SettingsSearchTarget.BOTTOM_BAR),
+    PlaybackSettingItem("navigation.home_drawer_item_order", localizedString(R.string.drawer_reorder_dialog_title, "侧边栏菜单顺序"), SettingsRootCategory.NAVIGATION_INTERACTION, "navigation_top_tabs", { _ -> kotlinx.coroutines.flow.flowOf("") }, aliases = listOf("侧边栏顺序", "抽屉菜单顺序", "听视频入口", "调整菜单顺序"), target = SettingsSearchTarget.BOTTOM_BAR),
     PlaybackSettingItem("navigation.bottom_bar_scroll_compact_enabled", localizedString(R.string.w16a_dir_scroll_collapse_cur, "滚动时收成当前入口"), SettingsRootCategory.NAVIGATION_INTERACTION, "navigation_display", { context -> com.android.purebilibili.core.store.SettingsManager.getBottomBarScrollCompactEnabled(context).map { if (it) localizedString(R.string.vp_ov_enable, "开启") else localizedString(R.string.w15_off, "关闭") } }, target = SettingsSearchTarget.BOTTOM_BAR),
     PlaybackSettingItem("navigation.linked_dock_merge_on_scroll_enabled", localizedString(R.string.w16a_dir_scroll_merge_bar, "滚动时合并底栏控件"), SettingsRootCategory.NAVIGATION_INTERACTION, "navigation_display", { context -> com.android.purebilibili.core.store.SettingsManager.getLinkedDockMergeOnScrollEnabled(context).map { if (it) localizedString(R.string.vp_ov_enable, "开启") else localizedString(R.string.w15_off, "关闭") } }, target = SettingsSearchTarget.BOTTOM_BAR, aliases = listOf("滚动时合并搜索按钮", "评论底栏合体")),
     PlaybackSettingItem("navigation.list_scoped_search_enabled", localizedString(R.string.w16a_dir_bar_search_list, "用底栏搜索当前列表"), SettingsRootCategory.NAVIGATION_INTERACTION, "navigation_behavior", { context -> com.android.purebilibili.core.store.SettingsManager.getListScopedSearchEnabled(context).map { if (it) localizedString(R.string.vp_ov_enable, "开启") else localizedString(R.string.w15_off, "关闭") } }, target = SettingsSearchTarget.BOTTOM_BAR),

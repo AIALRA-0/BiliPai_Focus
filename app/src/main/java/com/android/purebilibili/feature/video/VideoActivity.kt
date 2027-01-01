@@ -352,6 +352,9 @@ open class VideoActivity : FragmentActivity() {
             val scrollFeedbackPreset by remember(this@VideoActivity) {
                 ContentDisplayPreferences.spring(this@VideoActivity)
             }.collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.store.ScrollFeedbackPreset.STANDARD)
+            val pagerSwipeSensitivity by remember(this@VideoActivity) {
+                SettingsManager.getPagerSwipeSensitivity(this@VideoActivity)
+            }.collectAsStateWithLifecycle(initialValue = com.android.purebilibili.core.ui.common.PagerSwipeSensitivity.STANDARD)
             val calculator = remember { WindowMetricsCalculator.getOrCreate() }
             val currentWindowMetrics = remember(
                 configuration.screenWidthDp,
@@ -505,6 +508,7 @@ open class VideoActivity : FragmentActivity() {
                     LocalContentImageDarkTheme provides themePreference.useDarkTheme,
                     LocalContentImageSettings provides contentImages,
                     com.android.purebilibili.core.ui.components.LocalScrollFeedbackPreset provides scrollFeedbackPreset,
+                    com.android.purebilibili.core.ui.common.LocalPagerSwipeSensitivity provides pagerSwipeSensitivity,
                     androidx.compose.ui.platform.LocalDensity provides effectiveDensity,
                     com.android.purebilibili.core.theme.LocalDisplayMetricsSnapshot provides displayMetricsSnapshot,
                     com.android.purebilibili.core.ui.components.LocalAppSingleChoicePresentation provides
@@ -716,9 +720,19 @@ open class VideoActivity : FragmentActivity() {
         return super.dispatchGenericMotionEvent(ev)
     }
 
+    private val primaryMouseTouchScrollAdapter =
+        com.android.purebilibili.core.ui.adaptive.PrimaryMouseTouchScrollAdapter()
+
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
         com.android.purebilibili.core.input.gamepad.GamepadControlEngine.observeActivityTouchEvent(ev)
-        return super.dispatchTouchEvent(ev)
+        val focused = currentFocus
+        val allowMouseTouchScroll = !isInMultiWindowMode &&
+            focused !is android.widget.EditText &&
+            focused !is android.webkit.WebView
+        return primaryMouseTouchScrollAdapter.dispatch(
+            event = ev,
+            allowRewrite = allowMouseTouchScroll,
+        ) { super.dispatchTouchEvent(it) }
     }
 
     override fun onProvideKeyboardShortcuts(

@@ -11,26 +11,12 @@ import com.android.purebilibili.core.ui.motion.AppMotionEasing
 import com.android.purebilibili.core.ui.AppContentColors
 
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.PredictiveBackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.AnimatedVisibilityScope
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
-import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.animation.SharedTransitionScope.OverlayClip
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.SeekableTransitionState
-import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.togetherWith
 import android.os.Build
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -67,7 +53,8 @@ import androidx.compose.foundation.lazy.items as lazyListItems
 import androidx.compose.foundation.lazy.itemsIndexed as lazyListItemsIndexed
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import com.android.purebilibili.core.ui.components.AppLazyVerticalStaggeredGrid as LazyVerticalStaggeredGrid
+import com.android.purebilibili.core.ui.components.FeedVerticalStaggeredGrid
+import com.android.purebilibili.core.ui.components.hasFeedChromeTopInset
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
@@ -97,6 +84,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.Text
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -108,7 +96,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -118,13 +105,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.channelFlow
-import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -172,7 +157,11 @@ import com.android.purebilibili.core.plugin.feed.ParsedFeedItem
 import com.android.purebilibili.core.plugin.feed.FeedSource
 import com.android.purebilibili.core.plugin.feed.FeedReadingStore
 import com.android.purebilibili.core.plugin.feed.FeedConditionalStore
+import com.android.purebilibili.core.plugin.feed.FeedLoadSnapshot
+import com.android.purebilibili.core.plugin.feed.resolveEffectiveFeedValidators
+import com.android.purebilibili.core.plugin.feed.selectSourcesDueForRefresh
 import com.android.purebilibili.core.plugin.feed.SubscriptionFeedStore
+import com.android.purebilibili.core.plugin.feed.resolveOrderedSubscriptionCategories
 import com.android.purebilibili.core.plugin.feed.feedItemKey
 import com.android.purebilibili.core.plugin.feed.mergeCachedFeedItems
 import com.android.purebilibili.core.plugin.feed.cleanFeedSummary
@@ -231,7 +220,6 @@ import com.android.purebilibili.core.ui.performance.isLowBlurBudgetForced
 import com.android.purebilibili.core.ui.skeleton.ContentSkeletonBlock
 import com.android.purebilibili.core.ui.skeleton.rememberContentSkeletonBlockColor
 import com.android.purebilibili.core.ui.skeleton.rememberContentSkeletonPulseState
-import com.android.purebilibili.feature.dynamic.components.ImagePreviewDialog
 import com.android.purebilibili.feature.dynamic.components.isImagePreviewSourceHidden
 import com.android.purebilibili.feature.dynamic.components.imagePreviewSourceBounds
 import com.android.purebilibili.feature.dynamic.components.rememberImagePreviewSourceRect
@@ -242,8 +230,7 @@ import java.time.ZoneId
 import com.android.purebilibili.core.ui.AppStatusPillAction
 import com.android.purebilibili.core.ui.AppStatusPillBus
 
-/** revision 触发的非手动刷新最小联网间隔；间隔内只重读本地缓存。 */
-private const val MIN_NETWORK_REFRESH_INTERVAL_MS = 8_000L
+private val SUBSCRIPTION_FEED_VERTICAL_SPACING = 8.dp
 
 @Immutable
 data class SubscriptionFeedToolbarState(
@@ -254,7 +241,6 @@ data class SubscriptionFeedToolbarState(
 )
 
 @Composable
-@OptIn(ExperimentalSharedTransitionApi::class)
 fun SubscriptionFeedPage(
     contentPadding: PaddingValues,
     articleContentPadding: PaddingValues = contentPadding,
@@ -276,17 +262,29 @@ fun SubscriptionFeedPage(
     onExternalSearchExpandedChange: (Boolean) -> Unit = {},
     externalRefreshRequestId: Int = 0,
     externalQuickAddRequestId: Int = 0,
+    externalManageCategoriesRequestId: Int = 0,
     externalNotesRequestId: Int = 0,
     externalMarkAllReadRequestId: Int = 0,
+    externalAiAssistantRequestId: Int = 0,
     onToolbarStateChanged: (SubscriptionFeedToolbarState) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val app = context.applicationContext as android.app.Application
+    val aiAssistantEnabled by remember {
+        com.android.purebilibili.core.plugin.PluginManager.pluginsFlow.map { plugins ->
+            plugins.firstOrNull { it.plugin.id == com.android.purebilibili.core.plugin.BuiltinPluginIds.SETTINGS_ASSISTANT }?.enabled == true
+        }
+    }.collectAsStateWithLifecycle(
+        initialValue = com.android.purebilibili.core.plugin.PluginManager.plugins
+            .firstOrNull { it.plugin.id == com.android.purebilibili.core.plugin.BuiltinPluginIds.SETTINGS_ASSISTANT }?.enabled == true
+    )
     val subscriptionRevision by SubscriptionFeedStore.revision
         .collectAsHomeFeedState(pageActive)
     val noteRevision by ArticleNoteStore.revision.collectAsStateWithLifecycle()
     val bookmarkRevision by ArticleBookmarkStore.revision.collectAsStateWithLifecycle()
     var sources by remember { mutableStateOf<List<FeedSource>>(emptyList()) }
+    var savedCategories by remember { mutableStateOf<List<String>>(emptyList()) }
     var items by remember { mutableStateOf<List<ParsedFeedItem>>(emptyList()) }
     var readKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var cachedBodies by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -311,18 +309,25 @@ fun SubscriptionFeedPage(
     }
     var selectedSourceId by remember { mutableStateOf<String?>(null) }
     var selectedGroup by remember { mutableStateOf<String?>(null) }
-    var opened by remember { mutableStateOf<ParsedFeedItem?>(null) }
-    var previewImages by remember { mutableStateOf<List<String>>(emptyList()) }
-    var previewIndex by remember { mutableIntStateOf(0) }
-    var previewSourceRect by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-    var previewSourceRects by remember { mutableStateOf<Map<Int, androidx.compose.ui.geometry.Rect>>(emptyMap()) }
     var webUrl by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
+    var initialLoadCompleted by remember { mutableStateOf(false) }
     var quickAddVisible by remember { mutableStateOf(false) }
+    var categoryManagerVisible by remember { mutableStateOf(false) }
+    var categoryManagerInitialCreate by remember { mutableStateOf(false) }
+    var categoryManagerInitialAssign by remember { mutableStateOf<String?>(null) }
+    var quickCategorizeTarget by remember { mutableStateOf<FeedSource?>(null) }
     var notesSheetVisible by remember { mutableStateOf(false) }
 
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val aiController = remember(app, scope) {
+        SubscriptionAiAssistantController(app = app, scope = scope)
+    }
+    val aiState by aiController.state.collectAsStateWithLifecycle()
+    LaunchedEffect(aiAssistantEnabled) {
+        if (!aiAssistantEnabled) aiController.dismiss()
+    }
     // 提升到文章分支之外：文章打开导致刷新容器离场时也能把会话结束上报给顶栏。
     // 通过 snapshotFlow 订阅而非在组合阶段直读 distanceFraction，避免下拉每帧触发整页重组。
     val pullRefreshState = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
@@ -338,11 +343,12 @@ fun SubscriptionFeedPage(
     DisposableEffect(Unit) {
         onDispose { latestOnRefreshInteractionActiveChanged(false) }
     }
-    val transitionState = remember { SeekableTransitionState<ParsedFeedItem?>(null) }
-    val transitionSessionToken = remember { LongArray(1) }
-    val isArticleOpen = opened != null || transitionState.currentState != null || transitionState.targetState != null
+    val nativeCardNavigate = com.android.purebilibili.core.ui.LocalNativeCardNavigate.current
+    var sessionRetainedReadKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val articleReadRevision by SubscriptionArticleNavSession.readStateRevision.collectAsStateWithLifecycle()
+    val lastVisitedArticleKey by SubscriptionArticleNavSession.lastVisitedKey.collectAsStateWithLifecycle()
 
-    BackHandler(enabled = pageActive && searchExpanded && !isArticleOpen) {
+    BackHandler(enabled = pageActive && searchExpanded) {
         setSearchExpanded(false)
     }
 
@@ -352,80 +358,49 @@ fun SubscriptionFeedPage(
     LaunchedEffect(bookmarkRevision) {
         bookmarks = ArticleBookmarkStore.listAsync(context)
     }
-    LaunchedEffect(isArticleOpen) {
-        onArticleOpenChanged(isArticleOpen)
+    LaunchedEffect(articleReadRevision) {
+        if (articleReadRevision > 0) {
+            val cache = FeedReadingStore.load(context)
+            readKeys = cache.readKeys.toSet()
+            cachedBodies = cache.fullBodies
+        }
     }
     DisposableEffect(Unit) {
+        onArticleOpenChanged(false)
         onDispose { onArticleOpenChanged(false) }
-    }
-    val predictiveBackEnabled = com.android.purebilibili.core.ui.LocalPredictiveBackGestureEnabled.current
-    PredictiveBackHandler(enabled = pageActive && isArticleOpen) { progress ->
-        val gestureToken = ++transitionSessionToken[0]
-        var lastFraction = 0f
-        try {
-            progress.collect { event ->
-                if (!predictiveBackEnabled || transitionSessionToken[0] != gestureToken) return@collect
-                lastFraction = event.progress.coerceIn(0f, 1f)
-                transitionState.seekTo(
-                    fraction = lastFraction,
-                    targetState = null
-                )
-            }
-            if (transitionSessionToken[0] == gestureToken) {
-                val remainingMs = ((1f - lastFraction) * 360).toInt().coerceIn(100, 360)
-                transitionState.animateTo(
-                    targetState = null,
-                    animationSpec = tween(remainingMs, easing = LinearEasing)
-                )
-                if (transitionSessionToken[0] == gestureToken) opened = null
-            }
-        } catch (cancelled: CancellationException) {
-            val currentOpened = opened
-            if (currentOpened != null && transitionSessionToken[0] == gestureToken) {
-                withContext(NonCancellable) {
-                    if (lastFraction > 0.001f) {
-                        val startFraction = lastFraction
-                        val durationMs = (startFraction * 200).toInt().coerceIn(50, 180)
-                        // Rewind the same transition so cancellation cannot start a second
-                        // page movement. Conflate frames while the suspending seek catches up.
-                        channelFlow {
-                            animate(
-                                initialValue = startFraction,
-                                targetValue = 0f,
-                                animationSpec = tween(durationMs, easing = AppMotionEasing.M1Standard),
-                            ) { fraction, _ -> trySend(fraction) }
-                        }.conflate().collect { fraction ->
-                            if (transitionSessionToken[0] == gestureToken && opened == currentOpened) {
-                                transitionState.seekTo(fraction = fraction, targetState = null)
-                            }
-                        }
-                    }
-                    if (transitionSessionToken[0] == gestureToken && opened == currentOpened) {
-                        transitionState.seekTo(fraction = 0f, targetState = null)
-                        transitionState.snapTo(currentOpened)
-                    }
-                }
-            }
-            throw cancelled
-        }
     }
     var reloadToken by remember { mutableIntStateOf(0) }
     var refreshErrors by remember { mutableStateOf<List<String>>(emptyList()) }
     var failedSourceErrors by remember { mutableStateOf<List<FeedSourceError>>(emptyList()) }
     var refreshProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var lastNetworkFetchAt by remember { mutableLongStateOf(0L) }
-    var lastFetchReloadToken by remember { mutableIntStateOf(-1) }
+    var lastFetchReloadToken by remember { mutableIntStateOf(0) }
+    var manualRefreshStartedAtMs by remember { mutableStateOf(0L) }
+    var retryJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    val triggerManualRefresh: () -> Unit = {
+        if (!loading) {
+            retryJob?.cancel()
+            retryJob = null
+            // 同步置 loading=true，确保 M3/Miuix 下拉刷新在 onRefresh 返回前即可感知刷新态，避免指示器先回弹再闪烁。
+            loading = true
+            refreshErrors = emptyList()
+            failedSourceErrors = emptyList()
+            manualRefreshStartedAtMs = System.currentTimeMillis()
+            reloadToken += 1
+        }
+    }
 
     LaunchedEffect(scrollToTopRequestId) {
-        if (pageActive && scrollToTopRequestId > 0 && !isArticleOpen) listState.animateScrollToTop()
+        if (pageActive && scrollToTopRequestId > 0) listState.animateScrollToTop()
     }
     var filterScrollInitialized by remember { mutableStateOf(false) }
     LaunchedEffect(collectionFilter, selectedGroup, selectedSourceId) {
+        sessionRetainedReadKeys = emptySet()
         if (!filterScrollInitialized) {
             filterScrollInitialized = true
             return@LaunchedEffect
         }
-        if (!isArticleOpen && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)) {
+        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
             listState.scrollToItem(0)
         }
     }
@@ -433,101 +408,142 @@ fun SubscriptionFeedPage(
         cached: List<ParsedFeedItem>,
         fresh: List<ParsedFeedItem>,
         enabledIds: Set<String>,
+        preferFreshOrder: Boolean = false,
     ): List<ParsedFeedItem> {
         val previous = items
         val (sorted, stabilized) = withContext(Dispatchers.Default) {
             val merged = mergeCachedFeedItems(cached, fresh, enabledIds)
-            merged to stabilizeFeedOrder(previous, merged, preserveVisibleOrder = true)
+            merged to if (preferFreshOrder) merged else stabilizeFeedOrder(previous, merged, preserveVisibleOrder = true)
         }
-        // The reader can cross the top while the background merge is running.
-        val preserveOrder = listState.isScrollInProgress ||
-            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+        // 手动刷新直接按最新时间置顶；后台自动刷新在阅读中途保留当前可视顺序防止跳位。
+        val preserveOrder = !preferFreshOrder && (
+            listState.isScrollInProgress ||
+                listState.firstVisibleItemIndex > 0 ||
+                listState.firstVisibleItemScrollOffset > 0
+            )
         items = if (preserveOrder) stabilized else sorted
         return sorted
     }
 
     LaunchedEffect(reloadToken, subscriptionRevision, pageActive) {
-        if (!pageActive) return@LaunchedEffect
-        loading = true
+        if (!pageActive) {
+            loading = false
+            refreshProgress = null
+            return@LaunchedEffect
+        }
+        retryJob?.cancel()
+        retryJob = null
         var incrementalMergeJob: kotlinx.coroutines.Job? = null
+        var cachedItemsForRun: List<ParsedFeedItem> = emptyList()
+        var enabledIdsForRun: Set<String> = emptySet()
+        var latestSnapshot: FeedLoadSnapshot? = null
         try {
             val loadedSources = withContext(Dispatchers.IO) { loadEnabledFeedSources(context) }
+            val loadedCategories = SubscriptionFeedStore.listCategories(context)
             sources = loadedSources
-            val groupNames = loadedSources.map { it.group }.filter { it.isNotBlank() }.distinct()
-            val activeGroup = selectedGroup
-            if (activeGroup != null && activeGroup.isNotEmpty() && activeGroup !in groupNames) {
-                selectedGroup = null
-            }
+            savedCategories = loadedCategories
+            selectedGroup = resolveSelectedGroupAfterSync(
+                currentSelectedGroup = selectedGroup,
+                sources = loadedSources,
+                savedCategories = loadedCategories,
+            )
             if (selectedSourceId != null && loadedSources.none { it.id == selectedSourceId }) {
                 selectedSourceId = null
             }
             val cache = FeedReadingStore.load(context)
+            cachedItemsForRun = cache.items
             readKeys = cache.readKeys.toSet()
             cachedBodies = cache.fullBodies
             val enabledIds = loadedSources.map { it.id }.toSet()
+            enabledIdsForRun = enabledIds
             mergeAndPublishFeedItems(cache.items, emptyList(), enabledIds)
-            // 手动下拉始终联网；revision 触发（如设置里切换开关）在最小间隔内只重读本地缓存，
-            // 避免每次开关订阅都全量请求所有源。
+            initialLoadCompleted = true
+            val savedValidators = FeedConditionalStore.load(context)
             val manualRefresh = reloadToken != lastFetchReloadToken
-            val shouldFetchNetwork = loadedSources.isNotEmpty() && (
-                manualRefresh ||
-                    items.isEmpty() ||
-                    System.currentTimeMillis() - lastNetworkFetchAt >= MIN_NETWORK_REFRESH_INTERVAL_MS
-                )
-            if (!shouldFetchNetwork) return@LaunchedEffect
-            refreshProgress = 0 to loadedSources.size
-            val snapshot = loadFeedSources(loadedSources, FeedConditionalStore.load(context)) { update ->
+            if (manualRefresh) {
+                sessionRetainedReadKeys = emptySet()
+            }
+            val dueSources = selectSourcesDueForRefresh(
+                sources = loadedSources,
+                validators = savedValidators,
+                cachedItems = cache.items,
+                nowMs = System.currentTimeMillis(),
+                manualRefresh = manualRefresh,
+                manualRefreshStartedAtMs = if (manualRefresh) manualRefreshStartedAtMs else 0L,
+            )
+            if (dueSources.isEmpty()) {
+                lastFetchReloadToken = reloadToken
+                manualRefreshStartedAtMs = 0L
+                return@LaunchedEffect
+            }
+            loading = true
+            val effectiveValidators = resolveEffectiveFeedValidators(
+                sources = dueSources,
+                validators = savedValidators,
+                cachedItems = cache.items,
+            )
+            refreshProgress = 0 to dueSources.size
+            val snapshot = loadFeedSources(dueSources, effectiveValidators) { update ->
+                latestSnapshot = update
                 refreshProgress = update.completedSources to update.totalSources
                 if (!update.itemsChanged) return@loadFeedSources
                 incrementalMergeJob?.cancel()
                 incrementalMergeJob = launch {
-                    mergeAndPublishFeedItems(cache.items, update.items, enabledIds)
+                    mergeAndPublishFeedItems(
+                        cached = cache.items,
+                        fresh = update.items,
+                        enabledIds = enabledIds,
+                        preferFreshOrder = manualRefresh,
+                    )
                 }
             }
+            latestSnapshot = snapshot
             incrementalMergeJob?.cancel()
             refreshProgress = snapshot.completedSources to snapshot.totalSources
-            val merged = mergeAndPublishFeedItems(cache.items, snapshot.items, enabledIds)
+            val merged = mergeAndPublishFeedItems(
+                cached = cache.items,
+                fresh = snapshot.items,
+                enabledIds = enabledIds,
+                preferFreshOrder = manualRefresh,
+            )
             refreshErrors = snapshot.errors
             failedSourceErrors = snapshot.sourceErrors
             snapshot.errors.forEach { Logger.w("SubscriptionFeed", it) }
-            runCatching { FeedReadingStore.saveItems(context, merged) }
-                .onFailure { Logger.w("SubscriptionFeed", "本地缓存保存失败: ${it.message}") }
+            if (snapshot.items.isNotEmpty() || merged != cache.items) {
+                runCatching { FeedReadingStore.saveItems(context, merged) }
+                    .onFailure { Logger.w("SubscriptionFeed", "本地缓存保存失败: ${it.message}") }
+            }
             if (snapshot.validators.isNotEmpty()) {
                 runCatching { FeedConditionalStore.update(context, snapshot.validators) }
                     .onFailure { Logger.w("SubscriptionFeed", "刷新状态保存失败: ${it.message}") }
             }
-            // 离页取消的请求不算完成，重新可见时仍可继续本轮刷新。
+            // 离页取消的请求不算完成，重新可见时仍可继续本轮剩余源的刷新。
             lastFetchReloadToken = reloadToken
-            lastNetworkFetchAt = System.currentTimeMillis()
+            manualRefreshStartedAtMs = 0L
         } catch (failure: CancellationException) {
             incrementalMergeJob?.cancel()
+            val partial = latestSnapshot
+            if (partial != null && (partial.items.isNotEmpty() || partial.validators.isNotEmpty())) {
+                val appContext = context.applicationContext
+                val cachedSnapshot = cachedItemsForRun
+                val enabledSnapshot = enabledIdsForRun
+                com.android.purebilibili.core.coroutines.AppScope.ioScope.launch {
+                    if (partial.items.isNotEmpty()) {
+                        val merged = mergeCachedFeedItems(cachedSnapshot, partial.items, enabledSnapshot)
+                        runCatching { FeedReadingStore.saveItems(appContext, merged) }
+                    }
+                    if (partial.validators.isNotEmpty()) {
+                        runCatching { FeedConditionalStore.update(appContext, partial.validators) }
+                    }
+                }
+            }
             throw failure
         } catch (failure: Exception) {
             Logger.w("SubscriptionFeed", "刷新失败，保留已显示内容: ${failure.message}")
         } finally {
             incrementalMergeJob?.cancel()
             loading = false
-        }
-    }
-
-    val openArticle: (ParsedFeedItem, Boolean) -> Unit = { item, animateTransition ->
-        ++transitionSessionToken[0]
-        opened = item
-        val key = feedItemKey(item)
-        readKeys = readKeys + key
-        scope.launch {
-            runCatching { FeedReadingStore.recordRead(context, key) }
-                .onFailure { Logger.w("SubscriptionFeed", "阅读状态保存失败: ${it.message}") }
-        }
-        scope.launch {
-            if (animateTransition) {
-                transitionState.animateTo(
-                    targetState = item,
-                    animationSpec = tween(360, easing = LinearEasing)
-                )
-            } else {
-                transitionState.snapTo(item)
-            }
+            refreshProgress = null
         }
     }
 
@@ -546,18 +562,43 @@ fun SubscriptionFeedPage(
         val failedIds = failedSourceErrors.mapTo(HashSet()) { it.sourceId }
         val targets = sources.filter { it.id in failedIds }
         if (targets.isNotEmpty() && !loading) {
-            scope.launch {
-                loading = true
+            loading = true
+            refreshErrors = emptyList()
+            failedSourceErrors = emptyList()
+            refreshProgress = 0 to targets.size
+            retryJob?.cancel()
+            retryJob = scope.launch {
+                var retryIncrementalJob: kotlinx.coroutines.Job? = null
                 try {
-                    refreshProgress = 0 to targets.size
                     val enabledIds = sources.map { it.id }.toSet()
-                    val snapshot = loadFeedSources(targets, FeedConditionalStore.load(context)) { update ->
+                    val cacheItems = FeedReadingStore.load(context).items
+                    val savedValidators = FeedConditionalStore.load(context)
+                    val effectiveValidators = resolveEffectiveFeedValidators(targets, savedValidators, cacheItems)
+                    val snapshot = loadFeedSources(targets, effectiveValidators) { update ->
                         refreshProgress = update.completedSources to update.totalSources
+                        if (!update.itemsChanged) return@loadFeedSources
+                        retryIncrementalJob?.cancel()
+                        retryIncrementalJob = launch {
+                            mergeAndPublishFeedItems(
+                                cached = cacheItems,
+                                fresh = update.items,
+                                enabledIds = enabledIds,
+                                preferFreshOrder = true,
+                            )
+                        }
                     }
-                    val merged = mergeAndPublishFeedItems(items, snapshot.items, enabledIds)
+                    retryIncrementalJob?.cancel()
+                    val merged = mergeAndPublishFeedItems(
+                        cached = cacheItems,
+                        fresh = snapshot.items,
+                        enabledIds = enabledIds,
+                        preferFreshOrder = true,
+                    )
                     refreshErrors = snapshot.errors
                     failedSourceErrors = snapshot.sourceErrors
-                    runCatching { FeedReadingStore.saveItems(context, merged) }
+                    if (snapshot.items.isNotEmpty() || merged != cacheItems) {
+                        runCatching { FeedReadingStore.saveItems(context, merged) }
+                    }
                     if (snapshot.validators.isNotEmpty()) {
                         runCatching { FeedConditionalStore.update(context, snapshot.validators) }
                     }
@@ -566,13 +607,14 @@ fun SubscriptionFeedPage(
                 } catch (failure: Exception) {
                     Logger.w("SubscriptionFeed", "单源重试失败: ${failure.message}")
                 } finally {
+                    retryIncrementalJob?.cancel()
                     loading = false
+                    refreshProgress = null
                 }
             }
         }
     }
 
-    val openedKey = opened?.let(::feedItemKey)
     val favoriteKeys = remember(bookmarks) {
         bookmarks.filter { it.isFavorite }.mapTo(HashSet()) { it.key }
     }
@@ -597,7 +639,7 @@ fun SubscriptionFeedPage(
         collectionFilter,
         searchQuery,
         readKeys,
-        openedKey,
+        sessionRetainedReadKeys,
     ) {
         filterSubscriptionFeedItems(
             items = baseItems,
@@ -607,8 +649,42 @@ fun SubscriptionFeedPage(
             unreadOnly = collectionFilter == SubscriptionFeedCollectionFilter.UNREAD,
             searchQuery = searchQuery,
             readKeys = readKeys,
-            openedKey = openedKey,
+            openedKey = null,
+            retainedReadKeys = sessionRetainedReadKeys,
         )
+    }
+    val prepareOpenArticle: (ParsedFeedItem) -> Unit = { item ->
+        val key = feedItemKey(item)
+        if (collectionFilter == SubscriptionFeedCollectionFilter.UNREAD) {
+            sessionRetainedReadKeys = sessionRetainedReadKeys + key
+        }
+        readKeys = readKeys + key
+        SubscriptionArticleNavSession.openFromList(
+            target = item,
+            visibleItems = visibleItems,
+            bodies = bookmarkedBodies + cachedBodies,
+        )
+        scope.launch {
+            runCatching { FeedReadingStore.recordRead(context, key) }
+                .onFailure { Logger.w("SubscriptionFeed", "阅读状态保存失败: ${it.message}") }
+        }
+    }
+    LaunchedEffect(lastVisitedArticleKey) {
+        val targetKey = lastVisitedArticleKey ?: return@LaunchedEffect
+        val targetIndex = visibleItems.indexOfFirst { feedItemKey(it) == targetKey }
+        if (targetIndex >= 0) {
+            val targetItem = visibleItems[targetIndex]
+            val targetGridKey = "${targetItem.sourceId}:${targetItem.id}"
+            val chromeInsetCount = if (
+                hasFeedChromeTopInset(contentPadding.calculateTopPadding(), SUBSCRIPTION_FEED_VERTICAL_SPACING)
+            ) 1 else 0
+            val headerCount = chromeInsetCount + 1 + if (refreshErrors.isNotEmpty()) 1 else 0
+            val gridIndex = (headerCount + targetIndex).coerceAtLeast(0)
+            val visibleItemsInfo = listState.layoutInfo.visibleItemsInfo
+            if (visibleItemsInfo.isNotEmpty() && visibleItemsInfo.none { it.key == targetGridKey }) {
+                listState.scrollToItem(gridIndex)
+            }
+        }
     }
     fun toggleFavoriteAction(target: ParsedFeedItem) {
         val key = feedItemKey(target)
@@ -692,7 +768,7 @@ fun SubscriptionFeedPage(
     LaunchedEffect(externalRefreshRequestId) {
         if (externalRefreshRequestId != lastExternalRefreshId) {
             lastExternalRefreshId = externalRefreshRequestId
-            reloadToken += 1
+            triggerManualRefresh()
         }
     }
     var lastExternalQuickAddId by remember { mutableIntStateOf(externalQuickAddRequestId) }
@@ -700,6 +776,15 @@ fun SubscriptionFeedPage(
         if (externalQuickAddRequestId != lastExternalQuickAddId) {
             lastExternalQuickAddId = externalQuickAddRequestId
             quickAddVisible = true
+        }
+    }
+    var lastExternalManageCategoriesId by remember { mutableIntStateOf(externalManageCategoriesRequestId) }
+    LaunchedEffect(externalManageCategoriesRequestId) {
+        if (externalManageCategoriesRequestId != lastExternalManageCategoriesId) {
+            lastExternalManageCategoriesId = externalManageCategoriesRequestId
+            categoryManagerInitialCreate = false
+            categoryManagerInitialAssign = null
+            categoryManagerVisible = true
         }
     }
     var lastExternalNotesId by remember { mutableIntStateOf(externalNotesRequestId) }
@@ -716,146 +801,179 @@ fun SubscriptionFeedPage(
             markVisibleRead()
         }
     }
-    SharedTransitionLayout(modifier = modifier.fillMaxSize()) {
-        val transition = rememberTransition(transitionState, label = "subscription-article")
-        transition.AnimatedContent(
-            transitionSpec = {
-                fadeIn(tween(360, easing = AppMotionEasing.M1Standard)) togetherWith
-                    fadeOut(tween(360, easing = AppMotionEasing.M1Standard))
-            },
-            contentKey = { it?.let { "${it.sourceId}:${it.id}" } ?: "grid" },
-            modifier = Modifier.fillMaxSize(),
-        ) { article ->
-            if (article != null) {
-                val articleKey = feedItemKey(article)
-                val articleIndex = remember(visibleItems, article) {
-                    visibleItems.indexOfFirst { feedItemKey(it) == articleKey }
-                }
-                val previousArticle = if (articleIndex > 0) visibleItems[articleIndex - 1] else null
-                val nextArticle = if (articleIndex in 0 until visibleItems.lastIndex) visibleItems[articleIndex + 1] else null
-                SubscriptionArticleScreen(
-                    item = article,
-                    statusBarScrollEnabled = pageActive && opened?.let(::feedItemKey) == articleKey &&
-                        webUrl == null && previewImages.isEmpty(),
-                    onScrollInProgressChanged = onArticleScrollInProgressChanged,
-                    scrollToTopRequestId = scrollToTopRequestId,
-                    contentPadding = articleContentPadding,
-                    cachedBody = cachedBodies[articleKey] ?: bookmarkedBodies[articleKey],
-                    isRead = articleKey in readKeys,
-                    isFavorite = articleKey in favoriteKeys,
-                    isReadLater = articleKey in readLaterKeys,
-                    previousItem = previousArticle,
-                    nextItem = nextArticle,
-                    onNavigateArticle = { target -> openArticle(target, false) },
-                    onToggleFavorite = { toggleFavorite(article) },
-                    onToggleReadLater = { toggleReadLater(article) },
-                    onOpenUrl = { url -> webUrl = url },
-                    onReadChange = { read -> setItemRead(article, read) },
-                    onFullBody = { body ->
-                        cachedBodies = cachedBodies + (articleKey to body)
-                        scope.launch {
-                            runCatching { FeedReadingStore.saveFullBody(context, articleKey, body) }
-                                .onFailure { Logger.w("SubscriptionFeed", "正文缓存保存失败: ${it.message}") }
-                            runCatching { ArticleBookmarkStore.updateFullBodyIfSaved(context, articleKey, body) }
-                        }
-                    },
-                    onBack = {
-                        val opToken = ++transitionSessionToken[0]
-                        scope.launch {
-                            transitionState.animateTo(
-                                targetState = null,
-                                animationSpec = tween(360, easing = LinearEasing)
-                            )
-                            if (transitionSessionToken[0] == opToken) opened = null
-                        }
-                    },
-                    onOpenImages = { images, index, rect, rects ->
-                        previewImages = images
-                        previewIndex = index
-                        previewSourceRect = rect
-                        previewSourceRects = rects
-                    },
-                    sharedTransitionScope = this@SharedTransitionLayout,
-                    animatedVisibilityScope = this,
-                )
-            } else {
-                AdaptivePullToRefreshBox(
-                    isRefreshing = loading,
-                    onRefresh = { reloadToken += 1 },
-                    state = pullRefreshState,
-                    indicatorTopInset = contentPadding.calculateTopPadding(),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    SubscriptionFeedGrid(
-                        sources = sources,
-                        visibleItems = visibleItems,
-                        visibleUnreadCount = visibleUnreadCount,
-                        filterCounts = filterCounts,
-                        notedLinks = notedLinks,
-                        favoriteKeys = favoriteKeys,
-                        readLaterKeys = readLaterKeys,
-                        savedNotesCount = savedNotes.size,
-                        loading = loading,
-                        showInlineUtilityBar = !externalToolbarEnabled,
-                        collectionFilter = collectionFilter,
-                        onCollectionFilterChange = { collectionFilter = it },
-                        searchExpanded = searchExpanded,
-                        searchQuery = searchQuery,
-                        onSearchExpandedChange = setSearchExpanded,
-                        onSearchQueryChange = { searchQuery = it },
-                        refreshErrors = refreshErrors,
-                        canRetryFailedSources = failedSourceErrors.isNotEmpty(),
-                        onRetryFailedSources = retryFailedSources,
-                        onDismissRefreshErrors = {
-                            refreshErrors = emptyList()
-                            failedSourceErrors = emptyList()
-                        },
-                        refreshProgress = refreshProgress,
-                        selectedGroup = selectedGroup,
-                        onSelectGroup = { nextGroup ->
-                            selectedGroup = nextGroup
-                            if (nextGroup != null && selectedSourceId != null) {
-                                val stillInGroup = sources.any { it.id == selectedSourceId && it.group == nextGroup }
-                                if (!stillInGroup) selectedSourceId = null
-                            }
-                        },
-                        readKeys = readKeys,
-                        selectedSourceId = selectedSourceId,
-                        onSelectSource = { selectedSourceId = it },
-                        onRefresh = { reloadToken += 1 },
-                        onMarkAllRead = markVisibleRead,
-                        onOpenQuickAdd = { quickAddVisible = true },
-                        onOpenNotesSheet = { notesSheetVisible = true },
-                        onOpenPluginSettings = onOpenPluginSettings,
-                        onOpen = { item -> openArticle(item, true) },
-                        onSetItemRead = setItemRead,
-                        onToggleFavorite = toggleFavorite,
-                        onToggleReadLater = toggleReadLater,
-                        onFilterBySource = { sourceId ->
-                            selectedGroup = null
-                            selectedSourceId = sourceId
-                        },
-                        onOpenUrl = { url -> webUrl = url },
-                        contentPadding = contentPadding,
-                        listState = listState,
-                        gridColumns = gridColumns,
-                        pinchEnabled = pinchEnabled,
-                        pinchBounds = pinchBounds,
-                        onColumnsChange = onColumnsChange,
-                        onPinchEnd = onPinchEnd,
-                        sharedTransitionScope = this@SharedTransitionLayout,
-                        animatedVisibilityScope = this@AnimatedContent,
-                    )
-                }
+    val openFeedListAi: () -> Unit = {
+        val label = buildList {
+            when (collectionFilter) {
+                SubscriptionFeedCollectionFilter.ALL -> add("全部订阅")
+                SubscriptionFeedCollectionFilter.UNREAD -> add("仅未读")
+                SubscriptionFeedCollectionFilter.READ_LATER -> add("稍后再看")
+                SubscriptionFeedCollectionFilter.FAVORITES -> add("收藏")
             }
+            selectedGroup?.takeIf { it.isNotBlank() }?.let { add(it) }
+            selectedSourceId?.let { id -> sources.firstOrNull { it.id == id }?.title }?.let { add(it) }
+            searchQuery.trim().takeIf { it.isNotEmpty() }?.let { add("搜索:$it") }
+        }.joinToString(" · ")
+        aiController.open(SubscriptionAiContext.FeedList(items = visibleItems, filterLabel = label))
+    }
+    var lastExternalAiAssistantId by remember { mutableIntStateOf(externalAiAssistantRequestId) }
+    LaunchedEffect(externalAiAssistantRequestId) {
+        if (externalAiAssistantRequestId != lastExternalAiAssistantId) {
+            lastExternalAiAssistantId = externalAiAssistantRequestId
+            if (aiAssistantEnabled) openFeedListAi()
         }
+    }
+    val orderedCategories = remember(sources, savedCategories) {
+        resolveOrderedSubscriptionCategories(sources.map { it.group }, savedCategories)
+    }
+    AdaptivePullToRefreshBox(
+        isRefreshing = loading,
+        onRefresh = triggerManualRefresh,
+        state = pullRefreshState,
+        indicatorTopInset = contentPadding.calculateTopPadding(),
+        modifier = modifier.fillMaxSize(),
+    ) {
+        SubscriptionFeedGrid(
+            sources = sources,
+            savedCategories = savedCategories,
+            visibleItems = visibleItems,
+            visibleUnreadCount = visibleUnreadCount,
+            filterCounts = filterCounts,
+            notedLinks = notedLinks,
+            favoriteKeys = favoriteKeys,
+            readLaterKeys = readLaterKeys,
+            savedNotesCount = savedNotes.size,
+            loading = loading,
+            initialLoadCompleted = initialLoadCompleted,
+            showInlineUtilityBar = !externalToolbarEnabled,
+            collectionFilter = collectionFilter,
+            onCollectionFilterChange = { collectionFilter = it },
+            searchExpanded = searchExpanded,
+            searchQuery = searchQuery,
+            onSearchExpandedChange = setSearchExpanded,
+            onSearchQueryChange = { searchQuery = it },
+            refreshErrors = refreshErrors,
+            canRetryFailedSources = failedSourceErrors.isNotEmpty(),
+            onRetryFailedSources = retryFailedSources,
+            onDismissRefreshErrors = {
+                refreshErrors = emptyList()
+                failedSourceErrors = emptyList()
+            },
+            refreshProgress = refreshProgress,
+            selectedGroup = selectedGroup,
+            onSelectGroup = { nextGroup ->
+                selectedGroup = nextGroup
+                if (nextGroup != null && selectedSourceId != null) {
+                    val stillInGroup = sources.any { it.id == selectedSourceId && it.group == nextGroup }
+                    if (!stillInGroup) selectedSourceId = null
+                }
+            },
+            readKeys = readKeys,
+            selectedSourceId = selectedSourceId,
+            onSelectSource = { selectedSourceId = it },
+            onRefresh = triggerManualRefresh,
+            onMarkAllRead = markVisibleRead,
+            onOpenQuickAdd = { quickAddVisible = true },
+            onOpenCategoryManager = { createFirst, assignCategory ->
+                categoryManagerInitialCreate = createFirst
+                categoryManagerInitialAssign = assignCategory
+                categoryManagerVisible = true
+            },
+            onOpenNotesSheet = { notesSheetVisible = true },
+            aiAssistantEnabled = aiAssistantEnabled,
+            onOpenAiAssistant = openFeedListAi,
+            onOpenPluginSettings = onOpenPluginSettings,
+            onPrepareOpen = prepareOpenArticle,
+            onFallbackOpen = { item ->
+                prepareOpenArticle(item)
+                nativeCardNavigate?.invoke(
+                    com.android.purebilibili.navigation3.BiliPaiNavKey.SubscriptionArticle(feedItemKey(item))
+                )
+            },
+            onSetItemRead = setItemRead,
+            onToggleFavorite = toggleFavorite,
+            onToggleReadLater = toggleReadLater,
+            onFilterBySource = { sourceId ->
+                selectedGroup = null
+                selectedSourceId = sourceId
+            },
+            onEditSourceCategory = { sourceId ->
+                sources.firstOrNull { it.id == sourceId && it.id.startsWith("builtin:") }?.let {
+                    quickCategorizeTarget = it
+                }
+            },
+            onOpenUrl = { url ->
+                val navigate = nativeCardNavigate
+                if (navigate != null) {
+                    navigate(
+                        com.android.purebilibili.navigation3.BiliPaiNavKey.Web(
+                            url = url,
+                            title = context.getString(R.string.w8h_sub_source_web),
+                        )
+                    )
+                } else {
+                    webUrl = url
+                }
+            },
+            contentPadding = contentPadding,
+            listState = listState,
+            gridColumns = gridColumns,
+            pinchEnabled = pinchEnabled,
+            pinchBounds = pinchBounds,
+            onColumnsChange = onColumnsChange,
+            onPinchEnd = onPinchEnd,
+        )
     }
     if (quickAddVisible) {
         QuickAddSubscriptionDialog(
+            initialGroup = selectedGroup.orEmpty(),
+            existingCategories = orderedCategories,
             onDismiss = { quickAddVisible = false },
             onAdded = {
                 quickAddVisible = false
-                reloadToken += 1
+                triggerManualRefresh()
+            },
+        )
+    }
+    if (categoryManagerVisible) {
+        SubscriptionCategoryManagerSheet(
+            onDismiss = {
+                categoryManagerVisible = false
+                categoryManagerInitialCreate = false
+                categoryManagerInitialAssign = null
+            },
+            unreadByGroup = filterCounts.unreadByGroup,
+            initialCreateOpen = categoryManagerInitialCreate,
+            initialAssignCategory = categoryManagerInitialAssign,
+            onCategoryRenamed = { oldName, newName ->
+                if (selectedGroup == oldName) {
+                    selectedGroup = newName
+                }
+            },
+            onCategoryDeleted = { deletedName ->
+                if (selectedGroup == deletedName) {
+                    selectedGroup = null
+                }
+            },
+        )
+    }
+    quickCategorizeTarget?.let { targetSource ->
+        val rawFeedId = targetSource.id.removePrefix("builtin:")
+        AssignSingleFeedCategoryDialog(
+            sourceTitle = targetSource.title,
+            initialGroup = targetSource.group,
+            existingCategories = orderedCategories,
+            onDismiss = { quickCategorizeTarget = null },
+            onSave = { nextGroup ->
+                quickCategorizeTarget = null
+                scope.launch {
+                    SubscriptionFeedStore.setGroup(context, rawFeedId, nextGroup)
+                    val msg = if (nextGroup.isBlank()) {
+                        context.getString(R.string.w8h_sub_cat_source_cleared_fmt, targetSource.title)
+                    } else {
+                        context.getString(R.string.w8h_sub_cat_source_moved_fmt, targetSource.title, nextGroup)
+                    }
+                    AppStatusPillBus.showOrToast(context, msg)
+                }
             },
         )
     }
@@ -867,9 +985,22 @@ fun SubscriptionFeedPage(
                 notesSheetVisible = false
                 val matched = items.firstOrNull { it.link == note.link }
                 if (matched != null) {
-                    openArticle(matched, true)
+                    prepareOpenArticle(matched)
+                    nativeCardNavigate?.invoke(
+                        com.android.purebilibili.navigation3.BiliPaiNavKey.SubscriptionArticle(feedItemKey(matched))
+                    )
                 } else if (isHttpFeedUrl(note.link)) {
-                    webUrl = note.link
+                    val navigate = nativeCardNavigate
+                    if (navigate != null) {
+                        navigate(
+                            com.android.purebilibili.navigation3.BiliPaiNavKey.Web(
+                                url = note.link,
+                                title = note.articleTitle.ifBlank { context.getString(R.string.w8h_sub_source_web) },
+                            )
+                        )
+                    } else {
+                        webUrl = note.link
+                    }
                 }
             },
             onDeleteNote = { note ->
@@ -886,29 +1017,24 @@ fun SubscriptionFeedPage(
             onBack = { webUrl = null },
         )
     }
-    if (previewImages.isNotEmpty()) {
-        ImagePreviewDialog(
-            images = previewImages,
-            publicContent = true,
-            initialIndex = previewIndex.coerceIn(0, previewImages.lastIndex),
-            sourceRect = previewSourceRect,
-            sourceRects = previewSourceRects,
-            // FeedArticleImage 用 MaterialTheme.shapes.medium 裁角，回位圆角保持一致
-            sourceCornerRadiusDp = with(density) {
-                MaterialTheme.shapes.medium.topStart.toPx(Size.Unspecified, this).toDp().value
-            },
-            onDismiss = {
-                previewImages = emptyList()
-                previewSourceRects = emptyMap()
-            },
-        )
-    }
+    SubscriptionAiAssistantSheet(
+        state = aiState,
+        onDismiss = aiController::dismiss,
+        onEditDraft = aiController::editDraft,
+        onSend = aiController::send,
+        onStop = aiController::stopGenerating,
+        onNewChat = aiController::newChat,
+        onToggleAttachContext = aiController::toggleAttachContext,
+        onTogglePinnedSkill = aiController::togglePinnedSkill,
+        onCycleReasoningEffort = aiController::cycleReasoningEffort,
+        onSaveTurnToNote = aiController::saveTurnToArticleNote,
+    )
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun SubscriptionFeedGrid(
     sources: List<FeedSource>,
+    savedCategories: List<String>,
     visibleItems: List<ParsedFeedItem>,
     visibleUnreadCount: Int,
     filterCounts: SubscriptionFeedFilterCounts,
@@ -917,6 +1043,7 @@ private fun SubscriptionFeedGrid(
     readLaterKeys: Set<String>,
     savedNotesCount: Int,
     loading: Boolean,
+    initialLoadCompleted: Boolean,
     showInlineUtilityBar: Boolean,
     collectionFilter: SubscriptionFeedCollectionFilter,
     onCollectionFilterChange: (SubscriptionFeedCollectionFilter) -> Unit,
@@ -937,13 +1064,18 @@ private fun SubscriptionFeedGrid(
     onRefresh: () -> Unit,
     onMarkAllRead: () -> Unit,
     onOpenQuickAdd: () -> Unit,
+    onOpenCategoryManager: (createFirst: Boolean, assignCategory: String?) -> Unit,
     onOpenNotesSheet: () -> Unit,
+    aiAssistantEnabled: Boolean = false,
+    onOpenAiAssistant: () -> Unit = {},
     onOpenPluginSettings: () -> Unit,
-    onOpen: (ParsedFeedItem) -> Unit,
+    onPrepareOpen: (ParsedFeedItem) -> Unit,
+    onFallbackOpen: (ParsedFeedItem) -> Unit,
     onSetItemRead: (ParsedFeedItem, Boolean) -> Unit,
     onToggleFavorite: (ParsedFeedItem) -> Unit,
     onToggleReadLater: (ParsedFeedItem) -> Unit,
     onFilterBySource: (String) -> Unit,
+    onEditSourceCategory: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     contentPadding: PaddingValues,
     listState: LazyStaggeredGridState,
@@ -952,14 +1084,17 @@ private fun SubscriptionFeedGrid(
     pinchBounds: IntRange,
     onColumnsChange: (Int) -> Unit,
     onPinchEnd: (Int) -> Unit,
-    sharedTransitionScope: SharedTransitionScope,
-    animatedVisibilityScope: AnimatedVisibilityScope,
 ) {
-    val groupNames = remember(sources) {
-        sources.map { it.group }.filter { it.isNotBlank() }.distinct()
+    val categoryChipItems = remember(sources, savedCategories, filterCounts.unreadByGroup, filterCounts.totalUnread) {
+        buildSubscriptionCategoryChipItems(
+            sources = sources,
+            savedCategories = savedCategories,
+            unreadByGroup = filterCounts.unreadByGroup,
+            totalUnread = filterCounts.totalUnread,
+        )
     }
-    val hasUngrouped = remember(sources) { sources.any { it.group.isBlank() } }
-    val hasGroups = groupNames.isNotEmpty()
+    val hasCategoryChips = categoryChipItems.isNotEmpty()
+    val sourceGroupById = remember(sources) { sources.associate { it.id to it.group } }
     val displayedSources = remember(sources, selectedGroup) {
         if (selectedGroup == null) sources else sources.filter { it.group == selectedGroup }
     }
@@ -967,7 +1102,13 @@ private fun SubscriptionFeedGrid(
         displayedSources.firstOrNull { it.id == selectedSourceId }?.title
     }
     val cardFrost = rememberSubscriptionCardFrost()
-    val showSkeleton = loading && visibleItems.isEmpty()
+    val showSkeleton = loading &&
+        sources.isNotEmpty() &&
+        visibleItems.isEmpty() &&
+        collectionFilter == SubscriptionFeedCollectionFilter.ALL &&
+        searchQuery.isBlank() &&
+        selectedGroup == null &&
+        selectedSourceId == null
     val skeletonAnimationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
         respectComponentMotion = false,
     )
@@ -987,10 +1128,9 @@ private fun SubscriptionFeedGrid(
         }
     }
     var moreMenuExpanded by remember { mutableStateOf(false) }
-    var groupMenuExpanded by remember { mutableStateOf(false) }
     var sourceMenuExpanded by remember { mutableStateOf(false) }
 
-    LazyVerticalStaggeredGrid(
+    FeedVerticalStaggeredGrid(
         columns = StaggeredGridCells.Fixed(gridColumns.coerceAtLeast(1)),
         state = listState,
         modifier = Modifier
@@ -1005,7 +1145,7 @@ private fun SubscriptionFeedGrid(
             ),
         contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalItemSpacing = 8.dp,
+        verticalItemSpacing = SUBSCRIPTION_FEED_VERTICAL_SPACING,
     ) {
         item(span = StaggeredGridItemSpan.FullLine, key = "subscription_filter_header", contentType = "subscription_filter_header") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1028,6 +1168,14 @@ private fun SubscriptionFeedGrid(
                             color = AppContentColors.secondaryText(),
                             modifier = Modifier.weight(1f),
                         )
+                        if (aiAssistantEnabled) {
+                            AppIconButton(onClick = onOpenAiAssistant) {
+                                AppIcon(
+                                    imageVector = com.android.purebilibili.feature.settings.settingsAssistantIcon(),
+                                    contentDescription = "AI 订阅助手",
+                                )
+                            }
+                        }
                         AppIconButton(onClick = { onSearchExpandedChange(!searchExpanded) }) {
                             AppIcon(
                                 if (searchExpanded) Icons.Outlined.Close else Icons.Outlined.Search,
@@ -1081,6 +1229,14 @@ private fun SubscriptionFeedGrid(
                                     onClick = {
                                         moreMenuExpanded = false
                                         onOpenQuickAdd()
+                                    },
+                                )
+                                AppDropdownMenuItem(
+                                    text = { AppText(stringResource(R.string.w8h_sub_cat_manage)) },
+                                    leadingIcon = { AppIcon(Icons.Outlined.Folder, contentDescription = null) },
+                                    onClick = {
+                                        moreMenuExpanded = false
+                                        onOpenCategoryManager(false, null)
                                     },
                                 )
                                 AppDropdownMenuItem(
@@ -1163,8 +1319,27 @@ private fun SubscriptionFeedGrid(
                             )
                         },
                     )
+                    if (hasCategoryChips && displayedSources.isNotEmpty()) {
+                        SubscriptionSourcePickerChip(
+                            displayedSources = displayedSources,
+                            selectedSourceId = selectedSourceId,
+                            selectedSourceTitle = selectedSourceTitle,
+                            unreadBySource = filterCounts.unreadBySource,
+                            expanded = sourceMenuExpanded,
+                            onExpandedChange = { sourceMenuExpanded = it },
+                            onSelectSource = onSelectSource,
+                        )
+                    }
                 }
-                if (hasGroups || displayedSources.isNotEmpty() || (!showInlineUtilityBar && loading)) {
+                if (hasCategoryChips) {
+                    SubscriptionCategoryBar(
+                        items = categoryChipItems,
+                        selectedGroup = selectedGroup,
+                        onSelectGroup = onSelectGroup,
+                        onOpenCategoryManager = { onOpenCategoryManager(false, null) },
+                    )
+                }
+                if (!hasCategoryChips && (displayedSources.isNotEmpty() || (!showInlineUtilityBar && loading))) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1177,120 +1352,27 @@ private fun SubscriptionFeedGrid(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (hasGroups) {
-                                AppGlassMenuAnchor(onOpen = { groupMenuExpanded = true }) {
-                                    AppFilterChip(
-                                        selected = selectedGroup != null,
-                                        onClick = { groupMenuExpanded = true },
-                                        label = {
-                                            AppText(
-                                                text = selectedGroup?.ifEmpty { stringResource(R.string.w8h_sub_ungrouped) } ?: stringResource(R.string.w8h_sub_all_groups),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.widthIn(max = 136.dp),
-                                            )
-                                        },
-                                        trailingIcon = {
-                                            AppIcon(
-                                                Icons.Outlined.KeyboardArrowDown,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        },
-                                    )
-                                    AppDropdownMenu(
-                                        expanded = groupMenuExpanded,
-                                        onDismissRequest = { groupMenuExpanded = false },
-                                    ) {
-                                        AppDropdownMenuItem(
-                                            text = { AppText(stringResource(R.string.w8h_sub_all_groups)) },
-                                            selected = selectedGroup == null,
-                                            onClick = {
-                                                groupMenuExpanded = false
-                                                onSelectGroup(null)
-                                            },
-                                        )
-                                        groupNames.forEach { group ->
-                                            val groupUnread = filterCounts.unreadByGroup[group] ?: 0
-                                            AppDropdownMenuItem(
-                                                text = {
-                                                    AppText(if (groupUnread > 0) "$group（$groupUnread）" else group)
-                                                },
-                                                selected = selectedGroup == group,
-                                                onClick = {
-                                                    groupMenuExpanded = false
-                                                    onSelectGroup(if (selectedGroup == group) null else group)
-                                                },
-                                            )
-                                        }
-                                        if (hasUngrouped) {
-                                            val ungroupedUnread = filterCounts.unreadByGroup[""] ?: 0
-                                            AppDropdownMenuItem(
-                                                text = {
-                                                    AppText(if (ungroupedUnread > 0) stringResource(R.string.w8h_sub_ungrouped_count, ungroupedUnread) else stringResource(R.string.w8h_sub_ungrouped))
-                                                },
-                                                selected = selectedGroup == "",
-                                                onClick = {
-                                                    groupMenuExpanded = false
-                                                    onSelectGroup(if (selectedGroup == "") null else "")
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
                             if (displayedSources.isNotEmpty()) {
-                                AppGlassMenuAnchor(onOpen = { sourceMenuExpanded = true }) {
-                                    AppFilterChip(
-                                        selected = selectedSourceId != null,
-                                        onClick = { sourceMenuExpanded = true },
-                                        label = {
-                                            AppText(
-                                                text = selectedSourceTitle ?: stringResource(R.string.w8h_sub_all_feeds),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.widthIn(max = 160.dp),
-                                            )
-                                        },
-                                        trailingIcon = {
-                                            AppIcon(
-                                                Icons.Outlined.KeyboardArrowDown,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        },
-                                    )
-                                    AppDropdownMenu(
-                                        expanded = sourceMenuExpanded,
-                                        onDismissRequest = { sourceMenuExpanded = false },
-                                    ) {
-                                        AppDropdownMenuItem(
-                                            text = { AppText(stringResource(R.string.w8h_sub_all_feeds)) },
-                                            selected = selectedSourceId == null,
-                                            onClick = {
-                                                sourceMenuExpanded = false
-                                                onSelectSource(null)
-                                            },
+                                SubscriptionSourcePickerChip(
+                                    displayedSources = displayedSources,
+                                    selectedSourceId = selectedSourceId,
+                                    selectedSourceTitle = selectedSourceTitle,
+                                    unreadBySource = filterCounts.unreadBySource,
+                                    expanded = sourceMenuExpanded,
+                                    onExpandedChange = { sourceMenuExpanded = it },
+                                    onSelectSource = onSelectSource,
+                                )
+                                AppAssistChip(
+                                    onClick = { onOpenCategoryManager(true, null) },
+                                    leadingIcon = {
+                                        AppIcon(
+                                            imageVector = Icons.Outlined.Add,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
                                         )
-                                        displayedSources.forEach { source ->
-                                            val sourceUnread = filterCounts.unreadBySource[source.id] ?: 0
-                                            AppDropdownMenuItem(
-                                                text = {
-                                                    AppText(
-                                                        text = if (sourceUnread > 0) "${source.title}（$sourceUnread）" else source.title,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                },
-                                                selected = selectedSourceId == source.id,
-                                                onClick = {
-                                                    sourceMenuExpanded = false
-                                                    onSelectSource(if (selectedSourceId == source.id) null else source.id)
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
+                                    },
+                                    label = { AppText(stringResource(R.string.w8h_sub_cat_create)) },
+                                )
                             }
                         }
                         if (!showInlineUtilityBar) {
@@ -1303,6 +1385,19 @@ private fun SubscriptionFeedGrid(
                                 )
                             }
                         }
+                    }
+                } else if (hasCategoryChips && !showInlineUtilityBar) {
+                    val progress = refreshProgress
+                    if (loading && progress != null && progress.second > 0) {
+                        AppText(
+                            text = stringResource(
+                                R.string.w8h_sub_refreshing_progress,
+                                progress.first.coerceAtMost(progress.second),
+                                progress.second,
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AppContentColors.secondaryText(),
+                        )
                     }
                 }
                 AnimatedVisibility(
@@ -1369,7 +1464,7 @@ private fun SubscriptionFeedGrid(
                 }
             }
         }
-        if (sources.isEmpty() && visibleItems.isEmpty() && !loading) {
+        if (sources.isEmpty() && visibleItems.isEmpty() && initialLoadCompleted && !showSkeleton) {
             item(span = StaggeredGridItemSpan.FullLine, key = "subscription_no_sources", contentType = "subscription_no_sources") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     AppText(stringResource(R.string.w8h_sub_no_sources_hint))
@@ -1390,7 +1485,13 @@ private fun SubscriptionFeedGrid(
                 }
             }
         }
-        if ((sources.isNotEmpty() || collectionFilter != SubscriptionFeedCollectionFilter.ALL) && visibleItems.isEmpty() && !loading) {
+        if ((sources.isNotEmpty() || collectionFilter != SubscriptionFeedCollectionFilter.ALL || selectedGroup != null) &&
+            visibleItems.isEmpty() &&
+            initialLoadCompleted &&
+            !showSkeleton
+        ) {
+            val activeNamedGroup = selectedGroup?.takeIf { it.isNotBlank() }
+            val isEmptyCategory = activeNamedGroup != null && displayedSources.isEmpty() && searchQuery.isBlank()
             item(
                 key = "subscription_feed_empty",
                 contentType = "subscription_feed_empty",
@@ -1400,20 +1501,39 @@ private fun SubscriptionFeedGrid(
                     AppText(
                         when {
                             searchQuery.isNotBlank() -> stringResource(R.string.w8h_sub_empty_search, searchQuery.trim())
+                            isEmptyCategory -> stringResource(R.string.w8h_sub_cat_empty_no_feeds, activeNamedGroup)
                             collectionFilter == SubscriptionFeedCollectionFilter.READ_LATER -> stringResource(R.string.w8h_sub_empty_rl)
                             collectionFilter == SubscriptionFeedCollectionFilter.FAVORITES -> stringResource(R.string.w8h_sub_empty_fav)
+                            collectionFilter == SubscriptionFeedCollectionFilter.UNREAD && activeNamedGroup != null ->
+                                stringResource(R.string.w8h_sub_cat_empty_unread, activeNamedGroup)
                             collectionFilter == SubscriptionFeedCollectionFilter.UNREAD -> stringResource(R.string.w8h_sub_empty_unread)
+                            activeNamedGroup != null -> stringResource(R.string.w8h_sub_cat_empty_articles, activeNamedGroup)
                             else -> stringResource(R.string.w8h_sub_empty_default)
                         }
                     )
-                    if (collectionFilter != SubscriptionFeedCollectionFilter.ALL || selectedSourceId != null || selectedGroup != null || searchQuery.isNotBlank()) {
-                        AppTextButton(onClick = {
-                            onCollectionFilterChange(SubscriptionFeedCollectionFilter.ALL)
-                            onSelectGroup(null)
-                            onSelectSource(null)
-                            onSearchQueryChange("")
-                        }) {
-                            AppText(stringResource(R.string.w8h_sub_show_all))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (isEmptyCategory) {
+                            AppButton(onClick = onOpenQuickAdd) {
+                                AppText(stringResource(R.string.w8h_sub_quick_add))
+                            }
+                            if (sources.isNotEmpty()) {
+                                AppTextButton(onClick = { onOpenCategoryManager(false, activeNamedGroup) }) {
+                                    AppText(stringResource(R.string.w8h_sub_cat_assign_feeds))
+                                }
+                            }
+                        }
+                        if (collectionFilter != SubscriptionFeedCollectionFilter.ALL || selectedSourceId != null || selectedGroup != null || searchQuery.isNotBlank()) {
+                            AppTextButton(onClick = {
+                                onCollectionFilterChange(SubscriptionFeedCollectionFilter.ALL)
+                                onSelectGroup(null)
+                                onSelectSource(null)
+                                onSearchQueryChange("")
+                            }) {
+                                AppText(stringResource(R.string.w8h_sub_show_all))
+                            }
                         }
                     }
                 }
@@ -1451,14 +1571,16 @@ private fun SubscriptionFeedGrid(
                 isFavorite = itemKey in favoriteKeys,
                 isReadLater = itemKey in readLaterKeys,
                 hasNote = item.link in notedLinks,
-                onClick = { onOpen(item) },
+                sourceGroup = sourceGroupById[item.sourceId].orEmpty(),
+                canEditSourceCategory = item.sourceId.startsWith("builtin:"),
+                onPrepareOpen = { onPrepareOpen(item) },
+                onFallbackOpen = { onFallbackOpen(item) },
                 onToggleRead = { onSetItemRead(item, itemKey !in readKeys) },
                 onToggleFavorite = { onToggleFavorite(item) },
                 onToggleReadLater = { onToggleReadLater(item) },
                 onFilterSource = { onFilterBySource(item.sourceId) },
+                onEditSourceCategory = { onEditSourceCategory(item.sourceId) },
                 onOpenUrl = onOpenUrl,
-                sharedTransitionScope = sharedTransitionScope,
-                animatedVisibilityScope = animatedVisibilityScope,
             )
         }
         item(
@@ -1469,7 +1591,80 @@ private fun SubscriptionFeedGrid(
     }
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalFoundationApi::class)
+@Composable
+private fun SubscriptionSourcePickerChip(
+    displayedSources: List<FeedSource>,
+    selectedSourceId: String?,
+    selectedSourceTitle: String?,
+    unreadBySource: Map<String, Int>,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    onSelectSource: (String?) -> Unit,
+) {
+    var menuMounted by remember { mutableStateOf(expanded) }
+    if (expanded && !menuMounted) menuMounted = true
+    AppGlassMenuAnchor(onOpen = {
+        menuMounted = true
+        onExpandedChange(true)
+    }) {
+        AppFilterChip(
+            selected = selectedSourceId != null,
+            onClick = {
+                menuMounted = true
+                onExpandedChange(true)
+            },
+            label = {
+                AppText(
+                    text = selectedSourceTitle ?: stringResource(R.string.w8h_sub_all_feeds),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 160.dp),
+                )
+            },
+            trailingIcon = {
+                AppIcon(
+                    Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+            },
+        )
+        if (menuMounted) {
+            AppDropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { onExpandedChange(false) },
+            ) {
+                AppDropdownMenuItem(
+                    text = { AppText(stringResource(R.string.w8h_sub_all_feeds)) },
+                    selected = selectedSourceId == null,
+                    onClick = {
+                        onExpandedChange(false)
+                        onSelectSource(null)
+                    },
+                )
+                displayedSources.forEach { source ->
+                    val sourceUnread = unreadBySource[source.id] ?: 0
+                    AppDropdownMenuItem(
+                        text = {
+                            AppText(
+                                text = if (sourceUnread > 0) "${source.title}（$sourceUnread）" else source.title,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        selected = selectedSourceId == source.id,
+                        onClick = {
+                            onExpandedChange(false)
+                            onSelectSource(if (selectedSourceId == source.id) null else source.id)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SubscriptionFeedCard(
     item: ParsedFeedItem,
@@ -1479,27 +1674,43 @@ private fun SubscriptionFeedCard(
     isFavorite: Boolean,
     isReadLater: Boolean,
     hasNote: Boolean,
-    onClick: () -> Unit,
+    sourceGroup: String,
+    canEditSourceCategory: Boolean,
+    onPrepareOpen: () -> Unit,
+    onFallbackOpen: () -> Unit,
     onToggleRead: () -> Unit,
     onToggleFavorite: () -> Unit,
     onToggleReadLater: () -> Unit,
     onFilterSource: () -> Unit,
+    onEditSourceCategory: () -> Unit,
     onOpenUrl: (String) -> Unit,
-    sharedTransitionScope: SharedTransitionScope,
-    animatedVisibilityScope: AnimatedVisibilityScope,
 ) {
     //  [壁纸毛玻璃] 与首页视频卡片同一套壁纸模糊样式（由父级 Grid 统一计算后下传）。
     val palette = com.android.purebilibili.feature.home.components.cards.LocalWallpaperPalette.current
     val dynamicTintEnabled = com.android.purebilibili.feature.home.components.cards.LocalHomeCardDynamicTintEnabled.current
     val frostedGlassEnabled = com.android.purebilibili.feature.home.components.cards.LocalHomeCardFrostedGlassEnabled.current
     val baseColor = AppSurfaceTokens.cardContainer()
-    val scrollTick = com.android.purebilibili.feature.home.components.cards.LocalHomeScrollTickProvider.current
-    val screenHeightDp = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
-    val viewportHeightPx = with(LocalDensity.current) { screenHeightDp.dp.toPx() }
-    val cardCoordinates = remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
+    val needsDynamicTint = dynamicTintEnabled && !frost.useRealtimeFrosted
+    val scrollTick = if (needsDynamicTint) {
+        com.android.purebilibili.feature.home.components.cards.LocalHomeScrollTickProvider.current
+    } else null
+    val screenHeightDp = if (needsDynamicTint) {
+        androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
+    } else 0
+    val viewportHeightPx = if (needsDynamicTint) {
+        with(LocalDensity.current) { screenHeightDp.dp.toPx() }
+    } else 0f
+    val cardCoordinates = remember { object { var value: androidx.compose.ui.layout.LayoutCoordinates? = null } }
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
+    val articleKey = feedItemKey(item)
+    val cardTransition = com.android.purebilibili.core.ui.rememberNativeCardContainerTransition(
+        target = com.android.purebilibili.navigation3.BiliPaiNavKey.SubscriptionArticle(articleKey),
+        onClick = onFallbackOpen,
+        cornerRadius = 12.dp,
+    )
     var menuExpanded by remember { mutableStateOf(false) }
+    var menuMounted by remember { mutableStateOf(false) }
     val summaryPreview = remember(item.sourceId, item.id, item.summary, item.title) {
         val cleaned = cleanFeedSummary(item.summary)
         cleaned.takeIf { it.isNotBlank() && it != item.title.trim() }
@@ -1511,48 +1722,51 @@ private fun SubscriptionFeedCard(
     }
     Box {
         AppSurface(
-            modifier = with(sharedTransitionScope) {
-                Modifier
-                    .fillMaxWidth()
-                    .sharedBounds(
-                        sharedContentState = rememberSharedContentState(subscriptionSharedKey(item)),
-                        animatedVisibilityScope = animatedVisibilityScope,
-                        boundsTransform = { _, _ -> tween(360, easing = AppMotionEasing.Continuity) },
-                        clipInOverlayDuringTransition = OverlayClip(AppShapes.container(ContainerLevel.Card)),
-                    )
-                    .clip(AppShapes.container(ContainerLevel.Card))
-                    .then(frost.backdropModifier())
-                    .onPlaced { cardCoordinates.value = it }
-                    .drawBehind {
-                        val color = if (dynamicTintEnabled && !frost.useRealtimeFrosted) {
-                            scrollTick?.invoke()
-                            val coordinates = cardCoordinates.value
-                            val yFraction = if (coordinates != null && coordinates.isAttached && viewportHeightPx > 0f) {
-                                (coordinates.positionInRoot().y / viewportHeightPx).coerceIn(0f, 1f)
-                            } else 0.5f
-                            com.android.purebilibili.feature.home.components.cards.resolveVideoCardAmbientDrawSpec(
-                                wallpaperPalette = palette,
-                                yFraction = yFraction,
-                                coverTint = null,
-                                wallpaperTintEnabled = palette != null,
-                                isDarkTheme = frost.isDarkCardTheme,
-                                defaultContainerColor = baseColor,
-                                defaultBorderColor = Color.White,
-                                frostedGlassEnabled = frostedGlassEnabled,
-                                dynamicTintEnabled = dynamicTintEnabled,
-                            ).containerColor
-                        } else frost.containerColor
-                        drawRect(color)
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(cardTransition.modifier)
+                .clip(AppShapes.container(ContainerLevel.Card))
+                .then(frost.backdropModifier())
+                .then(
+                    if (needsDynamicTint) {
+                        Modifier.onPlaced { cardCoordinates.value = it }
+                    } else {
+                        Modifier
                     }
-                    .then(frost.borderModifier())
-                    .combinedClickable(
-                        onClick = onClick,
-                        onLongClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            menuExpanded = true
-                        },
-                    )
-            },
+                )
+                .drawBehind {
+                    val color = if (needsDynamicTint) {
+                        scrollTick?.invoke()
+                        val coordinates = cardCoordinates.value
+                        val yFraction = if (coordinates != null && coordinates.isAttached && viewportHeightPx > 0f) {
+                            (coordinates.positionInRoot().y / viewportHeightPx).coerceIn(0f, 1f)
+                        } else 0.5f
+                        com.android.purebilibili.feature.home.components.cards.resolveVideoCardAmbientDrawSpec(
+                            wallpaperPalette = palette,
+                            yFraction = yFraction,
+                            coverTint = null,
+                            wallpaperTintEnabled = palette != null,
+                            isDarkTheme = frost.isDarkCardTheme,
+                            defaultContainerColor = baseColor,
+                            defaultBorderColor = Color.White,
+                            frostedGlassEnabled = frostedGlassEnabled,
+                            dynamicTintEnabled = dynamicTintEnabled,
+                        ).containerColor
+                    } else frost.containerColor
+                    drawRect(color)
+                }
+                .then(frost.borderModifier())
+                .combinedClickable(
+                    onClick = {
+                        onPrepareOpen()
+                        cardTransition.onClick()
+                    },
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        menuMounted = true
+                        menuExpanded = true
+                    },
+                ),
             // 材质已由 drawBackdrop + drawBehind 绘制，Surface 不再覆盖一层实心底色。
             color = Color.Transparent,
             tonalElevation = 0.dp,
@@ -1628,68 +1842,88 @@ private fun SubscriptionFeedCard(
                 }
             }
         }
-        AppDropdownMenu(
-            expanded = menuExpanded,
-            onDismissRequest = { menuExpanded = false },
-        ) {
-            AppDropdownMenuItem(
-                text = { AppText(stringResource(if (isReadLater) R.string.w8h_sub_remove_rl else R.string.w8h_sub_add_rl)) },
-                leadingIcon = {
-                    AppIcon(
-                        if (isReadLater) Icons.Filled.WatchLater else Icons.Outlined.WatchLater,
-                        contentDescription = null,
-                    )
-                },
-                onClick = {
-                    menuExpanded = false
-                    onToggleReadLater()
-                },
-            )
-            AppDropdownMenuItem(
-                text = { AppText(stringResource(if (isFavorite) R.string.w8h_unfavorite else R.string.w8h_sub_fav_article)) },
-                leadingIcon = {
-                    AppIcon(
-                        if (isFavorite) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                        contentDescription = null,
-                    )
-                },
-                onClick = {
-                    menuExpanded = false
-                    onToggleFavorite()
-                },
-            )
-            AppDropdownMenuItem(
-                text = { AppText(stringResource(if (isRead) R.string.w8h_sub_mark_unread else R.string.w8h_sub_mark_read)) },
-                onClick = {
-                    menuExpanded = false
-                    onToggleRead()
-                },
-            )
-            AppDropdownMenuItem(
-                text = { AppText(stringResource(R.string.w8h_sub_only_source, item.sourceTitle)) },
-                onClick = {
-                    menuExpanded = false
-                    onFilterSource()
-                },
-            )
-            if (isHttpFeedUrl(item.link)) {
+        if (menuMounted || menuExpanded) {
+            AppDropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+            ) {
                 AppDropdownMenuItem(
-                    text = { AppText(stringResource(R.string.w8h_sub_open_source)) },
-                    leadingIcon = { AppIcon(Icons.Outlined.OpenInBrowser, contentDescription = null) },
+                    text = { AppText(stringResource(if (isReadLater) R.string.w8h_sub_remove_rl else R.string.w8h_sub_add_rl)) },
+                    leadingIcon = {
+                        AppIcon(
+                            if (isReadLater) Icons.Filled.WatchLater else Icons.Outlined.WatchLater,
+                            contentDescription = null,
+                        )
+                    },
                     onClick = {
                         menuExpanded = false
-                        onOpenUrl(item.link)
+                        onToggleReadLater()
+                    },
+                )
+                AppDropdownMenuItem(
+                    text = { AppText(stringResource(if (isFavorite) R.string.w8h_unfavorite else R.string.w8h_sub_fav_article)) },
+                    leadingIcon = {
+                        AppIcon(
+                            if (isFavorite) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                            contentDescription = null,
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onToggleFavorite()
+                    },
+                )
+                AppDropdownMenuItem(
+                    text = { AppText(stringResource(if (isRead) R.string.w8h_sub_mark_unread else R.string.w8h_sub_mark_read)) },
+                    onClick = {
+                        menuExpanded = false
+                        onToggleRead()
+                    },
+                )
+                AppDropdownMenuItem(
+                    text = { AppText(stringResource(R.string.w8h_sub_only_source, item.sourceTitle)) },
+                    onClick = {
+                        menuExpanded = false
+                        onFilterSource()
+                    },
+                )
+                if (canEditSourceCategory) {
+                    AppDropdownMenuItem(
+                        text = {
+                            AppText(
+                                if (sourceGroup.isBlank()) {
+                                    stringResource(R.string.w8h_sub_cat_set_source_action)
+                                } else {
+                                    stringResource(R.string.w8h_sub_cat_change_source_action_fmt, sourceGroup)
+                                }
+                            )
+                        },
+                        leadingIcon = { AppIcon(Icons.Outlined.Folder, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onEditSourceCategory()
+                        },
+                    )
+                }
+                if (isHttpFeedUrl(item.link)) {
+                    AppDropdownMenuItem(
+                        text = { AppText(stringResource(R.string.w8h_sub_open_source)) },
+                        leadingIcon = { AppIcon(Icons.Outlined.OpenInBrowser, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenUrl(item.link)
+                        },
+                    )
+                }
+                AppDropdownMenuItem(
+                    text = { AppText(stringResource(R.string.w8h_sub_share_article)) },
+                    leadingIcon = { AppIcon(Icons.Default.Share, contentDescription = null) },
+                    onClick = {
+                        menuExpanded = false
+                        shareFeedArticle(context, item)
                     },
                 )
             }
-            AppDropdownMenuItem(
-                text = { AppText(stringResource(R.string.w8h_sub_share_article)) },
-                leadingIcon = { AppIcon(Icons.Default.Share, contentDescription = null) },
-                onClick = {
-                    menuExpanded = false
-                    shareFeedArticle(context, item)
-                },
-            )
         }
     }
 }
@@ -1935,15 +2169,30 @@ private fun FeedThumbnailImage(
     url: String,
 ) {
     var failed by remember(url) { mutableStateOf(false) }
-    if (failed) return
+    val thumbModifier = Modifier
+        .size(width = 88.dp, height = 72.dp)
+        .clip(MaterialTheme.shapes.small)
+    if (failed) {
+        // 保持固定占位尺寸，避免单列卡片右侧突然消失导致文字重排和列表跳动。
+        Box(
+            modifier = thumbModifier.background(AppSurfaceTokens.surfaceContainerHigh()),
+            contentAlignment = Alignment.Center,
+        ) {
+            AppIcon(
+                imageVector = Icons.Outlined.Wallpaper,
+                contentDescription = null,
+                tint = AppContentColors.secondaryText().copy(alpha = 0.45f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        return
+    }
     PageAwareAsyncImage(
         dimInDarkTheme = true,
         imageLoader = com.android.purebilibili.core.plugin.feed.PublicContentImageLoader.get(LocalContext.current),
         model = url,
         contentDescription = null,
-        modifier = Modifier
-            .size(width = 88.dp, height = 72.dp)
-            .clip(MaterialTheme.shapes.small),
+        modifier = thumbModifier,
         contentScale = ContentScale.Crop,
         onError = { failed = true },
     )
@@ -1955,24 +2204,39 @@ private fun FeedCoverImage(
     aspectRatio: Float,
 ) {
     var failed by remember(url) { mutableStateOf(false) }
-    if (failed) return
+    val coverModifier = Modifier
+        .fillMaxWidth()
+        .aspectRatio(aspectRatio.coerceIn(1.25f, 1.65f))
+        .heightIn(max = 168.dp)
+    if (failed) {
+        // 瀑布流卡片封面加载失败时保留原高度占位，避免滚动中高度骤变为 0 触发列重排顿挫。
+        Box(
+            modifier = coverModifier.background(AppSurfaceTokens.surfaceContainerHigh()),
+            contentAlignment = Alignment.Center,
+        ) {
+            AppIcon(
+                imageVector = Icons.Outlined.Wallpaper,
+                contentDescription = null,
+                tint = AppContentColors.secondaryText().copy(alpha = 0.45f),
+                modifier = Modifier.size(24.dp),
+            )
+        }
+        return
+    }
     PageAwareAsyncImage(
         dimInDarkTheme = true,
         imageLoader = com.android.purebilibili.core.plugin.feed.PublicContentImageLoader.get(LocalContext.current),
         model = url,
         contentDescription = null,
-        modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(aspectRatio.coerceIn(1.25f, 1.65f))
-            .heightIn(max = 168.dp),
+        modifier = coverModifier,
         contentScale = ContentScale.Crop,
         onError = { failed = true },
     )
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class, kotlinx.coroutines.FlowPreview::class)
+@OptIn(kotlinx.coroutines.FlowPreview::class)
 @Composable
-private fun SubscriptionArticleScreen(
+internal fun SubscriptionArticleScreen(
     item: ParsedFeedItem,
     statusBarScrollEnabled: Boolean,
     onScrollInProgressChanged: (Boolean) -> Unit,
@@ -1982,6 +2246,10 @@ private fun SubscriptionArticleScreen(
     isRead: Boolean,
     isFavorite: Boolean = false,
     isReadLater: Boolean = false,
+    pureReading: Boolean = false,
+    onPureReadingChange: (Boolean) -> Unit = {},
+    aiAssistantEnabled: Boolean = false,
+    onOpenArticleAi: (String) -> Unit = {},
     previousItem: ParsedFeedItem? = null,
     nextItem: ParsedFeedItem? = null,
     onNavigateArticle: (ParsedFeedItem) -> Unit = {},
@@ -1997,8 +2265,6 @@ private fun SubscriptionArticleScreen(
         androidx.compose.ui.geometry.Rect?,
         Map<Int, androidx.compose.ui.geometry.Rect>
     ) -> Unit,
-    sharedTransitionScope: SharedTransitionScope,
-    animatedVisibilityScope: AnimatedVisibilityScope,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -2035,8 +2301,7 @@ private fun SubscriptionArticleScreen(
     var loadingBody by remember(item.sourceId, item.id, item.link) { mutableStateOf(false) }
     var bodyLoadFailed by remember(item.sourceId, item.id, item.link) { mutableStateOf(false) }
     var retryToken by remember(item.sourceId, item.id, item.link) { mutableIntStateOf(0) }
-    var pureReading by rememberSaveable(item.sourceId, item.id, item.link) { mutableStateOf(false) }
-    var readerControlsVisible by rememberSaveable(item.sourceId, item.id, item.link) { mutableStateOf(true) }
+    var readerControlsVisible by rememberSaveable(item.sourceId, item.id, item.link) { mutableStateOf(!pureReading) }
     val readingChromeVisible = !pureReading || readerControlsVisible
     val bottomBarVisible = LocalBottomBarVisible.current
     val setBottomBarVisible by rememberUpdatedState(LocalSetBottomBarVisible.current)
@@ -2048,7 +2313,7 @@ private fun SubscriptionArticleScreen(
         if (pureReading && bottomBarVisible) setBottomBarVisible(false)
     }
     BackHandler(enabled = pureReading) {
-        pureReading = false
+        onPureReadingChange(false)
         readerControlsVisible = true
     }
     val wallpaperEnabled by remember(context) { SettingsManager.getSubscriptionArticleWallpaperEnabled(context) }
@@ -2150,8 +2415,16 @@ private fun SubscriptionArticleScreen(
             .getSubscriptionArticleFontScale(context).first()
     }
     val textScale = remember(fontScale) { floatArrayOf(0.88f, 1f, 1.18f)[fontScale.coerceIn(0, 2)] }
+    val articleKey = feedItemKey(item)
     LaunchedEffect(item.sourceId, item.id, item.link, retryToken) {
-        if (retryToken == 0 && (cachedBody != null || !feedBodyNeedsRemoteFetch(item))) return@LaunchedEffect
+        if (retryToken == 0 && (
+                cachedBody != null ||
+                    !feedBodyNeedsRemoteFetch(item) ||
+                    FeedReadingStore.hasBodyFetchNoImprovement(articleKey)
+                )
+        ) {
+            return@LaunchedEffect
+        }
         loadingBody = true
         bodyLoadFailed = false
         try {
@@ -2162,8 +2435,11 @@ private fun SubscriptionArticleScreen(
                         feedPlainText(fetched).length > feedPlainText(currentHtml).length
                     }
                     if (isLonger) {
+                        FeedReadingStore.clearBodyFetchNoImprovement(articleKey)
                         articleHtml = fetched
                         onFullBody(fetched)
+                    } else {
+                        FeedReadingStore.markBodyFetchNoImprovement(articleKey)
                     }
                 }
                 .onFailure {
@@ -2178,7 +2454,6 @@ private fun SubscriptionArticleScreen(
     val readingBlocks = blocks
     val onReadingLinkClick: (String) -> Unit = onOpenUrl
     //  [阅读进展] 等全文补全与异步解析完成后再恢复位置，避免文章长度变化导致滚动偏移错位。
-    val articleKey = feedItemKey(item)
     var progressRestored by remember(articleKey) { mutableStateOf(false) }
     LaunchedEffect(articleKey, loadingBody, parsedArticle.parsed, readingBlocks.size) {
         if (loadingBody || !parsedArticle.parsed || progressRestored || readingBlocks.isEmpty()) return@LaunchedEffect
@@ -2273,6 +2548,14 @@ private fun SubscriptionArticleScreen(
                             AppText("Aa")
                         }
                     }
+                    if (aiAssistantEnabled) {
+                        AppIconButton(onClick = { onOpenArticleAi(parsedArticle.plainText) }) {
+                            AppIcon(
+                                imageVector = com.android.purebilibili.feature.settings.settingsAssistantIcon(),
+                                contentDescription = "AI 文章助手",
+                            )
+                        }
+                    }
                     AppIconButton(onClick = {
                         shareFeedArticle(context, item)
                     }) {
@@ -2290,9 +2573,10 @@ private fun SubscriptionArticleScreen(
                         loadingBody = loadingBody,
                         hasHttpSource = isHttpFeedUrl(item.link),
                         onTogglePureReading = {
-                            pureReading = !pureReading
-                            readerControlsVisible = !pureReading
-                            if (pureReading) {
+                            val nextPure = !pureReading
+                            onPureReadingChange(nextPure)
+                            readerControlsVisible = !nextPure
+                            if (nextPure) {
                                 AppStatusPillBus.showOrToast(context, context.getString(R.string.w8h_sub_pure_toast))
                             }
                         },
@@ -2339,16 +2623,7 @@ private fun SubscriptionArticleScreen(
         )
     }
     AppSurface(
-        modifier = with(sharedTransitionScope) {
-            modifier
-                .fillMaxSize()
-                .sharedBounds(
-                    sharedContentState = rememberSharedContentState(subscriptionSharedKey(item)),
-                    animatedVisibilityScope = animatedVisibilityScope,
-                    boundsTransform = { _, _ -> tween(360, easing = AppMotionEasing.Continuity) },
-                    clipInOverlayDuringTransition = OverlayClip(AppShapes.container(ContainerLevel.Card)),
-                )
-        },
+        modifier = modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
     ) {
@@ -2463,6 +2738,19 @@ private fun SubscriptionArticleScreen(
                                                 },
                                                 label = { AppText(stringResource(if (isReadLater) R.string.w8h_sub_added_rl_short else R.string.w8h_sub_rl)) },
                                             )
+                                            if (aiAssistantEnabled) {
+                                                AppAssistChip(
+                                                    onClick = { onOpenArticleAi(parsedArticle.plainText) },
+                                                    leadingIcon = {
+                                                        AppIcon(
+                                                            imageVector = com.android.purebilibili.feature.settings.settingsAssistantIcon(),
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(16.dp),
+                                                        )
+                                                    },
+                                                    label = { AppText("AI 解读") },
+                                                )
+                                            }
                                             if (savedArticleNote != null) {
                                                 AppAssistChip(
                                                     onClick = {
@@ -2484,11 +2772,29 @@ private fun SubscriptionArticleScreen(
                                             FeedBodySkeleton()
                                         }
                                         if (bodyLoadFailed) {
-                                            AppText(
-                                                stringResource(R.string.w8h_sub_partial_fallback),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = AppContentColors.secondaryText(),
-                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                AppText(
+                                                    text = stringResource(R.string.w8h_sub_partial_fallback),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = AppContentColors.secondaryText(),
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                AppTextButton(
+                                                    onClick = { retryToken += 1 },
+                                                    enabled = !loadingBody,
+                                                ) {
+                                                    AppText(stringResource(R.string.w8h_retry))
+                                                }
+                                                if (isHttpFeedUrl(item.link)) {
+                                                    AppTextButton(onClick = { onOpenUrl(item.link) }) {
+                                                        AppText(stringResource(R.string.w8h_sub_open_source))
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -3170,6 +3476,8 @@ private fun FeedArticleImage(
 
 @Composable
 private fun QuickAddSubscriptionDialog(
+    initialGroup: String = "",
+    existingCategories: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onAdded: () -> Unit,
 ) {
@@ -3177,7 +3485,7 @@ private fun QuickAddSubscriptionDialog(
     val scope = rememberCoroutineScope()
     var urlInput by remember { mutableStateOf("") }
     var titleInput by remember { mutableStateOf("") }
-    var groupInput by remember { mutableStateOf("") }
+    var groupInput by remember(initialGroup) { mutableStateOf(initialGroup) }
     var submitting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
@@ -3206,13 +3514,12 @@ private fun QuickAddSubscriptionDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                AppOutlinedTextField(
+                SubscriptionCategoryInputSection(
                     value = groupInput,
                     onValueChange = { groupInput = it },
+                    existingCategories = existingCategories,
                     labelText = stringResource(R.string.w8h_sub_group_label),
                     placeholderText = stringResource(R.string.w8h_sub_group_placeholder),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
                 )
                 errorMessage?.let { msg ->
                     AppText(
@@ -3363,9 +3670,6 @@ private fun SavedArticleNotesSheet(
         }
     }
 }
-
-@OptIn(ExperimentalSharedTransitionApi::class)
-private fun subscriptionSharedKey(item: ParsedFeedItem): String = "subscription:${item.sourceId}:${item.id}"
 
 private fun feedBlocksPlainText(blocks: List<FeedBlock>): String {
     return blocks.joinToString("\n\n") { block ->

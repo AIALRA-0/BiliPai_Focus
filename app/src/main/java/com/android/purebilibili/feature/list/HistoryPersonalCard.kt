@@ -4,6 +4,7 @@ import com.android.purebilibili.core.ui.components.VideoStatusBadges
 import com.android.purebilibili.core.ui.components.wallpaperAwareMediaCardBackground
 import com.android.purebilibili.core.ui.AppContentColors
 
+import com.android.purebilibili.feature.personal.PersonalCardCoverBottomScrim
 import com.android.purebilibili.feature.personal.PersonalMediaCardFrame
 import com.android.purebilibili.feature.personal.rememberPersonalCardVideoTransition
 import coil3.request.crossfade
@@ -372,6 +373,7 @@ internal fun HistoryPersonalCard(
                 )
             },
             coverOverlayContent = {
+                PersonalCardCoverBottomScrim()
                 VideoStatusBadges(
                     labels = video.statusLabels + listOfNotNull(sponsorStatusLabel),
                     modifier = Modifier.align(Alignment.TopEnd).padding(AppSpacingTokens.ExtraSmall),
@@ -425,6 +427,7 @@ internal fun HistoryPersonalCard(
             )
         },
         coverOverlayContent = {
+            PersonalCardCoverBottomScrim()
             VideoStatusBadges(
                 labels = video.statusLabels + listOfNotNull(sponsorStatusLabel),
                 modifier = Modifier.align(Alignment.TopEnd).padding(AppSpacingTokens.ExtraSmall),

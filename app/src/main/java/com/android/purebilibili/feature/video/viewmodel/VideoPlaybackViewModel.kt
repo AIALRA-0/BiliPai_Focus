@@ -1155,6 +1155,17 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
             schedulePlaybackStallRecovery()
         }
         if (enabled) {
+            appContext?.let { ctx ->
+                viewModelScope.launch {
+                    val before = com.android.purebilibili.core.store.ListenVideoBlacklistStore.currentBlockedBvids()
+                    com.android.purebilibili.core.store.ListenVideoBlacklistStore.ensureLoaded(ctx)
+                    val after = com.android.purebilibili.core.store.ListenVideoBlacklistStore.currentBlockedBvids()
+                    if (after != before && _isInAudioMode.value) {
+                        val current = _uiState.value as? VideoPlaybackUiState.Success ?: return@launch
+                        updatePlaylist(current.info, current.related)
+                    }
+                }
+            }
             val current = _uiState.value as? VideoPlaybackUiState.Success ?: return
             updatePlaylist(current.info, current.related)
         }
@@ -4566,6 +4577,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 keepExternalPlaylist = false
             )
         ) {
+            val blockedListenBvids = com.android.purebilibili.core.store.ListenVideoBlacklistStore.currentBlockedBvids()
             val seasonEpisodes = currentInfo.ugc_season?.sections?.flatMap { it.episodes }.orEmpty()
             val audioPlaylist = buildAudioModeCollectionAndPagePlaylist(
                 episodes = seasonEpisodes,
@@ -4574,7 +4586,8 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 currentCid = currentInfo.cid,
                 videoTitle = currentInfo.title,
                 cover = currentInfo.pic,
-                owner = currentInfo.owner.name
+                owner = currentInfo.owner.name,
+                excludedBvids = blockedListenBvids,
             )
             if (audioPlaylist != null) {
                 val includeRemainingSpaceUploads = yieldSpaceToAudioCollection &&
@@ -4584,6 +4597,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                     spacePlaylist = currentPlaylist,
                     currentBvid = currentInfo.bvid,
                     includeRemainingSpaceUploads = includeRemainingSpaceUploads,
+                    excludedBvids = blockedListenBvids,
                 )
                 val keepAsSpaceExternal = includeRemainingSpaceUploads &&
                     resolvedItems.size > audioPlaylist.items.size
@@ -4628,7 +4642,7 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
         val currentItemInList = currentPlaylist.getOrNull(currentIndex)
 
         // 转换推荐视频为播放项
-        val relatedItems = related.map { video ->
+        val rawRelatedItems = related.map { video ->
             PlaylistItem(
                 bvid = video.bvid,
                 cid = video.cid,
@@ -4638,6 +4652,15 @@ class VideoPlaybackViewModel(application: Application) : AndroidViewModel(applic
                 ownerFace = video.owner.face,
                 duration = video.duration.toLong()
             )
+        }
+        val relatedItems = if (_isInAudioMode.value) {
+            com.android.purebilibili.core.store.filterBlacklistedPlaylistItems(
+                items = rawRelatedItems,
+                blockedBvids = com.android.purebilibili.core.store.ListenVideoBlacklistStore.currentBlockedBvids(),
+                preserveBvid = currentInfo.bvid,
+            )
+        } else {
+            rawRelatedItems
         }
         
         // 创建当前视频的播放项 (updated with full info)

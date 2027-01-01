@@ -297,4 +297,34 @@ class VerticalPriorityPagerGestureTest {
     }
 
     private fun String.countOccurrences(value: String): Int = split(value).size - 1
+
+    @Test
+    fun `pager swipe sensitivity parses storage values and defaults to standard`() {
+        assertEquals(PagerSwipeSensitivity.STANDARD, PagerSwipeSensitivity.fromStorageValue(null))
+        assertEquals(PagerSwipeSensitivity.STANDARD, PagerSwipeSensitivity.fromStorageValue("unknown"))
+        assertEquals(PagerSwipeSensitivity.HIGH, PagerSwipeSensitivity.fromStorageValue("high"))
+        assertEquals(PagerSwipeSensitivity.STANDARD, PagerSwipeSensitivity.fromStorageValue("standard"))
+        assertEquals(PagerSwipeSensitivity.LOW, PagerSwipeSensitivity.fromStorageValue("low"))
+        assertEquals(PagerSwipeSensitivity.DISABLED, PagerSwipeSensitivity.fromStorageValue("disabled"))
+    }
+
+    @Test
+    fun `pager swipe presets progressively tighten thresholds and disabled turns off swipe`() {
+        val high = resolvePagerSwipeGestureSpec(PagerSwipeSensitivity.HIGH)
+        val standard = resolvePagerSwipeGestureSpec(PagerSwipeSensitivity.STANDARD)
+        val low = resolvePagerSwipeGestureSpec(PagerSwipeSensitivity.LOW)
+        val disabled = resolvePagerSwipeGestureSpec(PagerSwipeSensitivity.DISABLED)
+
+        assertEquals(true, high.swipeEnabled)
+        assertEquals(true, standard.swipeEnabled)
+        assertEquals(true, low.swipeEnabled)
+        assertEquals(false, disabled.swipeEnabled)
+
+        assertEquals(true, standard.positionalThresholdFraction > high.positionalThresholdFraction)
+        assertEquals(true, low.positionalThresholdFraction > standard.positionalThresholdFraction)
+        assertEquals(true, standard.minFlingVelocityDp > high.minFlingVelocityDp)
+        assertEquals(true, low.minFlingVelocityDp > standard.minFlingVelocityDp)
+        assertEquals(true, standard.horizontalDominanceRatio > high.horizontalDominanceRatio)
+        assertEquals(true, low.horizontalDominanceRatio > standard.horizontalDominanceRatio)
+    }
 }

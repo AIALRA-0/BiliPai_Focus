@@ -471,6 +471,10 @@ private fun LiveRoomScreen(
             showLiveFeedback(context.getString(R.string.sm_live_not_logged_in))
             return
         }
+        if (successState?.isFollowing == true) {
+            panels.showUnfollowConfirmDialog = true
+            return
+        }
         viewModel.toggleFollow()
     }
 
@@ -578,7 +582,12 @@ private fun LiveRoomScreen(
     val likeBulletinController by rememberUpdatedState(
         LocalAppBulletinController.current.takeUnless { pipPresentation },
     )
-    LiveRoomEventEffect(viewModel, panels, showLiveFeedback) { event ->
+    LiveRoomEventEffect(
+        viewModel = viewModel,
+        panels = panels,
+        showLiveFeedback = showLiveFeedback,
+        onDanmakuSent = { medalRefreshTrigger++ },
+    ) { event ->
         likeBulletinController.showOrToast(
             context = context,
             message = event.message,
@@ -1005,7 +1014,8 @@ private fun LiveRoomScreen(
                     isOverlay = isOverlay,
                     compact = landscapeInteractionAvailable,
                     landscapeInteractionVisible = landscapeInteractionVisible,
-                    active = liveChatWorkActive && !miniPlayerManager.isMiniMode && !pipPresentation,
+                    active = liveChatWorkActive && !miniPlayerManager.isMiniMode && !pipPresentation &&
+                        !isFullscreen && liveLayoutMode != LiveRoomLayoutMode.LandscapeOverlay,
                     onUserClick = onUserClick,
                     openDanmakuInput = { openDanmakuInput() },
                     addLiveBlockKeyword = ::addLiveBlockKeyword,
@@ -1018,6 +1028,7 @@ private fun LiveRoomScreen(
                     LiveSuperChatSection(
                         items = superChatItems,
                         active = chatState.selectedTab == 1 && liveChatWorkActive &&
+                            !isFullscreen && liveLayoutMode != LiveRoomLayoutMode.LandscapeOverlay &&
                             (!landscapeInteractionAvailable || !chatState.collapsed),
                         listState = chatState.superChats,
                         onCountdownPauseChange = onSuperChatCountdownPauseChange,
@@ -1048,7 +1059,11 @@ private fun LiveRoomScreen(
         toggleFullscreen = ::toggleFullscreen,
         toggleLiveDanmaku = ::toggleLiveDanmaku,
         captureLiveScreenshot = ::captureLiveScreenshot,
-        onLike = viewModel::clickLike,
+        onLike = { count ->
+            viewModel.clickLike(count) {
+                medalRefreshTrigger++
+            }
+        },
     )
 
     val roomAppBar: @Composable () -> Unit = {
@@ -1318,8 +1333,52 @@ private fun LiveRoomScreen(
         roomInfo = roomInfo,
         onUserClick = onUserClick,
         onSwitchLiveRoom = onSwitchLiveRoom,
+        onOnlineTopViewersLoaded = { items ->
+            viewModel.updateTopRankViewers(roomInfo.roomId, anchorInfo.uid, items)
+        },
         liveCoverForUi = liveCoverForUi,
     )
+
+    LaunchedEffect(roomInfo.roomId, anchorInfo.uid, successState?.isFollowing) {
+        if (panels.showUnfollowConfirmDialog && successState?.isFollowing != true) {
+            panels.showUnfollowConfirmDialog = false
+        }
+    }
+    if (panels.showUnfollowConfirmDialog) {
+        val targetName = anchorInfo.uname.ifBlank { liveRoomTitle }
+        com.android.purebilibili.core.ui.AppAlertDialog(
+            onDismissRequest = { panels.showUnfollowConfirmDialog = false },
+            title = { AppText(stringResource(R.string.w8s_unfollow_title)) },
+            text = {
+                AppText(
+                    text = stringResource(R.string.w8s_unfollow_confirm_body, targetName),
+                    color = com.android.purebilibili.core.ui.AppContentColors.secondaryText(),
+                )
+            },
+            confirmButton = {
+                com.android.purebilibili.core.ui.AppDialogAction(
+                    tone = com.android.purebilibili.core.ui.AppDialogActionTone.DESTRUCTIVE,
+                    onClick = {
+                        panels.showUnfollowConfirmDialog = false
+                        if (successState?.isFollowing == true) {
+                            viewModel.toggleFollow()
+                        }
+                    }
+                ) {
+                    AppText(
+                        text = stringResource(R.string.w8s_unfollow_title),
+                    )
+                }
+            },
+            dismissButton = {
+                com.android.purebilibili.core.ui.AppDialogAction(
+                    onClick = { panels.showUnfollowConfirmDialog = false }
+                ) {
+                    AppText(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
 
     LiveDanmakuInputSheetHost(
         viewModel = viewModel,
@@ -1494,6 +1553,7 @@ private fun LiveDanmakuPreferencesDialog(
             allowTop = liveDanmakuSettings.allowTop,
             allowBottom = liveDanmakuSettings.allowBottom,
             allowColorful = liveDanmakuSettings.allowColorful,
+            mergeDuplicates = liveDanmakuSettings.mergeDuplicates,
             superChatEnabled = preferences.superChatEnabled,
             onSuperChatEnabledChange = { enabled ->
                 coroutineScope.launch { SettingsManager.setLiveSuperChatEnabled(context, enabled) }
@@ -1545,6 +1605,11 @@ private fun LiveDanmakuPreferencesDialog(
                     SettingsManager.setDanmakuAllowColorful(context, !liveDanmakuSettings.allowColorful, preferences.scope)
                 }
             },
+            onMergeDuplicatesChanged = { enabled ->
+                coroutineScope.launch {
+                    SettingsManager.setDanmakuMergeDuplicates(context, enabled, preferences.scope)
+                }
+            },
             onToggleSuperChatFlash = {
                 coroutineScope.launch {
                     SettingsManager.setLiveSuperChatFlashEnabled(context, !preferences.flashEnabled)
@@ -1590,6 +1655,7 @@ private fun LiveRoomSheetDialogs(
     roomInfo: RoomInfo,
     onUserClick: (Long) -> Unit,
     onSwitchLiveRoom: ((Long, String, String) -> Unit)?,
+    onOnlineTopViewersLoaded: (List<com.android.purebilibili.data.model.response.LiveContributionRankItem>) -> Unit = {},
     liveCoverForUi: String,
 ) {
     if (panels.showPlayerInfoDialog) {
@@ -1625,6 +1691,7 @@ private fun LiveRoomSheetDialogs(
             roomInfo = roomInfo,
             initialRankType = panels.contributionRankInitialType,
             onUserClick = onUserClick,
+            onOnlineTopViewersLoaded = onOnlineTopViewersLoaded,
             onDismiss = { panels.showContributionRankSheet = false },
         )
     }
@@ -1701,7 +1768,9 @@ private fun LivePortraitOverlayAppBar(
         fontScale = density.fontScale,
         inSplitSidebar = inSplitSidebar,
     )
+    val rankShownInQuickRow = showQuickChipsRow && showRankShortcuts
     val showAudienceAvatars = audienceAvatarLimit > 0 && topRankViewers.isNotEmpty()
+    val moveMetaBelowHeader = showQuickChipsRow && (watchedText.isNotBlank() || durationText.isNotBlank())
     val outerModifier = modifier
         .fillMaxWidth()
         .statusBarsPadding()
@@ -1714,8 +1783,8 @@ private fun LivePortraitOverlayAppBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(56.dp)
-            .padding(horizontal = if (inSplitSidebar) 10.dp else 14.dp),
+            .height(if (moveMetaBelowHeader) 50.dp else 56.dp)
+            .padding(horizontal = if (inSplitSidebar) 8.dp else 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (inSplitSidebar) 6.dp else 4.dp),
     ) {
@@ -1723,7 +1792,7 @@ private fun LivePortraitOverlayAppBar(
             LiveRoomHeaderGlassButton(glass = glass) {
                 AppIconButton(
                     onClick = onBack,
-                    modifier = Modifier.size(if (glass) 34.dp else 48.dp)
+                    modifier = if (glass) Modifier.size(34.dp) else Modifier.width(40.dp).height(48.dp)
                 ) {
                     AppIcon(
                         backIcon,
@@ -1735,10 +1804,10 @@ private fun LivePortraitOverlayAppBar(
         }
 
         Row(
-            modifier = Modifier.weight(1f).padding(horizontal = if (inSplitSidebar) 2.dp else 6.dp)
+            modifier = Modifier.weight(1f).padding(horizontal = 2.dp)
                 .clickable(enabled = anchorInfo.uid > 0L) { onUserClick(anchorInfo.uid) }.heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (inSplitSidebar) 8.dp else 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             PageAwareAsyncImage(
                 model = anchorInfo.face,
@@ -1750,7 +1819,7 @@ private fun LivePortraitOverlayAppBar(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     AppText(
                         anchorInfo.uname.ifBlank { roomTitle },
@@ -1758,44 +1827,46 @@ private fun LivePortraitOverlayAppBar(
                         color = LiveStatusPalette.MediaContent,
                         style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
-                    if (!showAudienceAvatars && onlineRankText.isNotBlank()) {
+                    if (!showAudienceAvatars && !rankShownInQuickRow && onlineRankText.isNotBlank()) {
                         com.android.purebilibili.core.ui.components.AppAnimatedCounterText(
                             text = onlineRankText,
                             modifier = Modifier.clickable {
                                 onOpenRank(com.android.purebilibili.data.repository.LiveContributionRankType.ONLINE)
                             },
                             color = LiveStatusPalette.MediaContent,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.labelSmall,
                             identity = anchorInfo.uid,
                             tabularFigures = true,
                         )
                     }
                 }
-                val subtitleColor = LiveStatusPalette.MediaContent.copy(alpha = 0.75f)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (watchedText.isNotBlank()) {
-                        com.android.purebilibili.core.ui.components.AppAnimatedCounterText(
-                            text = watchedText,
-                            color = subtitleColor,
-                            style = MaterialTheme.typography.bodySmall,
-                            identity = anchorInfo.uid,
-                            tabularFigures = true,
-                        )
-                    }
-                    if (durationText.isNotBlank()) {
-                        AppText(
-                            durationText,
-                            modifier = Modifier.weight(1f),
-                            color = subtitleColor,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                if (!moveMetaBelowHeader) {
+                    val subtitleColor = LiveStatusPalette.MediaContent.copy(alpha = 0.75f)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (watchedText.isNotBlank()) {
+                            com.android.purebilibili.core.ui.components.AppAnimatedCounterText(
+                                text = watchedText,
+                                color = subtitleColor,
+                                style = MaterialTheme.typography.labelSmall,
+                                identity = anchorInfo.uid,
+                                tabularFigures = true,
+                            )
+                        }
+                        if (durationText.isNotBlank()) {
+                            AppText(
+                                durationText,
+                                modifier = Modifier.weight(1f),
+                                color = subtitleColor,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -1804,7 +1875,7 @@ private fun LivePortraitOverlayAppBar(
             LiveFollowChip(
                 isFollowing = isFollowing,
                 onClick = onToggleFollow,
-                compact = glass || inSplitSidebar,
+                compact = glass || inSplitSidebar || configuration.screenWidthDp < 420,
             )
         }
         if (showAudienceAvatars) {
@@ -1824,8 +1895,8 @@ private fun LivePortraitOverlayAppBar(
                 compact = glass,
                 source = moreSource.takeIf { glass },
                 sourceCapturedByParent = glass,
-                anchorModifier = Modifier.size(if (glass) 34.dp else 48.dp),
-                modifier = Modifier.size(if (glass) 34.dp else 48.dp),
+                anchorModifier = if (glass) Modifier.size(34.dp) else Modifier.width(40.dp).height(48.dp),
+                modifier = if (glass) Modifier.size(34.dp) else Modifier.width(40.dp).height(48.dp),
                 groups = listOf(
                     buildList {
                         if (nearbyHandoff != null && com.android.purebilibili.feature.nearby.NEARBY_HANDOFF_ENABLED) {
@@ -1876,11 +1947,42 @@ private fun LivePortraitOverlayAppBar(
             }
         }
     }
-    if (showQuickChipsRow && (showRankShortcuts || onOpenMoreRooms != null || !redPocketText.isNullOrBlank())) {
+    if (showQuickChipsRow && (showRankShortcuts || onOpenMoreRooms != null || !redPocketText.isNullOrBlank() || moveMetaBelowHeader)) {
         LiveQuickChipsRow(
             showRankShortcuts = showRankShortcuts,
             showMoreRooms = onOpenMoreRooms != null,
             redPocketText = redPocketText,
+            onlineCountBadge = if (!showAudienceAvatars) onlineCountBadge else "",
+            metaContent = if (moveMetaBelowHeader) ({
+                val subtitleColor = LiveStatusPalette.MediaContent.copy(alpha = 0.75f)
+                if (watchedText.isNotBlank()) {
+                    com.android.purebilibili.core.ui.components.AppAnimatedCounterText(
+                        text = watchedText,
+                        color = subtitleColor,
+                        style = MaterialTheme.typography.labelSmall,
+                        identity = anchorInfo.uid,
+                        tabularFigures = true,
+                    )
+                }
+                if (watchedText.isNotBlank() && durationText.isNotBlank()) {
+                    AppText(
+                        text = "·",
+                        color = subtitleColor.copy(alpha = 0.6f),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                if (durationText.isNotBlank()) {
+                    AppText(
+                        text = durationText,
+                        modifier = Modifier.weight(1f, fill = false),
+                        color = subtitleColor,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }) else null,
             onOpenRank = onOpenRank,
             onOpenRedPocket = onOpenRedPocket,
             onOpenMoreRooms = { onOpenMoreRooms?.invoke() },
@@ -1936,6 +2038,7 @@ private fun LiveDanmakuSettingsDialog(
     allowTop: Boolean,
     allowBottom: Boolean,
     allowColorful: Boolean,
+    mergeDuplicates: Boolean,
     superChatEnabled: Boolean,
     onSuperChatEnabledChange: (Boolean) -> Unit,
     superChatPanelEnabled: Boolean,
@@ -1957,6 +2060,7 @@ private fun LiveDanmakuSettingsDialog(
     onToggleAllowTop: () -> Unit,
     onToggleAllowBottom: () -> Unit,
     onToggleAllowColorful: () -> Unit,
+    onMergeDuplicatesChanged: (Boolean) -> Unit,
     onToggleSuperChatFlash: () -> Unit,
     onToggleSuperChatPersistent: () -> Unit,
     onToggleKeyboardControls: () -> Unit,
@@ -2064,6 +2168,11 @@ private fun LiveDanmakuSettingsDialog(
                             com.android.purebilibili.core.ui.components.AppFilterChip(!allowBottom, onToggleAllowBottom, label = { AppText(stringResource(R.string.sm_live_dm_bottom)) })
                             com.android.purebilibili.core.ui.components.AppFilterChip(!allowColorful, onToggleAllowColorful, label = { AppText(stringResource(R.string.sm_live_dm_color)) })
                         }
+                        LiveSettingSwitchRow(
+                            title = stringResource(R.string.vp_dm_merge_duplicates),
+                            checked = mergeDuplicates,
+                            onCheckedChange = onMergeDuplicatesChanged,
+                        )
                     }
                     1 -> LiveDanmakuAdvancedSettings(
                         settings = advancedSettings,
@@ -3621,9 +3730,11 @@ private fun LiveRoomEventEffect(
     viewModel: LivePlayerViewModel,
     panels: LiveRoomPanels,
     showLiveFeedback: (String) -> Unit,
+    onDanmakuSent: () -> Unit = {},
     onLike: (LivePlayerEvent.LikeFeedback) -> Unit,
 ) {
     val latestFeedback by rememberUpdatedState(showLiveFeedback)
+    val latestDanmakuSent by rememberUpdatedState(onDanmakuSent)
     val latestLike by rememberUpdatedState(onLike)
     LaunchedEffect(viewModel, panels) {
         viewModel.events.collect { event ->
@@ -3632,7 +3743,10 @@ private fun LiveRoomEventEffect(
                     latestFeedback(event.message)
                 }
                 is LivePlayerEvent.LikeFeedback -> latestLike(event)
-                is LivePlayerEvent.DanmakuSent -> panels.acknowledgeMessage(event.message)
+                is LivePlayerEvent.DanmakuSent -> {
+                    panels.acknowledgeMessage(event.message)
+                    latestDanmakuSent()
+                }
                 LivePlayerEvent.EmoticonSent -> {
                     // 表情发送结束同样关闭输入，不能因收起表情面板而重新弹出键盘。
                     panels.closeInput()

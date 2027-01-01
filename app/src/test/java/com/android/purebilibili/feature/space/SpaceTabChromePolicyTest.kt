@@ -1,6 +1,8 @@
 package com.android.purebilibili.feature.space
 
 import com.android.purebilibili.core.theme.AppUiStyle
+import com.android.purebilibili.core.ui.AppChromeSizeTokens
+import com.android.purebilibili.core.ui.roundMatchedLiquidIndicatorHeightDp
 import com.android.purebilibili.data.model.response.VideoSortOrder
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -23,11 +25,17 @@ class SpaceTabChromePolicyTest {
         )
 
         assertEquals(1, spec.selectedIndex)
-        assertTrue(spec.scrollable)
-        assertEquals(40, spec.heightDp)
+        assertFalse(spec.scrollable)
+        assertEquals(AppChromeSizeTokens.BottomBarMatchedSegmentedControlHeightDp, spec.heightDp)
         assertTrue(spec.indicatorHeightDp < spec.heightDp)
         assertTrue(spec.liquidGlassEffectsEnabled)
         assertTrue(spec.dragSelectionEnabled)
+
+        val scrollableSpec = resolveSpaceMainTabChromeSpec(
+            tabs = buildDefaultSpaceMainTabs(),
+            selectedTab = SpaceMainTab.HOME,
+        )
+        assertEquals(buildDefaultSpaceMainTabs().size > 4, scrollableSpec.scrollable)
     }
 
     @Test
@@ -124,7 +132,7 @@ class SpaceTabChromePolicyTest {
     }
 
     @Test
-    fun `native contribution tab chrome keeps drag selection disabled for three entries`() {
+    fun `contribution tab chrome disables drag selection for three contribution entries`() {
         val tabs = listOf(
             SpaceContributionTab(
                 id = "video",
@@ -177,7 +185,7 @@ class SpaceTabChromePolicyTest {
         assertEquals(16, spec.horizontalPaddingDp)
         assertEquals(null, spec.itemWidthDp)
         assertFalse(spec.liquidGlassEffectsEnabled)
-        assertFalse(spec.scrollable)
+        assertTrue(spec.scrollable)
         assertFalse(spec.dragSelectionEnabled)
     }
 
@@ -219,7 +227,7 @@ class SpaceTabChromePolicyTest {
         )
 
         assertEquals(40, spec.tabHeightDp)
-        assertEquals(35, spec.tabIndicatorHeightDp)
+        assertEquals(roundMatchedLiquidIndicatorHeightDp(40f), spec.tabIndicatorHeightDp)
         assertEquals(40, spec.expandedTabRailHeightDp)
         assertEquals(88, spec.collapsedTabWidthDp)
         assertTrue(spec.showVideoActions)

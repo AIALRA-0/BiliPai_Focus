@@ -1860,6 +1860,15 @@ internal fun VideoCommentTab(
             if (foldedReplyIds.isEmpty() || bpxShowFoldedReplies) replies
             else replies.filterNot { it.rpid in foldedReplyIds }
         }
+        val commentSortTransitionModifier =
+            com.android.purebilibili.core.ui.components.rememberListSortBlurTransitionModifier(
+                sortKey = sortMode,
+                scopeKey = bvid,
+                direction = com.android.purebilibili.core.ui.components.resolveListSortDirection(
+                    descending = sortMode == CommentSortMode.NEWEST,
+                ),
+                loading = isRepliesLoading,
+            )
         VideoCommentRefreshContainer(
             isRefreshing = isRepliesRefreshing,
             onRefresh = onRefreshReplies,
@@ -1871,7 +1880,8 @@ internal fun VideoCommentTab(
             LazyColumn(
                 state = listState,
                 modifier = Modifier
-                    .fillMaxSize(),
+                    .fillMaxSize()
+                    .then(commentSortTransitionModifier),
                 contentPadding = commentContentPadding
             ) {
             if (scrollingHeader != null) {

@@ -291,7 +291,11 @@ jobs:
           BILI_BUILD_WORKFLOW_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
           BILI_BUILD_RELEASE_TAG: ${{ steps.set_build_type.outputs.release_tag }}
         run: |
+          # CI 曾在同时执行 Lint 和 R8 时耗尽堆。让它们依次执行，并让 Kotlin 共用构建进程的堆。
           COMMON_ARGS=(
+            --no-parallel --max-workers=1
+            "-Dorg.gradle.jvmargs=-Xmx10240m -XX:+UseG1GC -Dfile.encoding=UTF-8"
+            "-Pkotlin.compiler.execution.strategy=in-process"
             "-Pbili.build.commitSha=${BILI_BUILD_COMMIT_SHA}"
             "-Pbili.build.gitRef=${BILI_BUILD_GIT_REF}"
             "-Pbili.build.workflowRunId=${BILI_BUILD_WORKFLOW_RUN_ID}"
@@ -299,9 +303,9 @@ jobs:
             "-Pbili.build.releaseTag=${BILI_BUILD_RELEASE_TAG}"
           )
           if [ "${{ steps.set_build_type.outputs.build_type }}" = "release" ]; then
-            ./gradlew --max-workers=2 --no-configuration-cache "${COMMON_ARGS[@]}" assembleRelease
+            ./gradlew --no-configuration-cache "${COMMON_ARGS[@]}" :app:assembleRelease
           else
-            ./gradlew --max-workers=2 "${COMMON_ARGS[@]}" assembleDev
+            ./gradlew "${COMMON_ARGS[@]}" :app:assembleDev
           fi
 
       - name: Verify upgrade signing certificate continuity
@@ -519,7 +523,7 @@ jobs:
           RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
           DIST_DIR: ${{ github.workspace }}/build/release-evidence
           NOTES_FILE: ${{ runner.temp }}/focus-release-notes.md
-          CHANNEL_NOTE: Focus 稳定渠道发布，基于上游 v0.16.1。
+          CHANNEL_NOTE: Focus 稳定渠道发布，基于上游 v0.16.3。
         run: |
           python3 - <<'PY'
           import os

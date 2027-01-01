@@ -365,7 +365,7 @@ internal fun BangumiPlayerView(
             isFlippedHorizontal = features.isFlippedHorizontal,
             isFlippedVertical = features.isFlippedVertical,
             requiresHdrSurfaceOutput = requiresHdrSurface,
-        ) || (bangumiFreeDragDestination && !isFullscreen && !features.isInPipMode && !features.isAudioOnly),
+        ) || (bangumiFreeDragDestination && !features.isInPipMode && !features.isAudioOnly),
     )
     val shouldRenderAnime4kPipeline = shouldUseAnime4kPipeline &&
         videoSizeState.first > 0 &&
@@ -483,7 +483,18 @@ internal fun BangumiPlayerView(
     val seekHaptic = rememberHapticFeedback(com.android.purebilibili.core.ui.AppHapticScene.PLAYER_SEEK)
     val latestSeekHapticState = rememberUpdatedState(seekHaptic)
     val latestSeekHaptic by latestSeekHapticState
-    val seekHaptics = remember(exoPlayer, epId, cid) { SeekTickHapticPolicy() }
+    val seekAdaptiveTickHaptic = com.android.purebilibili.core.ui.rememberVelocityAdaptiveTickHaptic(
+        scene = com.android.purebilibili.core.ui.AppHapticScene.PLAYER_SEEK,
+        pattern = com.android.purebilibili.core.ui.AppRichHapticPattern.SEEK_TICK,
+        minIntervalMs = com.android.purebilibili.feature.video.ui.overlay.SEEK_ADAPTIVE_TICK_MIN_INTERVAL_MS,
+        crispIntervalMs = com.android.purebilibili.feature.video.ui.overlay.SEEK_ADAPTIVE_TICK_CRISP_INTERVAL_MS,
+    )
+    val latestSeekAdaptiveTickHapticState = rememberUpdatedState(seekAdaptiveTickHaptic)
+    val seekHaptics = remember(exoPlayer, epId, cid) {
+        SeekTickHapticPolicy(
+            minIntervalMs = com.android.purebilibili.feature.video.ui.overlay.SEEK_ADAPTIVE_TICK_MIN_INTERVAL_MS,
+        )
+    }
 
     // 手势状态
     val gestureModeState = remember { mutableStateOf(BangumiGestureMode.None) }
@@ -702,6 +713,7 @@ internal fun BangumiPlayerView(
                     durationState = durationState,
                     seekHaptics = seekHaptics,
                     latestSeekHapticState = latestSeekHapticState,
+                    latestSeekAdaptiveTickHapticState = latestSeekAdaptiveTickHapticState,
                     latestOnToggleFullscreenState = latestOnToggleFullscreenState,
                     audioManager = audioManager,
                     maxVolume = maxVolume,
@@ -1498,6 +1510,7 @@ private fun Modifier.bangumiPlayerGestureInput(
     durationState: androidx.compose.runtime.MutableLongState,
     seekHaptics: SeekTickHapticPolicy,
     latestSeekHapticState: androidx.compose.runtime.State<(HapticType) -> Unit>,
+    latestSeekAdaptiveTickHapticState: androidx.compose.runtime.State<() -> Unit>,
     latestOnToggleFullscreenState: androidx.compose.runtime.State<() -> Unit>,
     audioManager: AudioManager,
     maxVolume: Int,
@@ -1518,6 +1531,7 @@ private fun Modifier.bangumiPlayerGestureInput(
     val latestLongPressingSpeed by latestLongPressingSpeedState
     val latestMultiTouchActive by latestMultiTouchActiveState
     val latestSeekHaptic by latestSeekHapticState
+    val latestSeekAdaptiveTickHaptic by latestSeekAdaptiveTickHapticState
     val latestOnToggleFullscreen by latestOnToggleFullscreenState
     return this.pointerInput(
         isFullscreen,
@@ -1740,7 +1754,7 @@ private fun Modifier.bangumiPlayerGestureInput(
                         if (seekDelta != null) {
                             seekPreviewPosition = (seekGestureStartPosition + seekDelta).coerceIn(0L, duration)
                             if (seekHaptics.update(seekPreviewPosition, SystemClock.uptimeMillis())) {
-                                latestSeekHaptic(HapticType.GESTURE_STEP)
+                                latestSeekAdaptiveTickHaptic()
                             }
                         }
                     }

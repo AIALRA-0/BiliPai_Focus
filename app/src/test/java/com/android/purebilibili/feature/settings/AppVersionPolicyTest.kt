@@ -20,8 +20,8 @@ class AppVersionPolicyTest {
             ?.getOrNull(1)
             ?.toIntOrNull()
 
-        assertEquals(394, versionCode)
-        assertTrue(defaultConfig.contains("versionName = \"0.16.1.focus.1\""))
+        assertEquals(395, versionCode)
+        assertTrue(defaultConfig.contains("versionName = \"0.16.3.focus.1\""))
         assertTrue(
             buildFile.contains("语义化") ||
                 buildFile.contains("MAJOR.MINOR.PATCH") ||

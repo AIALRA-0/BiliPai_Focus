@@ -163,6 +163,7 @@ import com.android.purebilibili.feature.download.FeedBatchDownloadReport
 import com.android.purebilibili.feature.download.FeedDownloadVideo
 import com.android.purebilibili.feature.download.summarizeBatchDownloadQueueResult
 import com.android.purebilibili.feature.download.supportsBatchVideoDownload
+import com.android.purebilibili.feature.personal.PersonalCardCoverBottomScrim
 import com.android.purebilibili.feature.personal.PersonalMediaCardFrame
 import com.android.purebilibili.feature.personal.PersonalMediaCardSkeleton
 import com.android.purebilibili.feature.home.components.cards.HorizontalVideoStatRow
@@ -1668,7 +1669,11 @@ fun WatchLaterScreen(
                             placeholder = stringResource(R.string.w13_wl_search_hint),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = AppSpacingTokens.Medium),
+                                .padding(
+                                    start = AppSpacingTokens.Medium,
+                                    end = AppSpacingTokens.Medium,
+                                    top = AppSpacingTokens.ExtraSmall,
+                                ),
                             backdrop = watchLaterChromeBackdrop,
                         )
                         Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
@@ -1704,7 +1709,7 @@ fun WatchLaterScreen(
                         miuixBackdrop = watchLaterChromeBackdrop,
                     )
                 }
-                Spacer(modifier = Modifier.height(AppSpacingTokens.Small))
+                Spacer(modifier = Modifier.height(AppSpacingTokens.ExtraSmall))
                 }
                 // 分割线 (仅在滚动时显示? 这里简化一直显示细线或跟随滚动)
                 // 暂时不加显式分割线，依靠毛玻璃效果
@@ -1758,7 +1763,7 @@ fun WatchLaterScreen(
                 ) {
                     Box(Modifier.fillMaxSize()) {
                         when {
-                            state.isLoading -> {
+                            state.isLoading && state.items.isEmpty() -> {
                                 val skeletonAnimationGate = com.android.purebilibili.core.ui.rememberDecorativeAnimationGate(
                                     respectComponentMotion = false,
                                 )
@@ -1840,6 +1845,21 @@ fun WatchLaterScreen(
                                             "watch_later_video_${item.bvid.ifBlank { "id_${item.id}" }}"
                                         })
                                     }
+                                    val watchLaterSortDirection = when (state.sortOrder) {
+                                        WatchLaterSortOrder.REVERSE,
+                                        WatchLaterSortOrder.DURATION_ASC -> -1
+                                        WatchLaterSortOrder.FORWARD,
+                                        WatchLaterSortOrder.DURATION_DESC,
+                                        WatchLaterSortOrder.PUBDATE_DESC,
+                                        WatchLaterSortOrder.VIEW_DESC -> 1
+                                    }
+                                    val watchLaterSortTransitionModifier =
+                                        com.android.purebilibili.core.ui.components.rememberListSortBlurTransitionModifier(
+                                            sortKey = state.sortOrder,
+                                            scopeKey = pageFilter,
+                                            direction = watchLaterSortDirection,
+                                            loading = state.isLoading,
+                                        )
                                     AppLazyVerticalStaggeredGrid(
                                         state = gridState,
                                         columns = StaggeredGridCells.Fixed(columns),
@@ -1854,6 +1874,7 @@ fun WatchLaterScreen(
                                         modifier = Modifier
                                             .then(if (columns == 1) Modifier.responsiveContentWidth(com.android.purebilibili.core.util.resolveSingleColumnFeedMaxWidth()) else Modifier)
                                             .fillMaxSize()
+                                            .then(watchLaterSortTransitionModifier)
                                             .homeFeedPinchZoom(
                                                 enabled = homeSettings.gridColumnPinchEnabled && !isBatchMode,
                                                 currentColumns = columns,
@@ -2327,20 +2348,16 @@ private fun WatchLaterVideoCard(
                         null
                     },
                 )
-                if (statPlacement == PersonalCardPlaybackStatPlacement.INFO || !isBatchMode) {
+                if (statPlacement == PersonalCardPlaybackStatPlacement.INFO) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (statPlacement == PersonalCardPlaybackStatPlacement.INFO) {
-                            HorizontalVideoStatRow(
-                                playText = playText,
-                                danmakuText = danmakuText,
-                                modifier = Modifier.weight(1f),
-                            )
-                        } else {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
+                        HorizontalVideoStatRow(
+                            playText = playText,
+                            danmakuText = danmakuText,
+                            modifier = Modifier.weight(1f),
+                        )
                         if (!isBatchMode) {
                             AppIconButton(
                                 onClick = onRemove,
@@ -2350,7 +2367,7 @@ private fun WatchLaterVideoCard(
                                 AppIcon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = stringResource(R.string.w13_wl_remove_item_cd),
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(18.dp),
                                     tint = AppContentColors.secondaryText(),
                                 )
                             }
@@ -2359,6 +2376,22 @@ private fun WatchLaterVideoCard(
                 }
             }
         },
+        trailingContent = if (!isBatchMode && statPlacement != PersonalCardPlaybackStatPlacement.INFO) {
+            {
+                AppIconButton(
+                    onClick = onRemove,
+                    enabled = enabled,
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    AppIcon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.w13_wl_remove_item_cd),
+                        modifier = Modifier.size(18.dp),
+                        tint = AppContentColors.secondaryText(),
+                    )
+                }
+            }
+        } else null,
         coverContent = {
             PageAwareAsyncImage(
                 dimInDarkTheme = true,
@@ -2371,6 +2404,7 @@ private fun WatchLaterVideoCard(
             )
         },
         coverOverlayContent = {
+            PersonalCardCoverBottomScrim()
             VideoStatusBadges(
                 labels = item.statusLabels + listOfNotNull(sponsorStatusLabel),
                 modifier = Modifier.align(Alignment.TopEnd).padding(AppSpacingTokens.ExtraSmall),

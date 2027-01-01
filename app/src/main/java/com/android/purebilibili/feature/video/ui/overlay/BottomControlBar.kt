@@ -371,9 +371,9 @@ fun BottomControlBar(
                     onSpeedClick = onSpeedClick,
                     onQualityClick = onQualityClick,
                     speedModifier = anchor(PlayerControlAnchor.SPEED, "player_speed_action")
-                        .appElasticPress(enabled = glass, immediatePress = true),
+                        .appElasticPress(enabled = false, immediatePress = false),
                     qualityModifier = anchor(PlayerControlAnchor.QUALITY, "player_quality_action")
-                        .appElasticPress(enabled = glass, immediatePress = true),
+                        .appElasticPress(enabled = false, immediatePress = false),
                     danmakuEnabled = danmakuEnabled,
                     onDanmakuToggle = onDanmakuToggle,
                     onSendDanmakuClick = onSendDanmakuClick,
@@ -628,7 +628,7 @@ fun BottomControlBar(
                             )
                         }
                         val theaterController = LocalTabletTheaterModeController.current
-                        if (!isFullscreen && theaterController != null) {
+                        if (!isFullscreen && theaterController != null && theaterController.showToggleButton) {
                             PlayerControlIconAction(
                                 icon = if (theaterController.isActive) Icons.Outlined.ViewSidebar else Icons.Outlined.AspectRatio,
                                 description = stringResource(if (theaterController.isActive) R.string.w9v_theater_exit else R.string.w9v_theater_enter),

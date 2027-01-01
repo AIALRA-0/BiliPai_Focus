@@ -5,7 +5,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.purebilibili.core.ui.components.PageAwareAsyncImage
 import com.android.purebilibili.core.ui.AppContentColors
 
-import com.android.purebilibili.core.ui.components.appSearchElasticPress
 import com.android.purebilibili.core.ui.resolveFilledButtonContainerColor
 import com.android.purebilibili.core.ui.resolveFilledButtonContentColor
 import com.android.purebilibili.core.ui.components.AppSegmentOption
@@ -1137,8 +1136,7 @@ private fun CommentMentionSearchPanel(
                 onValueChange = onQueryChange,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                    .appSearchElasticPress(),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 singleLine = true,
                 leadingIcon = {
                     AppIcon(
@@ -1439,8 +1437,8 @@ private fun CommentInputDialogComposerControls(
                 contentColor = resolveFilledButtonContentColor(MaterialTheme.colorScheme), // 应该是粉色
                 disabledContainerColor = AppContentColors.accent().copy(alpha = 0.3f)
             ),
-            contentPadding = PaddingValues(horizontal = layoutPolicy.sendButtonHorizontalPaddingDp.dp, vertical = 0.dp),
-            modifier = Modifier.height(36.dp)
+            contentPadding = PaddingValues(horizontal = layoutPolicy.sendButtonHorizontalPaddingDp.dp, vertical = 6.dp),
+            modifier = Modifier.heightIn(min = 36.dp)
         ) {
             if (isSending) {
                 AppCircularProgressIndicator(

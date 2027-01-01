@@ -71,7 +71,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Back as MiuixBack
 import top.yukonga.miuix.kmp.icon.symbol.Backup as MiuixBackup
 import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward as MiuixChevronBackward
 import top.yukonga.miuix.kmp.icon.symbol.ChevronForward as MiuixChevronForward
-import top.yukonga.miuix.kmp.icon.symbol.Close1 as MiuixClose
+import top.yukonga.miuix.kmp.icon.symbol.Close as MiuixClose
 import top.yukonga.miuix.kmp.icon.symbol.Community as MiuixCommunity
 import top.yukonga.miuix.kmp.icon.symbol.Contacts as MiuixContacts
 import top.yukonga.miuix.kmp.icon.symbol.ContactsCircle as MiuixContactsCircle
@@ -82,7 +82,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Download as MiuixDownload
 import top.yukonga.miuix.kmp.icon.symbol.Edit as MiuixEdit
 import top.yukonga.miuix.kmp.icon.symbol.Email as MiuixEmail
 import top.yukonga.miuix.kmp.icon.symbol.ExpandLess as MiuixExpandLess
-import top.yukonga.miuix.kmp.icon.symbol.ExpandMore1 as MiuixExpandMore
+import top.yukonga.miuix.kmp.icon.symbol.ExpandMore as MiuixExpandMore
 import top.yukonga.miuix.kmp.icon.symbol.Favorites as MiuixFavorites
 import top.yukonga.miuix.kmp.icon.symbol.FavoritesFill as MiuixFavoritesFill
 import top.yukonga.miuix.kmp.icon.symbol.Filter as MiuixFilter
@@ -92,7 +92,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Forward as MiuixForward
 import top.yukonga.miuix.kmp.icon.symbol.GridView as MiuixGridView
 import top.yukonga.miuix.kmp.icon.symbol.Help as MiuixHelp
 import top.yukonga.miuix.kmp.icon.symbol.Hide as MiuixHide
-import top.yukonga.miuix.kmp.icon.symbol.HomeScreen as MiuixHome
+import top.yukonga.miuix.kmp.icon.symbol.Home as MiuixHome
 import top.yukonga.miuix.kmp.icon.symbol.Image as MiuixImage
 import top.yukonga.miuix.kmp.icon.symbol.Import as MiuixImport
 import top.yukonga.miuix.kmp.icon.symbol.Info as MiuixInfo
@@ -103,7 +103,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Lock as MiuixLock
 import top.yukonga.miuix.kmp.icon.symbol.Mic as MiuixMic
 import top.yukonga.miuix.kmp.icon.symbol.MicSlash as MiuixMicSlash
 import top.yukonga.miuix.kmp.icon.symbol.More as MiuixMore
-import top.yukonga.miuix.kmp.icon.symbol.Music1 as MiuixMusic
+import top.yukonga.miuix.kmp.icon.symbol.Music as MiuixMusic
 import top.yukonga.miuix.kmp.icon.symbol.Notes as MiuixNotes
 import top.yukonga.miuix.kmp.icon.symbol.Ok as MiuixOk
 import top.yukonga.miuix.kmp.icon.symbol.Pause as MiuixPause
@@ -111,10 +111,10 @@ import top.yukonga.miuix.kmp.icon.symbol.Phone as MiuixPhone
 import top.yukonga.miuix.kmp.icon.symbol.Pin as MiuixPin
 import top.yukonga.miuix.kmp.icon.symbol.Play as MiuixPlay
 import top.yukonga.miuix.kmp.icon.symbol.Playlist as MiuixPlaylist
-import top.yukonga.miuix.kmp.icon.symbol.Recent as MiuixRecent
+import top.yukonga.miuix.kmp.icon.symbol.BrowsingHistory as MiuixRecent
 import top.yukonga.miuix.kmp.icon.symbol.Redo as MiuixRedo
 import top.yukonga.miuix.kmp.icon.symbol.Refresh as MiuixRefresh
-import top.yukonga.miuix.kmp.icon.symbol.Remove1 as MiuixRemove
+import top.yukonga.miuix.kmp.icon.symbol.Subtract as MiuixRemove
 import top.yukonga.miuix.kmp.icon.symbol.Report as MiuixReport
 import top.yukonga.miuix.kmp.icon.symbol.Reset as MiuixReset
 import top.yukonga.miuix.kmp.icon.symbol.RotateLeft as MiuixRotateLeft
@@ -128,7 +128,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Settings as MiuixSettings
 import top.yukonga.miuix.kmp.icon.symbol.Share as MiuixShare
 import top.yukonga.miuix.kmp.icon.symbol.Show as MiuixShow
 import top.yukonga.miuix.kmp.icon.symbol.Sidebar as MiuixSidebar
-import top.yukonga.miuix.kmp.icon.symbol.Sort1 as MiuixSort
+import top.yukonga.miuix.kmp.icon.symbol.Sort as MiuixSort
 import top.yukonga.miuix.kmp.icon.symbol.Stopwatch as MiuixStopwatch
 import top.yukonga.miuix.kmp.icon.symbol.Theme as MiuixThemeIcon
 import top.yukonga.miuix.kmp.icon.symbol.Timer as MiuixTimer
@@ -153,67 +153,6 @@ object AppIcons {
             ).apply {
                 // Background Circle
                 path(
-                    fill = SolidColor(Color(0xFF2FA6D9)), // Official Telegram Blue
-                    fillAlpha = 1f,
-                    stroke = null,
-                    strokeAlpha = 1f,
-                    strokeLineWidth = 1.0f,
-                    strokeLineCap = StrokeCap.Butt,
-                    strokeLineJoin = StrokeJoin.Miter,
-                    strokeLineMiter = 1.0f,
-                    pathFillType = PathFillType.NonZero
-                ) {
-                    moveTo(12.0f, 12.0f)
-                    moveTo(12.0f, 0.0f)
-                    curveTo(5.373f, 0.0f, 0.0f, 5.373f, 0.0f, 12.0f)
-                    curveTo(0.0f, 18.627f, 5.373f, 24.0f, 12.0f, 24.0f)
-                    curveTo(18.627f, 24.0f, 24.0f, 18.627f, 24.0f, 12.0f)
-                    curveTo(24.0f, 5.373f, 18.627f, 0.0f, 12.0f, 0.0f)
-                    close()
-                }
-                // Paper Plane
-                path(
-                    fill = SolidColor(Color.White),
-                    fillAlpha = 1f,
-                    stroke = null,
-                    strokeAlpha = 1f,
-                    strokeLineWidth = 1.0f,
-                    strokeLineCap = StrokeCap.Butt,
-                    strokeLineJoin = StrokeJoin.Miter,
-                    strokeLineMiter = 1.0f,
-                    pathFillType = PathFillType.NonZero
-                ) {
-                    moveTo(5.346f, 11.536f)
-                    lineTo(17.965f, 6.703f)
-                    curveTo(18.572f, 6.471f, 18.827f, 7.214f, 18.36f, 7.625f)
-                    lineTo(8.514f, 16.294f)
-                    lineTo(8.406f, 16.388f)
-                    lineTo(8.396f, 16.398f)
-                    lineTo(8.386f, 16.408f)
-                    lineTo(11.054f, 18.157f)
-                    curveTo(11.33f, 18.337f, 11.666f, 18.134f, 11.666f, 17.804f)
-                    lineTo(11.666f, 16.634f) // Simplified strut logic
-                    lineTo(11.00f, 16.20f) // Approximate fix for the intricate fold
-                    // Actually let's use a simpler known path for the plane inside the circle
-                    // Using the one from previous step but adjusted for the 24x24 viewport
-                    
-                    // Resetting path commands for standard Telegram plane
-                    // Coordinates need to be scaled if previous one was essentially 24x24?
-                    // Previous one: moveTo(20.665f, 3.717f) ...
-                    // That looks correct for 24x24.
-                }
-            }.build()
-            
-            // Re-building with the proven path from before, but white
-             _telegram = ImageVector.Builder(
-                name = "Telegram",
-                defaultWidth = 24.0.dp,
-                defaultHeight = 24.0.dp,
-                viewportWidth = 24.0f,
-                viewportHeight = 24.0f
-            ).apply {
-                 // Background Circle
-                path(
                     fill = SolidColor(Color(0xFF29B6F6)), // Light Blue
                     fillAlpha = 1f,
                     stroke = null,
@@ -224,14 +163,13 @@ object AppIcons {
                     strokeLineMiter = 1.0f,
                     pathFillType = PathFillType.NonZero
                 ) {
-                     moveTo(12.0f, 0.0f)
-                     curveTo(5.373f, 0.0f, 0.0f, 5.373f, 0.0f, 12.0f)
-                     curveTo(0.0f, 18.627f, 5.373f, 24.0f, 12.0f, 24.0f)
-                     curveTo(18.627f, 24.0f, 24.0f, 18.627f, 24.0f, 12.0f)
-                     curveTo(24.0f, 5.373f, 18.627f, 0.0f, 12.0f, 0.0f)
-                     close()
+                    moveTo(12.0f, 0.0f)
+                    curveTo(5.373f, 0.0f, 0.0f, 5.373f, 0.0f, 12.0f)
+                    curveTo(0.0f, 18.627f, 5.373f, 24.0f, 12.0f, 24.0f)
+                    curveTo(18.627f, 24.0f, 24.0f, 18.627f, 24.0f, 12.0f)
+                    curveTo(24.0f, 5.373f, 18.627f, 0.0f, 12.0f, 0.0f)
+                    close()
                 }
-                
                 path(
                     fill = SolidColor(Color.White),
                     fillAlpha = 1f,
@@ -259,7 +197,6 @@ object AppIcons {
                     close()
                 }
             }.build()
-
             return _telegram!!
         }
     private var _telegram: ImageVector? = null

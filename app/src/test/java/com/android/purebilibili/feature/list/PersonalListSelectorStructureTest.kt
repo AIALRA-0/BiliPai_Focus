@@ -18,7 +18,8 @@ class PersonalListSelectorStructureTest {
         assertFalse(source.contains("FavoriteFolderSelector("))
         assertTrue(source.contains("FavoriteFolderCardList("))
         assertTrue(listSource.contains("fun FavoriteFolderCardList("))
-        assertTrue(listSource.contains("aspectRatio(16f / 10f)"))
+        assertTrue(listSource.contains("nonGridVideoCardCoverAspectRatio()"))
+        assertTrue(listSource.contains("aspectRatio(coverAspectRatio)"))
         assertTrue(listSource.contains("w13_items_dot_prefix"))
     }
 

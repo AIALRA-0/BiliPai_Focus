@@ -2,7 +2,7 @@
 <h1>BiliPai Focus</h1>
 <p>BiliPai Focus 是基于 BiliPai 的第三方 Android 客户端，供你浏览和播放哔哩哔哩内容，并按关注分组筛选视频和动态</p>
 <p><a href="README.en.md">English</a> · <a href="https://github.com/AIALRA-0/BiliPai_Focus/releases/latest">Focus 最新稳定版 版本页</a> · <a href="CHANGELOG.md">更新记录</a> · <a href="https://github.com/jay3-yy/BiliPai">上游 BiliPai</a></p>
-<p>当前源码版本：<code>0.16.1.focus.1</code> / Android 应用升级序号 <code>versionCode 394</code> · 上游基线：<code>0.16.1</code> · 发布状态与安装包以版本页为准</p>
+<p>当前源码版本：<code>0.16.3.focus.1</code> / Android 应用升级序号 <code>versionCode 395</code> · 上游基线：<code>0.16.3</code> · 发布状态与安装包以版本页为准</p>
 </div>
 
 ## 1 这个项目能做什么
@@ -17,9 +17,9 @@ Focus 专属的内容控制见下文
 
 ## 2 这个版本目前处于什么状态
 
-当前源码记录的 Focus 版本为 `0.16.1.focus.1`，Android 应用升级序号 `versionCode` 为 `394`，上游基础版本是 `0.16.1`
+当前源码记录的 Focus 版本为 `0.16.3.focus.1`，Android 应用升级序号 `versionCode` 为 `395`，上游基础版本是 `0.16.3`
 
-源码已同步到上游 `main` 的 `5c77d2098` 提交；版本名保留上游版本号，并追加 Focus 渠道序号
+源码已同步到上游 `main` 的 `b57e0cc8f` 提交；版本名保留上游版本号，并追加 Focus 渠道序号
 
 Focus Release 页面会显示该版本的发布状态与安装包；只有页面列出对应的 Focus APK 后，才能从该页面下载安装
 
@@ -111,7 +111,7 @@ Focus 的稳定更新渠道只分发本项目签名的安装包
 
 ## 6 这次同步带来了哪些变化
 
-本次从上游 0.7.9-beta.9 同步至 0.16.1
+本次从上游 0.7.9-beta.9 同步至 0.16.3。新版支持订阅源分类、导入 IPTV 播单、导入和导出内容过滤规则，以及自定义侧栏和个人页顺序。普通视频进入横屏时不再重复旋转
 
 播放器会按音视频轨道处理播放地址失效，平板和折叠屏按可用空间调整视频详情布局
 
@@ -119,7 +119,7 @@ Focus 的稳定更新渠道只分发本项目签名的安装包
 
 各版更新见[更新记录](CHANGELOG.md)
 
-[上游 0.16.1 的项目说明](https://github.com/jay3-yy/BiliPai/blob/5c77d2098dd3f70d63f562e14323c0d2667a2a33/README.md)介绍了完整功能和插件生态，也保留了贡献指引与致谢
+[上游 0.16.3 的项目说明](https://github.com/jay3-yy/BiliPai/blob/b57e0cc8f1d0d6d281b923348fff4eb1f730c12a/README.md)介绍了完整功能和插件生态，也保留了贡献指引与致谢
 
 下载 Focus 请使用本页顶部的版本入口
 

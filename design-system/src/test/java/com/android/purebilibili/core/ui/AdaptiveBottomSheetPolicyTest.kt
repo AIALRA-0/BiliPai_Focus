@@ -284,6 +284,54 @@ class AdaptiveBottomSheetPolicyTest {
     }
 
     @Test
+    fun `outside dismiss gate blocks scrim dismissal when sheet gestures are disabled`() {
+        var dismissed = false
+        val enabledAction = resolveAppModalOutsideDismissAction(sheetGesturesEnabled = true) {
+            dismissed = true
+        }
+        val disabledAction = resolveAppModalOutsideDismissAction(sheetGesturesEnabled = false) {
+            dismissed = true
+        }
+
+        assertEquals(null, disabledAction)
+        assertTrue(enabledAction != null)
+        enabledAction.invoke()
+        assertTrue(dismissed)
+    }
+
+    @Test
+    fun `miuix window host detection accounts for glass fallback on android 13+`() {
+        assertTrue(
+            resolveAppModalBottomSheetUsesMiuixWindowHost(
+                uiStyle = AppUiStyle.MIUIX,
+                popupGlassEnabled = false,
+                sdkInt = 35,
+            ),
+        )
+        assertFalse(
+            resolveAppModalBottomSheetUsesMiuixWindowHost(
+                uiStyle = AppUiStyle.MIUIX,
+                popupGlassEnabled = true,
+                sdkInt = 33,
+            ),
+        )
+        assertTrue(
+            resolveAppModalBottomSheetUsesMiuixWindowHost(
+                uiStyle = AppUiStyle.MIUIX,
+                popupGlassEnabled = true,
+                sdkInt = 32,
+            ),
+        )
+        assertFalse(
+            resolveAppModalBottomSheetUsesMiuixWindowHost(
+                uiStyle = AppUiStyle.MATERIAL3,
+                popupGlassEnabled = false,
+                sdkInt = 35,
+            ),
+        )
+    }
+
+    @Test
     fun modalSheetDepthProgress_skipsCompactSheetsAndRampsForTallSheets() {
         // 收藏夹、分享、操作菜单等中低高度弹窗不收缩底层页面
         assertEquals(0f, resolveModalSheetDepthProgress(visibleHeightPx = 300f, sheetHeightPx = 300f, windowHeightPx = 1000f))

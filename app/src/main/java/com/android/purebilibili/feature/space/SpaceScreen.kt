@@ -1911,13 +1911,23 @@ private fun SpaceContent(
             indicatorTopInset = chromeTopInset,
             modifier = Modifier.fillMaxSize(),
         ) {
+        val spaceMainTabsBackdropSource = if (sharedGlassTabs) {
+            com.android.purebilibili.core.ui.blur.rememberChromeBackdropSource()
+        } else {
+            null
+        }
+        val spaceMainTabsBackdrop = spaceMainTabsBackdropSource?.takeIf {
+            !isInitialLoading && it.canDrawTopChrome
+        }?.backdrop
         SpaceMainTabsHost(
             sharedGlassTabs = sharedGlassTabs,
             modifier = if (sharedGlassTabs && !pinContentTabs) {
                 Modifier.overscroll(sharedSpaceOverscrollEffect)
             } else Modifier,
             position = {
-                val currentGrid = pageGridStates.getValue(displayedMainTabs[pagerState.currentPage].tab)
+                val activeTab = displayedMainTabs.getOrNull(pagerState.currentPage)?.tab
+                    ?: resolveSpacePrimaryTab(selectedMainTab)
+                val currentGrid = pageGridStates.getValue(activeTab)
                 val info = currentGrid.layoutInfo
                 val item = info.visibleItemsInfo.firstOrNull { it.key == "space_tabs" }
                 val chromeBottom = with(contentDensity) { chromeTopInset.roundToPx() }
@@ -1935,7 +1945,9 @@ private fun SpaceContent(
                 }
             },
             tabs = {
-                val activeTabGrid = pageGridStates.getValue(displayedMainTabs[pagerState.currentPage].tab)
+                val activeTab = displayedMainTabs.getOrNull(pagerState.currentPage)?.tab
+                    ?: resolveSpacePrimaryTab(selectedMainTab)
+                val activeTabGrid = pageGridStates.getValue(activeTab)
                 SpaceMainTabRow(
                     tabs = displayedMainTabs,
                     selectedTab = resolveSpacePrimaryTab(selectedMainTab),
@@ -1959,6 +1971,7 @@ private fun SpaceContent(
                     isScrollInProgressProvider = { pagerState.isScrollInProgress || pagerState.isTabSelectionInProgress },
                     isPagerDraggingProvider = { pagerDragging },
                     pagerTargetPositionProvider = { pagerState.targetPage.toFloat() },
+                    miuixBackdrop = spaceMainTabsBackdrop,
                 )
             },
         ) { mainTabsSlot ->
@@ -1976,13 +1989,16 @@ private fun SpaceContent(
             key = { displayedMainTabs[it].tab },
             modifier = Modifier
                 .fillMaxSize()
+                .then(spaceMainTabsBackdropSource?.modifier ?: Modifier)
                 .pageFreeDragNestedScroll()
                 .contentTabPagerGestures(
                 pager = pagerState,
                 enabled = !isInitialLoading,
                 dragInteractionSource = if (sharedGlassTabs) pagerDragSource else null,
                 contentTopPx = {
-                    val info = pageGridStates.getValue(displayedMainTabs[pagerState.currentPage].tab).layoutInfo
+                    val activeTab = displayedMainTabs.getOrNull(pagerState.currentPage)?.tab
+                        ?: resolveSpacePrimaryTab(selectedMainTab)
+                    val info = pageGridStates.getValue(activeTab).layoutInfo
                     val tabs = info.visibleItemsInfo.firstOrNull { it.key == "space_tabs" }
                     val chromeBottom = with(contentDensity) { chromeTopInset.toPx() }
                     if (tabs != null) {
@@ -1992,7 +2008,7 @@ private fun SpaceContent(
                         } else (naturalTop + tabs.size.height).coerceAtLeast(chromeBottom)
                     } else if (info.visibleItemsInfo.any { it.index > 1 }) {
                         chromeBottom + if (pinContentTabs) {
-                            (pinnedTabsHeights[displayedMainTabs[pagerState.currentPage].tab] ?: 0)
+                            (pinnedTabsHeights[activeTab] ?: 0)
                         } else 0
                     } else {
                         Float.POSITIVE_INFINITY
@@ -2304,6 +2320,16 @@ private fun SpaceContent(
                 state.isLoadingCheese && state.cheeseItems.isEmpty(),
             contentAvailable = selectedMainTab == SpaceMainTab.CHEESE && state.cheeseItems.isNotEmpty(),
         )
+        val spaceSortTransitionModifier =
+            com.android.purebilibili.core.ui.components.rememberListSortBlurTransitionModifier(
+                sortKey = selectedContributionTabId to state.sortOrder,
+                scopeKey = state.userInfo.mid to selectedMainTab,
+                direction = com.android.purebilibili.core.ui.components.resolveListSortDirection(
+                    descending = state.sortOrder == VideoSortOrder.OLDEST_PUBDATE,
+                ),
+                loading = state.isLoadingMore && state.videos.isEmpty(),
+                enabled = selectedMainTab == SpaceMainTab.CONTRIBUTION,
+            )
         Box(Modifier.fillMaxSize()) {
         LazyVerticalStaggeredGrid(
             columns = StaggeredGridCells.Fixed(gridColumns),
@@ -2413,10 +2439,12 @@ private fun SpaceContent(
             }
 
             item(key = "space_tabs", contentType = "space_tabs", span = StaggeredGridItemSpan.FullLine) {
+                val mainTabsItemSyncModifier = LocalSpaceMainTabsItemSyncModifier.current
                 if (pinContentTabs) {
                     // 保留列表中的尺寸，吸顶后隐藏原位内容与语义，避免重复入口。
                     Box(
                         Modifier
+                            .then(mainTabsItemSyncModifier)
                             .graphicsLayer { alpha = if (tabsPinned) 0f else 1f }
                             .then(if (tabsPinned) Modifier.clearAndSetSemantics { } else Modifier),
                     ) {
@@ -2435,7 +2463,9 @@ private fun SpaceContent(
                         pagerState = pagerState,
                         page = page,
                         mainTabsSlot = mainTabsSlot,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(mainTabsItemSyncModifier),
                     )
                 }
             }
@@ -3068,7 +3098,11 @@ private fun SpaceContent(
                                 contentType = { _, _ -> contributionVideoLayoutMode },
                                 span = { _, _ -> if (contributionVideoLayoutMode == SpaceContributionVideoLayoutMode.GRID) StaggeredGridItemSpan.SingleLane else StaggeredGridItemSpan.FullLine },
                             ) { index, _ ->
-                                renderContributionVideo(index, videoListItemModifier(enabled = homeSettings.cardAnimationEnabled))
+                                renderContributionVideo(
+                                    index,
+                                    videoListItemModifier(enabled = homeSettings.cardAnimationEnabled)
+                                        .then(spaceSortTransitionModifier),
+                                )
                             }
                         } else {
                             alignedVideoRows(
@@ -3078,7 +3112,11 @@ private fun SpaceContent(
                                 contentType = "space_video_row",
                                 horizontalArrangement = Arrangement.spacedBy(spaceFeedCardLayout.itemSpacingDp.dp),
                                 equalizeHeights = false,
-                                rowModifier = { videoListItemModifier(enabled = homeSettings.cardAnimationEnabled).fillMaxWidth() },
+                                rowModifier = {
+                                    videoListItemModifier(enabled = homeSettings.cardAnimationEnabled)
+                                        .fillMaxWidth()
+                                        .then(spaceSortTransitionModifier)
+                                },
                                 content = renderContributionVideo,
                             )
                         }
@@ -4823,6 +4861,7 @@ private fun SpaceMainTabRow(
     isScrollInProgressProvider: () -> Boolean,
     isPagerDraggingProvider: (() -> Boolean)? = null,
     pagerTargetPositionProvider: (() -> Float)? = null,
+    miuixBackdrop: top.yukonga.miuix.kmp.blur.Backdrop? = null,
 ) {
     val liquidGlassEnabled = LocalAppThemeConfig.current.liquidGlassEnabled
     val miuixNonGlass = com.android.purebilibili.core.ui.isMiuixNonGlassEnabled()
@@ -4861,6 +4900,7 @@ private fun SpaceMainTabRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = spec.horizontalPaddingDp.dp),
+            miuixBackdrop = miuixBackdrop,
         )
     }
 }
@@ -6695,13 +6735,13 @@ private fun SpaceHeaderRelationActions(
             } else null,
             modifier = Modifier
                 .weight(1f)
-                .height(36.dp)
+                .heightIn(min = 36.dp)
                 .then(if (isOwner) Modifier else Modifier.followActionAnchor())
         ) {
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp),
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {

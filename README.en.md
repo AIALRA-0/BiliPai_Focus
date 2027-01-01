@@ -2,7 +2,7 @@
 <h1>BiliPai Focus</h1>
 <p>BiliPai Focus is a third-party Android client based on BiliPai. It lets you browse and watch Bilibili content while keeping Focus controls for followed-account filtering and history actions.</p>
 <p><a href="README.md">简体中文</a> · <a href="https://github.com/AIALRA-0/BiliPai_Focus/releases/latest">Latest Focus release page</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="https://github.com/jay3-yy/BiliPai">BiliPai upstream</a></p>
-<p>Current source version: <code>0.16.1.focus.1</code> / Android update code <code>394</code> · Upstream base: <code>0.16.1</code> · Release status and APK availability are shown on the release page</p>
+<p>Current source version: <code>0.16.3.focus.1</code> / Android update code <code>395</code> · Upstream base: <code>0.16.3</code> · Release status and APK availability are shown on the release page</p>
 </div>
 
 ## 1 What can this project do
@@ -11,9 +11,9 @@ BiliPai Focus follows the [BiliPai upstream project](https://github.com/jay3-yy/
 
 ## 2 What is the status of this version
 
-The current source records Focus version `0.16.1.focus.1`, with Android update code (`versionCode`) `394`, based on upstream `0.16.1`.
+The current source records Focus version `0.16.3.focus.1`, with Android update code (`versionCode`) `395`, based on upstream `0.16.3`.
 
-The source is synchronized through upstream `main` commit `5c77d2098`. Its version name keeps the upstream version and adds the Focus channel sequence.
+The source is synchronized through upstream `main` commit `b57e0cc8f`. Its version name keeps the upstream version and adds the Focus channel sequence.
 
 The Focus Release page shows this version's publication status and APK. Download and install the package only after that page lists the matching Focus APK. See the [versioning guide](docs/wiki/VERSIONING.md) for version names and the Focus stable update channel. Upstream BiliPai and Focus use separate app IDs and release channels.
 
@@ -76,9 +76,9 @@ See the [system media guide](docs/wiki/SYSTEM_MEDIA.md) for the home-screen widg
 
 ## 6 What changed in this update
 
-The upstream base moved from 0.7.9-beta.9 to 0.16.1. The player handles expired audio and video URLs per track. The detail layout adapts to the available space on tablets and foldables. Settings Assistant supports multiple model providers. Review the provider and data you send before enabling it.
+The upstream base moved from 0.7.9-beta.9 to 0.16.3. You can now group RSS feeds, import IPTV playlists, transfer content filters, and reorder the sidebar and profile page. This update also fixes double rotation when entering landscape playback. The player handles expired audio and video URLs per track. The detail layout adapts to the available space on tablets and foldables. Settings Assistant supports multiple model providers. Review the provider and data you send before enabling it.
 
-See the [changelog](CHANGELOG.md) and the [upstream 0.16.1 guide](https://github.com/jay3-yy/BiliPai/blob/5c77d2098dd3f70d63f562e14323c0d2667a2a33/README_EN.md) for the full feature list, plugin ecosystem, contribution guide and credits. Use the Focus release link at the top of this page for installation.
+See the [changelog](CHANGELOG.md) and the [upstream 0.16.3 guide](https://github.com/jay3-yy/BiliPai/blob/b57e0cc8f1d0d6d281b923348fff4eb1f730c12a/README_EN.md) for the full feature list, plugin ecosystem, contribution guide and credits. Use the Focus release link at the top of this page for installation.
 
 ## 7 What can plugins do, and what should I check before importing one
 
