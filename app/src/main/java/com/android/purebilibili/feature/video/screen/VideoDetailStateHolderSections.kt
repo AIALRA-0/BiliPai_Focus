@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -52,7 +54,10 @@ import com.android.purebilibili.core.ui.AppContentColors
 import com.android.purebilibili.core.ui.LocalAppThemeConfig
 import com.android.purebilibili.core.ui.LocalSystemReduceMotion
 import com.android.purebilibili.core.ui.components.AppButton
+import com.android.purebilibili.core.ui.components.AppIcon
+import com.android.purebilibili.core.ui.components.AppIconButton
 import com.android.purebilibili.core.ui.components.AppText
+import com.android.purebilibili.core.ui.rememberAppBackIcon
 import com.android.purebilibili.core.ui.motion.softLandingSpring
 import com.android.purebilibili.core.ui.resolveFilledButtonContainerColor
 import com.android.purebilibili.core.ui.resolveFilledButtonContentColor
@@ -258,6 +263,7 @@ internal fun VideoDetailTabletLayoutHost(
     playerState: VideoPlayerState,
     uiState: VideoPlaybackUiState,
     detailContentState: VideoPlaybackUiState.Success?,
+    onRetry: () -> Unit,
     commentStateHandle: State<CommentUiState>,
     engagementState: VideoEngagementUiState,
     subReplyStateHandle: State<SubReplyUiState>,
@@ -311,6 +317,11 @@ internal fun VideoDetailTabletLayoutHost(
     transitionChromeAlphaProvider: () -> Float,
     wallpaperCardBackingAlpha: (() -> Float)?,
 ) {
+    // 首次加载失败时还没有详情可显示。已有详情的换源错误仍交给播放器处理。
+    if (uiState is VideoPlaybackUiState.Error && detailContentState == null && !isInPipMode) {
+        TabletVideoLoadError(uiState, onRetry, onBack)
+        return
+    }
     val animatePosturePlayerBounds = !LocalSystemReduceMotion.current &&
         LocalAppThemeConfig.current.uiEntranceAnimationEnabled &&
         !isInPipMode &&
@@ -544,6 +555,20 @@ internal fun VideoDetailTabletLayoutHost(
                     wallpaperCardBackingAlpha = wallpaperCardBackingAlpha,
                 )
             }
+        }
+    }
+}
+
+@Composable
+internal fun TabletVideoLoadError(
+    error: VideoPlaybackUiState.Error,
+    onRetry: () -> Unit,
+    onBack: () -> Unit,
+) {
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        VideoDetailErrorContent(errorState = error, onRetry = onRetry)
+        AppIconButton(onClick = onBack, modifier = Modifier.align(Alignment.TopStart).size(48.dp)) {
+            AppIcon(rememberAppBackIcon(), contentDescription = stringResource(R.string.common_back))
         }
     }
 }

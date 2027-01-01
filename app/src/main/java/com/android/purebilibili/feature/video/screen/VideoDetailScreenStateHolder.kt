@@ -3286,6 +3286,7 @@ internal fun VideoDetailScreenStateHolder(
                             playerState = playerState,
                             uiState = uiState,
                             detailContentState = detailContentState,
+                            onRetry = viewModel::retry,
                             commentStateHandle = commentStateHandle,
                             engagementState = engagementState,
                             subReplyStateHandle = subReplyStateHandle,
