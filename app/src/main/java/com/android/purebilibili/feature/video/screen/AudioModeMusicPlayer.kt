@@ -384,7 +384,6 @@ internal fun AudioModeMusicPlayer(
     val playlistIndex by PlaylistManager.currentIndex.collectAsStateWithLifecycle()
     val playMode by PlaylistManager.playMode.collectAsStateWithLifecycle()
     val shuffleEnabled by PlaylistManager.shuffleEnabled.collectAsStateWithLifecycle()
-    val blockedListenBvids by com.android.purebilibili.core.store.ListenVideoBlacklistStore.blockedBvidsFlow.collectAsStateWithLifecycle()
     LaunchedEffect(context) {
         com.android.purebilibili.core.store.ListenVideoBlacklistStore.ensureLoaded(context)
     }
@@ -1208,6 +1207,8 @@ private fun AudioModeSecondaryOverlayHost(
 
     info.ugc_season?.let { season ->
         if (showCollectionSheet) {
+            val blockedListenBvids by com.android.purebilibili.core.store.ListenVideoBlacklistStore
+                .blockedBvidsFlow.collectAsStateWithLifecycle()
             val filteredSeason = remember(season, blockedListenBvids, info.bvid) {
                 if (blockedListenBvids.isEmpty()) {
                     season
