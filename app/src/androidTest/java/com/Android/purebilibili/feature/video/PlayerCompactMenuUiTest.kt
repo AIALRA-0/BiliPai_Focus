@@ -1,7 +1,5 @@
 package com.android.purebilibili.feature.video
 
-import android.view.Window
-import android.view.WindowManager
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,7 +39,6 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.compose.ui.unit.IntRect
-import androidx.compose.ui.window.DialogWindowProvider
 import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.core.theme.LocalAppUiStyle
 import com.android.purebilibili.core.ui.AppThemeConfig
@@ -174,13 +171,17 @@ class PlayerCompactMenuUiTest {
                 composeTestRule.onNodeWithText("返回").performClick()
                 composeTestRule.onNodeWithText("按当前网络选择").assertIsDisplayed()
                 composeTestRule.onNodeWithText("线路").performClick()
-            } else {
-                // Native Miuix uses a cascading child popup, so it has no compact Back row.
-                // Keep the nested option visible and exercise its normal dismissal and callback.
-                composeTestRule.onNodeWithText("备用线路").assertIsDisplayed()
             }
-            composeTestRule.onNodeWithText("备用线路").performClick()
-            composeTestRule.onNodeWithText("备用线路").assertDoesNotExist()
+            // 原生级联弹窗可能同时暴露隐藏测量节点和显示行。只点击唯一可见行，并确认回调只执行一次。
+            val fallbackItems = composeTestRule.onAllNodesWithText("备用线路")
+            val visibleFallbackIndices = fallbackItems.fetchSemanticsNodes().indices.filter {
+                fallbackItems[it].isDisplayed()
+            }
+            assertEquals("Exactly one fallback row must be visible", 1, visibleFallbackIndices.size)
+            val selectedBeforeFallback = selected
+            fallbackItems[visibleFallbackIndices.single()].performTouchInput { click() }
+            composeTestRule.runOnIdle { assertEquals(selectedBeforeFallback + 1, selected) }
+            assertTrue(fallbackItems.fetchSemanticsNodes().indices.none { fallbackItems[it].isDisplayed() })
         }
         composeTestRule.runOnIdle { assertEquals(AppUiStyle.entries.size, selected) }
     }
@@ -261,7 +262,6 @@ class PlayerCompactMenuUiTest {
         var anchor = IntRect.Zero
         var popupBounds = Rect.Zero
         var safeBounds = IntRect.Zero
-        var popupWindow: Window? = null
         var edgePx = 0
         var gapPx = 0
         composeTestRule.setContent {
@@ -270,6 +270,7 @@ class PlayerCompactMenuUiTest {
                 val direction = LocalLayoutDirection.current
                 val windowSize = LocalWindowInfo.current.containerSize
                 val insets = WindowInsets.safeDrawing
+                val anchorHost = LocalView.current
                 SideEffect {
                     edgePx = with(density) { 4.dp.roundToPx() }
                     gapPx = with(density) { 4.dp.roundToPx() }
@@ -303,19 +304,24 @@ class PlayerCompactMenuUiTest {
                             val view = LocalView.current
                             Box(
                                 Modifier.onGloballyPositioned {
-                                    val location = IntArray(2)
-                                    view.getLocationOnScreen(location)
-                                    val contentBounds = checkNotNull(it.parentLayoutCoordinates).boundsInWindow()
-                                    // 这里测到的是内容区。补回菜单的内边距，才能比较外框与按钮的间距。
-                                    val horizontalPadding = with(density) { 4.dp.toPx() }
-                                    val verticalPadding = with(density) { 6.dp.toPx() }
-                                    val surfaceBounds = Rect(
-                                        left = contentBounds.left - horizontalPadding,
-                                        top = contentBounds.top - verticalPadding,
-                                        right = contentBounds.right + horizontalPadding,
-                                        bottom = contentBounds.bottom + verticalPadding,
+                                    val hostScreen = IntArray(2)
+                                    val hostWindow = IntArray(2)
+                                    val popupScreen = IntArray(2)
+                                    anchorHost.getLocationOnScreen(hostScreen)
+                                    anchorHost.getLocationInWindow(hostWindow)
+                                    view.getLocationOnScreen(popupScreen)
+                                    // 菜单内容可能被滚动区域裁剪。向上取包住菜单的外层布局，
+                                    // 在占满窗口的遮罩之前停止，避免把内边距重复算进外框。
+                                    val surfaceBounds = generateSequence(it.parentLayoutCoordinates) { parent ->
+                                        parent.parentLayoutCoordinates
+                                    }.takeWhile { parent ->
+                                        parent.size.width < windowSize.width && parent.size.height < windowSize.height
+                                    }.last().boundsInWindow()
+                                    // 将弹窗外框转换到锚点和安全区所在的窗口。
+                                    popupBounds = surfaceBounds.translate(
+                                        (popupScreen[0] - hostScreen[0] + hostWindow[0]).toFloat(),
+                                        (popupScreen[1] - hostScreen[1] + hostWindow[1]).toFloat(),
                                     )
-                                    popupBounds = surfaceBounds.translate(location[0].toFloat(), location[1].toFloat())
                                 },
                             )
                             PlayerSelectionItem(
@@ -334,7 +340,6 @@ class PlayerCompactMenuUiTest {
                         style.value = uiStyle
                         glass.value = useGlass
                         nativePopup.value = useNativePopup
-                        popupWindow = null
                         popupBounds = Rect.Zero
                     }
                     composeTestRule.onNodeWithText("打开").performClick()

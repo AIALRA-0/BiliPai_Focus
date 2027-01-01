@@ -125,7 +125,13 @@ class SubtitleSeekEmulatorTest {
                     }
                 }
             }
-            await(scenario) { it.player.playbackState == Player.STATE_READY }
+            // 宿主启动时已准备了另一段 3 秒视频。等替换后的轨道、视图和播放线程都就绪再做首次定位。
+            await(scenario) {
+                it.player.currentMediaItem?.localConfiguration?.uri?.lastPathSegment == "player_speed_video.mp4" &&
+                    it.player.duration >= 15_000L && !it.player.playWhenReady &&
+                    it.player.playbackState == Player.STATE_READY
+            }
+            settle(scenario)
             check(scenario, automation)
         } finally {
             automation.takeScreenshot()?.let { frame ->
@@ -187,6 +193,13 @@ class SubtitleSeekEmulatorTest {
             if (ready) return
             SystemClock.sleep(20)
         } while (SystemClock.elapsedRealtime() < deadline)
-        fail("Player did not reach subtitle seek checkpoint")
+        scenario.onActivity {
+            val player = it.player
+            fail(
+                "Player did not reach subtitle seek checkpoint: position=${player.currentPosition} " +
+                    "duration=${player.duration} state=${player.playbackState} " +
+                    "playWhenReady=${player.playWhenReady} error=${player.playerError?.errorCodeName}"
+            )
+        }
     }
 }

@@ -46,8 +46,14 @@ class DynamicScreenStructureTest {
         val screenSource = File(
             "src/main/java/com/android/purebilibili/feature/dynamic/DynamicScreen.kt"
         ).readText()
-        val collectBlock = screenSource
-            .substringAfter("listScopedSearchChannel?.receiveAsFlow()?.collect { query ->")
+        val effects = screenSource.substringAfter("private fun DynamicAuthorSearchEffects(")
+            .substringBefore("\n@Composable")
+        assertTrue(screenSource.contains("channel = listScopedSearchChannel,"))
+        assertTrue(screenSource.contains("latestRequestAuthorSearch = latestRequestAuthorSearch,"))
+        val collector = "channel?.receiveAsFlow()?.collect { query ->"
+        assertTrue(effects.contains(collector))
+        val collectBlock = effects
+            .substringAfter(collector)
             .substringBefore("\n    }")
 
         assertTrue(

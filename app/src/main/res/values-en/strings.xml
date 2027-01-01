@@ -1864,6 +1864,9 @@
     <string name="network_proxy_domains_hint">Enter root domains to match subdomains automatically (e.g. aicu.cc covers www.aicu.cc)</string>
     <string name="network_proxy_invalid_input">Enter a valid host and port (1–65535)</string>
     <string name="about_verification_unverified">Unverified</string>
+    <string name="about_verification_evidence_missing">Evidence unavailable</string>
+    <string name="about_verification_digest_mismatch">Digest mismatch</string>
+    <string name="about_verification_release_mutable">Release not locked</string>
     <string name="about_verification_no_official_info">Official release info not fetched</string>
     <string name="about_build_source_unlinked">Not linked to official GitHub release</string>
     <string name="about_build_fingerprint_unscanned">APK SHA-256 not read yet</string>

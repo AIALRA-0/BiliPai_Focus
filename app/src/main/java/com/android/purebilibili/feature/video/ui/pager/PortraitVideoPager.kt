@@ -5492,6 +5492,7 @@ private fun PortraitVideoPageDetailOverlays(
     }
 }
 
+@UnstableApi
 @Composable
 private fun BoxScope.PortraitVideoPageControlOverlay(
     visible: Boolean,

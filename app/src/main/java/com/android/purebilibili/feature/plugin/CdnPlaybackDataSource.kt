@@ -37,6 +37,7 @@ import com.android.purebilibili.core.util.localizedString
 internal class BoundedCdnRangeFailure(val status: Int?) : IOException("Bounded CDN read failed")
 
 /** 一些 Bilibili CDN 节点需要初始 GET 带 Range，才会返回媒体数据。 */
+@UnstableApi
 internal fun withInitialBilivideoRange(dataSpec: DataSpec): DataSpec {
     if (dataSpec.httpMethod != DataSpec.HTTP_METHOD_GET || dataSpec.httpBody != null ||
         dataSpec.position != 0L || dataSpec.length != C.LENGTH_UNSET.toLong()

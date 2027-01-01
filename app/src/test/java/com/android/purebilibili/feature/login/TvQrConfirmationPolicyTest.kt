@@ -9,7 +9,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import retrofit2.http.FieldMap
+import retrofit2.http.FormUrlEncoded
 import retrofit2.http.Header
+import retrofit2.http.POST
 
 class TvQrConfirmationPolicyTest {
     @Test
@@ -46,7 +49,7 @@ class TvQrConfirmationPolicyTest {
     }
 
     @Test
-    fun confirmationOverridesStaleJarAccountAndRemovesInternalHeader() {
+    fun forcedCookieHelperReplacesJarCookieAndConsumesInternalHeader() {
         val cookie = buildTvQrConfirmationCookie("current-session", "current-csrf", 42L)
         val applied = applyForcedCookieHeader(
             Request.Builder()
@@ -60,9 +63,16 @@ class TvQrConfirmationPolicyTest {
     }
 
     @Test
-    fun confirmationApiRequiresExplicitCookieOverride() {
+    fun confirmationApiUsesSignedFormAndBuvidHeader() {
         val method = PassportApi::class.java.methods.single { it.name == "confirmTvQrCode" }
-        assertTrue(method.parameterAnnotations.flatten().filterIsInstance<Header>().any {
+        assertTrue(method.isAnnotationPresent(FormUrlEncoded::class.java))
+        assertEquals(
+            "https://passport.bilibili.com/x/passport-tv-login/h5/qrcode/confirm",
+            method.getAnnotation(POST::class.java).value,
+        )
+        assertTrue(method.parameterAnnotations[0].filterIsInstance<FieldMap>().isNotEmpty())
+        assertTrue(method.parameterAnnotations[1].filterIsInstance<Header>().any { it.value == "Buvid" })
+        assertTrue(method.parameterAnnotations.flatten().filterIsInstance<Header>().none {
             it.value == FORCE_COOKIE_HEADER
         })
     }

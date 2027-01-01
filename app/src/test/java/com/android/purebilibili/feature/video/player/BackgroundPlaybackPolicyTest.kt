@@ -228,11 +228,39 @@ class BackgroundPlaybackPolicyTest {
         )
         assertTrue(
             shouldClearPlaybackNotificationOnNavigationExit(
+                backgroundPlaybackEnabled = false,
                 mode = SettingsManager.MiniPlayerMode.OFF,
                 stopPlaybackOnExit = false,
                 keepForAudioNowPlaying = true,
             )
         )
+    }
+
+    @Test
+    fun audioBarCannotRestartAudioBeforeTheNavigationExitCallback() {
+        for (mode in SettingsManager.MiniPlayerMode.entries) {
+            for (override in listOf(null, false)) {
+                assertFalse(
+                    shouldContinueBackgroundAudioByPolicy(
+                        backgroundPlaybackEnabled = override != null,
+                        mode = mode,
+                        isActive = true,
+                        isLeavingByNavigation = false,
+                        stopPlaybackOnExit = false,
+                        keepForAudioNowPlaying = true,
+                        sessionOverride = override,
+                    )
+                )
+            }
+            assertTrue(
+                shouldClearPlaybackNotificationOnNavigationExit(
+                    mode = mode,
+                    stopPlaybackOnExit = false,
+                    backgroundPlaybackEnabled = false,
+                    keepForAudioNowPlaying = true,
+                )
+            )
+        }
     }
 
     @Test
@@ -1134,6 +1162,7 @@ class BackgroundPlaybackPolicyTest {
         )
         assertTrue(
             shouldClearPlaybackNotificationOnNavigationExit(
+                backgroundPlaybackEnabled = true,
                 mode = SettingsManager.MiniPlayerMode.OFF,
                 stopPlaybackOnExit = true,
                 keepForAudioNowPlaying = true,
@@ -1141,6 +1170,7 @@ class BackgroundPlaybackPolicyTest {
         )
         assertTrue(
             shouldClearPlaybackNotificationOnNavigationExit(
+                backgroundPlaybackEnabled = true,
                 mode = SettingsManager.MiniPlayerMode.OFF,
                 stopPlaybackOnExit = true,
                 keepForAudioNowPlaying = false,
@@ -1152,24 +1182,28 @@ class BackgroundPlaybackPolicyTest {
     fun navigationExitShouldClearPlaybackNotificationForOffAndPipButNotInAppModes() {
         assertTrue(
             shouldClearPlaybackNotificationOnNavigationExit(
+                backgroundPlaybackEnabled = true,
                 mode = SettingsManager.MiniPlayerMode.OFF,
                 stopPlaybackOnExit = false
             )
         )
         assertTrue(
             shouldClearPlaybackNotificationOnNavigationExit(
+                backgroundPlaybackEnabled = true,
                 mode = SettingsManager.MiniPlayerMode.SYSTEM_PIP,
                 stopPlaybackOnExit = false
             )
         )
         assertFalse(
             shouldClearPlaybackNotificationOnNavigationExit(
+                backgroundPlaybackEnabled = true,
                 mode = SettingsManager.MiniPlayerMode.IN_APP_ONLY,
                 stopPlaybackOnExit = false
             )
         )
         assertFalse(
             shouldClearPlaybackNotificationOnNavigationExit(
+                backgroundPlaybackEnabled = true,
                 mode = SettingsManager.MiniPlayerMode.IN_APP_AND_SYSTEM_PIP,
                 stopPlaybackOnExit = false
             )

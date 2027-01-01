@@ -5,6 +5,9 @@ import com.android.purebilibili.core.util.localizedString
 enum class AppBuildVerificationStatus {
     VERIFIED,
     LIKELY_VERIFIED,
+    EVIDENCE_MISSING,
+    RELEASE_MUTABLE,
+    DIGEST_MISMATCH,
     UNVERIFIED
 }
 
@@ -44,23 +47,36 @@ internal fun resolveAppBuildVerificationState(
     localApkSha256: String?,
     remoteRelease: AppUpdateCheckResult?
 ): AppBuildVerificationState {
-    val normalizedCurrentVersion = AppUpdateChecker.normalizeVersion(currentVersion)
     val normalizedLocalTag = AppUpdateChecker.normalizeVersion(localReleaseTag)
     val hasEmbeddedProvenance = localBuildCommitSha.isNotBlank() &&
         !localBuildCommitSha.equals("local", ignoreCase = true) &&
         localWorkflowRunId.isNotBlank()
 
-    // 检查更新返回的是最新发行版。只有同一版本的安装包才能用来核对本机摘要和构建来源。
-    val matchingRelease = remoteRelease?.takeIf { it.latestVersion == normalizedCurrentVersion }
+    // 检查更新结果只在标签确实属于当前安装版时参与取证；关于页会单独查询这个标签。
+    val matchingRelease = remoteRelease?.takeIf {
+        isReleaseEvidenceForInstalledBuild(it, currentVersion, localReleaseTag)
+    }
     val preferredRemoteAsset = matchingRelease?.assets?.let(::selectPreferredAppUpdateAsset)
-    val remoteDigest = preferredRemoteAsset?.sha256Digest
-        ?: matchingRelease?.buildMetadata?.artifacts
-            ?.firstOrNull { artifact -> preferredRemoteAsset?.name == artifact.name }
-            ?.sha256
+    val assetDigest = preferredRemoteAsset?.sha256Digest
+    val metadataDigest = matchingRelease?.buildMetadata?.artifacts
+        ?.firstOrNull { artifact -> preferredRemoteAsset?.name == artifact.name }
+        ?.sha256
+        ?.takeIf { it.isNotBlank() }
+    val remoteDigestsConflict = assetDigest != null && metadataDigest != null &&
+        !assetDigest.equals(metadataDigest, ignoreCase = true)
+    val remoteDigest = if (remoteDigestsConflict && !localApkSha256.isNullOrBlank()) {
+        // Keep the fingerprint subtitle focused on the contradictory value when either source
+        // happens to match the installed file; the overall state still reports both sources.
+        listOfNotNull(assetDigest, metadataDigest).firstOrNull { !it.equals(localApkSha256, ignoreCase = true) }
+            ?: assetDigest
+    } else {
+        assetDigest ?: metadataDigest
+    }
     val remoteCommit = matchingRelease?.buildMetadata?.gitCommitSha?.takeIf { it.isNotBlank() }
     val remoteRunId = matchingRelease?.buildMetadata?.workflowRunId?.takeIf { it.isNotBlank() }
     val remoteRunUrl = matchingRelease?.buildMetadata?.workflowRunUrl?.takeIf { it.isNotBlank() }
     val remoteTag = matchingRelease?.buildMetadata?.releaseTag?.takeIf { it.isNotBlank() }
+        ?: matchingRelease?.releaseTag?.takeIf { it.isNotBlank() }
         ?: matchingRelease?.latestVersion?.takeIf { it.isNotBlank() }?.let { "v$it" }
     val hasAttestation = matchingRelease?.verificationMetadata?.attestationUrl?.isNotBlank() == true
     val digestMatches = localApkSha256 != null && remoteDigest != null &&
@@ -73,26 +89,33 @@ internal fun resolveAppBuildVerificationState(
         false
     }
 
-    if (
-        hasEmbeddedProvenance &&
-        matchingRelease != null &&
-        !matchingRelease.releaseIsImmutable &&
-        metadataMatchesLocalBuild
-    ) {
+    val hasComparableDigests = !localApkSha256.isNullOrBlank() && !remoteDigest.isNullOrBlank()
+    if (remoteDigestsConflict || (hasComparableDigests && !digestMatches)) {
         return AppBuildVerificationState(
-            status = AppBuildVerificationStatus.UNVERIFIED,
-            summary = if (hasAttestation) {
-                localizedString(R.string.w16a_ver_rel_prov_mut, "已找到同版本GitHub Release和provenance，但发布内容仍可修改，暂不能确认。")
+            status = AppBuildVerificationStatus.DIGEST_MISMATCH,
+            summary = if (remoteDigestsConflict) {
+                localizedString(
+                    R.string.w16a_ver_digest_sources_conflict,
+                    "GitHub Release asset 与 build-metadata.json 记录的 SHA-256 不一致，不能用这两份摘要验证安装包。"
+                )
+            } else if (matchingRelease?.releaseIsImmutable == false) {
+                localizedString(
+                    R.string.w16a_ver_digest_mismatch_mut,
+                    "本机安装包 SHA-256 与当前 GitHub Release 记录的摘要不一致，而且该发布仍可修改；请核实安装包来源与发布记录。"
+                )
             } else {
-                localizedString(R.string.w16a_ver_rel_mut, "已找到同版本GitHub Release，但发布内容仍可修改，暂不能确认。")
+                localizedString(
+                    R.string.w16a_ver_digest_mismatch,
+                    "本机安装包 SHA-256 与同版本 GitHub Release 记录的摘要不一致，请核实安装包来源与发布记录。"
+                )
             },
-            sourceCommitSha = remoteCommit ?: localBuildCommitSha,
-            workflowRunId = remoteRunId ?: localWorkflowRunId,
-            workflowRunUrl = remoteRunUrl ?: localWorkflowRunUrl,
-            releaseTag = remoteTag ?: localReleaseTag,
+            sourceCommitSha = remoteCommit,
+            workflowRunId = remoteRunId,
+            workflowRunUrl = remoteRunUrl,
+            releaseTag = remoteTag,
             localApkSha256 = localApkSha256,
             remoteApkSha256 = remoteDigest,
-            releaseIsImmutable = false,
+            releaseIsImmutable = matchingRelease?.releaseIsImmutable,
             hasAttestation = hasAttestation
         )
     }
@@ -103,11 +126,26 @@ internal fun resolveAppBuildVerificationState(
         digestMatches
     ) {
         return AppBuildVerificationState(
-            status = AppBuildVerificationStatus.LIKELY_VERIFIED,
-            summary = if (hasAttestation) {
-                localizedString(R.string.w16a_ver_sha_prov_mut, "安装包 SHA-256与GitHub Release一致，并有provenance；发布内容仍可修改，暂不能确认。")
+            status = if (hasEmbeddedProvenance && !metadataMatchesLocalBuild) {
+                AppBuildVerificationStatus.UNVERIFIED
             } else {
-                localizedString(R.string.w16a_ver_sha_mut, "安装包 SHA-256与GitHub Release一致；发布内容仍可修改，暂不能确认。")
+                AppBuildVerificationStatus.RELEASE_MUTABLE
+            },
+            summary = if (hasEmbeddedProvenance && !metadataMatchesLocalBuild) {
+                localizedString(
+                    R.string.w16a_ver_sha_source_mismatch_mut,
+                    "本机摘要与当前 GitHub Release 记录一致，但安装包内的来源信息与发布记录不符，而且发布仍可修改，暂不能确认。"
+                )
+            } else if (hasEmbeddedProvenance && metadataMatchesLocalBuild) {
+                localizedString(
+                    R.string.w16a_ver_sha_source_matches_mut,
+                    "本机安装包 SHA-256 和构建来源信息都与当前 GitHub Release 记录一致；发布内容仍可修改，所以还不能标为已验证。"
+                )
+            } else {
+                localizedString(
+                    R.string.w16a_ver_sha_mut,
+                    "本机安装包 SHA-256 与当前 GitHub Release 记录一致，但发布内容仍可修改，所以还不能标为已验证。"
+                )
             },
             sourceCommitSha = remoteCommit,
             workflowRunId = remoteRunId,
@@ -130,7 +168,7 @@ internal fun resolveAppBuildVerificationState(
         return AppBuildVerificationState(
             status = AppBuildVerificationStatus.VERIFIED,
             summary = if (hasAttestation) {
-                localizedString(R.string.w16a_ver_full_prov_imm, "版本、来源和安装包 SHA-256与GitHub Release一致；发布已锁定，并有provenance。")
+                localizedString(R.string.w16a_ver_full_prov_imm, "本机版本、构建来源和安装包 SHA-256 均与 GitHub 记录一致。发布已锁定，可查看构建证明。")
             } else {
                 localizedString(R.string.w16a_ver_full_imm, "版本、来源和安装包 SHA-256与GitHub Release一致，发布内容已锁定。")
             },
@@ -151,8 +189,17 @@ internal fun resolveAppBuildVerificationState(
         digestMatches
     ) {
         return AppBuildVerificationState(
-            status = AppBuildVerificationStatus.LIKELY_VERIFIED,
-            summary = if (hasAttestation) {
+            status = if (hasEmbeddedProvenance && !metadataMatchesLocalBuild) {
+                AppBuildVerificationStatus.UNVERIFIED
+            } else {
+                AppBuildVerificationStatus.LIKELY_VERIFIED
+            },
+            summary = if (hasEmbeddedProvenance && !metadataMatchesLocalBuild) {
+                localizedString(
+                    R.string.w16a_ver_sha_source_mismatch_imm,
+                    "安装包 SHA-256 与已锁定的 GitHub Release 一致，但安装包内的来源信息与发布记录不符，暂不能确认。"
+                )
+            } else if (hasAttestation) {
                 localizedString(R.string.w16a_ver_sha_prov_imm_nosrc, "安装包 SHA-256与已锁定的GitHub Release一致，并有provenance；包内来源信息不完整，只能核对发布信息。")
             } else {
                 localizedString(R.string.w16a_ver_sha_imm_nosrc, "安装包 SHA-256与已锁定的GitHub Release一致；包内来源信息不完整，只能核对发布信息。")
@@ -170,10 +217,16 @@ internal fun resolveAppBuildVerificationState(
 
     if (hasEmbeddedProvenance) {
         val likelySummary = if (matchingRelease?.releaseIsImmutable == false) {
-            if (hasAttestation) {
-                localizedString(R.string.w16a_ver_src_prov_mut, "已找到版本来源和provenance，但GitHub Release仍可修改，暂不能确认。")
+            if (metadataMatchesLocalBuild) {
+                localizedString(
+                    R.string.w16a_ver_src_need_sha_mut,
+                    "安装包内的版本来源与当前 GitHub Release 记录一致，但还没有可比较的 SHA-256，且发布仍可修改，暂不能确认。"
+                )
             } else {
-                localizedString(R.string.w16a_ver_src_mut, "已找到版本来源，但GitHub Release仍可修改，暂不能确认。")
+                localizedString(
+                    R.string.w16a_ver_src_mut,
+                    "已读取安装包内的版本来源信息，但还没有可比较的 SHA-256；GitHub Release 仍可修改，暂不能确认。"
+                )
             }
         } else {
             if (hasAttestation) {
@@ -183,7 +236,7 @@ internal fun resolveAppBuildVerificationState(
             }
         }
         return AppBuildVerificationState(
-            status = AppBuildVerificationStatus.LIKELY_VERIFIED,
+            status = AppBuildVerificationStatus.EVIDENCE_MISSING,
             summary = likelySummary,
             sourceCommitSha = remoteCommit ?: localBuildCommitSha,
             workflowRunId = remoteRunId ?: localWorkflowRunId,
@@ -220,8 +273,36 @@ internal fun resolveAppBuildVerificationLabel(
     return when (status) {
         AppBuildVerificationStatus.VERIFIED -> localizedString(R.string.w16a_verified, "已验证")
         AppBuildVerificationStatus.LIKELY_VERIFIED -> localizedString(R.string.w16a_likely_verified, "基本可验证")
+        AppBuildVerificationStatus.EVIDENCE_MISSING -> localizedString(
+            R.string.about_verification_evidence_missing,
+            "缺少验证信息"
+        )
+        AppBuildVerificationStatus.RELEASE_MUTABLE -> localizedString(
+            R.string.about_verification_release_mutable,
+            "发布未锁定"
+        )
+        AppBuildVerificationStatus.DIGEST_MISMATCH -> localizedString(
+            R.string.about_verification_digest_mismatch,
+            "摘要不符"
+        )
         AppBuildVerificationStatus.UNVERIFIED -> localizedString(R.string.about_verification_unverified, "未验证")
     }
+}
+
+internal fun isReleaseEvidenceForInstalledBuild(
+    evidence: AppUpdateCheckResult,
+    currentVersion: String,
+    releaseTag: String,
+): Boolean {
+    val normalizedVersion = AppUpdateChecker.normalizeVersion(currentVersion)
+    if (evidence.latestVersion != normalizedVersion) return false
+    val normalizedTag = AppUpdateChecker.normalizeVersion(releaseTag)
+    val evidenceTag = evidence.releaseTag?.takeIf { it.isNotBlank() }
+        ?: evidence.buildMetadata?.releaseTag?.takeIf { it.isNotBlank() }
+    if (normalizedTag.isNotBlank()) {
+        return evidenceTag != null && AppUpdateChecker.normalizeVersion(evidenceTag) == normalizedTag
+    }
+    return true
 }
 
 internal fun resolveBuildSourceValue(

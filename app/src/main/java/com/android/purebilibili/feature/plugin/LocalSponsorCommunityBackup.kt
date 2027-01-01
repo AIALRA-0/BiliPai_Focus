@@ -3,7 +3,6 @@ package com.android.purebilibili.feature.plugin
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
-import android.system.Os
 import com.android.purebilibili.data.model.response.SponsorActionType
 import com.android.purebilibili.data.model.response.SponsorCategory
 import com.android.purebilibili.data.model.response.SponsorSegment
@@ -19,6 +18,9 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.InputStream
 import java.io.PushbackReader
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.util.zip.ZipInputStream
 import com.android.purebilibili.R
 import com.android.purebilibili.core.util.localizedString
@@ -163,7 +165,7 @@ internal object LocalSponsorCommunityBackup {
             }
             databaseAccess.withLock {
                 currentCoroutineContext().ensureActive()
-                Os.rename(output.path, databaseFile(context).path)
+                Files.move(output.toPath(), databaseFile(context).toPath(), REPLACE_EXISTING, ATOMIC_MOVE)
                 LocalSponsorStore.notifyLibraryChanged()
             }
             return count

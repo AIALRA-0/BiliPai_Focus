@@ -96,7 +96,7 @@ class LocalSponsorStoreTest {
         LocalSponsorStore.clearAll(context)
         mockkObject(SponsorBlockRepository)
         try {
-            coEvery { SponsorBlockRepository.loadSegments(bvid, 0L, listOf(SponsorCategory.SPONSOR), server) } returns listOf(mute)
+            coEvery { SponsorBlockRepository.hasFeedBadge(bvid, server) } returns true
             assertEquals(SPONSOR_FEED_BADGE_LABEL, SponsorFeedBadgeStore.badgeLabel(context, bvid, remoteOnly))
             assertNull(SponsorFeedBadgeStore.badgeLabel(context, bvid, localOnly))
 

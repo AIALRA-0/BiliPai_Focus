@@ -294,10 +294,14 @@ class VideoTagFilterTest {
 
         runCurrent()
         assertEquals(2, calls)
+        assertTrue(updates.isEmpty())
         gate.complete(Unit)
-        advanceUntilIdle()
+        // The prefetch jobs live in backgroundScope. Run both ready continuations at this instant.
+        runCurrent()
 
         assertEquals(emptyList(), filter.filterCached(videos, listOf("屏蔽"), Video::bvid))
-        assertEquals(setOf("first", "second"), updates.toSet())
+        assertEquals(2, calls)
+        // One batch invalidation refreshes the whole feed once both tag entries are cached.
+        assertEquals(listOf("second"), updates)
     }
 }

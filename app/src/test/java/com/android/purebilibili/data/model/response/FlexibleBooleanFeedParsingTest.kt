@@ -75,6 +75,37 @@ class FlexibleBooleanFeedParsingTest {
     }
 
     @Test
+    fun dynamicFeedPreservesDefaultsAndReadsMixedFlags() {
+        for (coerce in listOf(false, true)) {
+            val decoder = Json {
+                ignoreUnknownKeys = true
+                coerceInputValues = coerce
+            }
+            val missing = decoder.decodeFromString<DynamicFeedData>("""{"items":[{}]}""")
+            assertFalse(missing.has_more)
+            assertTrue(missing.items.single().visible)
+            assertFalse(decoder.decodeFromString<StatItem>("{}").forbidden)
+
+            for ((raw, expected) in listOf(
+                "1" to true, "0" to false, "true" to true, "false" to false,
+                "\"1\"" to true, "\"0\"" to false, "\"unknown\"" to false,
+            )) {
+                val data = decoder.decodeFromString<DynamicFeedData>(
+                    """{"has_more":$raw,"items":[{"visible":$raw,"modules":{
+                        "module_stat":{"like":{"forbidden":$raw,"count":7}}
+                    }}]}"""
+                )
+                assertEquals(expected, data.has_more)
+                val item = data.items.single()
+                assertEquals(expected, item.visible)
+                val like = assertNotNull(item.modules.module_stat).like
+                assertEquals(7, like.count)
+                assertEquals(expected, like.forbidden)
+            }
+        }
+    }
+
+    @Test
     fun `space dynamic feed accepts numeric boolean fields`() {
         val payload = """
             {

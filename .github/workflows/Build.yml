@@ -525,6 +525,8 @@ jobs:
           NOTES_FILE: ${{ runner.temp }}/focus-release-notes.md
           CHANNEL_NOTE: Focus 稳定渠道发布，基于上游 v0.16.3。
         run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s scripts -p test_verify_focus_release.py
           python3 - <<'PY'
           import os
           from pathlib import Path
@@ -670,10 +672,31 @@ jobs:
             exit 1
           fi
 
+          # Verify every uploaded asset while an incomplete release can still stay private.
+          gh api "$RELEASE_API_PATH" > "$ASSET_LIST_FILE"
+          SOURCE_CODE="$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -n 1)"
+          python3 scripts/verify_focus_release.py "$DIST_DIR" "$ASSET_LIST_FILE" \
+            "$RELEASE_TAG" "$(git rev-parse HEAD)" "$GITHUB_RUN_ID" "$SOURCE_CODE"
+          # A recovery dispatch may run from a different workflow ref. The attestation
+          # names the triggering ref, while the checked-out tag pins the app source.
+          if [[ "$GITHUB_EVENT_NAME" != "workflow_dispatch" && "$GITHUB_SHA" != "$(git rev-parse HEAD)" ]]; then
+            echo "Release tag no longer matches the triggering commit."
+            exit 1
+          fi
+          gh attestation verify "$DIST_DIR"/BiliPai-Focus-*.apk \
+            --bundle "$DIST_DIR/build-provenance.intoto.jsonl" \
+            --repo "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF" \
+            --source-digest "$GITHUB_SHA" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/Build.yml"
+
           RELEASE_IS_DRAFT="$(gh api "$RELEASE_API_PATH" --jq .draft)"
           if [ "$RELEASE_IS_DRAFT" = "true" ]; then
             gh release edit "$RELEASE_TAG" --draft=false
           elif [ "$RELEASE_IS_DRAFT" != "false" ]; then
             echo "Could not confirm whether the Focus release is still a draft." >&2
+            exit 1
+          fi
+          if [ "$(gh api "$RELEASE_API_PATH" --jq '.immutable and (.draft | not)')" != "true" ]; then
+            echo "GitHub did not confirm a published, immutable release." >&2
             exit 1
           fi

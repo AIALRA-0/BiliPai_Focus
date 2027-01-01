@@ -257,10 +257,17 @@ class SponsorBlockPlaybackSessionTest {
     }
 
     @Test
-    fun defaultModeUsesRemoteSegmentsAndRunsLocalDetectionOnlyWhenRemoteIsEmpty() = runTest {
-        storedJson = Json.encodeToString(SponsorBlockConfig(userId = "persistent-user"))
+    fun hybridModeUsesRemoteSegmentsAndRunsLocalDetectionOnlyWhenRemoteIsEmpty() = runTest {
+        storedJson = Json.encodeToString(
+            SponsorBlockConfig(
+                userId = "persistent-user",
+                dataSourceModeRaw = SponsorBlockDataSourceMode.HYBRID.name,
+            )
+        )
         mockkObject(LocalSponsorStore, LocalSponsorDetector)
-        coEvery { LocalSponsorStore.filterSuppressed(context, any(), any(), any()) } answers { lastArg() }
+        coEvery { LocalSponsorStore.filterSuppressed(context, any(), any(), any()) } answers {
+            arg<List<SponsorSegment>>(3)
+        }
         coEvery { LocalSponsorStore.queryLocalSegments(context, "BV1", 1L, any(), any(), false, false) } returns emptyList()
         val local = segment.copy(UUID = "local", source = SponsorSegmentSource.LOCAL_MANUAL)
         coEvery { LocalSponsorDetector.resolveLocalSegments(context, "BV2", 2L, any()) } returns listOf(local)

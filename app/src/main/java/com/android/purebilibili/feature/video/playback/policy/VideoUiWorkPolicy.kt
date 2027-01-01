@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.transformLatest
 
 internal enum class VideoUiWorkKind { DETAIL, AI_SUMMARY, SEEK_PREVIEW }
@@ -33,10 +34,14 @@ internal fun resolveVideoUiWorkPermission(
 internal suspend fun <T> runVisibleVideoUiWork(
     permissions: Flow<VideoUiWorkPermission>,
     work: suspend () -> T,
-): T = permissions.transformLatest { permission ->
-    when (permission) {
-        VideoUiWorkPermission.Visible -> emit(work())
-        VideoUiWorkPermission.Hidden -> Unit
-        VideoUiWorkPermission.Stale -> throw CancellationException("Video UI work belongs to previous media")
+): T = permissions
+    .onEach { permission ->
+        // 在收集权限的协程中结束旧请求。transformLatest 的子协程取消后，外层仍会等下一次可见。
+        if (permission == VideoUiWorkPermission.Stale) {
+            throw CancellationException("Video UI work belongs to previous media")
+        }
     }
-}.first()
+    .transformLatest { permission ->
+        if (permission == VideoUiWorkPermission.Visible) emit(work())
+    }
+    .first()

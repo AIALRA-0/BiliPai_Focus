@@ -95,7 +95,8 @@ data class AppUpdateCheckResult(
     val message: String,
     val releaseIsImmutable: Boolean = false,
     val buildMetadata: AppReleaseBuildMetadata? = null,
-    val verificationMetadata: AppReleaseVerificationMetadata? = null
+    val verificationMetadata: AppReleaseVerificationMetadata? = null,
+    val releaseTag: String? = null,
 )
 
 internal data class AppUpdateReleaseCandidate(
@@ -148,57 +149,71 @@ object AppUpdateChecker {
                 throw IllegalStateException(localizedString(R.string.w16a_upd_no_ver, "未获取到有效版本号"))
             }
 
-            val releaseUrl = release.releaseUrl
-            val releaseNotes = release.releaseNotes
-            val publishedAt = release.publishedAt
-            val assets = release.assets
-            val buildMetadata = assets
-                .firstOrNull { it.isBuildMetadata }
-                ?.downloadUrl
-                ?.let { metadataUrl ->
-                    fetchOptionalMetadata(metadataUrl)
-                }
-                ?.let(::parseBuildMetadata)
-            val verificationMetadata = assets
-                .firstOrNull { it.isVerificationMetadata }
-                ?.downloadUrl
-                ?.let { metadataUrl ->
-                    fetchOptionalMetadata(metadataUrl)
-                }
-                ?.let(::parseVerificationMetadata)
-            val latestVersion = resolvePublishedVersionName(latestTag, buildMetadata)
-            val updateAvailable = shouldOfferUpdate(
-                currentVersion = currentVersion,
-                currentVersionCode = currentVersionCode,
-                latestVersion = latestVersion,
-                buildMetadata = buildMetadata
-            )
-            val message = if (updateAvailable) {
-                localizedString(R.string.w16a_upd_found_fmt, "发现新版本 v$latestVersion", latestVersion)
-            } else {
-                localizedString(R.string.w16a_upd_up_to_date, "已是最新版本")
-            }
-
-            Result.success(
-                AppUpdateCheckResult(
-                    isUpdateAvailable = updateAvailable,
-                    currentVersion = normalizeVersion(currentVersion),
-                    latestVersion = latestVersion,
-                    releaseUrl = releaseUrl,
-                    releaseNotes = releaseNotes,
-                    publishedAt = publishedAt,
-                    assets = assets,
-                    message = message,
-                    releaseIsImmutable = release.isImmutable,
-                    buildMetadata = buildMetadata,
-                    verificationMetadata = verificationMetadata
-                )
-            )
+            Result.success(readReleaseEvidence(release, currentVersion, currentVersionCode))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
             Result.failure(error)
         }
+    }
+
+    /** Reads one exact release for About-page evidence without changing the latest-update query. */
+    suspend fun checkReleaseForTag(
+        releaseTag: String,
+        currentVersion: String,
+    ): Result<AppUpdateCheckResult> = withContext(Dispatchers.IO) {
+        try {
+            val release = loadReleaseCandidateForTag(
+                settings = GithubMirrorStore.getSync(),
+                releaseTag = releaseTag,
+                fetch = ::fetchRemoteText,
+            ) ?: throw IllegalStateException(
+                localizedString(R.string.w16a_upd_tag_not_found, "未找到安装版本对应的 GitHub Release")
+            )
+            Result.success(readReleaseEvidence(release, currentVersion))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            Result.failure(error)
+        }
+    }
+
+    private suspend fun readReleaseEvidence(
+        release: AppUpdateReleaseCandidate,
+        currentVersion: String,
+        currentVersionCode: Int? = null,
+    ): AppUpdateCheckResult {
+        val buildMetadata = release.assets.firstOrNull { it.isBuildMetadata }
+            ?.let { fetchOptionalMetadata(it.downloadUrl) }
+            ?.let(::parseBuildMetadata)
+        val verificationMetadata = release.assets.firstOrNull { it.isVerificationMetadata }
+            ?.let { fetchOptionalMetadata(it.downloadUrl) }
+            ?.let(::parseVerificationMetadata)
+        val latestVersion = resolvePublishedVersionName(release.tagName, buildMetadata)
+        val updateAvailable = currentVersionCode != null && shouldOfferUpdate(
+            currentVersion = currentVersion,
+            currentVersionCode = currentVersionCode,
+            latestVersion = latestVersion,
+            buildMetadata = buildMetadata,
+        )
+        return AppUpdateCheckResult(
+            isUpdateAvailable = updateAvailable,
+            currentVersion = normalizeVersion(currentVersion),
+            latestVersion = latestVersion,
+            releaseUrl = release.releaseUrl,
+            releaseNotes = release.releaseNotes,
+            publishedAt = release.publishedAt,
+            assets = release.assets,
+            message = if (updateAvailable) {
+                localizedString(R.string.w16a_upd_found_fmt, "发现新版本 v$latestVersion", latestVersion)
+            } else {
+                localizedString(R.string.w16a_upd_up_to_date, "已是最新版本")
+            },
+            releaseIsImmutable = release.isImmutable,
+            buildMetadata = buildMetadata,
+            verificationMetadata = verificationMetadata,
+            releaseTag = release.tagName,
+        )
     }
 
     // 仅本仓库公开 Release 列表可回退到用户指定的镜像，不开放通用 GitHub API 代理。
@@ -235,6 +250,66 @@ object AppUpdateChecker {
         currentCoroutineContext().ensureActive()
         lastFailure?.let { throw it }
         return null
+    }
+
+    internal suspend fun loadReleaseCandidateForTag(
+        settings: AppUpdateMirrorPreference,
+        releaseTag: String,
+        fetch: suspend (String) -> String,
+    ): AppUpdateReleaseCandidate? {
+        val tag = releaseTag.trim()
+        if (tag.isBlank()) return null
+        val mirror = if (settings.enabled) resolveGithubMirrorPrefix(settings.source, settings.customPrefix) else null
+        val endpoints = resolveEndpointCandidates()
+        var lastFailure: IOException? = null
+        for (endpoint in endpoints) {
+            currentCoroutineContext().ensureActive()
+            val url = releaseTagApiUrl(endpoint, tag)
+            try {
+                selectReleaseCandidateForTag(fetch(url), tag, endpoint.releasesPageUrl)?.let { return it }
+            } catch (error: IOException) {
+                lastFailure = error
+            }
+        }
+        if (mirror != null) {
+            for (endpoint in endpoints) {
+                currentCoroutineContext().ensureActive()
+                try {
+                    val candidate = selectReleaseCandidateForTag(
+                        fetch(mirror + releaseTagApiUrl(endpoint, tag)), tag, endpoint.releasesPageUrl,
+                    ) ?: continue
+                    officialReleaseFromMirror(candidate, endpoint)?.let { return it }
+                } catch (error: IOException) {
+                    lastFailure = error
+                }
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        lastFailure?.let { throw it }
+        return null
+    }
+
+    private fun releaseTagApiUrl(endpoint: UpdateEndpoint, releaseTag: String): String =
+        endpoint.releasesApi.toHttpUrl().newBuilder()
+            .addPathSegment("tags")
+            .addPathSegment(releaseTag)
+            .build()
+            .toString()
+
+    internal fun selectReleaseCandidateForTag(
+        rawReleaseJson: String,
+        releaseTag: String,
+        releasesPageUrl: String = BuildConfig.FOCUS_RELEASES_URL,
+    ): AppUpdateReleaseCandidate? {
+        val releaseElement = runCatching {
+            releaseJson.parseToJsonElement(rawReleaseJson)
+        }.getOrNull() ?: return null
+        val candidate = runCatching {
+            parseReleaseCandidateElement(releaseElement, releasesPageUrl)
+        }.getOrNull() ?: return null
+        return candidate.takeIf {
+            it.tagName == releaseTag && it.assets.any(AppUpdateAsset::isApk)
+        }
     }
 
     // 镜像只能提示版本。下载链接固定为该仓库、该标签的官方 APK，不能由镜像自证校验值。

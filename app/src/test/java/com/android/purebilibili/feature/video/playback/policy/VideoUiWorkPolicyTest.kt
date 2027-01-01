@@ -67,11 +67,26 @@ class VideoUiWorkPolicyTest {
     fun mediaChangeCancelsOldWaitingOrInflightWork() = runTest {
         for (initial in listOf(VideoUiWorkPermission.Hidden, VideoUiWorkPermission.Visible)) {
             val permission = MutableStateFlow(initial)
-            val result = async { runVisibleVideoUiWork(permission) { awaitCancellation() } }
+            var started = 0
+            var finished = 0
+            val result = async {
+                runVisibleVideoUiWork(permission) {
+                    started++
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        finished++
+                    }
+                }
+            }
             runCurrent()
             permission.value = VideoUiWorkPermission.Stale
             runCurrent()
             assertTrue(result.isCancelled)
+            permission.value = VideoUiWorkPermission.Visible
+            runCurrent()
+            assertEquals(if (initial == VideoUiWorkPermission.Visible) 1 else 0, started)
+            assertEquals(started, finished)
         }
     }
 

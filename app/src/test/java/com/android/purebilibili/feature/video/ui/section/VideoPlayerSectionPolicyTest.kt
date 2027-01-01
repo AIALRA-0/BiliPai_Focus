@@ -2089,9 +2089,20 @@ class VideoPlayerSectionPolicyTest {
         )
 
         assertTrue(spec.coverUsesSharedBounds)
-        assertFalse(spec.fillCoverViewport)
+        assertTrue(spec.fillCoverViewport)
         assertEquals(VideoPlayerCoverContentScaleMode.Crop, spec.coverContentScaleMode)
         assertTrue(spec.showManualStartPlayButton)
+
+        // 暂停在手动播放封面时填满播放器，开始返回后仍须按原卡片边界过渡。
+        val returning = resolveVideoPlayerEntryPresentationSpec(
+            shouldKeepCoverForManualStart = true,
+            forceCoverDuringReturnAnimation = true,
+            isVerticalVideo = false,
+            targetMode = com.android.purebilibili.core.ui.transition.VideoSharedTransitionTargetMode.InlinePlayer
+        )
+        assertTrue(returning.coverUsesSharedBounds)
+        assertFalse(returning.fillCoverViewport)
+        assertEquals(VideoPlayerCoverContentScaleMode.Crop, returning.coverContentScaleMode)
     }
 
     @Test

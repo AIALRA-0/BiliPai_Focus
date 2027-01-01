@@ -242,8 +242,8 @@ android {
         targetSdk = 37
         // Focus 版本名沿用上游 X.Y.Z（含预发布后缀）并追加 .focus.N；版本码从上一版 Focus 递增。
         // 规范：docs/wiki/VERSIONING.md · 更新日志：CHANGELOG.md
-        versionCode = 395
-        versionName = "0.16.3.focus.1"
+        versionCode = 396
+        versionName = "0.16.3.focus.2"
         // 扩展协议和更新要点使用所合入的上游版本码。系统安装与 Focus 更新仍按 versionCode 比较。
         buildConfigField("int", "UPSTREAM_VERSION_CODE", "712")
 

@@ -38,7 +38,13 @@ class SettingsLayoutRefinementStructureTest {
         ).substringBefore("if (page == PlaybackSettingsPage.PLAYBACK || page == PlaybackSettingsPage.FULLSCREEN)")
         assertTrue(commentSection.contains("SettingsSearchFocusIds.PLAYBACK_COMMENTS"))
         assertTrue(commentSection.contains("playbackControls = false"))
-        val content = playback.substringAfter("    LazyColumn(")
+        val saverDeclaration = "private fun LazyListScope.playbackDataSaverPreferences("
+        val saverCall = "playbackDataSaverPreferences(context, playbackPreferences)"
+        val column = playback.substringAfter("    LazyColumn(").substringBefore(saverDeclaration)
+        val saver = playback.substringAfter(saverDeclaration).substringBefore("\n}")
+        assertTrue(column.contains(saverCall))
+        assertTrue(saver.contains("SettingsSearchFocusIds.PLAYBACK_DATA_SAVER"))
+        val content = column.replace(saverCall, saver)
         val sectionKeys = Regex("""item\(key = SettingsSearchFocusIds\.(PLAYBACK_[A-Z_]+) \+ "_title"\)""")
             .findAll(content).map { match -> match.groupValues[1] }.toList()
         val focusSource = source("src/main/java/com/android/purebilibili/feature/settings/SettingsSearchFocusPolicy.kt")

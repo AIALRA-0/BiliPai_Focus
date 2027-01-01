@@ -3,7 +3,9 @@ package com.android.purebilibili.feature.video.viewmodel
 import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.viewModelScope
+import com.android.purebilibili.core.store.ContentFilterRules
 import com.android.purebilibili.core.store.SettingsManager
+import com.android.purebilibili.core.store.installCommentFilterTestRules
 import com.android.purebilibili.data.model.response.ReplyItem
 import com.android.purebilibili.data.model.response.ReplyContent
 import com.android.purebilibili.data.model.response.ReplyCursor
@@ -11,6 +13,7 @@ import com.android.purebilibili.data.model.response.ReplyData
 import com.android.purebilibili.feature.comment.SentCommentReplyStores
 import com.android.purebilibili.data.model.response.ViewInfo
 import com.android.purebilibili.data.repository.CommentRepository
+import com.android.purebilibili.feature.video.player.MiniPlayerManager
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -355,14 +358,18 @@ class VideoComposerDraftStateTest {
                 replies = (20L..24L).map { ReplyItem(rpid = it, root = 10L, parent = 10L) }
             )
             coEvery {
-                CommentRepository.getMobileCommentsForSubject(any(), any(), any(), any(), any(), any(), any())
+                CommentRepository.getMobileCommentsForSubject(
+                    any(), any(), any(), any(), any(), any(), any(), any(), false, true,
+                )
             } returns Result.success(ReplyData(replies = listOf(root), cursor = ReplyCursor(allCount = 6, isEnd = true)))
             coEvery {
-                CommentRepository.getMobileSortedSubCommentsForSubject(any(), any(), any(), any(), any(), any(), any())
+                CommentRepository.getMobileSortedSubCommentsForSubject(
+                    any(), any(), any(), any(), any(), 0L, true, false,
+                )
             } returns Result.success(ReplyData(root = root, replies = root.replies, cursor = ReplyCursor(isEnd = true)))
             coEvery { CommentRepository.addComment(any(), any(), any(), any(), any(), any()) } returns
                 Result.success(ReplyItem(rpid = 50L, content = ReplyContent(message = "my reply")))
-            val comments = VideoCommentViewModel()
+            val comments = VideoCommentViewModel(projectionDispatcher = dispatcher)
             try {
                 comments.init(101L)
                 backgroundScope.launch(dispatcher) {
@@ -402,13 +409,15 @@ class VideoComposerDraftStateTest {
             SentCommentReplyStores.clear()
             val root = ReplyItem(rpid = 10L, oid = 101L)
             coEvery {
-                CommentRepository.getMobileCommentsForSubject(any(), any(), any(), any(), any(), any(), any())
+                CommentRepository.getMobileCommentsForSubject(
+                    any(), any(), any(), any(), any(), any(), any(), any(), false, true,
+                )
             } coAnswers {
                 Result.success(ReplyData(replies = listOf(root.copy(oid = firstArg())), cursor = ReplyCursor(isEnd = true)))
             }
             val response = CompletableDeferred<Result<ReplyItem?>>()
             coEvery { CommentRepository.addComment(any(), any(), any(), any(), any(), any()) } coAnswers { response.await() }
-            val comments = VideoCommentViewModel()
+            val comments = VideoCommentViewModel(projectionDispatcher = dispatcher)
             try {
                 comments.init(101L)
                 backgroundScope.launch(dispatcher) {
@@ -457,13 +466,20 @@ class VideoComposerDraftStateTest {
     }
 
     private suspend fun withVideoViewModel(block: suspend (VideoPlaybackViewModel) -> Unit) {
-        mockkObject(SettingsManager, CommentRepository)
-        val application = mockk<Application>(relaxed = true)
-        every { application.applicationContext } returns application
-        every { SettingsManager.getPlaybackCdnPreference(application) } returns flowOf("base_url")
-        coEvery { CommentRepository.getEmotePackages() } returns Result.success(emptyList())
         var viewModel: VideoPlaybackViewModel? = null
         try {
+            installCommentFilterTestRules()
+            mockkObject(SettingsManager, CommentRepository, MiniPlayerManager.Companion)
+            val application = mockk<Application>(relaxed = true)
+            every { application.applicationContext } returns application
+            every { SettingsManager.getPlaybackCdnPreference(application) } returns flowOf("base_url")
+            every { SettingsManager.getHapticFeedbackEnabled(application) } returns flowOf(true)
+            every { SettingsManager.getOfficialVibrationTrackEnabled(application) } returns flowOf(true)
+            coEvery { CommentRepository.getEmotePackages() } returns Result.success(emptyList())
+            val miniPlayerManager = mockk<MiniPlayerManager>(relaxed = true)
+            every { miniPlayerManager.sleepTimer } returns MutableStateFlow<MiniPlayerManager.LocalSleepTimer?>(null)
+            every { MiniPlayerManager.getInstance(any()) } returns miniPlayerManager
+
             val owner = VideoPlaybackViewModel(application)
             viewModel = owner
             val stateField = VideoPlaybackViewModel::class.java.getDeclaredField("_uiState")
@@ -478,7 +494,7 @@ class VideoComposerDraftStateTest {
             block(owner)
         } finally {
             viewModel?.viewModelScope?.cancel()
-            unmockkObject(SettingsManager, CommentRepository)
+            unmockkObject(SettingsManager, CommentRepository, ContentFilterRules, MiniPlayerManager.Companion)
         }
     }
 }

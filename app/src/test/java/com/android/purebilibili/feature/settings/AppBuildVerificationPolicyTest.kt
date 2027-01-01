@@ -90,7 +90,7 @@ class AppBuildVerificationPolicyTest {
     }
 
     @Test
-    fun `resolveAppBuildVerificationState returns likely verified when embedded provenance exists but remote evidence is absent`() {
+    fun `resolveAppBuildVerificationState reports missing evidence when only embedded provenance exists`() {
         val state = resolveAppBuildVerificationState(
             currentVersion = "7.3.3",
             localBuildCommitSha = "abcdef1234567890",
@@ -101,11 +101,12 @@ class AppBuildVerificationPolicyTest {
             remoteRelease = null
         )
 
-        assertEquals(AppBuildVerificationStatus.LIKELY_VERIFIED, state.status)
+        assertEquals(AppBuildVerificationStatus.EVIDENCE_MISSING, state.status)
+        assertEquals(null, state.remoteApkSha256)
     }
 
     @Test
-    fun `resolveAppBuildVerificationState returns unverified when release is mutable`() {
+    fun `resolveAppBuildVerificationState reports a mutable release when digest and build source match`() {
         val state = resolveAppBuildVerificationState(
             currentVersion = "7.3.3",
             localBuildCommitSha = "abcdef1234567890",
@@ -140,8 +141,10 @@ class AppBuildVerificationPolicyTest {
             )
         )
 
-        assertEquals(AppBuildVerificationStatus.UNVERIFIED, state.status)
+        assertEquals(AppBuildVerificationStatus.RELEASE_MUTABLE, state.status)
+        assertEquals("发布未锁定", resolveAppBuildVerificationLabel(state.status))
         assertTrue(state.summary.contains("发布内容仍可修改"))
+        assertTrue(state.summary.contains("构建来源信息都与当前 GitHub Release 记录一致"))
     }
 
     @Test
@@ -191,7 +194,7 @@ class AppBuildVerificationPolicyTest {
     }
 
     @Test
-    fun `resolveAppBuildVerificationState returns likely verified when mutable release digest matches without embedded provenance`() {
+    fun `resolveAppBuildVerificationState reports mutable release when digest matches without embedded provenance`() {
         val state = resolveAppBuildVerificationState(
             currentVersion = "7.4.0",
             localBuildCommitSha = "local",
@@ -223,10 +226,114 @@ class AppBuildVerificationPolicyTest {
             )
         )
 
-        assertEquals(AppBuildVerificationStatus.LIKELY_VERIFIED, state.status)
+        assertEquals(AppBuildVerificationStatus.RELEASE_MUTABLE, state.status)
         assertEquals("v7.4.0", state.releaseTag)
         assertTrue(state.summary.contains("SHA-256"))
         assertTrue(state.summary.contains("发布内容仍可修改"))
+    }
+
+    @Test
+    fun `digest mismatch is reported before mutable release status`() {
+        val state = resolveAppBuildVerificationState(
+            currentVersion = "7.4.0",
+            localBuildCommitSha = "abcdef1234567890",
+            localWorkflowRunId = "123456789",
+            localWorkflowRunUrl = "https://example.com/run/123456789",
+            localReleaseTag = "v7.4.0",
+            localApkSha256 = "feedbeef",
+            remoteRelease = AppUpdateCheckResult(
+                isUpdateAvailable = false,
+                currentVersion = "7.4.0",
+                latestVersion = "7.4.0",
+                releaseUrl = "https://example.com/release",
+                releaseNotes = "",
+                publishedAt = null,
+                assets = listOf(
+                    AppUpdateAsset(
+                        name = "BiliPai-Focus-7.4.0.apk",
+                        downloadUrl = "https://example.com/app.apk",
+                        sizeBytes = 100,
+                        contentType = "application/vnd.android.package-archive",
+                        digest = "sha256:deadbeef",
+                    )
+                ),
+                message = "",
+                releaseIsImmutable = false,
+                buildMetadata = AppReleaseBuildMetadata(
+                    gitCommitSha = "abcdef1234567890",
+                    workflowRunId = "123456789",
+                    releaseTag = "v7.4.0",
+                ),
+                releaseTag = "v7.4.0",
+            ),
+        )
+
+        assertEquals(AppBuildVerificationStatus.DIGEST_MISMATCH, state.status)
+        assertEquals("摘要不符", resolveAppBuildVerificationLabel(state.status))
+        assertTrue(state.summary.contains("摘要不一致"))
+    }
+
+    @Test
+    fun `conflicting GitHub asset and build metadata digests cannot verify an installed apk`() {
+        val state = resolveAppBuildVerificationState(
+            currentVersion = "7.4.0",
+            localBuildCommitSha = "abcdef1234567890",
+            localWorkflowRunId = "123456789",
+            localWorkflowRunUrl = "https://example.com/run/123456789",
+            localReleaseTag = "v7.4.0",
+            localApkSha256 = "feedbeef",
+            remoteRelease = AppUpdateCheckResult(
+                isUpdateAvailable = false,
+                currentVersion = "7.4.0",
+                latestVersion = "7.4.0",
+                releaseUrl = "https://example.com/release",
+                releaseNotes = "",
+                publishedAt = null,
+                assets = listOf(
+                    AppUpdateAsset(
+                        name = "BiliPai-Focus-7.4.0.apk",
+                        downloadUrl = "https://example.com/app.apk",
+                        sizeBytes = 100,
+                        contentType = "application/vnd.android.package-archive",
+                        digest = "sha256:feedbeef",
+                    )
+                ),
+                message = "",
+                releaseIsImmutable = true,
+                buildMetadata = AppReleaseBuildMetadata(
+                    gitCommitSha = "abcdef1234567890",
+                    workflowRunId = "123456789",
+                    releaseTag = "v7.4.0",
+                    artifacts = listOf(
+                        AppReleaseBuildArtifact("BiliPai-Focus-7.4.0.apk", "deadbeef", 100)
+                    ),
+                ),
+                releaseTag = "v7.4.0",
+            ),
+        )
+
+        assertEquals(AppBuildVerificationStatus.DIGEST_MISMATCH, state.status)
+        assertEquals("deadbeef", state.remoteApkSha256)
+        assertTrue(state.summary.contains("build-metadata.json"))
+    }
+
+    @Test
+    fun `installed release evidence requires both installed version and exact release tag`() {
+        val evidence = AppUpdateCheckResult(
+            isUpdateAvailable = false,
+            currentVersion = "7.4.0",
+            latestVersion = "7.4.0",
+            releaseUrl = "https://example.com/release",
+            releaseNotes = "",
+            publishedAt = null,
+            assets = emptyList(),
+            message = "",
+            releaseTag = "v7.4.0-hotfix.1",
+        )
+
+        assertEquals(false, isReleaseEvidenceForInstalledBuild(evidence, "7.4.0", "v7.4.0"))
+        assertEquals(false, isReleaseEvidenceForInstalledBuild(evidence, "7.4.1", "v7.4.0-hotfix.1"))
+        assertEquals(true, isReleaseEvidenceForInstalledBuild(evidence, "7.4.0", "v7.4.0-hotfix.1"))
     }
 
     @Test

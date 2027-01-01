@@ -12,6 +12,7 @@ import com.android.purebilibili.core.player.PlayerVolumeController
 import com.android.purebilibili.core.store.SettingsManager
 import com.android.purebilibili.core.util.AnalyticsHelper
 import com.android.purebilibili.feature.plugin.CdnTransferRuntime
+import com.android.purebilibili.feature.video.player.MiniPlayerManager
 import com.android.purebilibili.data.model.response.SponsorProgressMarker
 import com.android.purebilibili.data.model.response.SponsorCategory
 import com.android.purebilibili.data.model.response.SponsorSegment
@@ -77,6 +78,21 @@ class VideoPlaybackViewModelPluginSessionTest {
             fixture.assertReleased(expectedPhase = SponsorContributionPhase.READY)
             assertEquals(2, fixture.definition.sessions.size)
             assertEquals(2L, fixture.definition.sessions.last().loadedCid)
+        }
+    }
+
+    @Test fun changingCidKeepsExplicitPlayerMute() = runTest(dispatcher) {
+        withFixture { fixture ->
+            fixture.prepareMutedReview()
+            fixture.setExplicitPlayerMute(true)
+            fixture.state.value = success(cid = 2L)
+            runCurrent()
+
+            fixture.assertReleased(
+                expectedPhase = SponsorContributionPhase.READY,
+                expectedVolume = 0f,
+            )
+            assertTrue(PlayerVolumeController.isMutedSync)
         }
     }
 
@@ -212,30 +228,35 @@ class VideoPlaybackViewModelPluginSessionTest {
     }
 
     private suspend fun TestScope.withFixture(block: suspend (Fixture) -> Unit) {
-        mockkObject(SettingsManager, PluginManager, AnalyticsHelper, CdnTransferRuntime)
-        every { AnalyticsHelper.isCollectionEnabled() } returns false
-        every { AnalyticsHelper.collectionEnabled } returns MutableStateFlow(false)
-        every { CdnTransferRuntime.enabled } returns false
-        every { CdnTransferRuntime.enabledFlow } returns MutableStateFlow(false)
-        val application = mockk<Application>(relaxed = true)
-        every { application.applicationContext } returns application
-        every { SettingsManager.getPlaybackCdnPreference(application) } returns flowOf("base_url")
-        every { SettingsManager.getHapticFeedbackEnabled(application) } returns flowOf(true)
-        every { SettingsManager.getOfficialVibrationTrackEnabled(application) } returns flowOf(true)
-        val definition = Definition()
-        val enabled = MutableStateFlow(listOf(PluginInfo(definition, true)))
-        every { PluginManager.pluginsFlow } returns enabled
-        every { PluginManager.getEnabledPlayerPlugins() } answers {
-            if (enabled.value.any { it.enabled }) listOf(definition) else emptyList()
-        }
-        every { PluginManager.isEnabled(any()) } answers { enabled.value.any { it.enabled } }
-        val owner = VideoPlaybackViewModel(application)
-        val fixture = Fixture(owner, definition, enabled, this)
+        var owner: VideoPlaybackViewModel? = null
         try {
+            mockkObject(SettingsManager, PluginManager, AnalyticsHelper, CdnTransferRuntime, MiniPlayerManager.Companion)
+            every { AnalyticsHelper.isCollectionEnabled() } returns false
+            every { AnalyticsHelper.collectionEnabled } returns MutableStateFlow(false)
+            every { CdnTransferRuntime.enabled } returns false
+            every { CdnTransferRuntime.enabledFlow } returns MutableStateFlow(false)
+            val application = mockk<Application>(relaxed = true)
+            every { application.applicationContext } returns application
+            every { SettingsManager.getPlaybackCdnPreference(application) } returns flowOf("base_url")
+            every { SettingsManager.getHapticFeedbackEnabled(application) } returns flowOf(true)
+            every { SettingsManager.getOfficialVibrationTrackEnabled(application) } returns flowOf(true)
+            val miniPlayerManager = mockk<MiniPlayerManager>(relaxed = true)
+            every { miniPlayerManager.sleepTimer } returns MutableStateFlow<MiniPlayerManager.LocalSleepTimer?>(null)
+            every { MiniPlayerManager.getInstance(any()) } returns miniPlayerManager
+            val definition = Definition()
+            val enabled = MutableStateFlow(listOf(PluginInfo(definition, true)))
+            every { PluginManager.pluginsFlow } returns enabled
+            every { PluginManager.getEnabledPlayerPlugins() } answers {
+                if (enabled.value.any { it.enabled }) listOf(definition) else emptyList()
+            }
+            every { PluginManager.isEnabled(any()) } answers { enabled.value.any { it.enabled } }
+            val playbackViewModel = VideoPlaybackViewModel(application)
+            owner = playbackViewModel
+            val fixture = Fixture(playbackViewModel, definition, enabled, this)
             block(fixture)
         } finally {
-            owner.viewModelScope.cancel()
-            unmockkObject(SettingsManager, PluginManager, AnalyticsHelper, CdnTransferRuntime)
+            owner?.viewModelScope?.cancel()
+            unmockkObject(SettingsManager, PluginManager, AnalyticsHelper, CdnTransferRuntime, MiniPlayerManager.Companion)
         }
     }
 
@@ -264,6 +285,10 @@ class VideoPlaybackViewModelPluginSessionTest {
             listener.onEvents(player, mockk<Player.Events>())
         }
 
+        fun setExplicitPlayerMute(muted: Boolean) {
+            PlayerVolumeController.setMuted(muted, player)
+        }
+
         suspend fun loadPlayer() {
             owner.setField("exoPlayer", player)
             owner.field("playbackUseCase")!!.setField("exoPlayer", player)
@@ -288,8 +313,11 @@ class VideoPlaybackViewModelPluginSessionTest {
             assertEquals(SponsorContributionPhase.REVIEW, owner.sponsorContributionUiState.value.phase)
         }
 
-        fun assertReleased(expectedPhase: SponsorContributionPhase = SponsorContributionPhase.HIDDEN) {
-            assertEquals(0.65f, volume)
+        fun assertReleased(
+            expectedPhase: SponsorContributionPhase = SponsorContributionPhase.HIDDEN,
+            expectedVolume: Float = 0.65f,
+        ) {
+            assertEquals(expectedVolume, volume)
             assertNull(owner.field("sponsorMutedOriginalVolume"))
             assertNull(owner.field("sponsorMuteRestoreAtMs"))
             assertFalse(owner.showSkipButton.value)
@@ -334,6 +362,7 @@ class VideoPlaybackViewModelPluginSessionTest {
         override suspend fun onVideoLoad(bvid: String, cid: Long) { load(); loadedCid = cid }
         override suspend fun onPositionUpdate(positionMs: Long): SkipAction {
             pendingAction?.let { return it.await() }
+            if (loadedCid != 1L) return SkipAction.None
             return if (updates++ == 0) SkipAction.Mute(60_000L, "mute", showToast = false)
             else SkipAction.ShowButton(30_000L, "skip", "segment")
         }

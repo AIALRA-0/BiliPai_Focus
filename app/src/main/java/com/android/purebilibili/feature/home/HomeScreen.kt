@@ -2016,7 +2016,7 @@ internal fun HomeScreen(
                                              verticalArrangement = Arrangement.Center,
                                          ) {
                                              AppText(text = categoryError)
-                                             Spacer(modifier = Modifier.height(16.dp))
+                                             Spacer(modifier = Modifier.height(AppSpacingTokens.Large))
                                              AppButton(onClick = onProfileClick) {
                                                  AppText(text = stringResource(com.android.purebilibili.R.string.w8h_go_login))
                                              }

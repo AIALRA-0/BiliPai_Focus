@@ -1937,6 +1937,9 @@
     <string name="network_proxy_domains_hint">填写主域名即可，自动匹配其子域；例如 aicu.cc 会同时覆盖 www.aicu.cc</string>
     <string name="network_proxy_invalid_input">请填写有效的主机与端口（1–65535）</string>
     <string name="about_verification_unverified">未验证</string>
+    <string name="about_verification_evidence_missing">缺少验证信息</string>
+    <string name="about_verification_digest_mismatch">摘要不符</string>
+    <string name="about_verification_release_mutable">发布未锁定</string>
     <string name="about_verification_no_official_info">尚未获取官方发布信息</string>
     <string name="about_build_source_unlinked">未关联 GitHub 官方发布</string>
     <string name="about_build_fingerprint_unscanned">尚未读取安装包 SHA-256</string>

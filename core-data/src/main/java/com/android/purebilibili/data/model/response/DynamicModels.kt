@@ -40,6 +40,7 @@ data class DynamicFeedResponse(
 data class DynamicFeedData(
     val items: List<DynamicItem> = emptyList(),
     val offset: String = "", // 分页偏移量
+    @Serializable(with = FlexibleBooleanSerializer::class)
     val has_more: Boolean = false,
     val update_baseline: String = "",
     val update_num: Int = 0
@@ -183,6 +184,7 @@ data class DynamicItem(
     val id_str: String = "",
     @Serializable(with = FlexibleStringSerializer::class)
     val type: String = "", // DYNAMIC_TYPE_AV, DYNAMIC_TYPE_DRAW, DYNAMIC_TYPE_WORD, DYNAMIC_TYPE_FORWARD；opus/detail 可能返回数字
+    @Serializable(with = FlexibleBooleanSerializer::class)
     val visible: Boolean = true,
     @Serializable(with = DynamicModulesFlexibleSerializer::class)
     val modules: DynamicModules = DynamicModules(),
@@ -1761,6 +1763,7 @@ data class DynamicFavoriteStat(
 @Serializable
 data class StatItem(
     val count: Int = 0,
+    @Serializable(with = FlexibleBooleanSerializer::class)
     val forbidden: Boolean = false,
     /** Server-side interaction state. BiliBili may return 0/1 or a boolean. */
     @Serializable(with = FlexibleBooleanSerializer::class)

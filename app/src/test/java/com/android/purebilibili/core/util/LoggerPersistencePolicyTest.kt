@@ -272,11 +272,19 @@ class LoggerPersistencePolicyTest {
 
     @Test
     fun sensitiveValuesAreRemovedBeforeLogsAreStoredOrExported() {
+        val freeText = sanitizeLogMessage(
+            "content=private-message keyword=private-search BV1AB411c7mD title=这是一个秘密视频标题"
+        )
+        assertFalse(freeText.contains("private-message"))
+        assertFalse(freeText.contains("private-search"))
+        assertFalse(freeText.contains("BV1AB411c7mD"))
+        assertFalse(freeText.contains("秘密视频标题"))
+
         val sanitized = sanitizeLogMessage(
             "SESSDATA=secret access_token=token123 mid=123456 " +
-                "content=private-message keyword=private-search BV1AB411c7mD " +
-                "Authorization: Bearer super-secret " +
-                "title=这是一个秘密视频标题, aid=115000000000000, auth_key=abc-def-123, " +
+                "content=private-message&keyword=private-search&BV1AB411c7mD&" +
+                "Authorization: Bearer super-secret\n" +
+                "title=这是一个秘密视频标题&aid=115000000000000&auth_key=abc-def-123&" +
                 "w_rid=0123456789abcdef0123456789abcdef"
         )
 

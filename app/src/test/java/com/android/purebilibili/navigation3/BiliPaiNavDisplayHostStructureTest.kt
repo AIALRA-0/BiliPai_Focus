@@ -264,11 +264,12 @@ class BiliPaiNavDisplayHostStructureTest {
         assertTrue(source.contains("videoCardClock.depthProgress()"))
         assertFalse(source.contains("onVideoCardDepthFrame"))
         assertTrue(source.contains("videoCardClock.bindNavigationDriver("))
-        val settleFlow = source
-            .substringAfter("LaunchedEffect(cardMorphAvailable, videoCardTransitionProgress, heroMotion, sourceMetadata.sourceKey)")
-            .substringBefore("val videoCardSnapshotHandle")
+        val settleEffect = Regex(
+            """LaunchedEffect\(\s*cardMorphAvailable,\s*videoCardTransitionProgress,\s*heroMotion,\s*sourceMetadata\.sourceKey,\s*currentKey,?\s*\)\s*\{"""
+        ).find(source) ?: error("Missing navigation settle effect")
+        val settleFlow = source.substring(settleEffect.range.last + 1).substringBefore("\n    }")
         assertTrue(settleFlow.contains("snapshotFlow { videoCardTransitionProgress.settleStateOrNull() }"))
-        assertFalse(settleFlow.contains("snapshotFlow { videoCardTransitionProgress.depthOrNull()"))
+        assertFalse(source.contains("snapshotFlow { videoCardTransitionProgress.depthOrNull()"))
     }
 
     @Test

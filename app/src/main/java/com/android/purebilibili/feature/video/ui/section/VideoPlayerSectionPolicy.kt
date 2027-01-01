@@ -1816,8 +1816,10 @@ internal fun resolveVideoPlayerEntryPresentationSpec(
     val targetFillsViewport =
         targetMode == com.android.purebilibili.core.ui.transition.VideoSharedTransitionTargetMode.LandscapeFullscreen ||
             targetMode == com.android.purebilibili.core.ui.transition.VideoSharedTransitionTargetMode.PortraitFullscreen
+    val isManualInlinePlayer = shouldKeepCoverForManualStart &&
+        targetMode == com.android.purebilibili.core.ui.transition.VideoSharedTransitionTargetMode.InlinePlayer
     val fillCoverViewport = !forceCoverDuringReturnAnimation &&
-        (targetFillsViewport || isVerticalVideo)
+        (targetFillsViewport || isVerticalVideo || isManualInlinePlayer)
     return VideoPlayerEntryPresentationSpec(
         coverUsesSharedBounds = if (isVerticalVideo) {
             forceCoverDuringReturnAnimation

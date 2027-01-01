@@ -160,11 +160,9 @@ internal fun shouldContinueBackgroundAudioByPolicy(
     }
     // 临时开启仅允许当前内容切后台或锁屏播放，返回离开仍受全局停止设置约束。
     if (stopPlaybackOnExit && (isLeavingByNavigation || sessionOverride != true)) return false
-    // 已开启后台播放且处于听视频/底栏听音会话时，即便离开播放页在后台音频模式（mode=OFF）下也应继续后台播音。
-    if (keepForAudioNowPlaying && (sessionOverride ?: backgroundPlaybackEnabled)) return true
-    if (isLeavingByNavigation && mode == SettingsManager.MiniPlayerMode.OFF) return false
-    if (keepForAudioNowPlaying) return true
+    // 底部播放条可以保留续播入口。只有本次会话允许后台播放时，离开后才能继续出声。
     if (!(sessionOverride ?: backgroundPlaybackEnabled)) return false
+    if (keepForAudioNowPlaying && !shouldKeepPlaybackForPipTransition) return true
     if (isLeavingByNavigation) return false
     return when (mode) {
         SettingsManager.MiniPlayerMode.OFF -> true
@@ -194,9 +192,10 @@ internal fun shouldKeepPlaybackForAudioNowPlayingBar(
 internal fun shouldClearPlaybackNotificationOnNavigationExit(
     mode: SettingsManager.MiniPlayerMode,
     stopPlaybackOnExit: Boolean,
+    backgroundPlaybackEnabled: Boolean,
     keepForAudioNowPlaying: Boolean = false,
 ): Boolean {
-    if (stopPlaybackOnExit) return true
+    if (stopPlaybackOnExit || !backgroundPlaybackEnabled) return true
     if (keepForAudioNowPlaying) return false
     return mode == SettingsManager.MiniPlayerMode.OFF ||
         mode == SettingsManager.MiniPlayerMode.SYSTEM_PIP
@@ -3544,6 +3543,7 @@ class MiniPlayerManager private constructor(private val context: Context) :
             shouldClearPlaybackNotificationOnNavigationExit(
                 mode = mode,
                 stopPlaybackOnExit = stopPlaybackOnExit,
+                backgroundPlaybackEnabled = resolveEffectiveBackgroundPlaybackEnabled(exit.backgroundPlaybackEnabled),
                 keepForAudioNowPlaying = keepForAudioNowPlaying,
             )
         ) {

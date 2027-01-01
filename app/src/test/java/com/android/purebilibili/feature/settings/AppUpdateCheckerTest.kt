@@ -71,6 +71,61 @@ class AppUpdateCheckerTest {
     }
 
     @Test
+    fun `installed release lookup queries its exact tag instead of the latest release list`() = runTest {
+        val requested = mutableListOf<String>()
+        val tagApi = "$officialApi/tags/v0.16.3.focus.1"
+        val releaseJson = """
+            {
+              "tag_name":"v0.16.3.focus.1",
+              "html_url":"https://github.com/AIALRA-0/BiliPai_Focus/releases/tag/v0.16.3.focus.1",
+              "body":"installed release notes",
+              "published_at":"2026-09-01T10:00:00Z",
+              "draft":false,
+              "prerelease":false,
+              "immutable":true,
+              "assets":[{
+                "name":"BiliPai-Focus-0.16.3.focus.1.apk",
+                "browser_download_url":"https://github.com/AIALRA-0/BiliPai_Focus/releases/download/v0.16.3.focus.1/BiliPai-Focus.apk",
+                "size":100,
+                "content_type":"application/vnd.android.package-archive",
+                "digest":"sha256:abc123"
+              }]
+            }
+        """.trimIndent()
+
+        val release = AppUpdateChecker.loadReleaseCandidateForTag(mirror.copy(enabled = false), "v0.16.3.focus.1") { url ->
+            requested += url
+            assertEquals(tagApi, url)
+            releaseJson
+        }
+
+        assertEquals(listOf(tagApi), requested)
+        assertEquals("v0.16.3.focus.1", release?.tagName)
+        assertTrue(release?.isImmutable == true)
+        assertEquals("abc123", release?.assets?.singleOrNull()?.sha256Digest)
+    }
+
+    @Test
+    fun `installed release lookup rejects a different tag returned by the endpoint`() = runTest {
+        val release = AppUpdateChecker.selectReleaseCandidateForTag(
+            rawReleaseJson = """
+                {
+                  "tag_name":"v0.16.3.focus.2",
+                  "draft":false,
+                  "assets":[{
+                    "name":"BiliPai-Focus.apk",
+                    "browser_download_url":"https://example.com/app.apk",
+                    "content_type":"application/vnd.android.package-archive"
+                  }]
+                }
+            """.trimIndent(),
+            releaseTag = "v0.16.3.focus.1",
+        )
+
+        assertEquals(null, release)
+    }
+
+    @Test
     fun `normalizeVersion should trim v prefix and preserve beta suffix`() {
         assertEquals("5.3.1 Beta1", AppUpdateChecker.normalizeVersion("v5.3.1 Beta1"))
         assertEquals("5.3.1-beta.1", AppUpdateChecker.normalizeVersion(" V5.3.1-beta.1 "))
@@ -191,6 +246,54 @@ class AppUpdateCheckerTest {
                 ),
             )
         }
+    }
+
+    @Test
+    fun `396 OTA check uses the newest release while About evidence stays on installed 395`() {
+        val releasesJson = """
+            [
+              {
+                "tag_name":"v0.16.3.focus.1",
+                "published_at":"2026-09-01T10:00:00Z",
+                "draft":false,
+                "prerelease":false,
+                "assets":[{"name":"BiliPai-395.apk","browser_download_url":"https://example.com/395.apk","content_type":"application/vnd.android.package-archive"}]
+              },
+              {
+                "tag_name":"v0.16.3.focus.2",
+                "published_at":"2026-09-02T10:00:00Z",
+                "draft":false,
+                "prerelease":false,
+                "assets":[{"name":"BiliPai-396.apk","browser_download_url":"https://example.com/396.apk","content_type":"application/vnd.android.package-archive"}]
+              }
+            ]
+        """.trimIndent()
+        val installed395Json = """
+            {
+              "tag_name":"v0.16.3.focus.1",
+              "published_at":"2026-09-01T10:00:00Z",
+              "draft":false,
+              "prerelease":false,
+              "assets":[{"name":"BiliPai-395.apk","browser_download_url":"https://example.com/395.apk","content_type":"application/vnd.android.package-archive"}]
+            }
+        """.trimIndent()
+
+        val latestForOta = AppUpdateChecker.selectLatestReleaseCandidate(releasesJson)
+        val installedForAbout = AppUpdateChecker.selectReleaseCandidateForTag(
+            rawReleaseJson = installed395Json,
+            releaseTag = "v0.16.3.focus.1",
+        )
+
+        assertEquals("v0.16.3.focus.2", latestForOta?.tagName)
+        assertEquals("v0.16.3.focus.1", installedForAbout?.tagName)
+        assertTrue(
+            AppUpdateChecker.shouldOfferUpdate(
+                currentVersion = "0.16.3.focus.1",
+                currentVersionCode = 395,
+                latestVersion = "0.16.3.focus.2",
+                buildMetadata = AppReleaseBuildMetadata(versionName = "0.16.3.focus.2", versionCode = 396),
+            )
+        )
     }
 
     @Test

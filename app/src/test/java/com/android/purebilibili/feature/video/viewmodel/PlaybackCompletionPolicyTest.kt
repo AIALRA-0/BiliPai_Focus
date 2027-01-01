@@ -5,9 +5,12 @@ import com.android.purebilibili.core.store.AutoExitFullscreenMode
 import com.android.purebilibili.core.store.PlaybackCompletionBehavior
 import com.android.purebilibili.data.model.response.Page
 import com.android.purebilibili.data.model.response.ViewInfo
+import com.android.purebilibili.feature.video.player.ExternalPlaylistSource
 import com.android.purebilibili.feature.video.playback.next.PiliPlaybackOrder
 import com.android.purebilibili.feature.video.playback.next.resolvePageWatchTarget
 import com.android.purebilibili.feature.video.playback.coordinator.PlaybackCoordinator
+import com.android.purebilibili.feature.video.playback.resolver.PlayInOrderNextSource
+import com.android.purebilibili.feature.video.playback.resolver.resolvePlayInOrderNextSource
 import com.android.purebilibili.feature.video.playback.session.PlaybackSessionStore
 import com.android.purebilibili.feature.video.ui.section.shouldAutoExitFullscreenOnPlaybackEnded
 import kotlin.test.Test
@@ -109,6 +112,102 @@ class PlaybackCompletionPolicyTest {
                         "video boundary: N=$nextEnabled L=$listEnabled season=$hasSeason"
                     )
                 }
+            }
+        }
+    }
+
+    @Test
+    fun `external completion executes the setting chosen action and keeps page collection and queue target order`() {
+        fun resolveAndExecute(
+            label: String,
+            autoPlayEnabled: Boolean,
+            listEnabled: Boolean,
+            source: ExternalPlaylistSource,
+            completionHasNextPage: Boolean,
+            completionHasNextSeasonEpisode: Boolean,
+            targetHasNextPage: Boolean,
+            targetHasNextSeasonEpisode: Boolean,
+            targetHasNextPlaylistItem: Boolean,
+            expectedAction: PlaybackEndAction,
+            expectedTarget: PlayInOrderNextSource?,
+        ) {
+            val coordinator = PlaybackCoordinator(PlaybackSessionStore())
+            val action = coordinator.resolvePlaybackEnded(
+                behavior = PlaybackCompletionBehavior.CONTINUE_CURRENT_LOGIC,
+                autoPlayEnabled = autoPlayEnabled,
+                isExternalPlaylist = true,
+                externalPlaylistAutoContinueEnabled = listEnabled,
+                hasNextPage = completionHasNextPage,
+                hasNextSeasonEpisode = completionHasNextSeasonEpisode,
+            )
+            var target: PlayInOrderNextSource? = null
+            val continued = coordinator.executePlaybackEndAction(
+                action = action,
+                repeatCurrent = { error("unexpected repeat") },
+                playNextInOrder = { _, _ -> error("unexpected ordered playback") },
+                playNextFromPlaylistLoop = { _, _ -> error("unexpected playlist loop") },
+                autoContinue = { _, _ ->
+                    target = resolvePlayInOrderNextSource(
+                        isExternalPlaylist = true,
+                        externalPlaylistSource = source,
+                        hasNextPage = targetHasNextPage,
+                        hasNextSeasonEpisode = targetHasNextSeasonEpisode,
+                        hasNextPlaylistItem = targetHasNextPlaylistItem,
+                    )
+                    target != PlayInOrderNextSource.NONE
+                },
+            )
+
+            assertEquals(expectedAction, action, label)
+            assertEquals(expectedTarget != null, continued, label)
+            assertEquals(expectedTarget, target, label)
+        }
+
+        listOf(false, true).forEach { autoPlayEnabled ->
+            listOf(false, true).forEach { listEnabled ->
+                val partAction = if (autoPlayEnabled) PlaybackEndAction.AUTO_CONTINUE else PlaybackEndAction.STOP
+                resolveAndExecute(
+                    label = "page: auto=$autoPlayEnabled list=$listEnabled",
+                    autoPlayEnabled = autoPlayEnabled,
+                    listEnabled = listEnabled,
+                    source = ExternalPlaylistSource.FAVORITE,
+                    completionHasNextPage = true,
+                    completionHasNextSeasonEpisode = false,
+                    targetHasNextPage = true,
+                    targetHasNextSeasonEpisode = false,
+                    targetHasNextPlaylistItem = true,
+                    expectedAction = partAction,
+                    expectedTarget = if (autoPlayEnabled) PlayInOrderNextSource.PAGE_OR_SEASON else null,
+                )
+
+                val boundaryAction = if (listEnabled) PlaybackEndAction.AUTO_CONTINUE else PlaybackEndAction.STOP
+                resolveAndExecute(
+                    label = "space collection: auto=$autoPlayEnabled list=$listEnabled",
+                    autoPlayEnabled = autoPlayEnabled,
+                    listEnabled = listEnabled,
+                    source = ExternalPlaylistSource.SPACE,
+                    completionHasNextPage = false,
+                    completionHasNextSeasonEpisode = true,
+                    targetHasNextPage = false,
+                    targetHasNextSeasonEpisode = true,
+                    targetHasNextPlaylistItem = true,
+                    expectedAction = boundaryAction,
+                    expectedTarget = if (listEnabled) PlayInOrderNextSource.PAGE_OR_SEASON else null,
+                )
+
+                resolveAndExecute(
+                    label = "favorite queue: auto=$autoPlayEnabled list=$listEnabled",
+                    autoPlayEnabled = autoPlayEnabled,
+                    listEnabled = listEnabled,
+                    source = ExternalPlaylistSource.FAVORITE,
+                    completionHasNextPage = false,
+                    completionHasNextSeasonEpisode = false,
+                    targetHasNextPage = false,
+                    targetHasNextSeasonEpisode = false,
+                    targetHasNextPlaylistItem = true,
+                    expectedAction = boundaryAction,
+                    expectedTarget = if (listEnabled) PlayInOrderNextSource.PLAYLIST else null,
+                )
             }
         }
     }

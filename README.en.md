@@ -2,7 +2,7 @@
 <h1>BiliPai Focus</h1>
 <p>BiliPai Focus is a third-party Android client based on BiliPai. It lets you browse and watch Bilibili content while keeping Focus controls for followed-account filtering and history actions.</p>
 <p><a href="README.md">简体中文</a> · <a href="https://github.com/AIALRA-0/BiliPai_Focus/releases/latest">Latest Focus release page</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="https://github.com/jay3-yy/BiliPai">BiliPai upstream</a></p>
-<p>Current source version: <code>0.16.3.focus.1</code> / Android update code <code>395</code> · Upstream base: <code>0.16.3</code> · Release status and APK availability are shown on the release page</p>
+<p>Current source version: <code>0.16.3.focus.2</code> / Android update code <code>396</code> · Upstream base: <code>0.16.3</code> · Release status and APK availability are shown on the release page</p>
 </div>
 
 ## 1 What can this project do
@@ -11,7 +11,7 @@ BiliPai Focus follows the [BiliPai upstream project](https://github.com/jay3-yy/
 
 ## 2 What is the status of this version
 
-The current source records Focus version `0.16.3.focus.1`, with Android update code (`versionCode`) `395`, based on upstream `0.16.3`.
+The current source records Focus version `0.16.3.focus.2`, with Android update code (`versionCode`) `396`, based on upstream `0.16.3`.
 
 The source is synchronized through upstream `main` commit `b57e0cc8f`. Its version name keeps the upstream version and adds the Focus channel sequence.
 

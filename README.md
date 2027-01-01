@@ -2,7 +2,7 @@
 <h1>BiliPai Focus</h1>
 <p>BiliPai Focus 是基于 BiliPai 的第三方 Android 客户端，供你浏览和播放哔哩哔哩内容，并按关注分组筛选视频和动态</p>
 <p><a href="README.en.md">English</a> · <a href="https://github.com/AIALRA-0/BiliPai_Focus/releases/latest">Focus 最新稳定版 版本页</a> · <a href="CHANGELOG.md">更新记录</a> · <a href="https://github.com/jay3-yy/BiliPai">上游 BiliPai</a></p>
-<p>当前源码版本：<code>0.16.3.focus.1</code> / Android 应用升级序号 <code>versionCode 395</code> · 上游基线：<code>0.16.3</code> · 发布状态与安装包以版本页为准</p>
+<p>当前源码版本：<code>0.16.3.focus.2</code> / Android 应用升级序号 <code>versionCode 396</code> · 上游基线：<code>0.16.3</code> · 发布状态与安装包以版本页为准</p>
 </div>
 
 ## 1 这个项目能做什么
@@ -17,7 +17,7 @@ Focus 专属的内容控制见下文
 
 ## 2 这个版本目前处于什么状态
 
-当前源码记录的 Focus 版本为 `0.16.3.focus.1`，Android 应用升级序号 `versionCode` 为 `395`，上游基础版本是 `0.16.3`
+当前源码记录的 Focus 版本为 `0.16.3.focus.2`，Android 应用升级序号 `versionCode` 为 `396`，上游基础版本是 `0.16.3`
 
 源码已同步到上游 `main` 的 `b57e0cc8f` 提交；版本名保留上游版本号，并追加 Focus 渠道序号
 

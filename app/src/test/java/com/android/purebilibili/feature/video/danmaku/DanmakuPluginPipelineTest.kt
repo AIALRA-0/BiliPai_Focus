@@ -48,7 +48,6 @@ import org.robolectric.annotation.Config
 class DanmakuPluginPipelineTest {
     private lateinit var manager: DanmakuManager
     private var nativePlugins: List<DanmakuPluginApi> = emptyList()
-    private lateinit var jsonPlugins: MutableStateFlow<List<LoadedJsonPlugin>>
     private lateinit var previousJsonPlugins: List<LoadedJsonPlugin>
 
     @Before
@@ -58,14 +57,8 @@ class DanmakuPluginPipelineTest {
         every { PluginManager.danmakuPluginUpdateToken } returns MutableStateFlow(0L)
         every { PluginManager.isEnabled(any()) } returns true
         every { PluginManager.notifyDanmakuPluginsUpdated() } returns Unit
-        @Suppress("UNCHECKED_CAST")
-        val state = JsonPluginManager::class.java.getDeclaredField("_plugins").run {
-            isAccessible = true
-            get(JsonPluginManager) as MutableStateFlow<List<LoadedJsonPlugin>>
-        }
-        jsonPlugins = state
-        previousJsonPlugins = state.value
-        state.value = emptyList()
+        previousJsonPlugins = JsonPluginManager.plugins.value
+        replaceJsonPlugins(emptyList())
         manager = DanmakuManager.createSession(
             RuntimeEnvironment.getApplication() as Context,
             CoroutineScope(Dispatchers.Unconfined)
@@ -75,7 +68,7 @@ class DanmakuPluginPipelineTest {
     @After
     fun tearDown() {
         manager.release()
-        jsonPlugins.value = previousJsonPlugins
+        replaceJsonPlugins(previousJsonPlugins)
         unmockkObject(PluginManager)
     }
 
@@ -200,13 +193,20 @@ class DanmakuPluginPipelineTest {
             File("../plugins/samples/danmaku_cleaner.json")
         ).first { it.isFile }
         val cleaner = Json.decodeFromString<JsonRulePlugin>(file.readText())
-        jsonPlugins.value = listOf(LoadedJsonPlugin(cleaner, true, null))
+        replaceJsonPlugins(listOf(LoadedJsonPlugin(cleaner, true, null)))
     }
 
     private fun installRules(rules: List<Rule>) {
-        jsonPlugins.value = listOf(
+        replaceJsonPlugins(listOf(
             LoadedJsonPlugin(JsonRulePlugin(id = "pipeline", name = "Pipeline", type = "danmaku", rules = rules), true, null)
-        )
+        ))
+    }
+
+    private fun replaceJsonPlugins(plugins: List<LoadedJsonPlugin>) {
+        JsonPluginManager::class.java.getDeclaredMethod("setPlugins", List::class.java).run {
+            isAccessible = true
+            invoke(JsonPluginManager, plugins)
+        }
     }
 
     private fun highlight(color: String?) = Rule(

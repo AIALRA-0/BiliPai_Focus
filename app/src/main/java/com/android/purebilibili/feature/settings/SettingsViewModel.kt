@@ -822,11 +822,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             try {
                 val (installedApkSha256, releaseEvidence) = coroutineScope {
                     val digest = async { calculateInstalledApkSha256(context) }
+                    val installedBuild = readInstalledAppBuildProvenance()
+                    val installedReleaseTag = installedBuild.releaseTag.ifBlank {
+                        "v${installedBuild.versionName}"
+                    }
                     val release = async {
                         AppUpdateChecker
-                            .check(
-                                currentVersion = com.android.purebilibili.BuildConfig.VERSION_NAME,
-                                currentVersionCode = com.android.purebilibili.BuildConfig.VERSION_CODE
+                            .checkReleaseForTag(
+                                releaseTag = installedReleaseTag,
+                                currentVersion = installedBuild.versionName,
                             )
                             .getOrNull()
                     }
@@ -847,6 +851,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun recordReleaseEvidence(evidence: AppUpdateCheckResult) {
+        val installedBuild = readInstalledAppBuildProvenance()
+        if (!isReleaseEvidenceForInstalledBuild(
+                evidence = evidence,
+                currentVersion = installedBuild.versionName,
+                releaseTag = installedBuild.releaseTag,
+            )
+        ) {
+            return
+        }
         _diagnosticsState.update { it.copy(currentReleaseEvidence = evidence) }
     }
 

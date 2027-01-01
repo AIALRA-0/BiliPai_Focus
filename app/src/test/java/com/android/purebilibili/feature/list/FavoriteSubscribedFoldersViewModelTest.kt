@@ -287,8 +287,14 @@ class FavoriteSubscribedFoldersViewModelTest {
         coEvery { FavoriteRepository.getCollectedFavFolders(101L, 1, 20, "web") } returns
             Result.success(page(firstPage, 40))
         val oldPage = CompletableDeferred<Result<FavoriteRepository.CollectedFavFoldersPage>>()
+        val recalibratedPage = CompletableDeferred<Result<FavoriteRepository.CollectedFavFoldersPage>>()
+        var pageTwoRequestCount = 0
         coEvery { FavoriteRepository.getCollectedFavFolders(101L, 2, 20, "web") } coAnswers {
-            oldPage.await()
+            // 旧请求忽略取消后晚到；新 session 的第 2 页必须使用另一份响应。
+            when (pageTwoRequestCount++) {
+                0 -> withContext(NonCancellable) { oldPage.await() }
+                else -> recalibratedPage.await()
+            }
         }
         coEvery { ActionRepository.setCollectionSubscription(1L, false) } returns Result.success(false)
         viewModel.ensureSubscribedFoldersLoaded()
@@ -296,10 +302,10 @@ class FavoriteSubscribedFoldersViewModelTest {
         viewModel.loadMoreSubscribedFolders()
         runCurrent()
 
-        viewModel.toggleSubscribedFolderSubscription(firstPage.first())
-        runCurrent()
         coEvery { FavoriteRepository.getCollectedFavFolders(101L, 1, 20, "web") } returns
             Result.success(page(folders(2L..21L), 39))
+        viewModel.toggleSubscribedFolderSubscription(firstPage.first())
+        runCurrent()
         viewModel.loadMoreSubscribedFolders()
         runCurrent()
         oldPage.complete(Result.success(page(folders(21L..40L), 40)))
@@ -308,9 +314,7 @@ class FavoriteSubscribedFoldersViewModelTest {
         assertEquals(1, viewModel.subscribedFolderProgressState.value.currentPage)
         assertTrue(viewModel.subscribedFolderProgressState.value.hasMore)
 
-        coEvery { FavoriteRepository.getCollectedFavFolders(101L, 2, 20, "web") } returns
-            Result.success(page(folders(22L..40L), 39))
-        viewModel.loadMoreSubscribedFolders()
+        recalibratedPage.complete(Result.success(page(folders(22L..40L), 39)))
         runCurrent()
         assertEquals((1L..40L).toList(), viewModel.subscribedFolders.value.map { it.id })
         assertFalse(viewModel.subscribedFolderProgressState.value.hasMore)
@@ -329,11 +333,9 @@ class FavoriteSubscribedFoldersViewModelTest {
         coEvery { ActionRepository.setCollectionSubscription(1L, false) } returns Result.success(false)
         viewModel.ensureSubscribedFoldersLoaded()
         runCurrent()
-        viewModel.toggleSubscribedFolderSubscription(firstPage.first())
-        runCurrent()
         coEvery { FavoriteRepository.getCollectedFavFolders(101L, 1, 20, "web") } returns
             Result.failure(IllegalStateException("重新校准失败"))
-        viewModel.loadMoreSubscribedFolders()
+        viewModel.toggleSubscribedFolderSubscription(firstPage.first())
         runCurrent()
         assertEquals("重新校准失败", viewModel.subscribedFolderProgressState.value.error)
 

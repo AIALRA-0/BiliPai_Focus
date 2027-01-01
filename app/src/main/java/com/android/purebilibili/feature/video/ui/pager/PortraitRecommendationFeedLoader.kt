@@ -63,46 +63,56 @@ internal suspend fun fetchPortraitRecommendationAppendBatch(
     val fetchAttemptLimit = resolvePortraitRecommendationFetchAttemptLimit(
         onlyVerticalRecommendations = request.onlyVertical,
     )
+    val appendSeed = resolvePortraitRecommendationAppendSeed(
+        baseSeed = request.recommendationShuffleSeed,
+        currentBvid = request.currentBvid,
+    )
+
+    var appendItems = emptyList<RelatedVideo>()
+
+    suspend fun refreshAppendItems() {
+        appendItems = withContext(Dispatchers.Default) {
+            val shuffled = shufflePortraitRecommendations(
+                seed = appendSeed,
+                recommendations = verifiedRecommendations,
+                precedingOwnerMid = request.precedingOwnerMid,
+            )
+            mergePortraitRecommendationAppendItems(
+                currentBvid = request.currentBvid,
+                existingBvids = request.existingBvids,
+                existingRecommendations = request.existingRecommendations,
+                fetchedRecommendations = shuffled,
+            )
+        }
+    }
+
+    suspend fun addVerifiedRecommendations(recommendations: List<RelatedVideo>) {
+        if (recommendations.isEmpty()) return
+        verifiedRecommendations += recommendations
+        refreshAppendItems()
+    }
 
     var storyAttempts = 0
-    while (storyAttempts < fetchAttemptLimit && verifiedRecommendations.size < request.targetBatchSize) {
+    while (storyAttempts < fetchAttemptLimit && appendItems.size < request.targetBatchSize) {
         val storyPage = fetchStoryPage(request.currentAid, request.currentBvid, nextStoryDisplayId)
         nextStoryDisplayId += 1
         storyAttempts += 1
         if (storyPage.isEmpty()) break
-        verifiedRecommendations += filterVertical(storyPage, request.onlyVertical, request.minVerticalRatio)
+        addVerifiedRecommendations(filterVertical(storyPage, request.onlyVertical, request.minVerticalRatio))
     }
 
     var homeAttempts = 0
-    while (homeAttempts < fetchAttemptLimit && verifiedRecommendations.size < request.targetBatchSize) {
+    while (homeAttempts < fetchAttemptLimit && appendItems.size < request.targetBatchSize) {
         val homePage = fetchHomePage(nextHomeFeedCursor)
         nextHomeFeedCursor += 1
         homeAttempts += 1
         if (homePage.isEmpty()) break
-        verifiedRecommendations += filterVertical(homePage, request.onlyVertical, request.minVerticalRatio)
+        addVerifiedRecommendations(filterVertical(homePage, request.onlyVertical, request.minVerticalRatio))
     }
 
-    val relatedFallback = if (verifiedRecommendations.size < request.targetBatchSize) {
-        filterVertical(fetchRelated(request.currentBvid), request.onlyVertical, request.minVerticalRatio)
-    } else {
-        emptyList()
-    }
-
-    val candidates = verifiedRecommendations + relatedFallback
-    val appendItems = withContext(Dispatchers.Default) {
-        val shuffled = shufflePortraitRecommendations(
-            seed = resolvePortraitRecommendationAppendSeed(
-                baseSeed = request.recommendationShuffleSeed,
-                currentBvid = request.currentBvid,
-            ),
-            recommendations = candidates,
-            precedingOwnerMid = request.precedingOwnerMid,
-        )
-        mergePortraitRecommendationAppendItems(
-            currentBvid = request.currentBvid,
-            existingBvids = request.existingBvids,
-            existingRecommendations = request.existingRecommendations,
-            fetchedRecommendations = shuffled,
+    if (appendItems.size < request.targetBatchSize) {
+        addVerifiedRecommendations(
+            filterVertical(fetchRelated(request.currentBvid), request.onlyVertical, request.minVerticalRatio)
         )
     }
 

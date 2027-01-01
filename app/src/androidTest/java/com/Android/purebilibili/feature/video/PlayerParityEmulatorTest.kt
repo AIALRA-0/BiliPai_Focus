@@ -5,6 +5,9 @@ package com.android.purebilibili.feature.video
 import com.android.purebilibili.core.plugin.BuiltinPluginIds
 
 import android.content.Intent
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.content.res.Configuration
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -88,14 +91,18 @@ class PlayerParityEmulatorTest {
                 scenario.onActivity { assertSame("Rotation recreated the playback session", originalPlayer, it.player) }
                 assertReferenceGate(fullscreen)
                 val native = visibleControlBounds(fullscreen)
+                val nativeViewport = rule.onNodeWithTag("parity_player_viewport").fetchSemanticsNode().boundsInRoot
+                val nativeViewportIsLandscape = nativeViewport.width > nativeViewport.height
                 assertOrderedAndContained(native)
                 val expectedNative = nativeByMode.getOrPut(landscape to fullscreen) { native }
-                assertEquals("Native style changed the player geometry", expectedNative, native)
+                assertNativeStyleGeometry(expectedNative, native)
+                assertPlayPauseTouchChangesPlayback(atBottomEnd = false)
                 scenario.onActivity { it.glass = true }
                 val glass = visibleControlBounds(fullscreen)
                 assertEquals("Glass changed the available controls", native.keys, glass.keys)
-                native.forEach { (tag, expected) -> assertEquals("Glass moved $tag", expected, glass.getValue(tag)) }
+                assertMaterialTransitionGeometry(native, glass, fullscreen, nativeViewportIsLandscape)
                 assertOrderedAndContained(glass)
+                assertPlayPauseTouchChangesPlayback(atBottomEnd = true)
                 // Menus retain the same reachable items, not a second glass-only presentation.
                 var expectedMenu: Pair<List<String>, Rect>? = null
                 for (material in listOf(false, true)) {
@@ -180,28 +187,49 @@ class PlayerParityEmulatorTest {
                 rule.onNodeWithTag("player_play_pause").performClick()
                 awaitPlayer { !it.player.playWhenReady }
                 scenario.onActivity { it.player.seekTo(0) }
-                rule.onNodeWithTag("player_chapter_action").performClick()
+                openChapterSelection(fullscreen)
                 rule.onNode(hasText("Local chapter", substring = true) and hasClickAction())
                     .performScrollTo().performClick()
                 awaitPlayer { it.player.currentPosition in 950L..1100L }
-                rule.onNodeWithTag("player_progress_seek_area").performTouchInput { click(percentOffset(0.6f, 0.5f)) }
-                awaitPlayer { it.player.currentPosition in 1400L..2200L }
+                // 选中章节会先定位，再播放面板退场动画。等触摸焦点回到播放器窗口后再点进度条。
+                rule.waitUntil(5_000) {
+                    rule.onAllNodes(isPopup()).fetchSemanticsNodes().isEmpty()
+                }
+                awaitPlayer { it.hasWindowFocus() }
+                var progressSeekTargetMs = 0L
+                scenario.onActivity {
+                    assertFalse("Selecting a chapter resumed playback", it.player.playWhenReady)
+                    assertTrue("The local player must expose a seekable duration", it.player.duration > 0L)
+                    progressSeekTargetMs = (it.player.duration * 0.6f).toLong()
+                }
+                tapProgressTrack(0.6f)
+                awaitPlayer { kotlin.math.abs(it.player.currentPosition - progressSeekTargetMs) <= 250L }
 
                 val preset = if (fullscreen) Anime4KPreset.QUALITY else Anime4KPreset.FAST
                 scenario.onActivity {
-                    it.enhancement.setPreset(preset)
+                    it.enhancement.setPreset(if (preset == Anime4KPreset.FAST) Anime4KPreset.QUALITY else Anime4KPreset.FAST)
                     it.enhancement.setAlgorithm(VideoEnhancementAlgorithm.FSR_1_0)
                     it.enhancement.setRememberAcrossVideos(true, currentVideoEnabled = true)
                 }
                 awaitPlayer {
                     it.enhancement.configState.value.algorithm == VideoEnhancementAlgorithm.FSR_1_0 &&
-                        it.enhancement.configState.value.preset == preset &&
+                        it.enhancement.configState.value.preset != preset &&
                         it.enhancement.configState.value.rememberedEnabled
                 }
+                val portrait = isSimplifiedPortrait(fullscreen)
                 rule.onNode(hasContentDescription("更多", substring = true)).performClick()
-                rule.onNodeWithText("超分辨率").performScrollTo().performClick()
-                rule.onNodeWithText(if (preset == Anime4KPreset.FAST) "效率" else "画质", useUnmergedTree = true)
-                    .performScrollTo().performClick()
+                if (portrait) {
+                    rule.onNodeWithText("播放器设置").performScrollTo().performClick()
+                } else if (fullscreen) {
+                    rule.onNodeWithText("播放设置").performScrollTo().performClick()
+                }
+                val enhancement = context.getString(com.android.purebilibili.R.string.w9v_entry_enhancement)
+                scrollToFullscreenSettingsItem(enhancement)
+                rule.onNodeWithText(enhancement).performClick()
+                val anime4k = context.getString(com.android.purebilibili.R.string.w10v_anime4k_label)
+                rule.onNodeWithText(anime4k).performScrollTo().performClick()
+                val option = com.android.purebilibili.feature.anime4k.resolveAnime4KPresetLabel(preset)
+                rule.onNodeWithText(option).performScrollTo().performClick()
                 awaitPlayer {
                     it.enhancement.configState.value.algorithm == VideoEnhancementAlgorithm.ANIME4K &&
                         it.enhancement.configState.value.preset == preset &&
@@ -216,7 +244,7 @@ class PlayerParityEmulatorTest {
                     }
                 }
                 pressBack()
-                rule.onNodeWithText("超分辨率").assertDoesNotExist()
+                rule.waitUntil(5_000) { rule.onAllNodesWithText(anime4k).fetchSemanticsNodes().isEmpty() }
                 // The persisted configuration is verified; device-specific shader output is not.
                 scenario.onActivity { it.player.play() }
                 val before = AtomicSnapshot.frames(scenario)
@@ -274,18 +302,19 @@ class PlayerParityEmulatorTest {
                     if (landscape) rule.onNodeWithText("返回").performClick()
                     rule.onNodeWithText("定时关闭").performScrollTo().performClick()
                     rule.onNodeWithText("返回").assertIsDisplayed().performClick()
-                    rule.onNodeWithText("字幕设置").performScrollTo().performClick()
+                    scrollToFullscreenSettingsItem("字幕设置")
+                    rule.onNodeWithText("字幕设置").performClick()
                     rule.onNodeWithText("字幕样式").assertIsDisplayed()
-                    assertTrue(InstrumentationRegistry.getInstrumentation().uiAutomation.performGlobalAction(
-                        android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK,
-                    ))
+                    pressBack()
                     rule.waitUntil(5_000) { rule.onAllNodesWithText("字幕样式").fetchSemanticsNodes().isEmpty() }
                     openMainSettings()
-                    rule.onNodeWithText("播放地址").performScrollTo().performClick()
+                    scrollToFullscreenSettingsItem("播放地址")
+                    rule.onNodeWithText("播放地址").performClick()
                     rule.onNodeWithText("编辑播放地址").assertIsDisplayed()
                     rule.onNodeWithText("取消").performClick()
                     openMainSettings()
-                    rule.onNodeWithText("播放信息").performScrollTo().performClick()
+                    scrollToFullscreenSettingsItem("播放信息")
+                    rule.onNodeWithText("播放信息").performClick()
                     rule.onNodeWithText("播放信息").assertIsDisplayed()
                     rule.onNodeWithText("确定").performClick()
                 }
@@ -334,6 +363,150 @@ class PlayerParityEmulatorTest {
             rule.onNode(hasContentDescription("更多", substring = true)).performClick()
             rule.onNodeWithText("选集").performScrollTo().performClick()
         }
+    }
+
+    private fun tapProgressTrack(fraction: Float) {
+        // 平板的竖屏窗口可能居中显示。以播放器窗口为原点分发完整触摸事件，避免误触外屏。
+        val bounds = rule.onNodeWithTag("player_progress_seek_area").assertIsDisplayed()
+            .fetchSemanticsNode().boundsInWindow
+        val x = bounds.left + bounds.width * fraction
+        // 进度轨道高 14dp，底边和章节共用的触摸区对齐。
+        val y = bounds.bottom - 7f * rule.density.density
+        scenario.onActivity { activity ->
+            val window = activity.window.decorView
+            assertTrue("Progress point lies outside player window: $bounds", x in 0f..window.width.toFloat() && y in 0f..window.height.toFloat())
+            val downTime = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
+                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                try {
+                    assertTrue("Progress touch was not handled: $action at $bounds", window.dispatchTouchEvent(event))
+                } finally {
+                    event.recycle()
+                }
+            }
+        }
+    }
+
+    private fun openChapterSelection(fullscreen: Boolean) {
+        val chapterActions = rule.onAllNodesWithTag("player_chapter_action")
+        if (isSimplifiedPortrait(fullscreen)) {
+            assertTrue(chapterActions.fetchSemanticsNodes().indices.none { chapterActions[it].isDisplayed() })
+            // 精简竖屏把章节入口放在“更多”菜单中。
+            rule.onNode(hasContentDescription("更多", substring = true)).performClick()
+            val chapterTitle = context.getString(com.android.purebilibili.R.string.w9v_chapters_title)
+            rule.onNodeWithText(chapterTitle).performScrollTo().performClick()
+        } else {
+            rule.onNodeWithTag("player_chapter_action").assertIsDisplayed().performClick()
+        }
+    }
+
+    private fun isSimplifiedPortrait(fullscreen: Boolean): Boolean {
+        val viewport = rule.onNodeWithTag("parity_player_viewport").fetchSemanticsNode().boundsInRoot
+        val viewportIsLandscape = viewport.width > viewport.height
+        var configurationIsPortrait = false
+        scenario.onActivity {
+            configurationIsPortrait = it.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        }
+        return if (fullscreen) !viewportIsLandscape else configurationIsPortrait
+    }
+
+    private fun assertPlayPauseTouchChangesPlayback(atBottomEnd: Boolean) {
+        scenario.onActivity { it.player.play() }
+        awaitPlayer { it.player.playWhenReady }
+        rule.onNodeWithTag("player_play_pause").performTouchInput {
+            val fraction = if (atBottomEnd) 0.9f else 0.1f
+            click(percentOffset(fraction, fraction))
+        }
+        awaitPlayer { !it.player.playWhenReady }
+        scenario.onActivity { it.player.play() }
+        awaitPlayer { it.player.playWhenReady }
+    }
+
+    private fun assertMaterialTransitionGeometry(
+        native: Map<String, Rect>,
+        glass: Map<String, Rect>,
+        fullscreen: Boolean,
+        viewportIsLandscape: Boolean,
+    ) {
+        val iconActions = setOf(
+            "player_play_pause", "player_previous_episode", "player_next_episode",
+            "player_chapter_action", "player_episode_action", "player_translation_action",
+            "player_subtitle_action", "player_fullscreen_toggle",
+        )
+        val nativeSlotWidthDp = if (fullscreen && viewportIsLandscape) 42f else 35f
+        val density = rule.density.density
+        fun widthDp(rect: Rect) = rect.width / density
+        fun heightDp(rect: Rect) = rect.height / density
+        fun assertNearDp(label: String, expected: Float, actual: Float) {
+            assertEquals(
+                "$label (fullscreen=$fullscreen, viewportLandscape=$viewportIsLandscape, density=$density)",
+                expected,
+                actual,
+                1f,
+            )
+        }
+
+        native.forEach { (tag, nativeRect) ->
+            val glassRect = glass.getValue(tag)
+            if (tag in iconActions) {
+                assertNearDp("$tag native width", nativeSlotWidthDp, widthDp(nativeRect))
+                assertNearDp("$tag native height", 30f, heightDp(nativeRect))
+                assertNearDp("$tag glass width", 34f, widthDp(glassRect))
+                assertNearDp("$tag glass height", 34f, heightDp(glassRect))
+            } else {
+                // 文字按钮宽度由内容决定，切换材质时保持一致；玻璃行高为 34dp，原生行高为 30dp。
+                assertNearDp("$tag native height", 30f, heightDp(nativeRect))
+                assertNearDp("$tag glass height", 34f, heightDp(glassRect))
+                assertNearDp("$tag text width across materials", widthDp(nativeRect), widthDp(glassRect))
+            }
+            assertNearDp(
+                "$tag vertical center across materials",
+                nativeRect.center.y / density,
+                glassRect.center.y / density,
+            )
+        }
+    }
+
+    private fun assertNativeStyleGeometry(
+        expected: Map<String, Rect>,
+        actual: Map<String, Rect>,
+    ) {
+        assertEquals("Native styles changed the available controls", expected.keys, actual.keys)
+        assertEquals("Native styles moved the play control", expected.getValue("player_play_pause"), actual.getValue("player_play_pause"))
+        assertEquals(
+            "Native styles moved the fullscreen control",
+            expected.getValue("player_fullscreen_toggle"),
+            actual.getValue("player_fullscreen_toggle"),
+        )
+
+        val iconActions = setOf(
+            "player_previous_episode", "player_next_episode", "player_enhancement_action",
+            "player_chapter_action", "player_episode_action", "player_translation_action", "player_subtitle_action",
+        )
+        val density = rule.density.density
+        expected.forEach { (tag, expectedRect) ->
+            val actualRect = actual.getValue(tag)
+            assertEquals("Native styles moved $tag vertically", expectedRect.top, actualRect.top, 1f)
+            assertEquals("Native styles changed $tag height", expectedRect.height, actualRect.height, 1f)
+            val widthToleranceDp = if (tag in iconActions) 1f else 8f
+            assertEquals(
+                "Native styles changed $tag width beyond font-metric tolerance",
+                expectedRect.width / density,
+                actualRect.width / density,
+                widthToleranceDp,
+            )
+        }
+    }
+
+    private fun scrollToFullscreenSettingsItem(label: String) {
+        val settingsLists = rule.onAllNodes(hasScrollToIndexAction())
+        val visibleSettingsListIndices = settingsLists.fetchSemanticsNodes().indices.filter {
+            settingsLists[it].isDisplayed()
+        }
+        assertEquals("The settings panel must expose one visible lazy list", 1, visibleSettingsListIndices.size)
+        settingsLists[visibleSettingsListIndices.single()].performScrollToNode(hasText(label))
+        rule.onNodeWithText(label).assertIsDisplayed()
     }
 
     private fun visibleControlBounds(fullscreen: Boolean): Map<String, Rect> {

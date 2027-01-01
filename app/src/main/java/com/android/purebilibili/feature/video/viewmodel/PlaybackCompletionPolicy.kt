@@ -35,11 +35,11 @@ internal fun resolvePlaybackEndAction(
         PlaybackCompletionBehavior.REPEAT_ONE -> PlaybackEndAction.REPEAT_CURRENT
         PlaybackCompletionBehavior.LOOP_PLAYLIST -> PlaybackEndAction.PLAY_NEXT_IN_PLAYLIST_LOOP
         PlaybackCompletionBehavior.CONTINUE_CURRENT_LOGIC -> {
-            // 分P与合集先受“分P和合集续播”控制；外部队列边界才读取外部列表开关。
+            // 分 P 沿用普通连播开关。视频结束后，外部列表开关优先于合集续播。
             val shouldAutoContinue = when {
                 hasNextPage -> autoPlayEnabled
-                hasNextSeasonEpisode -> autoPlayEnabled
                 isExternalPlaylist -> externalPlaylistAutoContinueEnabled
+                hasNextSeasonEpisode -> autoPlayEnabled
                 else -> false
             }
             if (shouldAutoContinue) {

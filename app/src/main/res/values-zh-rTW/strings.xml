@@ -1818,6 +1818,9 @@
     <string name="network_proxy_domains_hint">填寫主網域即可，自動匹配其子網域；例如 aicu.cc 會同時涵蓋 www.aicu.cc</string>
     <string name="network_proxy_invalid_input">請填寫有效的主機與連接埠（1–65535）</string>
     <string name="about_verification_unverified">未驗證</string>
+    <string name="about_verification_evidence_missing">缺少驗證資訊</string>
+    <string name="about_verification_digest_mismatch">摘要不符</string>
+    <string name="about_verification_release_mutable">發佈未鎖定</string>
     <string name="about_verification_no_official_info">尚未取得官方發布資訊</string>
     <string name="about_build_source_unlinked">未關聯 GitHub 官方發布</string>
     <string name="about_build_fingerprint_unscanned">尚未讀取安裝包 SHA-256</string>
