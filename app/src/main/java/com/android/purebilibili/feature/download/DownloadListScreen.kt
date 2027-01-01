@@ -2145,7 +2145,7 @@ internal fun DownloadTaskItem(
             }
         }
         if (!selectionMode) {
-            // 窄卡片上把原视频入口换到上一行，让暂停和删除仍然能并排点击。
+            // 空间不足时，原视频和优先下载入口可以单独占一行。
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(if (stacked) 4.dp else 8.dp, Alignment.End),
@@ -2168,21 +2168,24 @@ internal fun DownloadTaskItem(
                         )
                     }
                 }
-                if (canPause || task.canResume) {
-                    AppIconButton(onClick = onPauseResume, modifier = Modifier.size(AppChromeSizeTokens.MinimumTouchTarget)) {
+                // 让两项操作一起换行，避免窄屏把删除按钮挤到暂停按钮下方。
+                Row(horizontalArrangement = Arrangement.spacedBy(if (stacked) 4.dp else 8.dp)) {
+                    if (canPause || task.canResume) {
+                        AppIconButton(onClick = onPauseResume, modifier = Modifier.size(AppChromeSizeTokens.MinimumTouchTarget)) {
+                            AppIcon(
+                                imageVector = if (canPause) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                contentDescription = stringResource(if (canPause) R.string.sm_dl_pause_btn else R.string.sm_dl_resume_btn),
+                                tint = AppContentColors.accent()
+                            )
+                        }
+                    }
+                    AppIconButton(onClick = onDelete, modifier = Modifier.size(AppChromeSizeTokens.MinimumTouchTarget)) {
                         AppIcon(
-                            imageVector = if (canPause) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                            contentDescription = stringResource(if (canPause) R.string.sm_dl_pause_btn else R.string.sm_dl_resume_btn),
-                            tint = AppContentColors.accent()
+                            imageVector = Icons.Outlined.Delete,
+                            contentDescription = stringResource(R.string.common_delete),
+                            tint = AppContentColors.error()
                         )
                     }
-                }
-                AppIconButton(onClick = onDelete, modifier = Modifier.size(AppChromeSizeTokens.MinimumTouchTarget)) {
-                    AppIcon(
-                        imageVector = Icons.Outlined.Delete,
-                        contentDescription = stringResource(R.string.common_delete),
-                        tint = AppContentColors.error()
-                    )
                 }
             }
         }

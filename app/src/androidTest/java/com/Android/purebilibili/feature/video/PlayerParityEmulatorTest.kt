@@ -21,6 +21,8 @@ import androidx.test.espresso.Espresso.pressBack
 import com.android.purebilibili.core.plugin.PluginStore
 import com.android.purebilibili.core.plugin.PluginManager
 import com.android.purebilibili.core.store.SettingsManager
+import com.android.purebilibili.core.store.player.PlayerMenuConfiguration
+import com.android.purebilibili.core.store.player.PlayerMenuStore
 import com.android.purebilibili.core.theme.AppUiStyle
 import com.android.purebilibili.plugin.sdk.Anime4KPreset
 import com.android.purebilibili.plugin.sdk.VideoEnhancementAlgorithm
@@ -42,6 +44,7 @@ class PlayerParityEmulatorTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private var originalEnhancement = "{}"
     private var originalSpeed = 1f
+    private lateinit var originalFullscreenMenu: PlayerMenuConfiguration
 
     @Before
     fun launchLocalPlayer() {
@@ -49,6 +52,9 @@ class PlayerParityEmulatorTest {
         runBlocking {
             originalEnhancement = PluginStore.getConfigJson(context, BuiltinPluginIds.VIDEO_ENHANCEMENT) ?: "{}"
             originalSpeed = SettingsManager.getLastPlaybackSpeed(context).first()
+            originalFullscreenMenu = PlayerMenuStore.FULLSCREEN.configuration(context).first()
+            // 用默认菜单验证播放操作，结束后恢复这台设备之前保存的布局。
+            PlayerMenuStore.FULLSCREEN.save(context, PlayerMenuConfiguration())
         }
         scenario = ActivityScenario.launch(Intent(context, PlayerParityTestActivity::class.java))
         awaitPlayer { it.player.playbackState == Player.STATE_READY && it.renderedFrames.get() > 0 && it.hasValidVideoSurface() }
@@ -60,6 +66,7 @@ class PlayerParityEmulatorTest {
         runBlocking {
             PluginStore.setConfigJson(context, BuiltinPluginIds.VIDEO_ENHANCEMENT, originalEnhancement)
             SettingsManager.setLastPlaybackSpeed(context, originalSpeed)
+            PlayerMenuStore.FULLSCREEN.save(context, originalFullscreenMenu)
         }
     }
 
@@ -80,12 +87,12 @@ class PlayerParityEmulatorTest {
                 awaitPlayer { it.renderedFrames.get() > frameBefore + 1 && it.hasValidVideoSurface() }
                 scenario.onActivity { assertSame("Rotation recreated the playback session", originalPlayer, it.player) }
                 assertReferenceGate(fullscreen)
-                val native = visibleControlBounds()
+                val native = visibleControlBounds(fullscreen)
                 assertOrderedAndContained(native)
                 val expectedNative = nativeByMode.getOrPut(landscape to fullscreen) { native }
                 assertEquals("Native style changed the player geometry", expectedNative, native)
                 scenario.onActivity { it.glass = true }
-                val glass = visibleControlBounds()
+                val glass = visibleControlBounds(fullscreen)
                 assertEquals("Glass changed the available controls", native.keys, glass.keys)
                 native.forEach { (tag, expected) -> assertEquals("Glass moved $tag", expected, glass.getValue(tag)) }
                 assertOrderedAndContained(glass)
@@ -160,7 +167,7 @@ class PlayerParityEmulatorTest {
                 }
 
                 val language = if (currentLanguage.isEmpty()) "en" else ""
-                rule.onNodeWithTag("player_translation_action").performClick()
+                openTranslationSelection()
                 // Bounded local streams exercise real replacement, not server translation.
                 rule.onNodeWithText(if (language.isEmpty()) "关闭翻译" else "Local English stream").performScrollTo().performClick()
                 awaitPlayer {
@@ -329,12 +336,21 @@ class PlayerParityEmulatorTest {
         }
     }
 
-    private fun visibleControlBounds(): Map<String, Rect> {
-        val order = listOf(
-            "player_play_pause", "player_previous_episode", "player_next_episode", "player_enhancement_action",
-            "player_chapter_action", "player_episode_action", "player_ratio_action", "player_translation_action",
-            "player_subtitle_action", "player_speed_action", "player_quality_action", "player_fullscreen_toggle",
-        )
+    private fun visibleControlBounds(fullscreen: Boolean): Map<String, Rect> {
+        val order = if (fullscreen) {
+            listOf(
+                "player_play_pause", "player_previous_episode", "player_next_episode", "player_enhancement_action",
+                "player_chapter_action", "player_episode_action", "player_ratio_action", "player_translation_action",
+                "player_subtitle_action", "player_speed_action", "player_quality_action", "player_fullscreen_toggle",
+            )
+        } else {
+            // The inline bar places quality first in its tool group, before subtitle and speed.
+            listOf(
+                "player_play_pause", "player_previous_episode", "player_next_episode", "player_quality_action",
+                "player_enhancement_action", "player_chapter_action", "player_episode_action", "player_ratio_action",
+                "player_translation_action", "player_subtitle_action", "player_speed_action", "player_fullscreen_toggle",
+            )
+        }
         return order.filter { rule.onAllNodesWithTag(it).fetchSemanticsNodes().isNotEmpty() }
             .associateWith { rule.onNodeWithTag(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot }
     }
@@ -350,8 +366,28 @@ class PlayerParityEmulatorTest {
                 rect.width / measured.width, rect.height / measured.height, 0.05f,
             )
         }
-        bounds.entries.zipWithNext().forEach { (left, right) ->
+        val orderedControls = bounds.entries.toList()
+        orderedControls.zipWithNext().forEach { (left, right) ->
             assertTrue("${left.key} overlaps ${right.key}", left.value.right <= right.value.left + 1f)
+        }
+        orderedControls.forEachIndexed { index, first ->
+            orderedControls.drop(index + 1).forEach { second ->
+                val horizontalOverlap = first.value.left < second.value.right - 1f &&
+                    second.value.left < first.value.right - 1f
+                val verticalOverlap = first.value.top < second.value.bottom - 1f &&
+                    second.value.top < first.value.bottom - 1f
+                assertFalse("${first.key} overlaps ${second.key}", horizontalOverlap && verticalOverlap)
+            }
+        }
+    }
+
+    private fun openTranslationSelection() {
+        if (rule.onAllNodesWithTag("player_translation_action").fetchSemanticsNodes().isNotEmpty()) {
+            rule.onNodeWithTag("player_translation_action").performClick()
+        } else {
+            // Simplified portrait controls intentionally keep translation in the More menu.
+            rule.onNode(hasContentDescription("更多", substring = true)).performClick()
+            rule.onNodeWithText("翻译").performScrollTo().performClick()
         }
     }
 

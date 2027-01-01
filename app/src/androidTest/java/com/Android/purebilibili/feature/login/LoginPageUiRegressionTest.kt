@@ -10,7 +10,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -55,10 +57,14 @@ class LoginPageUiRegressionTest {
 
         composeTestRule.onNodeWithText("密码登录").performClick()
         composeTestRule.onNodeWithText("验证并登录").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("login_scroll_content").performScrollToIndex(1)
+        composeTestRule.onNode(
+            hasScrollToIndexAction() and hasAnyAncestor(hasTestTag("login_scroll_content"))
+        ).performScrollToIndex(1)
         composeTestRule.onNodeWithText("短信登录").performScrollTo().performClick()
         composeTestRule.onNodeWithText("获取验证码").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("login_scroll_content").performScrollToIndex(1)
+        composeTestRule.onNode(
+            hasScrollToIndexAction() and hasAnyAncestor(hasTestTag("login_scroll_content"))
+        ).performScrollToIndex(1)
         composeTestRule.onNodeWithText("Cookie 导入").performScrollTo().performClick()
         composeTestRule.onNodeWithText("验证并导入").performScrollTo().assertIsDisplayed()
     }

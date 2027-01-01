@@ -169,9 +169,16 @@ class PlayerCompactMenuUiTest {
             }
             assertTrue(rows.indices.any { disabledItems[it].isDisplayed() })
             composeTestRule.runOnIdle { assertEquals(selectedBeforeTap, selected) }
-            composeTestRule.onNodeWithText("返回").performClick()
-            composeTestRule.onNodeWithText("按当前网络选择").assertIsDisplayed()
-            composeTestRule.onNodeWithText("线路").performClick()
+            if (uiStyle == AppUiStyle.MATERIAL3) {
+                // The compact Material menu draws an in-popup Back row for its child page.
+                composeTestRule.onNodeWithText("返回").performClick()
+                composeTestRule.onNodeWithText("按当前网络选择").assertIsDisplayed()
+                composeTestRule.onNodeWithText("线路").performClick()
+            } else {
+                // Native Miuix uses a cascading child popup, so it has no compact Back row.
+                // Keep the nested option visible and exercise its normal dismissal and callback.
+                composeTestRule.onNodeWithText("备用线路").assertIsDisplayed()
+            }
             composeTestRule.onNodeWithText("备用线路").performClick()
             composeTestRule.onNodeWithText("备用线路").assertDoesNotExist()
         }
@@ -298,8 +305,17 @@ class PlayerCompactMenuUiTest {
                                 Modifier.onGloballyPositioned {
                                     val location = IntArray(2)
                                     view.getLocationOnScreen(location)
-                                    val local = checkNotNull(it.parentLayoutCoordinates).boundsInWindow()
-                                    popupBounds = local.translate(location[0].toFloat(), location[1].toFloat())
+                                    val contentBounds = checkNotNull(it.parentLayoutCoordinates).boundsInWindow()
+                                    // 这里测到的是内容区。补回菜单的内边距，才能比较外框与按钮的间距。
+                                    val horizontalPadding = with(density) { 4.dp.toPx() }
+                                    val verticalPadding = with(density) { 6.dp.toPx() }
+                                    val surfaceBounds = Rect(
+                                        left = contentBounds.left - horizontalPadding,
+                                        top = contentBounds.top - verticalPadding,
+                                        right = contentBounds.right + horizontalPadding,
+                                        bottom = contentBounds.bottom + verticalPadding,
+                                    )
+                                    popupBounds = surfaceBounds.translate(location[0].toFloat(), location[1].toFloat())
                                 },
                             )
                             PlayerSelectionItem(
